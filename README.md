@@ -48,6 +48,9 @@ A few features use a library only if you add it, and report that they're unsuppo
   `<meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="subject_segment"/>`.
 - **The smile shutter:** `com.google.mlkit:face-detection`.
 - **JPEG XL:** the `com.xlythe:camera-view-jxl` add-on, described under [JPEG XL](#jpeg-xl).
+- **HLS and DASH feeds through media3:** `androidx.media3:media3-exoplayer-hls` and
+  `androidx.media3:media3-exoplayer-dash`. Without them, feeds play on the platform's player,
+  which plays HLS but not DASH.
 
 If your minSdk is below 24, build the library from source with `-Pcameraview.core=true`. That build
 runs from API 14, without a few parts: barcode scanning needs API 21 and
@@ -55,7 +58,8 @@ runs from API 14, without a few parts: barcode scanning needs API 21 and
 `com.google.mlkit:segmentation-selfie`, frame analysis and frame renderers API 21, streaming API 18
 and recording API 16. Without them, `enterBarcodeScanner`, `enterBackgroundReplacement`,
 `startFrameAnalysis` and `isFrameEffectSupported` return false and `startRecording` reports
-`UnsupportedFeature`.
+`UnsupportedFeature`. Background blur, as a photo mode, needs API 21 and
+`com.google.mlkit:segmentation-selfie` too.
 
 ### Permissions
 The following permissions are required in your AndroidManfiest.xml
@@ -86,7 +90,7 @@ CameraView includes the optional attributes quality [max, high, medium, low],
 flash [auto, on, off], lensFacing [back, front, external], maxVideoDuration [milliseconds],
 maxVideoSize [bytes], confirmImages [boolean], confirmVideos [boolean],
 pinchToZoomEnabled [boolean], matchPreviewAspectRatio [boolean], shutterSoundEnabled [boolean],
-shutterSound [raw resource], dynamicRange [sdr, hdr, log], extension [none, bokeh, hdr, night, faceRetouch, auto],
+shutterSound [raw resource], dynamicRange [sdr, hdr, log], photoMode [none, backgroundBlur, hdr, night, faceRetouch, auto],
 stabilizationEnabled [boolean], exposureCompensation [integer], torchEnabled [boolean],
 lowLightBoostEnabled [boolean] and motionPhotoEnabled [boolean].
 ```xml
@@ -214,13 +218,14 @@ Camera(settings = settings, controller = cameraController, modifier = Modifier)
 CameraSettings holds quality [max, high, medium, low], flash [auto, on, off], lensFacing
 [back, front, external], maxVideoDuration [milliseconds], maxVideoSize [bytes], pinchToZoom [boolean],
 gestures [swipeVertical, doubleTap, see Gestures below], imageConfirmationEnabled [boolean],
-videoConfirmationEnabled [boolean], matchPreviewAspectRatioEnabled [boolean], zoomRatio
+videoConfirmationEnabled [boolean], matchPreviewAspectRatioEnabled [boolean], aspectRatio [auto,
+view, ratio4_3, ratio16_9], zoomRatio
 [minZoomRatio to maxZoomRatio, or null to leave the zoom to pinchToZoom], animateZoom [boolean],
 shutterSoundEnabled [boolean], shutterSound [raw resource], pictureQuality [1 to 100], colorSpace
 [srgb, displayP3], pictureFormat [jpeg, ultraHdr, raw, rawJpeg, heif], exposureCompensation
 [minExposureCompensation to maxExposureCompensation, in steps of exposureCompensationStep EV],
-torchEnabled [boolean], dynamicRange [sdr, hdr, log], extension [none, bokeh, hdr, night, faceRetouch,
-auto], stabilizationEnabled [boolean], stabilizationMode [off, standard, preview, optical, or null
+torchEnabled [boolean], dynamicRange [sdr, hdr, log], photoMode [none, backgroundBlur, hdr, night,
+faceRetouch, auto, see Photo modes below], stabilizationEnabled [boolean], stabilizationMode [off, standard, preview, optical, or null
 for the best available], noiseReduction and sharpening [auto, off, fast, highQuality],
 lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean], timeLapseSpeed [1 or more],
 slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates],
@@ -256,7 +261,7 @@ if (camera != null && camera.hasFlash) {
 CameraState reports hasFlash, hasFrontFacingCamera, isUsingFrontFacingCamera, isZoomSupported,
 minZoomRatio, maxZoomRatio, zoomPresets, isExposureCompensationSupported,
 minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supportedColorSpaces,
-supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabilizationSupported,
+supportedPictureFormats, supportedDynamicRanges, supportedPhotoModes, isStabilizationSupported,
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isRecordingPaused, isRecordingPauseSupported,
 isAnalyzingFrames, isFrameEffectSupported, isReplacingBackground, isCapturingPanorama,
@@ -358,6 +363,37 @@ highest quality and encoded at the picture quality, from Android 9 on a device w
 encoder, with the same pixels, Exif and XMP. A picture that can't be encoded, such as one too
 large for memory, stays the JPEG and is filed as one.
 
+### Photo modes
+Takes pictures in a photo mode: background blur, HDR, night, face retouch, or an automatic choice
+among them. A mode runs through the phone maker's own processing where the camera has it, and
+through CameraView's where it does not, so every camera has every mode. Night takes a short burst,
+lines its frames up, averages away the noise and brightens the result. HDR does the same with fewer
+frames and brings the shadows up towards the highlights; where Ultra HDR is chosen and the camera
+writes it, the pictures are Ultra HDR instead. Auto takes the burst and picks night or HDR by the
+scene. Face retouch smooths the skin of the faces it finds. Background blur keeps the subject sharp
+and blurs what is behind them, in the preview too where frames can be drawn, and needs
+`com.google.mlkit:segmentation-selfie`. getSupportedPhotoModes lists the modes the camera can take
+once it opens, and again after a lens switch.
+```java
+for (int photoMode : mCameraView.getSupportedPhotoModes()) {
+    // Offer a button for each, PhotoMode.NONE among them.
+}
+mCameraView.setPhotoMode(CameraView.PhotoMode.NIGHT);
+mCameraView.setPhotoMode(CameraView.PhotoMode.NONE); // back to ordinary pictures
+```
+While a mode is on, the camera shows a preview and takes pictures, and nothing else: startRecording
+fails, startFrameAnalysis, enterBarcodeScanner, enterBackgroundReplacement, applyFaceMask and
+startPanorama return false, a tap focuses rather than following a subject, a burst finishes with no
+pictures, and stream throws. The flash never fires, the torch, low-light boost and stabilization
+stay off until the mode is, a frame renderer is kept but not called, and pictures are JPEGs, but
+for the phone maker's own HDR, which writes Ultra HDR where it is chosen and the camera can. A mode
+set while any of those is running is refused. A night mode can take a second or more to capture, so
+keep the phone still until the picture is reported; the shutter is heard once.
+
+The mode is kept across a lens switch and the camera closing and opening again. CameraFragment sets
+a photo mode aside while a hold records, and puts it back once the recording has ended. In Compose,
+set photoMode in CameraSettings and read supportedPhotoModes from CameraState.
+
 ### Shutter sounds
 The platform's shutter click plays as the picture is exposed, and a tone as a recording starts and
 stops. Turn them off with setShutterSoundEnabled(false); where the law requires them they play
@@ -415,7 +451,7 @@ if (mCameraView.isMotionPhotoSupported()) {
 The picture itself is unchanged, and the clip is turned and mirrored as the picture is. A picture
 is reported about a second and a half after its shutter, once its clip is in, and the camera
 keeps a few seconds of video while motion photos are on. Pictures carry no clip while recording
-or streaming, in a picture format other than JPEG, while frames are drawn, or with an extension.
+or streaming, in a picture format other than JPEG, while frames are drawn, or in a photo mode.
 
 ### Burst
 Takes pictures in quick succession, as fast as the camera allows, until the count is reached or
@@ -606,6 +642,12 @@ already implements this.
 ```java
 mCameraView.setOnCameraStateChangedListener(listener);
 ```
+
+### Aspect ratio
+setAspectRatio(AspectRatio) sets the shape of pictures and recordings, apart from the preview,
+which keeps filling the view. AUTO, the default, leaves it to matchPreviewAspectRatio as before;
+VIEW takes the view's shape; RATIO_4_3 and RATIO_16_9 take the largest size of that shape the
+quality allows.
 
 ### Zoom
 Zoom is a ratio in the camera's own terms, where 1 is the main lens. getMinZoomRatio is below 1 on
@@ -891,6 +933,14 @@ face makes the expression, live and in pictures alike.
 mask.setExpressionTexture(FaceMask.EXPRESSION_SMILE, smilingTexture);
 mask.setExpressionTexture(FaceMask.EXPRESSION_SMILE, null); // off again
 ```
+A mask can also put a 3D prop on each head, glasses or a hat, which turns and tilts with the head;
+the face hides the parts of it behind the face, live and in pictures alike. Place the model in the
+space of MediaPipe's canonical face: centimetres, y up, z out of the face, the origin inside the head
+(the nose tip is at about (0, -0.5, 7.6)). A transparent mask texture shows the prop alone.
+```java
+mask.setProp(new FaceProp(positions, textureCoordinates, triangles, propTexture));
+mask.setProp(null); // off again
+```
 setCameraTextureProvider has the camera write its frames into a texture you create, for a library
 whose API takes the name of a texture it made. Changing it briefly restarts the camera.
 
@@ -936,6 +986,12 @@ mCameraView.enterBarcodeScanner(new CameraView.BarcodeDetectorListener() {
   @Override public void onBarcodeDismissed(Barcode barcode) { ... }
 }, Barcode.Format.QR_CODE);
 ```
+In Compose, the controller's barcodes are a flow that scans while it is collected, starting again
+each time the camera opens.
+```kotlin
+val barcodes by controller.barcodes(Barcode.Format.QR_CODE)
+    .collectAsStateWithLifecycle(initialValue = emptyList())
+```
 
 ### Text
 Recognises the text the camera can see, on the device, and lets the user select and copy it.
@@ -978,8 +1034,8 @@ camera keeps its focus and exposure on the subject as it or the camera moves, an
 hears where it is in the view's coordinates on each frame, until it leaves the frame or another tap
 picks a new one. A tap on something with nothing to follow, such as a blank wall, focuses there
 once. CameraView draws no box; see SubjectBox in the sample app for one. It reads the camera's
-frames, so it gives way to frame analysis, the barcode scanner, a panorama and a replaced
-background, and a recording, a lens switch or closing the camera ends it. Once the camera is open,
+frames, so it gives way to frame analysis, the barcode scanner, a panorama, a replaced background
+and a photo mode, and a recording, a lens switch or closing the camera ends it. Once the camera is open,
 isSubjectTrackingSupported says whether a tap can follow anything; where it cannot, a tap focuses
 once and the listener is not called.
 ```java
@@ -1072,11 +1128,13 @@ mVideoView.play();
 mVideoView.pause();
 mVideoView.seekTo(2500, TimeUnit.MILLISECONDS); // held until the file is ready, if asked sooner
 ```
-A uri can also be a feed over the network, as far as the platform's player goes: an IP camera's
-rtsp:// stream, or a file or HLS playlist over http(s)://, which needs the INTERNET permission.
-Plain http:// also needs cleartext traffic allowed, with android:usesCleartextTraffic or a network
-security config, as it does for anything else an app fetches. A live feed shows nothing until it
-plays, and then plays from now.
+A uri can also be a feed over the network: an IP camera's rtsp:// stream, or a file or HLS
+playlist over http(s)://, which needs the INTERNET permission. Plain http:// also needs cleartext
+traffic allowed, with android:usesCleartextTraffic or a network security config, as it does for
+anything else an app fetches. A live feed plays from now once it plays. With media3's
+`media3-exoplayer-hls` or `media3-exoplayer-dash` in your dependencies, an HLS playlist (.m3u8) or
+a DASH manifest (.mpd) plays through media3; otherwise the platform's player plays HLS, and DASH
+doesn't play. MediaView plays the same feeds.
 ```java
 mVideoView.setUri(Uri.parse("rtsp://192.168.1.20:554/stream1"));
 mVideoView.play();
@@ -1505,6 +1563,15 @@ for (MediaTags.MotionSample sample : tags.getMotionSamples()) {
 }
 String camera = tags.getVideoTag(VideoMetadata.Tag.CAMERA_IDENTIFIER);   // "Back" or "Front"
 String focalLength = tags.getVideoTag(VideoMetadata.Tag.CAMERA_FOCAL_LENGTH_35MM);
+```
+Each picture of a burst keeps the motion over its own exposure the same way: first a
+`TYPE_EXPOSURE` sample with how long each row was exposed and how long the rolling shutter took,
+then the readings from just before its first row to just after its last, timed from the first
+row's exposure. The sharpest of a burst are those that turned least.
+```java
+for (MediaTags.MotionSample sample : MediaTags.open(burstPicture).getMotionSamples()) {
+    long sinceExposureUs = sample.getTime(TimeUnit.MICROSECONDS);
+}
 ```
 Where the camera reports how far optical stabilisation moved its lens, every video records that
 too, on the same clock, in pixels of the picture the video stores.
