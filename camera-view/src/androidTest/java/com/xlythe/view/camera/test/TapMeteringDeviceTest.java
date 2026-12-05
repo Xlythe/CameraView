@@ -7,8 +7,10 @@ import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
 import android.app.Instrumentation;
+import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.MotionEvent;
@@ -29,8 +31,10 @@ import org.junit.rules.TestRule;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -50,9 +54,23 @@ import java.util.concurrent.atomic.AtomicReference;
  * taps is taken out, so that a scene that brightens or darkens by itself, as the emulator's does,
  * can't pass for the camera following the taps.</p>
  *
- * <p>Brightness is measured from screenshots held in memory, so only numbers are logged. The back
- * camera is used unless {@code -e tap_lens front} asks for the front one, and the camera's own
- * metering unless {@code -e tap_metering spot} asks for spot metering at the tap.</p>
+ * <p>A camera whose exposure doesn't follow a region, as no emulator's does, is checked another
+ * way: by the region itself. The camera service reports the region each tap reached the camera
+ * with, in the sensor's coordinates, whichever API sent it. Frames read straight from the camera
+ * are matched against screenshots of the preview to find how the preview shows them, and each
+ * region's middle is placed on the view that way. The regions have to land the right way round,
+ * neither turned nor flipped against the taps, and under the finger. That needs only a scene
+ * with detail, which the emulator's virtual scene has, and API 31 for the camera service.</p>
+ *
+ * <p>Each lens is measured with the screen upright and turned to either side, since a lens that
+ * is mirrored needs a flip where one that isn't needs a turn. The device stays where it is: only
+ * the activity's orientation changes. A lens facing nothing with light and dark parts, such as a
+ * back camera lying on a table, skips. {@code -e tap_lens back} or {@code front} measures just
+ * one lens.</p>
+ *
+ * <p>Brightness is measured from screenshots held in memory, so only numbers are logged. The
+ * camera's own metering is used unless {@code -e tap_metering spot} asks for spot metering at the
+ * tap.</p>
  */
 @RunWith(Parameterized.class)
 public final class TapMeteringDeviceTest {
@@ -63,14 +81,49 @@ public final class TapMeteringDeviceTest {
     /** How many cells across and down the preview is measured in. */
     private static final int GRID = 6;
 
+    /** How long the activity is given to turn when asked to. */
+    private static final long TURN_MILLIS = 10_000;
+
     /** How long auto-exposure is given to answer a tap. */
     private static final long METERING_MILLIS = 2_000;
+
+    /** How long a tap's region is given to reach the camera and come back in a result. */
+    private static final long REGION_MILLIS = 1_500;
+
+    /**
+     * How many screenshots of the preview, and how many frames read from the camera, are matched
+     * against each other. The emulator's camera simulates a hand shaking, which moves parts of
+     * its blocky scene from one look to the next and back. A screenshot matched against a frame
+     * that shows the scene otherwise misjudges how much of the frame the view shows, as 45% or
+     * 88% of its height where the view shows 60%. Among several of each, the pair that matches
+     * best shows the scene alike.
+     */
+    private static final int LOOKS = 3;
+
+    /** How long apart the screenshots of the preview are taken. */
+    private static final long LOOK_MILLIS = 500;
+
+    /** The least match between the preview and the frame that places a region on the view. */
+    private static final double MATCHES = 0.7;
+
+    /** How much better the preview must match one turn or flip of the frame than any other. */
+    private static final double MATCH_MARGIN = 0.05;
+
+    /** The furthest, in cells, a region's middle may land from the finger. */
+    private static final double OFF_BY = 0.5;
 
     /** The least difference between the lightest and darkest middle cells worth metering. */
     private static final double CONTRAST = 40;
 
     /** The weakest correlation that counts as the frame following the taps at all. */
     private static final double FOLLOWS = 0.5;
+
+    /**
+     * The least the frame's brightness must move across the taps, out of 255, for the camera to
+     * count as following them. A camera that meters the whole frame whatever it's asked, as the
+     * emulators' do, moves it by a level or two, and noise that small can correlate with anything.
+     */
+    private static final double MOVES = 10;
 
     /**
      * The order the middle cells are tapped in, across rows and columns, so that time doesn't run
@@ -82,10 +135,16 @@ public final class TapMeteringDeviceTest {
     private static final String[] TURNS = {"as tapped", "turned 90", "turned 180", "turned 270",
             "flipped left to right", "flipped top to bottom", "transposed", "anti-transposed"};
 
-    @Parameterized.Parameters(name = "{0}")
-    public static Collection<CameraView.Backend> backends() {
-        return Arrays.asList(CameraView.Backend.CAMERA2, CameraView.Backend.CAMERA_X,
-                CameraView.Backend.LEGACY);
+    @Parameterized.Parameters(name = "{0} {1}")
+    public static Collection<Object[]> backendsAndLenses() {
+        List<Object[]> parameters = new ArrayList<>();
+        for (CameraView.Backend backend : new CameraView.Backend[] {CameraView.Backend.CAMERA2,
+                CameraView.Backend.CAMERA_X, CameraView.Backend.LEGACY}) {
+            for (String lens : new String[] {"back", "front"}) {
+                parameters.add(new Object[] {backend, lens});
+            }
+        }
+        return parameters;
     }
 
     @Rule
@@ -98,13 +157,20 @@ public final class TapMeteringDeviceTest {
 
     private final CameraView.Backend backend;
 
-    public TapMeteringDeviceTest(CameraView.Backend backend) {
+    /** Whether the lens faces the user. */
+    private final boolean front;
+
+    public TapMeteringDeviceTest(CameraView.Backend backend, String lens) {
         this.backend = backend;
+        this.front = "front".equals(lens);
     }
 
     @Before
     public void chooseTheBackend() {
         DeviceState.assumeATestableCamera();
+        String lens = InstrumentationRegistry.getArguments().getString("tap_lens");
+        Assume.assumeTrue("only the " + lens + " lens is measured",
+                lens == null || lens.equals(front ? "front" : "back"));
         CameraView.setDefaultBackend(backend);
     }
 
@@ -113,14 +179,238 @@ public final class TapMeteringDeviceTest {
         CameraView.setDefaultBackend(CameraView.Backend.AUTO);
     }
 
+    /** With the screen upright. */
     @Test
     public void aTapMetersWhereTheFingerIs() throws Exception {
-        boolean front = "front".equals(
-                InstrumentationRegistry.getArguments().getString("tap_lens"));
+        measure(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, "portrait");
+    }
+
+    /** With the screen turned onto its side. */
+    @Test
+    public void aTapMetersWhereTheFingerIsInLandscape() throws Exception {
+        measure(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, "landscape");
+    }
+
+    /** With the screen turned onto its other side. */
+    @Test
+    public void aTapMetersWhereTheFingerIsInReverseLandscape() throws Exception {
+        measure(ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE, "reverse landscape");
+    }
+
+    /** The region a tap reaches the camera with is under the finger, with the screen upright. */
+    @Test
+    public void aTapsRegionIsUnderTheFinger() throws Exception {
+        locate(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, "portrait");
+    }
+
+    /** The region a tap reaches the camera with, with the screen turned onto its side. */
+    @Test
+    public void aTapsRegionIsUnderTheFingerInLandscape() throws Exception {
+        locate(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, "landscape");
+    }
+
+    /** The region a tap reaches the camera with, with the screen turned onto its other side. */
+    @Test
+    public void aTapsRegionIsUnderTheFingerInReverseLandscape() throws Exception {
+        locate(ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE, "reverse landscape");
+    }
+
+    /**
+     * Taps each middle cell in turn with the activity in this orientation, reads back the region
+     * each tap reached the camera with, and checks that the regions' middles land the right way
+     * round and under the finger, on the preview as a person sees it.
+     */
+    private void locate(int orientation, @NonNull String name) throws Exception {
+        String lens = (front ? "front" : "back") + " " + name;
+        int middle = GRID - 2;
+        Rect[] regions = new Rect[middle * middle];
+        List<Bitmap> shown = new ArrayList<>();
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
+            turn(scenario, orientation);
             CameraView camera = open(scenario, front);
-            Log.i(TAG, backend + " " + (front ? "front" : "back") + ": " + layout(camera));
+            Log.i(TAG, backend + " " + lens + " regions: " + layout(camera));
+            try (SentRegions sent = SentRegions.watch()) {
+                Assume.assumeTrue("the camera service can't report regions here", sent != null);
+                // Before the first tap, whose reticle would be drawn over the preview.
+                for (int look = 0; look < LOOKS; look++) {
+                    if (look > 0) {
+                        Thread.sleep(LOOK_MILLIS);
+                    }
+                    shown.add(ShownFrames.onScreen(camera));
+                }
+                for (int cell : ORDER) {
+                    tap(camera, 1 + cell % middle, 1 + cell / middle);
+                    Thread.sleep(REGION_MILLIS);
+                    regions[cell] = sent.newest();
+                }
+            }
+            scenario.onActivity(activity -> activity.getCameraView().close());
+        }
+        int reported = 0;
+        for (Rect region : regions) {
+            reported += region == null ? 0 : 1;
+        }
+        Assume.assumeTrue(backend + " " + lens + ": the camera service reported " + reported
+                + " of " + regions.length + " regions", reported == regions.length);
+
+        PreviewMap map = null;
+        Bitmap matched = null;
+        SensorFrame frame = null;
+        StringBuilder matches = new StringBuilder();
+        for (SensorFrame candidate : SensorFrame.capture(front, LOOKS)) {
+            for (Bitmap look : shown) {
+                PreviewMap found = PreviewMap.find(look, candidate);
+                matches.append(String.format(Locale.US, " %.3f", found.match));
+                if (map == null || found.match > map.match) {
+                    map = found;
+                    matched = look;
+                    frame = candidate;
+                }
+            }
+        }
+        if ("true".equals(InstrumentationRegistry.getArguments().getString("keepRegionFrames"))) {
+            // For a person checking the match: the preview and the frame it was matched with.
+            String prefix = (backend + "_" + lens).replace(' ', '_');
+            ShownFrames.save(matched, prefix + "_preview");
+            ShownFrames.save(frame.toBitmap(), prefix + "_frame");
+        }
+        for (Bitmap look : shown) {
+            look.recycle();
+        }
+        Log.i(TAG, backend + " " + lens + ": the preview shows " + map + "; the best of the"
+                + " matches" + matches);
+        Assume.assumeTrue(backend + " " + lens + ": the preview can't be matched to the frame"
+                        + " with certainty, " + map,
+                map.match >= MATCHES && map.match - map.nextBest >= MATCH_MARGIN);
+
+        // Where each region's middle is on the view, against where the finger was, in cells.
+        double[][] tapped = new double[regions.length][];
+        double[][] landed = new double[regions.length][];
+        double worst = 0;
+        StringBuilder log = new StringBuilder();
+        for (int i = 0; i < regions.length; i++) {
+            tapped[i] = new double[] {(1.5 + i % middle) / GRID, (1.5 + i / middle) / GRID};
+            double[] centre = frame.centre(regions[i]);
+            landed[i] = map.toView(centre[0], centre[1]);
+            double off = Math.hypot((landed[i][0] - tapped[i][0]) * GRID,
+                    (landed[i][1] - tapped[i][1]) * GRID);
+            worst = Math.max(worst, off);
+            log.append(String.format(Locale.US, "(%.2f,%.2f)->(%.2f,%.2f) ", tapped[i][0],
+                    tapped[i][1], landed[i][0], landed[i][1]));
+        }
+        Landing landing = Landing.fit(tapped, landed);
+        Log.i(TAG, String.format(Locale.US, "%s %s: a tap a quarter across and down reached the"
+                        + " camera as %s, %s of its frame, which is %.0f%% across and %.0f%%"
+                        + " down the view", backend, lens, regions[0].toShortString(),
+                frame.where(regions[0]), landed[0][0] * 100, landed[0][1] * 100));
+        Log.i(TAG, String.format(Locale.US, "%s %s: finger -> region on the view %s; worst %.2f"
+                + " cells off; the regions land %s", backend, lens, log, worst, landing));
+        assertEquals(backend + " " + lens + " turned or flipped the regions: they land "
+                + landing, TURNS[0], TURNS[landing.turn]);
+        assertTrue(String.format(Locale.US, "%s %s sent the camera regions up to %.2f cells from"
+                        + " the finger: they land %s", backend, lens, worst, landing),
+                worst <= OFF_BY);
+    }
+
+    /**
+     * Where a tap's regions land against the taps: which of the eight turns and flips of the view
+     * best explains them, and how far each way they are spread about its middle. Regions under
+     * the finger land as tapped, 1.00 times as spread each way.
+     */
+    private static final class Landing {
+        /** Which of {@link #TURNS} best explains where the regions landed. */
+        final int turn;
+
+        /** How spread across the regions are about the middle, against the taps so turned. */
+        final double across;
+
+        /** How spread down the regions are about the middle, against the taps so turned. */
+        final double down;
+
+        /** How far, in cells, the regions are from that on average. */
+        final double residual;
+
+        private Landing(int turn, double across, double down, double residual) {
+            this.turn = turn;
+            this.across = across;
+            this.down = down;
+            this.residual = residual;
+        }
+
+        /** Fits each turn and flip, with a spread each way, and keeps the closest. */
+        @NonNull
+        static Landing fit(@NonNull double[][] tapped, @NonNull double[][] landed) {
+            Landing best = null;
+            for (int turn = 0; turn < TURNS.length; turn++) {
+                double[][] turned = new double[tapped.length][];
+                double[] dot = new double[2];
+                double[] square = new double[2];
+                for (int i = 0; i < tapped.length; i++) {
+                    turned[i] = turnPoint(tapped[i][0], tapped[i][1], turn);
+                    for (int axis = 0; axis < 2; axis++) {
+                        dot[axis] += (landed[i][axis] - 0.5) * (turned[i][axis] - 0.5);
+                        square[axis] += (turned[i][axis] - 0.5) * (turned[i][axis] - 0.5);
+                    }
+                }
+                double across = dot[0] / square[0];
+                double down = dot[1] / square[1];
+                if (across <= 0 || down <= 0) {
+                    // A spread below zero is another turn or flip, which is tried in its own right.
+                    continue;
+                }
+                double residual = 0;
+                for (int i = 0; i < tapped.length; i++) {
+                    residual += Math.hypot(landed[i][0] - 0.5 - across * (turned[i][0] - 0.5),
+                            landed[i][1] - 0.5 - down * (turned[i][1] - 0.5)) * GRID;
+                }
+                residual /= tapped.length;
+                if (best == null || residual < best.residual) {
+                    best = new Landing(turn, across, down, residual);
+                }
+            }
+            return best != null ? best : new Landing(0, 0, 0, Double.MAX_VALUE);
+        }
+
+        @NonNull
+        @Override
+        public String toString() {
+            return String.format(Locale.US, "%s, %.2f times as spread across and %.2f down about"
+                    + " the middle (%.2f cells off that on average)", TURNS[turn], across, down,
+                    residual);
+        }
+    }
+
+    /** Where a point of the view, as fractions, goes under one of {@link #turn}'s turns. */
+    @NonNull
+    private static double[] turnPoint(double x, double y, int turn) {
+        switch (turn) {
+            case 1: return new double[] {1 - y, x};
+            case 2: return new double[] {1 - x, 1 - y};
+            case 3: return new double[] {y, 1 - x};
+            case 4: return new double[] {1 - x, y};
+            case 5: return new double[] {x, 1 - y};
+            case 6: return new double[] {y, x};
+            case 7: return new double[] {1 - y, 1 - x};
+            default: return new double[] {x, y};
+        }
+    }
+
+    /**
+     * Taps each middle cell in turn with the activity in this orientation, and checks that the
+     * frame's brightness follows the cells as tapped.
+     */
+    private void measure(int orientation, @NonNull String name) throws Exception {
+        // No emulator's exposure follows a tap, so its sixteen taps only ever end in the
+        // assumption below; the region tests prove where a tap meters there instead.
+        Assume.assumeFalse("an emulator's exposure doesn't follow a tap",
+                DeviceState.isEmulator());
+        String lens = (front ? "front" : "back") + " " + name;
+        try (ActivityScenario<CameraTestActivity> scenario =
+                     ActivityScenario.launch(CameraTestActivity.class)) {
+            turn(scenario, orientation);
+            CameraView camera = open(scenario, front);
+            Log.i(TAG, backend + " " + lens + ": " + layout(camera));
             double[][] scene = cells(camera);
             double lightest = 0;
             double darkest = 255;
@@ -130,6 +420,10 @@ public final class TapMeteringDeviceTest {
                     darkest = Math.min(darkest, scene[y][x]);
                 }
             }
+            Log.i(TAG, String.format(Locale.US, "%s %s: middle cells %.1f to %.1f", backend,
+                    lens, darkest, lightest));
+            Assume.assumeTrue(String.format(Locale.US, "the scene has too little contrast to"
+                    + " meter on (%.1f)", lightest - darkest), lightest - darkest >= CONTRAST);
             int middle = GRID - 2;
             double[] measured = new double[middle * middle];
             for (int cell : ORDER) {
@@ -157,15 +451,37 @@ public final class TapMeteringDeviceTest {
                 log.append(String.format(Locale.US, "%s %.2f; ", TURNS[turn], correlations[turn]));
             }
             Log.i(TAG, String.format(Locale.US, "%s %s %s: middle cells %.1f to %.1f; frame"
-                            + " after each tap %s; correlation %s best: %s", backend,
-                    front ? "front" : "back", metering, darkest, lightest,
-                    Arrays.toString(round(measured)), log, TURNS[best]));
-            Assume.assumeTrue(String.format(Locale.US, "the scene has too little contrast to"
-                    + " meter on (%.1f)", lightest - darkest), lightest - darkest >= CONTRAST);
+                            + " after each tap %s; correlation %s best: %s", backend, lens,
+                    metering, darkest, lightest, Arrays.toString(round(measured)), log,
+                    TURNS[best]));
             Assume.assumeTrue(backend + "'s exposure doesn't follow a tap at all",
-                    correlations[best] <= -FOLLOWS);
-            assertEquals(backend + " metered somewhere other than the tap", TURNS[0],
-                    TURNS[best]);
+                    range(after) >= MOVES && correlations[best] <= -FOLLOWS);
+            assertEquals(backend + " " + lens + " metered somewhere other than the tap",
+                    TURNS[0], TURNS[best]);
+        }
+    }
+
+    /**
+     * Turns the activity to an orientation, which recreates it unless it is already that way
+     * round, and waits for its CameraView to be laid out so. The device itself stays where it is.
+     * A large screen keeps the activity as it is from API 36, and the measurement is skipped.
+     */
+    private static void turn(@NonNull ActivityScenario<CameraTestActivity> scenario,
+            int orientation) throws InterruptedException {
+        scenario.onActivity(activity -> activity.setRequestedOrientation(orientation));
+        long deadline = SystemClock.uptimeMillis() + TURN_MILLIS;
+        boolean[] turned = new boolean[1];
+        while (!turned[0]) {
+            Assume.assumeTrue("the device doesn't turn the activity, as a large screen doesn't",
+                    SystemClock.uptimeMillis() < deadline);
+            Thread.sleep(200);
+            scenario.onActivity(activity -> {
+                CameraView camera = activity.getCameraView();
+                boolean wide = camera.getWidth() > camera.getHeight();
+                turned[0] = activity.getRequestedOrientation() == orientation
+                        && camera.getWidth() > 0
+                        && wide == (orientation != ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            });
         }
     }
 
@@ -218,6 +534,17 @@ public final class TapMeteringDeviceTest {
             steady[ORDER[step]] = inOrder[step] - slope * (steps[step] - meanStep);
         }
         return steady;
+    }
+
+    /** How far apart the largest and the smallest value are. */
+    private static double range(@NonNull double[] values) {
+        double min = Double.MAX_VALUE;
+        double max = -Double.MAX_VALUE;
+        for (double value : values) {
+            min = Math.min(min, value);
+            max = Math.max(max, value);
+        }
+        return max - min;
     }
 
     private static double correlation(@NonNull double[] a, @NonNull double[] b) {
