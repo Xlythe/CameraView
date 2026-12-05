@@ -7,7 +7,6 @@ import static org.junit.Assert.assertTrue;
 
 import androidx.annotation.NonNull;
 
-import com.xlythe.view.camera.VideoStream;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -19,6 +18,7 @@ import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import com.xlythe.view.camera.CameraView;
 
 /**
  * A stream's voice, through the recorder: the microphone's sound goes through the effect as it is
@@ -38,14 +38,14 @@ public class StreamVoiceTest {
     /** The options the stream's builder makes carry its voice, and the old ones none. */
     @Test
     public void theOptionsCarryTheVoice() {
-        assertEquals(VideoStream.VOICE_NONE,
+        assertEquals(CameraView.VOICE_NONE,
                 new AudioRecorder.Options(null, false, false, false, null).getVoice());
         assertEquals(1f, new AudioRecorder.Options(null, false, false, false, null).getPitch(), 0);
         AudioRecorder.Options asked = new AudioRecorder.Options(null, false, false, false,
-                null, VideoStream.VOICE_PHONE, 1.5f);
-        assertEquals(VideoStream.VOICE_PHONE, asked.getVoice());
+                null, CameraView.VOICE_PHONE, 1.5f);
+        assertEquals(CameraView.VOICE_PHONE, asked.getVoice());
         assertEquals(1.5f, asked.getPitch(), 0);
-        assertEquals(VideoStream.VOICE_NONE, AudioRecorder.Options.DEFAULT.getVoice());
+        assertEquals(CameraView.VOICE_NONE, AudioRecorder.Options.DEFAULT.getVoice());
         assertEquals(1f, AudioRecorder.Options.DEFAULT.getPitch(), 0);
     }
 
@@ -53,7 +53,7 @@ public class StreamVoiceTest {
     @Test
     public void aRobotVoiceIsSent() throws Exception {
         byte[] spoken = VoiceEffectsTest.tone(1000, SAMPLE_RATE, 1, 0.5);
-        byte[] sent = send(spoken, VideoStream.VOICE_ROBOT, 1f);
+        byte[] sent = send(spoken, CameraView.VOICE_ROBOT, 1f);
 
         byte[] expected = spoken.clone();
         VoiceEffects.Effect robot = new VoiceEffects.Robot();
@@ -68,7 +68,7 @@ public class StreamVoiceTest {
     @Test
     public void noVoiceSendsTheSoundAsItWas() throws Exception {
         byte[] spoken = VoiceEffectsTest.tone(440, SAMPLE_RATE, 1, 0.5);
-        assertArrayEquals(spoken, send(spoken, VideoStream.VOICE_NONE, 1f));
+        assertArrayEquals(spoken, send(spoken, CameraView.VOICE_NONE, 1f));
     }
 
     /**
@@ -78,7 +78,7 @@ public class StreamVoiceTest {
     @Test
     public void aPitchedVoiceIsSent() throws Exception {
         byte[] spoken = VoiceEffectsTest.tone(440, SAMPLE_RATE, 1, 0.5);
-        byte[] sent = send(spoken, VideoStream.VOICE_PHONE, 2f);
+        byte[] sent = send(spoken, CameraView.VOICE_PHONE, 2f);
 
         byte[] expected = spoken.clone();
         VoiceEffects.Effect pitch = VoiceEffects.pitch(2f);
@@ -100,16 +100,16 @@ public class StreamVoiceTest {
     @Test
     public void theVoiceGoesOnTheSourceAheadOfTheEncoder() {
         Signal source = new Signal(new byte[CHUNK_BYTES]);
-        assertSame(source, AudioRecorder.VoicedSource.of(source, VideoStream.VOICE_NONE, 1f));
+        assertSame(source, AudioRecorder.VoicedSource.of(source, CameraView.VOICE_NONE, 1f));
         AudioRecorder.PcmSource voiced =
-                AudioRecorder.VoicedSource.of(source, VideoStream.VOICE_ECHO, 1f);
+                AudioRecorder.VoicedSource.of(source, CameraView.VOICE_ECHO, 1f);
         assertTrue(voiced instanceof AudioRecorder.VoicedSource);
         assertEquals(SAMPLE_RATE, voiced.getSampleRate());
         assertEquals(1, voiced.getChannelCount());
         assertEquals(CHUNK_BYTES, voiced.getBufferSize());
         voiced.close();
         assertEquals(0, source.closed.getCount());
-        assertEquals(null, AudioRecorder.VoicedSource.of(null, VideoStream.VOICE_ECHO, 1.5f));
+        assertEquals(null, AudioRecorder.VoicedSource.of(null, CameraView.VOICE_ECHO, 1.5f));
     }
 
     /** The pitch goes ahead of the voice, and either goes on alone. */
@@ -117,12 +117,12 @@ public class StreamVoiceTest {
     public void thePitchGoesAheadOfTheVoice() {
         Signal source = new Signal(new byte[CHUNK_BYTES]);
         VoiceEffects.Effect[] both = ((AudioRecorder.VoicedSource) AudioRecorder.VoicedSource.of(
-                source, VideoStream.VOICE_ROBOT, 0.75f)).getEffects();
+                source, CameraView.VOICE_ROBOT, 0.75f)).getEffects();
         assertEquals(2, both.length);
         assertEquals(0.75f, ((VoiceEffects.Pitch) both[0]).getPitch(), 0);
         assertTrue(both[1] instanceof VoiceEffects.Robot);
         VoiceEffects.Effect[] pitchOnly = ((AudioRecorder.VoicedSource)
-                AudioRecorder.VoicedSource.of(source, VideoStream.VOICE_NONE, 2f)).getEffects();
+                AudioRecorder.VoicedSource.of(source, CameraView.VOICE_NONE, 2f)).getEffects();
         assertEquals(1, pitchOnly.length);
         assertTrue(pitchOnly[0] instanceof VoiceEffects.Pitch);
     }

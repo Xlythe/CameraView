@@ -9,7 +9,6 @@ import android.util.Log;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 
-import com.xlythe.view.camera.VideoStream;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -20,6 +19,7 @@ import java.io.PipedOutputStream;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import com.xlythe.view.camera.CameraView;
 
 /**
  * A stream's voice through this device's real codecs: a known signal stands in for the
@@ -48,30 +48,30 @@ public class StreamVoiceDeviceTest {
 
     @Test
     public void aRobotIsSentUncompressed() throws Exception {
-        assertVoiceArrives(VideoStream.VOICE_ROBOT, 1f, AudioCodec.PCM, 0.99);
+        assertVoiceArrives(CameraView.VOICE_ROBOT, 1f, AudioCodec.PCM, 0.99);
     }
 
     @Test
     public void aPitchIsSentUncompressed() throws Exception {
-        assertVoiceArrives(VideoStream.VOICE_NONE, 1.5f, AudioCodec.PCM, 0.99);
+        assertVoiceArrives(CameraView.VOICE_NONE, 1.5f, AudioCodec.PCM, 0.99);
     }
 
     @Test
     public void eachPitchIsSentAsAac() throws Exception {
-        for (float pitch : new float[] {VideoStream.MIN_PITCH, 0.8f, 1.5f, VideoStream.MAX_PITCH}) {
-            assertVoiceArrives(VideoStream.VOICE_NONE, pitch, AudioCodec.AAC, 0.9);
+        for (float pitch : new float[] {CameraView.MIN_PITCH, 0.8f, 1.5f, CameraView.MAX_PITCH}) {
+            assertVoiceArrives(CameraView.VOICE_NONE, pitch, AudioCodec.AAC, 0.9);
         }
     }
 
     @Test
     public void aPitchGoesAheadOfAVoiceAsAac() throws Exception {
-        assertVoiceArrives(VideoStream.VOICE_ECHO, 2f, AudioCodec.AAC, 0.9);
+        assertVoiceArrives(CameraView.VOICE_ECHO, 2f, AudioCodec.AAC, 0.9);
     }
 
     @Test
     public void eachVoiceIsSentAsAac() throws Exception {
-        for (int voice : new int[] {VideoStream.VOICE_ROBOT, VideoStream.VOICE_ECHO,
-                VideoStream.VOICE_PHONE}) {
+        for (int voice : new int[] {CameraView.VOICE_ROBOT, CameraView.VOICE_ECHO,
+                CameraView.VOICE_PHONE}) {
             assertVoiceArrives(voice, 1f, AudioCodec.AAC, 0.9);
         }
     }
@@ -79,8 +79,8 @@ public class StreamVoiceDeviceTest {
     @Test
     public void eachVoiceIsSentAsOpus() throws Exception {
         assumeTrue("Opus is encoded from API 29", Build.VERSION.SDK_INT >= 29);
-        for (int voice : new int[] {VideoStream.VOICE_ROBOT, VideoStream.VOICE_ECHO,
-                VideoStream.VOICE_PHONE}) {
+        for (int voice : new int[] {CameraView.VOICE_ROBOT, CameraView.VOICE_ECHO,
+                CameraView.VOICE_PHONE}) {
             // Opus codes each band's energy rather than its waveform: see StreamAudioDeviceTest.
             assertVoiceArrives(voice, 1f, AudioCodec.OPUS, 0.8);
         }

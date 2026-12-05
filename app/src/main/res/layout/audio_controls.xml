@@ -42,6 +42,15 @@
         android:textColor="#FFFFFF"
         android:visibility="gone" />
 
+    <!-- Records a robot's voice -->
+    <CheckBox
+        android:id="@+id/robot_recording_voice"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:buttonTint="#FFFFFF"
+        android:text="@string/robot_recording_voice"
+        android:textColor="#FFFFFF" />
+
     <!-- The level CameraView reports while recording, drawn by the sample -->
     <com.xlythe.sample.camera.LevelMeterView
         android:id="@+id/audio_level"

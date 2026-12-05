@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.MotionPhotosOff
 import androidx.compose.material.icons.filled.MotionPhotosOn
 import androidx.compose.material.icons.filled.Nightlight
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Panorama
 import androidx.compose.material.icons.filled.QrCode
@@ -117,6 +118,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xlythe.view.camera.Barcode
 import com.xlythe.compose.camera.AspectRatio
 import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.Histogram
 import com.xlythe.view.camera.Waveform
@@ -828,6 +830,14 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         Icon(Icons.Default.Air, contentDescription = "Wind cut",
                             tint = if (settings.windNoiseReductionEnabled) Color.White else Color.Gray)
                     }
+                }
+                IconToggleButton(
+                    checked = settings.voice == CameraView.VOICE_ROBOT,
+                    onCheckedChange = {
+                        settings.voice = if (it) CameraView.VOICE_ROBOT else CameraView.VOICE_NONE
+                    }) {
+                    Icon(Icons.Default.SmartToy, contentDescription = "Robot voice",
+                        tint = if (settings.voice == CameraView.VOICE_ROBOT) Color.White else Color.Gray)
                 }
                 TextButton(onClick = { settings.audioGain = nextGain(settings.audioGain) }) {
                     Text("%+d dB".format(settings.audioGain.toInt()), fontWeight = FontWeight.SemiBold)
