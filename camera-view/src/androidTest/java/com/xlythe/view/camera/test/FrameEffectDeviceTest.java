@@ -115,6 +115,17 @@ public final class FrameEffectDeviceTest {
      * a glow, and what is no brighter has the room to be warmed by one.
      */
     private static final float HALATION_THRESHOLD = 0.8f;
+    /**
+     * How far round a highlight its glow is looked for, as a share of the picture's shorter side:
+     * the near part of the halation asked for, which spreads 0.05 of it.
+     */
+    private static final float HALATION_BAND = 0.02f;
+    /**
+     * The least the band round the highlights has to warm, in 8-bit levels of red over blue: above
+     * the 7 that two pictures of the emulators' scenes differ by with no glow, below the 20 the
+     * glow adds.
+     */
+    private static final float MIN_HALATION_WARMTH = 10f;
     /** How far apart two aspect ratios may be and still count as one crop, after rounding. */
     private static final float ASPECT_TOLERANCE = 0.01f;
     private static final String FILTER_TAG = "FrameEffect";
@@ -1053,16 +1064,17 @@ public final class FrameEffectDeviceTest {
 
     /**
      * A look's halation reaches the saved picture: where the scene has highlights, a warm glow
-     * spreads round them, so what is round them comes out redder against its blue than without
-     * it. Both pictures are kept in the test app's files, under halation-out, for the proof.
+     * spreads round them, so what is just round them comes out redder against its blue than
+     * without it. Both pictures are kept in the test app's files, under halation-out, for the
+     * proof.
      *
-     * <p>The picture without it is drawn by the renderer too, through a look with nothing in it.
-     * The camera's own JPEG is not the same colour as a frame the renderer draws, and on an
-     * emulator the two differ by more than the glow adds. The warmth is measured outside the
-     * highlights: a highlight's red is already at the top, so a glow over it adds only green and
-     * blue, and the emulators' scenes are more than half highlight. Each picture is measured over
-     * its own pixels outside them, since the emulators' scenes shift a little between the two
-     * pictures, and a pixel of one is not quite the same point of the scene in the other.</p>
+     * <p>The picture without it is drawn by the renderer too, through a look with nothing in it:
+     * the camera's own JPEG is not the same colour as a frame the renderer draws. The warmth is
+     * measured in the band just outside the highlights, where the glow is strongest. Over a
+     * highlight the glow adds only green and blue, since its red is already at the top, and far
+     * from one it adds little. Each picture's band is its own, since the emulators' scenes move
+     * and relight a little between the two pictures. Two pictures of them with no glow differ
+     * there by up to 7 levels, and the glow adds 20 or more.</p>
      */
     @Test
     public void aLooksHalationWarmsTheSavedPicture() throws Exception {
@@ -1074,14 +1086,14 @@ public final class FrameEffectDeviceTest {
             keepForProof(plain, "plain.jpg");
             keepForProof(glowing, "halation.jpg");
             float highlights = shareBrighterThan(plain, 0.85f);
-            float warmth = warmthOutside(glowing, HALATION_THRESHOLD)
-                    - warmthOutside(plain, HALATION_THRESHOLD);
+            float warmth = warmthRoundHighlights(glowing) - warmthRoundHighlights(plain);
             Log.i(FILTER_TAG, String.format(Locale.US,
                     "halation: %.2f%% of the scene is highlight; red over blue rose by %.2f"
                             + " round it", highlights * 100, warmth));
             if (highlights > 0.001f) {
                 assertTrue("a glow round the highlights should warm what is round them, and"
-                        + " moved red over blue there by " + warmth, warmth > 0.5f);
+                        + " moved red over blue there by " + warmth,
+                        warmth > MIN_HALATION_WARMTH);
             } else {
                 Log.i(FILTER_TAG, "the scene had no highlights to glow, so this proves little");
             }
@@ -1111,18 +1123,48 @@ public final class FrameEffectDeviceTest {
 
     /**
      * How much redder than blue a picture is on average, in 8-bit levels, over its pixels no
-     * brighter than a luma.
+     * brighter than {@link #HALATION_THRESHOLD} that lie within {@link #HALATION_BAND} of the
+     * shorter side from one that is brighter. Every fourth pixel each way is read.
      */
-    private static float warmthOutside(@NonNull Bitmap bitmap, float luma) {
+    private static float warmthRoundHighlights(@NonNull Bitmap bitmap) {
+        int columns = (bitmap.getWidth() + 3) / 4;
+        int rows = (bitmap.getHeight() + 3) / 4;
+        int[] warmth = new int[columns * rows];
+        // Sums of the highlights above and to the left of each point, one row and column larger.
+        int[] highlights = new int[(columns + 1) * (rows + 1)];
+        for (int row = 0; row < rows; row++) {
+            for (int column = 0; column < columns; column++) {
+                int pixel = bitmap.getPixel(column * 4, row * 4);
+                float luma = (0.299f * Color.red(pixel) + 0.587f * Color.green(pixel)
+                        + 0.114f * Color.blue(pixel)) / 255f;
+                boolean highlight = luma > HALATION_THRESHOLD;
+                warmth[row * columns + column] = highlight
+                        ? Integer.MIN_VALUE : Color.red(pixel) - Color.blue(pixel);
+                highlights[(row + 1) * (columns + 1) + column + 1] = (highlight ? 1 : 0)
+                        + highlights[row * (columns + 1) + column + 1]
+                        + highlights[(row + 1) * (columns + 1) + column]
+                        - highlights[row * (columns + 1) + column];
+            }
+        }
+        int reach = Math.max(1, Math.round(HALATION_BAND * Math.min(columns, rows)));
         double sum = 0;
         int total = 0;
-        for (int y = 0; y < bitmap.getHeight(); y += 4) {
-            for (int x = 0; x < bitmap.getWidth(); x += 4) {
-                int pixel = bitmap.getPixel(x, y);
-                float l = (0.299f * Color.red(pixel) + 0.587f * Color.green(pixel)
-                        + 0.114f * Color.blue(pixel)) / 255f;
-                if (l <= luma) {
-                    sum += Color.red(pixel) - Color.blue(pixel);
+        for (int row = 0; row < rows; row++) {
+            for (int column = 0; column < columns; column++) {
+                int value = warmth[row * columns + column];
+                if (value == Integer.MIN_VALUE) {
+                    continue;
+                }
+                int top = Math.max(0, row - reach);
+                int bottom = Math.min(rows, row + reach + 1);
+                int left = Math.max(0, column - reach);
+                int right = Math.min(columns, column + reach + 1);
+                int near = highlights[bottom * (columns + 1) + right]
+                        - highlights[top * (columns + 1) + right]
+                        - highlights[bottom * (columns + 1) + left]
+                        + highlights[top * (columns + 1) + left];
+                if (near > 0) {
+                    sum += value;
                     total++;
                 }
             }
