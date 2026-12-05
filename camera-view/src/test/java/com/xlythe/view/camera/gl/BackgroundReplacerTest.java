@@ -52,7 +52,8 @@ public class BackgroundReplacerTest {
     public void setUp() {
         ShadowRecordingGles20.reset();
         frame = new GlFrame(new OesTextureProgram());
-        frame.set(CAMERA_TEXTURE, mirror, 1080, 1920, 1_000L, new int[] {0, 0, 1080, 1920});
+        frame.set(CAMERA_TEXTURE, mirror, GlMath.identity(), null, 1080, 1920, 1_000L,
+                new int[] {0, 0, 1080, 1920});
         replacer = new BackgroundReplacer();
     }
 
@@ -316,7 +317,8 @@ public class BackgroundReplacerTest {
      */
     @Test
     public void anImageIsCroppedToTheFramesShape() {
-        frame.set(CAMERA_TEXTURE, mirror, 1080, 2400, 1_000L, new int[] {0, 0, 1080, 2400});
+        frame.set(CAMERA_TEXTURE, mirror, GlMath.identity(), null, 1080, 2400, 1_000L,
+                new int[] {0, 0, 1080, 2400});
         replacer.onRendererStarted();
         replacer.setBackgroundImage(Bitmap.createBitmap(960, 1280, Bitmap.Config.ARGB_8888));
 
@@ -354,7 +356,8 @@ public class BackgroundReplacerTest {
     public void aLibraryMaskOfAnotherShapeIsCroppedToTheFrame() {
         replacer.onRendererStarted();
         replacer.setMask(timedMask(4, 3, 1_000L));
-        frame.set(CAMERA_TEXTURE, mirror, 1000, 1000, 1_000L, new int[] {0, 0, 1000, 1000});
+        frame.set(CAMERA_TEXTURE, mirror, GlMath.identity(), null, 1000, 1000, 1_000L,
+                new int[] {0, 0, 1000, 1000});
 
         replacer.onDrawFrame(frame);
 
@@ -377,7 +380,8 @@ public class BackgroundReplacerTest {
     public void anAppsMaskOfAnotherShapeIsStillStretched() {
         replacer.onRendererStarted();
         replacer.setMask(mask(4, 3, new float[12]));
-        frame.set(CAMERA_TEXTURE, mirror, 1000, 1000, 1_000L, new int[] {0, 0, 1000, 1000});
+        frame.set(CAMERA_TEXTURE, mirror, GlMath.identity(), null, 1000, 1000, 1_000L,
+                new int[] {0, 0, 1000, 1000});
 
         replacer.onDrawFrame(frame);
 
@@ -404,7 +408,8 @@ public class BackgroundReplacerTest {
         replacer.setMask(timedMask(3, 1, 100));
         replacer.setMask(timedMask(1, 2, 200));
         replacer.setMask(timedMask(2, 2, 300));
-        frame.set(CAMERA_TEXTURE, mirror, 1080, 1920, 190, new int[] {0, 0, 1080, 1920});
+        frame.set(CAMERA_TEXTURE, mirror, GlMath.identity(), null, 1080, 1920, 190,
+                new int[] {0, 0, 1080, 1920});
 
         replacer.onDrawFrame(frame);
 
@@ -420,7 +425,8 @@ public class BackgroundReplacerTest {
         replacer.onRendererStarted();
         replacer.setMask(timedMask(3, 1, 100));
         replacer.setMask(timedMask(2, 2, 300));
-        frame.set(CAMERA_TEXTURE, mirror, 1080, 1920, 400, new int[] {0, 0, 1080, 1920});
+        frame.set(CAMERA_TEXTURE, mirror, GlMath.identity(), null, 1080, 1920, 400,
+                new int[] {0, 0, 1080, 1920});
 
         replacer.onDrawFrame(frame);
 
@@ -436,7 +442,8 @@ public class BackgroundReplacerTest {
         replacer.onRendererStarted();
         replacer.setMask(timedMask(3, 1, 5_000_000_000L));
         replacer.setMask(timedMask(2, 2, 5_100_000_000L));
-        frame.set(CAMERA_TEXTURE, mirror, 1080, 1920, 1_000L, new int[] {0, 0, 1080, 1920});
+        frame.set(CAMERA_TEXTURE, mirror, GlMath.identity(), null, 1080, 1920, 1_000L,
+                new int[] {0, 0, 1080, 1920});
 
         replacer.onDrawFrame(frame);
 
@@ -449,9 +456,11 @@ public class BackgroundReplacerTest {
         replacer.onRendererStarted();
         replacer.setMask(timedMask(3, 1, 100));
         replacer.setMask(timedMask(2, 2, 300));
-        frame.set(CAMERA_TEXTURE, mirror, 1080, 1920, 120, new int[] {0, 0, 1080, 1920});
+        frame.set(CAMERA_TEXTURE, mirror, GlMath.identity(), null, 1080, 1920, 120,
+                new int[] {0, 0, 1080, 1920});
         replacer.onDrawFrame(frame);
-        frame.set(CAMERA_TEXTURE, mirror, 1080, 1920, 400, new int[] {0, 0, 1080, 1920});
+        frame.set(CAMERA_TEXTURE, mirror, GlMath.identity(), null, 1080, 1920, 400,
+                new int[] {0, 0, 1080, 1920});
         replacer.onDrawFrame(frame);
         replacer.onDrawFrame(frame);
 
@@ -518,7 +527,8 @@ public class BackgroundReplacerTest {
         replacer.setMask(mask(1, 1, 0f));
         replacer.onDrawFrame(frame);
         GlFrame hlg = new GlFrame(new OesTextureProgram());
-        hlg.setHlg(77, mirror, 1080, 1920, 1_000L, new int[] {0, 0, 1080, 1920});
+        hlg.setHlg(77, mirror, GlMath.identity(), null, 1080, 1920, 1_000L,
+                new int[] {0, 0, 1080, 1920});
 
         assertTrue(replacer.onDrawFrame(hlg));
 
@@ -623,7 +633,8 @@ public class BackgroundReplacerTest {
         replacer.setBackgroundLook(new Look.Builder().setColorMatrix(ColorMatrix.grayscale())
                 .build());
         replacer.setMask(timedMask(4, 3, 1_000L));
-        frame.set(CAMERA_TEXTURE, mirror, 1000, 1000, 1_000L, new int[] {0, 0, 1000, 1000});
+        frame.set(CAMERA_TEXTURE, mirror, GlMath.identity(), null, 1000, 1000, 1_000L,
+                new int[] {0, 0, 1000, 1000});
 
         replacer.onDrawFrame(frame);
 
@@ -645,7 +656,8 @@ public class BackgroundReplacerTest {
         replacer.onDrawFrame(frame);
         int sdrLook = ShadowRecordingGles20.draws().get(0).program;
         GlFrame hlg = new GlFrame(new OesTextureProgram());
-        hlg.setHlg(77, mirror, 1080, 1920, 1_000L, new int[] {0, 0, 1080, 1920});
+        hlg.setHlg(77, mirror, GlMath.identity(), null, 1080, 1920, 1_000L,
+                new int[] {0, 0, 1080, 1920});
 
         assertTrue(replacer.onDrawFrame(hlg));
 
@@ -671,7 +683,8 @@ public class BackgroundReplacerTest {
     public void anHlgLookTheDriverRefusesFallsBackToTheColour() {
         replacer.onRendererStarted();
         GlFrame hlg = new GlFrame(new OesTextureProgram());
-        hlg.setHlg(77, mirror, 1080, 1920, 1_000L, new int[] {0, 0, 1080, 1920});
+        hlg.setHlg(77, mirror, GlMath.identity(), null, 1080, 1920, 1_000L,
+                new int[] {0, 0, 1080, 1920});
         replacer.onDrawFrame(hlg);
         int hlgReplacing = ShadowRecordingGles20.draws().get(0).program;
         ShadowRecordingGles20.setShadersCompile(false);

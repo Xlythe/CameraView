@@ -84,9 +84,10 @@ final class FrameEffect extends CameraEffect {
             @NonNull Executor executor,
             @Nullable FrameRenderer renderer,
             @Nullable CameraTextureProvider textureProvider,
+            @Nullable FrameRenderThread.GeometrySource geometrySource,
             @NonNull Consumer<Throwable> errorListener) {
-        return create(targets, executor, renderer, textureProvider, false /* hdrInputAllowed */,
-                errorListener);
+        return create(targets, executor, renderer, textureProvider, geometrySource,
+                false /* hdrInputAllowed */, errorListener);
     }
 
     /**
@@ -100,12 +101,14 @@ final class FrameEffect extends CameraEffect {
             @NonNull Executor executor,
             @Nullable FrameRenderer renderer,
             @Nullable CameraTextureProvider textureProvider,
+            @Nullable FrameRenderThread.GeometrySource geometrySource,
             boolean hdrInputAllowed,
             @NonNull Consumer<Throwable> errorListener) {
         FrameRenderThread renderThread = new FrameRenderThread("CameraViewFrameRenderer");
         renderThread.setCameraTextureProvider(textureProvider);
         renderThread.setFrameRenderer(renderer);
         renderThread.setHdrInputAllowed(hdrInputAllowed);
+        renderThread.setGeometrySource(geometrySource);
         if (!renderThread.start()) {
             return null;
         }

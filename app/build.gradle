@@ -19,6 +19,7 @@ android {
         targetSdkVersion 37
         versionCode 1
         versionName "1.0.0"
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -47,6 +48,8 @@ dependencies {
     implementation 'androidx.navigation:navigation-ui:+'
     implementation 'com.google.android.material:material:+'
     implementation 'com.google.android.gms:play-services-wearable:+'
+    // CameraView only compiles against ARCore, so an app that enters AR adds it.
+    implementation 'com.google.ar:core:+'
     if (!coreOnly) {
         // The palm timer's gesture recognizer. MediaPipe needs API 24, so the core build's sample,
         // at 23, goes without, and offers no palm timer.
@@ -56,4 +59,8 @@ dependencies {
     }
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.18.1'
+    // For the pillar's render test, which needs a GPU. The library's own instrumented tests use
+    // the same versions.
+    androidTestImplementation 'androidx.test.ext:junit:1.3.0'
+    androidTestImplementation 'androidx.test:runner:1.7.0'
 }

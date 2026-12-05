@@ -41,7 +41,8 @@ public class LookFilterTest {
     public void setUp() {
         ShadowRecordingGles20.reset();
         frame = new GlFrame(new OesTextureProgram());
-        frame.set(CAMERA_TEXTURE, GlMath.identity(), 640, 480, 2_345_000_000L,
+        frame.set(CAMERA_TEXTURE, GlMath.identity(), GlMath.identity(), null,
+                640, 480, 2_345_000_000L,
                 new int[] {0, 0, 640, 480});
     }
 

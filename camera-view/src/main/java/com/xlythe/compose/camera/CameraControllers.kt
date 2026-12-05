@@ -15,8 +15,10 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import com.xlythe.view.camera.ArAnchor
 import com.xlythe.view.camera.Barcode
 import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.Face
 import com.xlythe.view.camera.FrameStream
@@ -287,6 +289,17 @@ internal class HoistedCameraController : CameraController {
     @RequiresPermission(Manifest.permission.CAMERA)
     override fun applyFaceMask(mask: FaceMask?): Boolean =
         target("applyFaceMask")?.applyFaceMask(mask) ?: false
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun enterAr(onTrackingChanged: (CameraView.ArTracking) -> Unit): Boolean =
+        target("enterAr")?.enterAr(onTrackingChanged) ?: false
+
+    override fun exitAr() {
+        target("exitAr")?.exitAr()
+    }
+
+    override fun addArAnchor(x: Float, y: Float): ArAnchor? =
+        target("addArAnchor")?.addArAnchor(x, y)
 
     /** A key while no camera shows this controller is not taken, and goes elsewhere. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
