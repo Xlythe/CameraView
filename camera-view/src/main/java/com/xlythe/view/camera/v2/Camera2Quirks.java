@@ -3,11 +3,18 @@ package com.xlythe.view.camera.v2;
 import android.hardware.camera2.CameraCharacteristics;
 import android.os.Build;
 import android.util.Range;
+import android.util.Size;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
 
 /**
  * The workarounds our Camera2 backend applies on particular phones, ported from the device quirks
@@ -371,7 +378,163 @@ enum Camera2Quirks {
         boolean matches(@Nullable CameraCharacteristics characteristics) {
             return isFrom("Samsung") && Build.VERSION.SDK_INT < 33 && isFront(characteristics);
         }
+    },
+
+    /**
+     * Sizes the camera offers an output that it then gets wrong: a still framed unlike the
+     * preview, a preview too bright, stretched or black, or frames distorted.
+     *
+     * <p>CameraX's ExcludedSupportedSizesQuirk (b/157448499, b/192129158, b/245495234,
+     * b/303151423, b/365877975, b/436524501, b/460322307): the OnePlus 6 and 6T, the Huawei P20
+     * Lite, the Galaxy J7 Prime and J7 from API 27, the Redmi Note 9 Pro, the Galaxy A05s, the
+     * Nokia 7 plus and the Galaxy Z Fold4, each for its own cameras and outputs. Those sizes are
+     * left out of what the camera offers.</p>
+     */
+    SIZES_BREAK_OUTPUTS {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return excludedSizePhone() != null;
+        }
+    },
+
+    /**
+     * Outputs at most sizes come out cropped by a quarter, and stretched or zoomed in.
+     *
+     * <p>CameraX's ExtraCroppingQuirk (b/190203334): the Galaxy Tab A (2016), J7 (2016) up to API
+     * 26, A3 (2017), J5 Prime and J7 Prime (the SM-G610M up to API 26). The sizes CameraX tested
+     * there are used instead: 1920x1080 for the preview, a recording or a stream, 1280x720 for
+     * frames read on the CPU, and 3264x1836 for a JPEG.</p>
+     */
+    OUTPUTS_CROPPED_UNLESS_VERIFIED {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            if (!isFrom("Samsung")) {
+                return false;
+            }
+            if (modelIsAnyOf("SM-T580", "SM-A320FL", "SM-G570M", "SM-G610F")) {
+                return true;
+            }
+            return modelIsAnyOf("SM-J710MN", "SM-G610M") && Build.VERSION.SDK_INT <= 26;
+        }
+    },
+
+    /**
+     * Sizes the camera can stream without stretching that it leaves out of what it offers.
+     *
+     * <p>CameraX's ExtraSupportedOutputSizeQuirk (b/241876294, b/299075294): the Moto E5 Play,
+     * whose 1440x1080 and 960x720 are put back for the preview, a recording and a stream.</p>
+     */
+    SIZES_MISSING {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return isFrom("Motorola") && modelIs("moto e5 play");
+        }
+    },
+
+    /**
+     * Recordings at 1080p, and on the Galaxy J4 at 4K too, come out stretched.
+     *
+     * <p>CameraX's ExcludeStretchedVideoQualityQuirk (b/202792648, b/245495234, b/303054522): the
+     * Galaxy J2, J4, J5 (2017), J6 and J7 Nxt, and the J7 Prime (SM-G610M) and J7 (SM-J710MN) from
+     * API 27. Those sizes are left out of what a recording can be.</p>
+     */
+    RECORDINGS_STRETCH {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return brandIs("Samsung") && (modelIsAnyOf("SM-J260F", "SM-J400G", "SM-J530F",
+                    "SM-J600G", "SM-J701F") || (modelIsAnyOf("SM-G610M", "SM-J710MN")
+                            && Build.VERSION.SDK_INT >= 27));
+        }
+    },
+
+    /**
+     * The camera produces no frames for a recording at sizes it says it can record.
+     *
+     * <p>CameraX's ReportedVideoQualityNotSupportedQuirk (b/202080832, b/242526718, b/250807400,
+     * b/317935034): 4K on the Huawei Mate 20 and Mate 20 Pro, 720p and 1080p on the Vivo Y91i,
+     * 720p and 1080p on the Huawei P40 Lite's front camera, and 4K on the Oppo PHT110's back
+     * camera. Those sizes are left out of what a recording can be.</p>
+     */
+    RECORDINGS_FAIL_AT_SOME_SIZES {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return !unrecordableSizes(characteristics).isEmpty();
+        }
+    },
+
+    /**
+     * Recordings at the sizes the recorder's profiles give come out stretched.
+     *
+     * <p>CameraX's StretchedVideoResolutionQuirk (b/299075294): the Moto E5 Play, which records
+     * 640x480, 960x720 and 1440x1080 in their place. Those profile sizes are left out of what a
+     * recording can be, and the sizes the phone leaves out are put back (see
+     * {@link #SIZES_MISSING}).</p>
+     */
+    PROFILE_SIZES_STRETCH {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return brandIs("motorola") && modelIs("moto e5 play");
+        }
+    },
+
+    /**
+     * The back camera says it writes RAW, but its RAW frames come out the wrong size.
+     *
+     * <p>CameraX's UnsupportedFormatsQuirk (b/532824830): the Oppo A5 (2020), whose back camera
+     * then writes no DNG.</p>
+     */
+    RAW_IS_BROKEN {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return manufacturerIs("OPPO") && (modelIs("CPH1931") || deviceIs("OP4B79L1"))
+                    && (characteristics == null || isBack(characteristics));
+        }
+    },
+
+    /**
+     * A session with a full-size RAW and a full-size JPEG fails to configure.
+     *
+     * <p>CameraX's SimultaneousRawJpegNotSupportedQuirk (b/549577267, b/546416253): the Oppo
+     * Reno10 Pro 5G, which then writes a DNG or a JPEG but not both from one picture.</p>
+     */
+    RAW_BESIDE_JPEG_FAILS {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return deviceIs("op56dbl1") || modelIs("cph2525");
+        }
     };
+
+    /** The kinds of output CameraX's size quirks tell apart. */
+    enum Output {
+        /** A surface the camera draws in its own format: the preview, a recorder, an encoder. */
+        PRIVATE,
+        /** YUV_420_888 frames, read on the CPU. */
+        YUV,
+        /** A JPEG still. */
+        JPEG
+    }
+
+    /** The phones {@link #SIZES_BREAK_OUTPUTS} names, each with its own sizes to leave out. */
+    private enum ExcludedSizePhone {
+        /** The OnePlus 6. */
+        ONEPLUS_6,
+        /** The OnePlus 6T. */
+        ONEPLUS_6T,
+        /** The Huawei P20 Lite. */
+        HUAWEI_P20_LITE,
+        /** The Galaxy J7 Prime, from API 27. */
+        SAMSUNG_J7_PRIME,
+        /** The Galaxy J7, from API 27. */
+        SAMSUNG_J7,
+        /** The Redmi Note 9 Pro. */
+        REDMI_NOTE_9_PRO,
+        /** The Galaxy A05s. */
+        SAMSUNG_A05S,
+        /** The Nokia 7 plus. */
+        NOKIA_7_PLUS,
+        /** The Galaxy Z Fold4. */
+        SAMSUNG_Z_FOLD_4
+    }
 
     /**
      * Whether this workaround applies to this phone and, for one that depends on the camera, to
@@ -395,6 +558,87 @@ enum Camera2Quirks {
                 || PREVIEW_LAGS_WHILE_RECORDING.matches(characteristics)
                 || PREVIEW_STRETCHES_WHILE_RECORDING.matches(characteristics)
                 || FRONT_RECORDING_IS_NOISY.matches(characteristics);
+    }
+
+    /**
+     * The sizes a camera offers an output, with the ones this phone gets wrong left out and the
+     * ones it leaves out put back. Every other phone gets exactly the sizes it was given.
+     *
+     * @param cameraId the camera, which CameraX names its sizes by
+     * @param sizes what the camera's stream configuration map offers, or null for nothing
+     */
+    @AnyThread
+    @NonNull
+    static Size[] outputSizes(@Nullable CameraCharacteristics characteristics,
+            @NonNull String cameraId, @NonNull Output output, @Nullable Size[] sizes) {
+        List<Size> list = sizes == null ? new ArrayList<>() : new ArrayList<>(Arrays.asList(sizes));
+        if (output == Output.PRIVATE && SIZES_MISSING.matches(characteristics)) {
+            for (Size size : new Size[] {new Size(1440, 1080), new Size(960, 720)}) {
+                if (!list.contains(size)) {
+                    list.add(size);
+                }
+            }
+        }
+        ExcludedSizePhone phone = excludedSizePhone();
+        if (phone != null) {
+            list.removeAll(excludedSizes(phone, cameraId, output));
+        }
+        if (sizes != null && list.size() == sizes.length
+                && list.containsAll(Arrays.asList(sizes))) {
+            return sizes;
+        }
+        return list.toArray(new Size[0]);
+    }
+
+    /**
+     * The sizes a camera offers a recording, which are {@link #outputSizes} for a private output
+     * less the ones this phone records wrong.
+     */
+    @AnyThread
+    @NonNull
+    static Size[] recordingSizes(@Nullable CameraCharacteristics characteristics,
+            @NonNull String cameraId, @Nullable Size[] sizes) {
+        Size[] offered = outputSizes(characteristics, cameraId, Output.PRIVATE, sizes);
+        List<Size> excluded = new ArrayList<>(unrecordableSizes(characteristics));
+        if (RECORDINGS_STRETCH.matches(characteristics)) {
+            excluded.add(new Size(1920, 1080));
+            if (modelIs("SM-J400G")) {
+                excluded.add(new Size(3840, 2160));
+            }
+        }
+        if (PROFILE_SIZES_STRETCH.matches(characteristics)) {
+            excluded.add(new Size(720, 480));
+            excluded.add(new Size(1280, 720));
+            excluded.add(new Size(1920, 1080));
+        }
+        if (excluded.isEmpty()) {
+            return offered;
+        }
+        List<Size> list = new ArrayList<>(Arrays.asList(offered));
+        list.removeAll(excluded);
+        return list.toArray(new Size[0]);
+    }
+
+    /**
+     * The one size CameraX tested for an output on a phone whose outputs are cropped at others,
+     * which is used in place of any other there; null on every other phone.
+     */
+    @AnyThread
+    @Nullable
+    static Size verifiedSize(@Nullable CameraCharacteristics characteristics,
+            @NonNull Output output) {
+        if (!OUTPUTS_CROPPED_UNLESS_VERIFIED.matches(characteristics)) {
+            return null;
+        }
+        switch (output) {
+            case PRIVATE:
+                return new Size(1920, 1080);
+            case YUV:
+                return new Size(1280, 720);
+            case JPEG:
+            default:
+                return new Size(3264, 1836);
+        }
     }
 
     /**
@@ -487,6 +731,149 @@ enum Camera2Quirks {
     @AnyThread
     private static boolean modelIs(@NonNull String model) {
         return model.equalsIgnoreCase(Build.MODEL);
+    }
+
+    /** Which phone {@link #SIZES_BREAK_OUTPUTS} names this is, or null for none of them. */
+    @AnyThread
+    @Nullable
+    private static ExcludedSizePhone excludedSizePhone() {
+        if (isFrom("OnePlus") && deviceIs("OnePlus6")) {
+            return ExcludedSizePhone.ONEPLUS_6;
+        }
+        if (isFrom("OnePlus") && deviceIs("OnePlus6T")) {
+            return ExcludedSizePhone.ONEPLUS_6T;
+        }
+        if (isFrom("Huawei") && deviceIs("HWANE")) {
+            return ExcludedSizePhone.HUAWEI_P20_LITE;
+        }
+        if (isFrom("Samsung") && deviceIs("ON7XELTE") && Build.VERSION.SDK_INT >= 27) {
+            return ExcludedSizePhone.SAMSUNG_J7_PRIME;
+        }
+        if (isFrom("Samsung") && deviceIs("J7XELTE") && Build.VERSION.SDK_INT >= 27) {
+            return ExcludedSizePhone.SAMSUNG_J7;
+        }
+        if (isFrom("Redmi") && deviceIs("joyeuse")) {
+            return ExcludedSizePhone.REDMI_NOTE_9_PRO;
+        }
+        // The A05s's device name is shared with the Galaxy F14, which uses another chip, so the
+        // model is asked as well, as CameraX asks it.
+        if (isFrom("Samsung") && deviceIs("a05s") && modelContains("SM-A057")) {
+            return ExcludedSizePhone.SAMSUNG_A05S;
+        }
+        if (isFrom("Nokia") && (deviceIs("B2N") || deviceIs("B2N_sprout"))) {
+            return ExcludedSizePhone.NOKIA_7_PLUS;
+        }
+        if (isFrom("Samsung") && (deviceIs("q4q") || deviceIs("SCG16") || deviceIs("SC-55C"))) {
+            return ExcludedSizePhone.SAMSUNG_Z_FOLD_4;
+        }
+        return null;
+    }
+
+    /** The sizes one of the phones {@link #SIZES_BREAK_OUTPUTS} names gets wrong for an output. */
+    @AnyThread
+    @NonNull
+    private static List<Size> excludedSizes(@NonNull ExcludedSizePhone phone,
+            @NonNull String cameraId, @NonNull Output output) {
+        boolean back = "0".equals(cameraId);
+        boolean front = "1".equals(cameraId);
+        switch (phone) {
+            case ONEPLUS_6:
+            case ONEPLUS_6T:
+                return back && output == Output.JPEG
+                        ? sizes(4160, 3120, 4000, 3000) : Collections.emptyList();
+            case HUAWEI_P20_LITE:
+                return back && output != Output.JPEG
+                        ? sizes(720, 720, 400, 400) : Collections.emptyList();
+            case SAMSUNG_J7_PRIME:
+                if (back && output == Output.PRIVATE) {
+                    return sizes(4128, 3096, 4128, 2322, 3088, 3088, 3264, 2448, 3264, 1836,
+                            2048, 1536, 2048, 1152, 1920, 1080);
+                } else if (back && output == Output.YUV) {
+                    return sizes(4128, 2322, 3088, 3088, 3264, 2448, 3264, 1836, 2048, 1536,
+                            2048, 1152, 1920, 1080);
+                } else if (front && output != Output.JPEG) {
+                    return sizes(3264, 2448, 3264, 1836, 2448, 2448, 1920, 1920, 2048, 1536,
+                            2048, 1152, 1920, 1080);
+                }
+                return Collections.emptyList();
+            case SAMSUNG_J7:
+                if (back && output == Output.PRIVATE) {
+                    return sizes(4128, 3096, 4128, 2322, 3088, 3088, 3264, 2448, 3264, 1836,
+                            2048, 1536, 2048, 1152, 1920, 1080);
+                } else if (back && output == Output.YUV) {
+                    return sizes(2048, 1536, 2048, 1152, 1920, 1080);
+                } else if (front && output != Output.JPEG) {
+                    return sizes(2576, 1932, 2560, 1440, 1920, 1920, 2048, 1536, 2048, 1152,
+                            1920, 1080);
+                }
+                return Collections.emptyList();
+            case REDMI_NOTE_9_PRO:
+                return back && output == Output.JPEG
+                        ? sizes(9280, 6944) : Collections.emptyList();
+            case SAMSUNG_A05S:
+                return output == Output.YUV
+                        ? sizes(3840, 2160, 3264, 2448, 3200, 2400, 2688, 1512, 2592, 1944,
+                                2592, 1940, 1920, 1440)
+                        : Collections.emptyList();
+            case NOKIA_7_PLUS:
+                return output == Output.YUV
+                        ? sizes(4032, 3024, 4000, 3000, 3264, 2448, 3200, 2400, 3024, 3024,
+                                2976, 2976, 2448, 2448)
+                        : Collections.emptyList();
+            case SAMSUNG_Z_FOLD_4:
+                // 177x144 is as CameraX lists it.
+                return front && output == Output.YUV
+                        ? sizes(1280, 720, 1920, 1080, 2304, 1296, 640, 360, 177, 144, 2336, 1080,
+                                2400, 1080, 1920, 824, 1088, 1088, 1728, 1728, 2736, 2736, 1824,
+                                712)
+                        : Collections.emptyList();
+            default:
+                return Collections.emptyList();
+        }
+    }
+
+    /** The sizes of a recording a phone and camera produce no frames for, or none. */
+    @AnyThread
+    @NonNull
+    private static List<Size> unrecordableSizes(@Nullable CameraCharacteristics characteristics) {
+        if (brandIs("Huawei") && (modelIs("HMA-L29") || modelIs("LYA-AL00"))) {
+            return sizes(3840, 2160);
+        }
+        if (brandIs("Vivo") && modelIs("vivo 1820")) {
+            return sizes(1280, 720, 1920, 1080);
+        }
+        if (manufacturerIs("Huawei") && modelIsAnyOf("JNY-L21A", "JNY-L01A", "JNY-L21B",
+                "JNY-L22A", "JNY-L02A", "JNY-L22B", "JNY-LX1") && isFront(characteristics)) {
+            return sizes(1920, 1080, 1280, 720);
+        }
+        if (brandIs("OPPO") && modelIs("PHT110") && isBack(characteristics)) {
+            return sizes(3840, 2160);
+        }
+        return Collections.emptyList();
+    }
+
+    /** Sizes from their widths and heights, in pairs. */
+    @AnyThread
+    @NonNull
+    private static List<Size> sizes(int... widthsAndHeights) {
+        List<Size> sizes = new ArrayList<>(widthsAndHeights.length / 2);
+        for (int i = 0; i + 1 < widthsAndHeights.length; i += 2) {
+            sizes.add(new Size(widthsAndHeights[i], widthsAndHeights[i + 1]));
+        }
+        return sizes;
+    }
+
+    /** Whether the phone's model contains this, ignoring case. */
+    @AnyThread
+    private static boolean modelContains(@NonNull String part) {
+        String model = Build.MODEL;
+        return model != null && model.toUpperCase(Locale.US).contains(part.toUpperCase(Locale.US));
+    }
+
+    /** Whether the phone's manufacturer is this one, ignoring case. */
+    @AnyThread
+    private static boolean manufacturerIs(@NonNull String manufacturer) {
+        return manufacturer.equalsIgnoreCase(Build.MANUFACTURER);
     }
 
     /** Whether the phone's model is any of these, ignoring case. */
