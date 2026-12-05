@@ -5,6 +5,9 @@
     <string name="app_name_stream">Stream Demo</string>
     <!-- Turns live captions of what the microphone hears on and off -->
     <string name="stream_captions">CC</string>
+    <string name="stream_robot_voice">Robot</string>
+    <!-- Raises the pitch of the voice the stream sends -->
+    <string name="stream_chipmunk_voice">Chipmunk</string>
     <string name="app_name_resizing">Resizing Demo</string>
     <string name="app_name_qr_code">QR Code Demo</string>
     <string name="qr_action_open">Open link</string>
@@ -110,6 +113,7 @@
     <string name="editor_tool_filter">Filter</string>
     <string name="editor_tool_draw">Draw</string>
     <string name="editor_tool_stickers">Stickers</string>
+    <string name="editor_tool_select">Select</string>
     <!-- Takes back the last change, or puts it back -->
     <string name="editor_undo">Undo</string>
     <string name="editor_redo">Redo</string>
@@ -132,6 +136,10 @@
     <string name="editor_aspect_a4">A4</string>
     <!-- No page was found to square up -->
     <string name="editor_no_document">No page found</string>
+
+    <string name="editor_subjects">Select every subject</string>
+    <string name="editor_lift">Lift onto a sticker</string>
+    <string name="editor_nothing_selected">Nothing to select there</string>
     <!-- Adds a line of text over the picture, or changes the chosen one -->
     <string name="editor_text">Text</string>
     <!-- Hint in the box where the text to add is typed -->
@@ -171,6 +179,15 @@
     <string name="metering_matrix">Matrix</string>
     <string name="metering_center_weighted">Centre</string>
     <string name="metering_spot">Spot</string>
+    <!-- What each photo mode button turns on, for accessibility services -->
+    <string name="photo_mode_background_blur">Background blur</string>
+    <string name="photo_mode_night">Night</string>
+    <string name="photo_mode_face_retouch">Face retouch</string>
+    <string name="photo_mode_auto">Automatic photo mode</string>
+    <!-- Focuses by hand rather than automatically -->
+    <string name="manual_focus">MF</string>
+    <!-- What the focus slider is, for accessibility services -->
+    <string name="focus_distance_description">Focus distance</string>
     <string name="white_balance_auto">AWB</string>
     <string name="white_balance_daylight">Daylight</string>
     <string name="white_balance_cloudy">Cloudy</string>
@@ -207,5 +224,28 @@
     <string name="stabilization_optical">Steady: optical</string>
     <!-- Turns the camera's noise reduction and sharpening off, for a picture to edit later -->
     <string name="natural">Natural</string>
+    <!-- The exposure tool button, naming the tool showing; a tap steps to the next -->
+    <string name="exposure_tool_off">Scopes off</string>
+    <string name="exposure_tool_histogram">Histogram</string>
+    <string name="exposure_tool_waveform">Waveform</string>
+    <string name="exposure_tool_zebras">Zebras</string>
+    <string name="exposure_tool_false_color">False colour</string>
+    <!-- The video format button: the frame rate, or Auto for the camera's own -->
+    <string name="video_format_auto">Auto fps</string>
+    <string name="video_format_fps">%1$d fps</string>
+    <!-- What the video format button is, for accessibility services -->
+    <string name="video_format_description">Video format</string>
+    <!-- The video format menu's sections and choices -->
+    <string name="video_codec_auto">Codec: auto</string>
+    <string name="video_codec">Codec: %1$s</string>
+    <string name="video_bit_rate_auto">Bit rate: auto</string>
+    <string name="video_bit_rate">Bit rate: %1$d Mbps</string>
+    <string name="timecode">Timecode</string>
+    <!-- The shape pictures and recordings are taken in, stepped on a tap -->
+    <string name="aspect_ratio_auto">Auto</string>
+    <string name="aspect_ratio_view">View</string>
+    <string name="aspect_ratio_4_3">4:3</string>
+    <string name="aspect_ratio_16_9">16:9</string>
+    <string name="aspect_ratio_description">Aspect ratio</string>
 
 </resources>

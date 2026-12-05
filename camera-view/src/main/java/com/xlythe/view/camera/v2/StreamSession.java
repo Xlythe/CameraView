@@ -57,6 +57,11 @@ class StreamSession extends PictureSession {
         return mStreamSurface.mSurfaceProvider;
     }
 
+    @Override
+    boolean feedsFrameStream() {
+        return getSurfaceProvider() instanceof FrameStream.FrameSurfaceProvider;
+    }
+
     /** A stream's encoder takes 8-bit frames, so the preview beside it stays 8-bit too. */
     @Override
     protected boolean framesHdr() {
@@ -140,6 +145,7 @@ class StreamSession extends PictureSession {
         applyAeMode(builder, false /* withFlashStrategy */);
         applyManualExposure(builder, THIRTIETH_NANOS);
         applyExposureCompensation(builder);
+        applyManualFocus(builder);
         applyWhiteBalance(builder);
         applyExposureLock(builder);
         applyRegions(builder);
@@ -147,6 +153,7 @@ class StreamSession extends PictureSession {
         applyStabilization(builder);
         applyProcessing(builder);
         applyFaceDetection(builder);
+        applyOisData(builder);
         builder.addTarget(getPreviewSurface().getSurface());
         builder.addTarget(mStreamSurface.getSurface());
         return builder;
