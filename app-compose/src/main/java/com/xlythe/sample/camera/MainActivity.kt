@@ -50,8 +50,8 @@ enum class Screen(val title: String) {
 }
 
 /**
- * Hosts the sample's screens. The camera and the call fill the whole window, under the system
- * bars, as camera and call apps do; every other screen has a top bar with a way back.
+ * Hosts the sample's screens. The camera, the call and the scanner fill the whole window, under
+ * the system bars, as such apps do; every other screen has a top bar with a way back.
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -87,14 +87,15 @@ fun SampleApp() {
     val open: (Screen) -> Unit = { stack = stack + it }
     val back: () -> Unit = { stack = stack.dropLast(1) }
     BackHandler(enabled = stack.size > 1, onBack = back)
-    // The camera and the call are dark in either theme, so their status bar icons are light.
+    // The camera, the call and the scanner are dark in either theme, so their status bar icons
+    // are light.
     val window = LocalActivity.current?.window
     val dark = isSystemInDarkTheme()
     SideEffect {
         if (window != null) {
             WindowCompat.getInsetsController(window, window.decorView)
                 .isAppearanceLightStatusBars = !dark && screen != Screen.CAMERA
-                && screen != Screen.CALL
+                && screen != Screen.CALL && screen != Screen.SCAN
         }
     }
 
@@ -107,6 +108,10 @@ fun SampleApp() {
     }
     if (screen == Screen.CALL) {
         CallScreen(onHangUp = back)
+        return
+    }
+    if (screen == Screen.SCAN) {
+        ScanScreen()
         return
     }
     if (screen == Screen.EDITOR) {
@@ -169,13 +174,12 @@ fun SampleApp() {
                     viewerUri = uri
                     open(Screen.VIEWER)
                 })
-                Screen.SCAN -> QrCodeDemoScreen()
                 Screen.VIEWER -> ViewerDemoScreen(
                     uri = viewerUri,
                     gyroscope = gyroscope,
                     onLoaded = { viewerType = it },
                 )
-                Screen.CAMERA, Screen.CALL, Screen.EDITOR -> {}
+                Screen.CAMERA, Screen.CALL, Screen.SCAN, Screen.EDITOR -> {}
             }
         }
     }

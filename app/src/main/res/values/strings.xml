@@ -199,4 +199,8 @@
     <string name="quick_photo_close">Close</string>
     <string name="quick_photo_retake">Take another</string>
     <string name="quick_photo_send">Send</string>
+
+    <!-- The scanner -->
+    <string name="scan_hint">Point at a code</string>
+    <string name="scan_close">Put the code back</string>
 </resources>
