@@ -816,6 +816,8 @@ public final class CameraXModuleTest {
             assertFalse(view.canStreamWith(CameraView.LensFacing.BACK));
         } finally {
             host.release();
+            // So no later test, in this class or another, binds against cameras from this one.
+            FakeCameraXHost.shutDownCameraX();
             // Robolectric runs no resetter for a shadow named in a test's own @Config.
             ShadowConcurrentCameraManager.reset();
         }

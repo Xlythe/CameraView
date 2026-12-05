@@ -194,19 +194,20 @@ public final class FakeCameraXHost {
      * released, and a test that binds calls it first as well, whatever ran before it.</p>
      */
     public static void shutDownCameraX() {
-        // A provider can also come from code under test, which starts CameraX without this host,
-        // so it is shut down whoever configured it.
-        Context application = org.robolectric.RuntimeEnvironment.getApplication();
-        ProcessCameraProvider provider;
-        try {
-            provider = awaitDone(ProcessCameraProvider.getInstance(application));
-        } catch (AssertionError | RuntimeException e) {
-            // A provider that cannot start leaves nothing running to shut down.
-            provider = null;
+        if (sConfigured) {
+            // A start still under way, the module's own among them, finishes first: one that
+            // lands after the shutdown would hand the next test's provider this one's cameras.
+            try {
+                awaitDone(ProcessCameraProvider.getInstance(
+                        org.robolectric.RuntimeEnvironment.getApplication()));
+            } catch (AssertionError | RuntimeException e) {
+                // A start that failed leaves nothing running.
+            }
         }
-        if (provider != null) {
-            awaitDone(provider.shutdownAsync());
-        }
+        // Shut down whether or not CameraX started: a failed start keeps its configuration, and
+        // only a shutdown takes it away. Asking for the provider where CameraX isn't configured
+        // would start it with no configuration at all.
+        awaitDone(ProcessCameraProvider.shutdown());
         // camera-camera2 looks the display up once per process, through the application that
         // first started CameraX, and sizes a preview from it the first time one is needed. A
         // start with no cameras sizes nothing, and once Robolectric replaces that application its
