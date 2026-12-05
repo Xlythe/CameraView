@@ -1,0 +1,401 @@
+package com.xlythe.view.camera.stream;
+
+import static com.xlythe.view.camera.test.DeviceState.onMain;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+import android.Manifest;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.media.Image;
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.media.MediaFormat;
+import android.os.Build;
+import android.os.SystemClock;
+import android.util.Log;
+import android.util.Size;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.test.core.app.ActivityScenario;
+import androidx.test.core.app.ApplicationProvider;
+import androidx.test.filters.SdkSuppress;
+import androidx.test.rule.GrantPermissionRule;
+
+import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.VideoStream;
+import com.xlythe.view.camera.test.CameraTestActivity;
+import com.xlythe.view.camera.test.DeviceState;
+
+import org.junit.After;
+import org.junit.Assume;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TestRule;
+import org.junit.runner.RunWith;
+import org.junit.runners.Parameterized;
+
+import java.io.DataInputStream;
+import java.io.EOFException;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * A stream through a lens switch, on every backend: the stream carries on, its one encoder and
+ * one header with it, and the new lens's frames arrive at the stream's size from a key frame at
+ * the switch. The video is decoded with the platform's software decoder, frame by frame, and the
+ * frames after the switch have to be the stream's size and carry a picture rather than black.
+ *
+ * <p>A frame from before the switch and one from after are kept in the app's external files,
+ * under {@code lens-switch}, to look at.</p>
+ */
+@RunWith(Parameterized.class)
+@SdkSuppress(minSdkVersion = 21)
+public final class StreamLensSwitchDeviceTest {
+    @Parameterized.Parameters(name = "{0}")
+    public static Collection<CameraView.Backend> backends() {
+        return Arrays.asList(CameraView.Backend.CAMERA2, CameraView.Backend.CAMERA_X,
+                CameraView.Backend.LEGACY);
+    }
+
+    @Parameterized.Parameter
+    public CameraView.Backend backend;
+
+    private static final String TAG = "StreamLensSwitch";
+
+    private static final long TIMEOUT_SECONDS = 30;
+
+    /** How long the stream runs on each lens. */
+    private static final long RUN_MILLIS = 4_000;
+
+    /**
+     * Seconds between the encoder's own key frames: longer than the test, so a key frame after
+     * the switch is the one the switch asked for.
+     */
+    private static final int I_FRAME_INTERVAL = 30;
+
+    @Rule
+    public final GrantPermissionRule permissions = GrantPermissionRule.grant(
+            Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
+
+    @Rule
+    public final TestRule cameraHal = DeviceState.skipWhenTheEmulatorCameraHalStalls();
+
+    @Before
+    public void useTheBackendUnderTest() {
+        DeviceState.assumeTheBackendCanRecord(backend);
+        CameraView.setDefaultBackend(backend);
+    }
+
+    @After
+    public void restoreTheDefault() {
+        CameraView.setDefaultBackend(CameraView.Backend.AUTO);
+    }
+
+    @Test
+    public void aStreamCarriesOnThroughALensSwitch() throws Exception {
+        String decoderName = softwareAvcDecoder();
+        Assume.assumeTrue("no software H.264 decoder to read the stream with",
+                decoderName != null);
+        Reader reader;
+        long switchedAtMillis;
+        try (ActivityScenario<CameraTestActivity> scenario =
+                     ActivityScenario.launch(CameraTestActivity.class)) {
+            CameraView camera = openCamera(scenario);
+            Assume.assumeTrue("this device has only one camera",
+                    onMain(camera::hasFrontFacingCamera));
+            VideoStream stream = onMain(() -> camera.stream(new VideoStream.Params.Builder()
+                    .setAudioEnabled(false)
+                    .setVideoEnabled(true)
+                    .setMaxSize(new Size(640, 480))
+                    .setBitRate(2_000_000)
+                    .setIFrameInterval(I_FRAME_INTERVAL)
+                    .setIsLossy(false)
+                    .build()));
+            reader = new Reader(stream.getVideoInputStream(), decoderName);
+            reader.start();
+            SystemClock.sleep(RUN_MILLIS);
+            switchedAtMillis = SystemClock.elapsedRealtime();
+            onMain(camera::toggleCamera);
+            SystemClock.sleep(RUN_MILLIS);
+            stream.close();
+            assertTrue("the video never ended", reader.ended.await(10, TimeUnit.SECONDS));
+            onMain(camera::close);
+        }
+
+        List<Frame> before = new ArrayList<>();
+        List<Frame> after = new ArrayList<>();
+        for (Frame frame : reader.frames) {
+            (frame.arrivedMillis < switchedAtMillis ? before : after).add(frame);
+        }
+        long keyFramesAfter = after.stream().filter(frame -> frame.key).count();
+        long decodedAfter = after.stream().filter(frame -> frame.decoded).count();
+        Frame lastAfter = null;
+        for (Frame frame : after) {
+            if (frame.decoded) {
+                lastAfter = frame;
+            }
+        }
+        String result = String.format(Locale.US, "%s sdk=%d: header %s; %d headers, %d codec"
+                        + " configurations; %d frames before the switch, %d after, %d key frames"
+                        + " after, %d decoded after; last decoded %s",
+                backend, Build.VERSION.SDK_INT, reader.header, reader.headers,
+                reader.configurations, before.size(), after.size(), keyFramesAfter, decodedAfter,
+                lastAfter);
+        Log.i(TAG, result);
+        save(reader.beforeImage, "sdk" + Build.VERSION.SDK_INT + "-" + backend + "-before.png");
+        save(reader.afterImage, "sdk" + Build.VERSION.SDK_INT + "-" + backend + "-after.png");
+
+        assertEquals(result, 1, reader.headers);
+        assertEquals("one encoder for the whole stream: " + result, 1, reader.configurations);
+        assertTrue(result, before.size() >= 10);
+        assertTrue("the video carries on after the switch: " + result, after.size() >= 15);
+        assertTrue("a key frame at the switch: " + result, keyFramesAfter >= 1);
+        assertTrue("the frames after the switch decode: " + result, decodedAfter >= 10);
+        assertNotNull(lastAfter);
+        assertEquals("at the stream's size: " + result,
+                reader.header.getWidth() + "x" + reader.header.getHeight(),
+                lastAfter.width + "x" + lastAfter.height);
+        assertTrue("with a picture rather than black: " + result, lastAfter.lumaSpread > 4);
+    }
+
+    /** Opens the camera in the activity and waits for it. */
+    @NonNull
+    private static CameraView openCamera(@NonNull ActivityScenario<CameraTestActivity> scenario)
+            throws InterruptedException {
+        CountDownLatch opened = new CountDownLatch(1);
+        AtomicReference<CameraView> held = new AtomicReference<>();
+        scenario.onActivity(activity -> {
+            CameraView camera = activity.getCameraView();
+            held.set(camera);
+            camera.setOnCameraStateChangedListener(new CameraView.OnCameraStateChangedListener() {
+                @Override public void onCameraOpened() {
+                    opened.countDown();
+                }
+
+                @Override public void onCameraClosed() {}
+            });
+            if (camera.isOpen()) {
+                opened.countDown();
+            } else {
+                camera.open();
+            }
+        });
+        Assume.assumeTrue("the camera did not open on this device",
+                opened.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        CameraView camera = held.get();
+        onMain(() -> camera.setFlash(CameraView.Flash.OFF));
+        return camera;
+    }
+
+    /** The platform's software H.264 decoder, or null for none. */
+    @Nullable
+    private static String softwareAvcDecoder() {
+        for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS)
+                .getCodecInfos()) {
+            if (info.isEncoder()) {
+                continue;
+            }
+            String name = info.getName();
+            if (!name.startsWith("c2.android.") && !name.startsWith("OMX.google.")) {
+                continue;
+            }
+            for (String type : info.getSupportedTypes()) {
+                if (type.equalsIgnoreCase(MediaFormat.MIMETYPE_VIDEO_AVC)) {
+                    return name;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Keeps a frame's luma as a grey picture, to look at. */
+    private static void save(@Nullable Bitmap bitmap, @NonNull String name) {
+        if (bitmap == null) {
+            return;
+        }
+        File folder = new File(ApplicationProvider.getApplicationContext()
+                .getExternalFilesDir(null), "lens-switch");
+        if (!folder.isDirectory() && !folder.mkdirs()) {
+            return;
+        }
+        try (OutputStream out = new FileOutputStream(new File(folder, name))) {
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+        } catch (IOException e) {
+            Log.w(TAG, "Unable to keep " + name, e);
+        }
+    }
+
+    /** A video frame as it arrived, and as it decoded. */
+    private static final class Frame {
+        /** When it arrived, on the elapsed-realtime clock. */
+        long arrivedMillis;
+        /** Whether it is a key frame. */
+        boolean key;
+        /** Whether the decoder put out a picture for it. */
+        boolean decoded;
+        /** The decoded picture's size. */
+        int width;
+        int height;
+        /** How far the decoded luma spreads from its mean, as a standard deviation. */
+        double lumaSpread;
+
+        @NonNull
+        @Override
+        public String toString() {
+            return String.format(Locale.US, "%dx%d, luma spread %.1f", width, height,
+                    lumaSpread);
+        }
+    }
+
+    /** Reads the stream as a transport would, and decodes each frame as it arrives. */
+    private static final class Reader extends Thread {
+        private final DataInputStream mIn;
+        private final String mDecoderName;
+        final List<Frame> frames = new ArrayList<>();
+        final CountDownLatch ended = new CountDownLatch(1);
+        volatile VideoFrame header;
+        volatile int headers;
+        volatile int configurations;
+        /** A decoded frame from early on, and the last one decoded, as pictures. */
+        volatile Bitmap beforeImage;
+        volatile Bitmap afterImage;
+
+        Reader(@NonNull InputStream in, @NonNull String decoderName) {
+            super("StreamLensSwitchReader");
+            mIn = new DataInputStream(in);
+            mDecoderName = decoderName;
+        }
+
+        @Override
+        public void run() {
+            MediaCodec decoder = null;
+            try {
+                while (true) {
+                    int length;
+                    try {
+                        length = mIn.readInt();
+                    } catch (EOFException e) {
+                        return;
+                    }
+                    byte[] bytes = new byte[length];
+                    mIn.readFully(bytes);
+                    VideoFrame frame = VideoFrame.fromBytes(bytes);
+                    if (frame.getType() == VideoFrame.Type.HEADER) {
+                        headers++;
+                        header = frame;
+                        MediaFormat format = MediaFormat.createVideoFormat(
+                                MediaFormat.MIMETYPE_VIDEO_AVC, frame.getWidth(),
+                                frame.getHeight());
+                        decoder = MediaCodec.createByCodecName(mDecoderName);
+                        decoder.configure(format, null, null, 0);
+                        decoder.start();
+                        continue;
+                    }
+                    if ((frame.getFlags() & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                        configurations++;
+                    }
+                    Frame arrived = new Frame();
+                    arrived.arrivedMillis = SystemClock.elapsedRealtime();
+                    arrived.key = (frame.getFlags() & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
+                    synchronized (frames) {
+                        frames.add(arrived);
+                    }
+                    if (decoder != null) {
+                        decode(decoder, frame, arrived);
+                    }
+                }
+            } catch (IOException | RuntimeException e) {
+                Log.w(TAG, "The stream stopped being read", e);
+            } finally {
+                if (decoder != null) {
+                    try {
+                        decoder.stop();
+                    } catch (IllegalStateException e) {
+                        // Already stopped by a failure.
+                    }
+                    decoder.release();
+                }
+                ended.countDown();
+            }
+        }
+
+        /** Decodes a frame, waiting a little for its picture, and measures it. */
+        private void decode(@NonNull MediaCodec decoder, @NonNull VideoFrame frame,
+                @NonNull Frame arrived) {
+            int in = decoder.dequeueInputBuffer(100_000);
+            if (in < 0) {
+                return;
+            }
+            ByteBuffer input = decoder.getInputBuffer(in);
+            input.clear();
+            input.put(frame.getData());
+            decoder.queueInputBuffer(in, 0, frame.getData().length,
+                    frame.getPresentationTimeUs(), frame.getFlags());
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            int out = decoder.dequeueOutputBuffer(info, 50_000);
+            while (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED
+                    || out == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
+                out = decoder.dequeueOutputBuffer(info, 50_000);
+            }
+            if (out < 0) {
+                return;
+            }
+            try (Image image = decoder.getOutputImage(out)) {
+                if (image != null) {
+                    measure(image, arrived);
+                }
+            }
+            decoder.releaseOutputBuffer(out, false);
+        }
+
+        /** The decoded picture's size, how much its luma spreads, and the picture itself. */
+        private void measure(@NonNull Image image, @NonNull Frame arrived) {
+            arrived.decoded = true;
+            arrived.width = image.getCropRect().width();
+            arrived.height = image.getCropRect().height();
+            Image.Plane luma = image.getPlanes()[0];
+            ByteBuffer buffer = luma.getBuffer();
+            int step = 4;
+            int columns = arrived.width / step;
+            int rows = arrived.height / step;
+            double sum = 0;
+            double squares = 0;
+            int[] pixels = new int[columns * rows];
+            for (int row = 0; row < rows; row++) {
+                for (int column = 0; column < columns; column++) {
+                    int at = (image.getCropRect().top + row * step) * luma.getRowStride()
+                            + (image.getCropRect().left + column * step) * luma.getPixelStride();
+                    int value = buffer.get(at) & 0xFF;
+                    sum += value;
+                    squares += (double) value * value;
+                    pixels[row * columns + column] = Color.rgb(value, value, value);
+                }
+            }
+            int count = columns * rows;
+            double mean = sum / count;
+            arrived.lumaSpread = Math.sqrt(Math.max(0, squares / count - mean * mean));
+            Bitmap picture = Bitmap.createBitmap(pixels, columns, rows, Bitmap.Config.ARGB_8888);
+            if (beforeImage == null) {
+                beforeImage = picture;
+            }
+            afterImage = picture;
+        }
+    }
+}
