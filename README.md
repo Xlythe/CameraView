@@ -94,10 +94,13 @@ cancelCapture() or a tap cancels it], gridEnabled [boolean], levelEnabled [boole
 50], iso [0 for auto, or minIso to maxIso], exposureTime [a Duration from minExposureTime to
 maxExposureTime, or null for auto], exposureLocked [boolean], whiteBalanceLocked [boolean],
 focusLocked [boolean], metering [matrix, centerWeighted, spot], audioInput [one of audioInputs, or
-null for the camera's microphone], audioGain [-60 to 30 dB], audioMuted [boolean] and
-windNoiseReductionEnabled [boolean]. Camera also takes onReadings [CameraReadings: ISO, exposure
-time, focus distance and colour temperature, for a pro readout], frameRenderer [FrameRenderer, see
-Filters and masks below], cameraTextureProvider [CameraTextureProvider] and onAudioLevel [see Sound
+null for the camera's microphone], audioGain [-60 to 30 dB], audioMuted [boolean],
+windNoiseReductionEnabled [boolean], zebraEnabled [boolean], zebraThreshold [0 to 1, 0.95 by
+default], zebraColor [Color, or Unspecified for the theme's] and falseColorEnabled [boolean].
+Camera also takes onReadings [CameraReadings: ISO, exposure time, focus distance and colour
+temperature, for a pro readout], frameRenderer [FrameRenderer, see Filters and masks below],
+cameraTextureProvider [CameraTextureProvider], onAudioLevel [see Sound below], and onHistogram and
+onWaveform [see Exposure tools
 below]. Not every camera can do all of these, so CameraState below says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
@@ -716,6 +719,36 @@ mCameraView.setAudioMuted(true);
 ```
 Set the gain, mute, wind reduction or the listener before a recording starts. While one of them is
 in use, changes to the others reach the recording at once.
+
+Exposure tools
+-----------------
+setOnHistogramListener and setOnWaveformListener hand you the preview's histogram and waveform as
+numbers, at most ten times a second, so you draw them as you like. A Histogram counts the pixels at
+each of 256 levels of luma, red, green and blue. A Waveform counts, for each column of the preview
+left to right, the pixels at each level of luma. Both count what the preview shows, sampled at a
+reduced size so the preview keeps its frame rate, and only while a listener is set.
+```java
+mCameraView.setOnHistogramListener(histogram -> {
+  for (int level = 0; level < Histogram.LEVELS; level++) {
+    float height = (float) histogram.getLuma(level) / histogram.getPixelCount();
+  }
+});
+mCameraView.setOnWaveformListener(waveform -> scope.show(waveform));
+```
+setZebraEnabled draws stripes over everything at or above 95% of white, in the theme's
+colorAccent; the zebraThreshold and zebraColor attributes change them. setFalseColorEnabled shows
+the preview in grey with the usual false-colour scale over it: purple for crushed black, blue just
+above it, green for 18% grey, pink a stop over grey, yellow just below white and red for clipped.
+Neither reaches a picture or a recording.
+```xml
+<com.xlythe.view.camera.CameraView
+    camera:zebraThreshold="70%"
+    camera:zebraColor="#FFFFFF" />
+```
+```kotlin
+settings.zebraEnabled = true
+Camera(settings = settings, onHistogram = { histogram -> meter = histogram })
+```
 
 Following a subject
 -----------------

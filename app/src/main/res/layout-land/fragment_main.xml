@@ -42,7 +42,8 @@
                 android:id="@id/camera"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                camera:quality="high" />
+                camera:quality="high"
+                camera:zebraThreshold="90%" />
 
             <!-- Around the subject a tap on the preview follows -->
             <com.xlythe.sample.camera.SubjectBox
@@ -85,6 +86,17 @@
                 android:layout_marginTop="72dp"
                 android:orientation="vertical">
 
+                <!-- Steps through the exposure tools: histogram, waveform, zebras and false colour -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/exposure_tool"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/exposure_tool_off"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    app:backgroundTint="#80000000"
+                    app:cornerRadius="20dp" />
+
                 <!-- The stabilization mode, where the camera has one to pick -->
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/stabilization"
@@ -107,6 +119,14 @@
                     android:paddingEnd="16dp"
                     android:text="@string/natural"
                     android:textColor="#FFFFFF"
+                    android:visibility="gone" />
+
+                <!-- The histogram or waveform CameraView reports, drawn by the sample -->
+                <com.xlythe.sample.camera.ScopeView
+                    android:id="@+id/scope"
+                    android:layout_width="160dp"
+                    android:layout_height="96dp"
+                    android:layout_marginTop="4dp"
                     android:visibility="gone" />
 
             </LinearLayout>

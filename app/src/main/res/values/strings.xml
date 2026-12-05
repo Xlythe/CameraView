@@ -213,5 +213,11 @@
     <string name="stabilization_optical">Steady: optical</string>
     <!-- Turns the camera's noise reduction and sharpening off, for a picture to edit later -->
     <string name="natural">Natural</string>
+    <!-- The exposure tool button, naming the tool showing; a tap steps to the next -->
+    <string name="exposure_tool_off">Scopes off</string>
+    <string name="exposure_tool_histogram">Histogram</string>
+    <string name="exposure_tool_waveform">Waveform</string>
+    <string name="exposure_tool_zebras">Zebras</string>
+    <string name="exposure_tool_false_color">False colour</string>
 
 </resources>

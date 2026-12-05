@@ -44,6 +44,7 @@ import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.StringRes;
 import androidx.annotation.VisibleForTesting;
 import androidx.navigation.fragment.NavHostFragment;
 
@@ -73,6 +74,25 @@ public class MainFragment extends CameraFragment {
 
     /** The gains the gain button steps through, in dB. */
     private static final int[] GAINS = {0, 6, 12, -12, -6};
+    /** Saved-state key for the exposure tool showing, as its ordinal. */
+    private static final String EXTRA_EXPOSURE_TOOL = "exposure_tool";
+
+    /** The exposure tools the button steps through, in order, with the label each shows. */
+    private enum ExposureTool {
+        OFF(R.string.exposure_tool_off),
+        HISTOGRAM(R.string.exposure_tool_histogram),
+        WAVEFORM(R.string.exposure_tool_waveform),
+        ZEBRAS(R.string.exposure_tool_zebras),
+        FALSE_COLOR(R.string.exposure_tool_false_color);
+
+        /** What the button says while this tool shows. */
+        @StringRes
+        final int label;
+
+        ExposureTool(@StringRes int label) {
+            this.label = label;
+        }
+    }
 
     /** The CameraView the zoom presets drive, held while the view exists. */
     @Nullable
@@ -173,6 +193,17 @@ public class MainFragment extends CameraFragment {
     /** Shows the level of the sound being recorded. */
     @Nullable
     private LevelMeterView mAudioLevel;
+    /** Steps through the exposure tools, saying which shows. */
+    @Nullable
+    private Button mExposureToolButton;
+
+    /** Draws the histogram or the waveform the camera reports. */
+    @Nullable
+    private ScopeView mScope;
+
+    /** The exposure tool showing. */
+    @NonNull
+    private ExposureTool mExposureTool = ExposureTool.OFF;
 
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
@@ -249,6 +280,15 @@ public class MainFragment extends CameraFragment {
         mAudioGain = view.findViewById(R.id.audio_gain);
         mAudioLevel = view.findViewById(R.id.audio_level);
         setUpAudioControls(view);
+        mExposureToolButton = view.findViewById(R.id.exposure_tool);
+        mScope = view.findViewById(R.id.scope);
+        if (savedInstanceState != null) {
+            mExposureTool = ExposureTool.values()[savedInstanceState.getInt(
+                    EXTRA_EXPOSURE_TOOL, ExposureTool.OFF.ordinal())];
+        }
+        mExposureToolButton.setOnClickListener(v -> showExposureTool(ExposureTool.values()[
+                (mExposureTool.ordinal() + 1) % ExposureTool.values().length]));
+        showExposureTool(mExposureTool);
         // HDR, RAW and HEIF are each a picture format, so turning one on turns the others off.
         // Log and HDR are each a dynamic range, likewise.
         if (mHdr != null) {
@@ -533,13 +573,47 @@ public class MainFragment extends CameraFragment {
     }
 
     @Override
+    public void onSaveInstanceState(@NonNull Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt(EXTRA_EXPOSURE_TOOL, mExposureTool.ordinal());
+    }
+
+    /**
+     * Shows one exposure tool: the camera's histogram or waveform drawn in the scope, or its
+     * zebras or false colour over the preview.
+     */
+    @MainThread
+    private void showExposureTool(@NonNull ExposureTool tool) {
+        mExposureTool = tool;
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mScope == null || mExposureToolButton == null) {
+            return;
+        }
+        ScopeView scope = mScope;
+        scope.clear();
+        cameraView.setOnHistogramListener(
+                tool == ExposureTool.HISTOGRAM ? scope::showHistogram : null);
+        cameraView.setOnWaveformListener(
+                tool == ExposureTool.WAVEFORM ? scope::showWaveform : null);
+        cameraView.setZebraEnabled(tool == ExposureTool.ZEBRAS);
+        cameraView.setFalseColorEnabled(tool == ExposureTool.FALSE_COLOR);
+        scope.setVisibility(tool == ExposureTool.HISTOGRAM || tool == ExposureTool.WAVEFORM
+                ? View.VISIBLE : View.GONE);
+        mExposureToolButton.setText(tool.label);
+    }
+
+    @Override
     public void onDestroyView() {
         if (mCameraView != null) {
             mCameraView.setOnAudioLevelListener(null);
+            mCameraView.setOnHistogramListener(null);
+            mCameraView.setOnWaveformListener(null);
         }
         mAudioInput = null;
         mAudioGain = null;
         mAudioLevel = null;
+        mExposureToolButton = null;
+        mScope = null;
         mCameraView = null;
         mZoomPresets = null;
         mExposureControl = null;
