@@ -13,8 +13,10 @@ import androidx.annotation.RequiresApi;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * The workarounds our Camera2 backend applies on particular phones, ported from the device quirks
@@ -588,7 +590,96 @@ enum Camera2Quirks {
             return (Build.VERSION.SDK_INT <= 32 && isLegacy(characteristics))
                     || (brandIs("motorola") && modelIs("moto e20") && isFront(characteristics));
         }
+    },
+
+    /**
+     * Ultra HDR pictures come out with an abnormal colour tone.
+     *
+     * <p>CameraX's PixelJpegRSupportedQuirk (b/436119518, known issue 398591036): every Google
+     * phone from API 34 whose build doesn't report the issue fixed. Ultra HDR reports unsupported
+     * there. Whether the build reports it fixed is asked as androidx.core:core-backported-fixes
+     * 1.0.0, which CameraX asks, has it: its fingerprint is one of the Pixel 9 and 10 builds that
+     * library lists in {@link #ULTRA_HDR_FIXED_FINGERPRINTS}, or the system says so. That library
+     * reads the system's answer from a hidden property; we ask the public
+     * {@code Build.getBackportedFixStatus} instead, from API 37, so a build of API 36.1, where it
+     * arrived, that only says so there keeps Ultra HDR off.</p>
+     */
+    ULTRA_HDR_TONE_WRONG {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            // As core-backported-fixes asks it: the brand exactly, in lower case.
+            return "google".equals(Build.BRAND) && Build.VERSION.SDK_INT >= 34
+                    && !isUltraHdrToneFixed();
+        }
     };
+
+    /**
+     * The alias the platform knows the issue {@link #ULTRA_HDR_TONE_WRONG} is about by, 398591036,
+     * which is what {@code Build.getBackportedFixStatus} takes: it answers only for an alias from
+     * 1 to 1023, and calls anything else unknown.
+     */
+    private static final long ULTRA_HDR_TONE_ALIAS = 5;
+
+    /**
+     * The builds androidx.core:core-backported-fixes 1.0.0 lists as having the fix for
+     * {@link #ULTRA_HDR_TONE_WRONG}, which can't say so themselves.
+     */
+    private static final Set<String> ULTRA_HDR_FIXED_FINGERPRINTS = new HashSet<>(Arrays.asList(
+            "google/blazer/blazer:16/BD3A.250721.001.B7/13955164:user/release-keys",
+            "google/caiman/caiman:16/BP3A.250905.014/13873947:user/release-keys",
+            "google/comet/comet:16/BP3A.250905.014/13873947:user/release-keys",
+            "google/frankel/frankel:16/BD3A.250721.001.B7/13955164:user/release-keys",
+            "google/komodo/komodo:16/BP3A.250905.014/13873947:user/release-keys",
+            "google/mustang/mustang:16/BD3A.250721.001.B7/13955164:user/release-keys",
+            "google/tokay/tokay:16/BP3A.250905.014/13873947:user/release-keys",
+            "google/blazer/blazer:16/BD3A.251005.003.W3/14147046:user/release-keys",
+            "google/blazer/blazer:16/BD3A.251005.003.J5/14147083:user/release-keys",
+            "google/caiman/caiman:16/BP3A.251005.004.B1/14042072:user/release-keys",
+            "google/comet/comet:16/BP3A.251005.004.B1/14042072:user/release-keys",
+            "google/frankel/frankel:16/BD3A.251005.003.W3/14147046:user/release-keys",
+            "google/frankel/frankel:16/BD3A.251005.003.J5/14147083:user/release-keys",
+            "google/komodo/komodo:16/BP3A.251005.004.B1/14042072:user/release-keys",
+            "google/mustang/mustang:16/BD3A.251005.003.J5/14147083:user/release-keys",
+            "google/mustang/mustang:16/BD3A.251005.003.W3/14147046:user/release-keys",
+            "google/rango/rango:16/BD3A.251005.003.W3/14147046:user/release-keys",
+            "google/rango/rango:16/BD3A.251005.003.J5/14147083:user/release-keys",
+            "google/tokay/tokay:16/BP3A.251005.004.B1/14042072:user/release-keys",
+            "google/blazer/blazer:16/BD3A.251105.010.E1/14337626:user/release-keys",
+            "google/blazer/blazer:16/BD3A.251105.010.F1/14341671:user/release-keys",
+            "google/blazer/blazer:16/BD3A.251105.010.J3/14341896:user/release-keys",
+            "google/caiman/caiman:16/BP3A.251105.015/14339231:user/release-keys",
+            "google/comet/comet:16/BP3A.251105.015/14339231:user/release-keys",
+            "google/frankel/frankel:16/BD3A.251105.010.E1/14337626:user/release-keys",
+            "google/frankel/frankel:16/BD3A.251105.010.F1/14341671:user/release-keys",
+            "google/frankel/frankel:16/BD3A.251105.010.J3/14341896:user/release-keys",
+            "google/komodo/komodo:16/BP3A.251105.015/14339231:user/release-keys",
+            "google/mustang/mustang:16/BD3A.251105.010.E1/14337626:user/release-keys",
+            "google/mustang/mustang:16/BD3A.251105.010.F1/14341671:user/release-keys",
+            "google/mustang/mustang:16/BD3A.251105.010.J3/14341896:user/release-keys",
+            "google/rango/rango:16/BD3A.251105.010.E1/14337626:user/release-keys",
+            "google/rango/rango:16/BD3A.251105.010.F1/14341671:user/release-keys",
+            "google/rango/rango:16/BD3A.251105.010.J3/14341896:user/release-keys",
+            "google/tokay/tokay:16/BP3A.251105.015/14339231:user/release-keys",
+            "google/blazer/blazer:16/BD4A.251205.006.A1/14402117:user/release-keys",
+            "google/blazer/blazer:16/BD4A.251205.006/14401865:user/release-keys",
+            "google/blazer/blazer:16/BP4A.251205.006.C1/14402245:user/release-keys",
+            "google/caiman/caiman:16/BP4A.251205.006.A1/14402117:user/release-keys",
+            "google/caiman/caiman:16/BP4A.251205.006/14401865:user/release-keys",
+            "google/comet/comet:16/BD4A.251205.006.A1/14402117:user/release-keys",
+            "google/comet/comet:16/BD4A.251205.006/14401865:user/release-keys",
+            "google/frankel/frankel:16/BD4A.251205.006.A1/14402117:user/release-keys",
+            "google/frankel/frankel:16/BD4A.251205.006/14401865:user/release-keys",
+            "google/frankel/frankel:16/BP4A.251205.006.C1/14402245:user/release-keys",
+            "google/komodo/komodo:16/BP4A.251205.006.A1/14402117:user/release-keys",
+            "google/komodo/komodo:16/BP4A.251205.006/14401865:user/release-keys",
+            "google/mustang/mustang:16/BD4A.251205.006.A1/14402117:user/release-keys",
+            "google/mustang/mustang:16/BD4A.251205.006/14401865:user/release-keys",
+            "google/mustang/mustang:16/BP4A.251205.006.C1/14402245:user/release-keys",
+            "google/rango/rango:16/BD4A.251205.006.A1/14402117:user/release-keys",
+            "google/rango/rango:16/BP4A.251205.006.C1/14402245:user/release-keys",
+            "google/rango/rango:16/BD4A.251205.006/14401865:user/release-keys",
+            "google/tokay/tokay:16/BP4A.251205.006.A1/14402117:user/release-keys",
+            "google/tokay/tokay:16/BP4A.251205.006/14401865:user/release-keys"));
 
     /**
      * The size past which a JPEG from a Samsung that CameraX hasn't caught padding is checked for
@@ -1102,6 +1193,16 @@ enum Camera2Quirks {
                         && "Spreadtrum".equalsIgnoreCase(Build.SOC_MANUFACTURER))
                 || hardwareStartsWith("ums")
                 || (isFrom("Itel") && hardwareStartsWith("sp"));
+    }
+
+    /** Whether this build has the fix for {@link #ULTRA_HDR_TONE_WRONG}, as far as it says. */
+    @AnyThread
+    private static boolean isUltraHdrToneFixed() {
+        if (ULTRA_HDR_FIXED_FINGERPRINTS.contains(Build.FINGERPRINT)) {
+            return true;
+        }
+        return Build.VERSION.SDK_INT >= 37 && Build.getBackportedFixStatus(ULTRA_HDR_TONE_ALIAS)
+                == Build.BACKPORTED_FIX_STATUS_FIXED;
     }
 
     /** Whether the phone's hardware or board name contains this, ignoring case. */
