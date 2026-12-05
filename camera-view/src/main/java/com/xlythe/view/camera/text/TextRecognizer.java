@@ -125,12 +125,13 @@ public final class TextRecognizer {
     }
 
     /**
-     * Maps the upright frame a model read onto the view showing the preview, as the preview
-     * itself fills the view: scaled to cover it, centred, and mirrored where the preview is.
+     * Maps the frame a model read onto the view showing the preview, as the preview itself fills
+     * the view: turned back, scaled to cover it, centred, and mirrored where the preview is.
      *
-     * @param displayRotation how far the upright frame is turned from the way the view shows
-     *     it: the display's rotation for a frame stood upright for the device's natural
-     *     orientation, and 0 for one stood upright for the display already
+     * @param displayRotation how far, clockwise, the frame read is turned from the way the view
+     *     shows it: the display's rotation for a frame stood upright for the device's natural
+     *     orientation, and 0 for one stood upright for the display already, plus any turn the
+     *     frame was given past upright for the model
      * @hide
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
