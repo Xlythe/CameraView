@@ -6,6 +6,7 @@
         android:id="@+id/viewer_captions"
         android:icon="@drawable/ic_closed_caption"
         android:title="@string/viewer_captions"
+        app:iconTint="?attr/colorControlNormal"
         android:visible="false"
         app:showAsAction="ifRoom" />
     <item

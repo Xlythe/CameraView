@@ -60,9 +60,6 @@ private const val ACTION_COPY = Menu.FIRST + 1
 /** Shares what a code says. */
 private const val ACTION_SHARE = Menu.FIRST + 2
 
-/** Behind the hint and the card, dark enough that white reads over a white scene. */
-private val ControlFill = Color(0x8C000000)
-
 /**
  * Scans codes, as a scanner app does: the library's barcode highlight follows each code it finds
  * and lifts the one that holds still, or is tapped, with round actions beside it. A card says what

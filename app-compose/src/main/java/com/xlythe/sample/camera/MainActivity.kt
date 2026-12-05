@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -83,9 +84,17 @@ fun SampleApp() {
             viewerUri = it
         }
     }
+    // Keeps a screen's saved state while another is on top of it, such as the chat's messages
+    // while the viewer shows one, and lets it go once the screen is closed.
+    val screenStates = rememberSaveableStateHolder()
     val screen = stack.last()
     val open: (Screen) -> Unit = { stack = stack + it }
-    val back: () -> Unit = { stack = stack.dropLast(1) }
+    val back: () -> Unit = {
+        stack = stack.dropLast(1)
+        if (screen !in stack) {
+            screenStates.removeState(screen.name)
+        }
+    }
     BackHandler(enabled = stack.size > 1, onBack = back)
     // The camera, the call and the scanner are dark in either theme, so their status bar icons
     // are light.
@@ -168,18 +177,20 @@ fun SampleApp() {
         },
     ) { padding ->
         Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-            when (screen) {
-                Screen.HOME -> HomeScreen(onOpen = open)
-                Screen.CHAT -> ChatScreen(onView = { uri ->
-                    viewerUri = uri
-                    open(Screen.VIEWER)
-                })
-                Screen.VIEWER -> ViewerDemoScreen(
-                    uri = viewerUri,
-                    gyroscope = gyroscope,
-                    onLoaded = { viewerType = it },
-                )
-                Screen.CAMERA, Screen.CALL, Screen.SCAN, Screen.EDITOR -> {}
+            screenStates.SaveableStateProvider(screen.name) {
+                when (screen) {
+                    Screen.HOME -> HomeScreen(onOpen = open)
+                    Screen.CHAT -> ChatScreen(onView = { uri ->
+                        viewerUri = uri
+                        open(Screen.VIEWER)
+                    })
+                    Screen.VIEWER -> ViewerDemoScreen(
+                        uri = viewerUri,
+                        gyroscope = gyroscope,
+                        onLoaded = { viewerType = it },
+                    )
+                    Screen.CAMERA, Screen.CALL, Screen.SCAN, Screen.EDITOR -> {}
+                }
             }
         }
     }

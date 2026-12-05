@@ -291,14 +291,6 @@
         <item name="android:paddingEnd">4dp</item>
     </style>
 
-    <!-- One of the viewer's choices along its bottom bar. -->
-    <style name="ViewerChoice">
-        <item name="android:layout_width">wrap_content</item>
-        <item name="android:layout_height">wrap_content</item>
-        <item name="android:buttonTint">#FFFFFF</item>
-        <item name="android:textColor">#FFFFFF</item>
-    </style>
-
     <!-- One of the editor's tool buttons. -->
     <style name="EditorTool">
         <item name="android:layout_width">48dp</item>
@@ -377,24 +369,32 @@
         <item name="android:textColor">?attr/colorOnPrimaryContainer</item>
     </style>
 
-    <!-- An icon button beside the chat's message box -->
+    <!-- An icon button beside the chat's message box, lit while its panel is open -->
     <style name="ChatButton">
         <item name="android:layout_width">48dp</item>
         <item name="android:layout_height">48dp</item>
         <item name="android:background">?attr/selectableItemBackgroundBorderless</item>
-        <item name="tint">?attr/colorOnSurfaceVariant</item>
+        <item name="tint">@color/chat_button_icon</item>
     </style>
 
-    <style name="SheetButton">
+    <!-- A round button over the chat's camera -->
+    <style name="ChatCameraButton">
         <item name="android:layout_width">48dp</item>
         <item name="android:layout_height">48dp</item>
-        <item name="android:background">?attr/selectableItemBackgroundBorderless</item>
-        <item name="tint">?attr/colorOnSurface</item>
+        <item name="android:layout_margin">12dp</item>
+        <item name="android:background">@drawable/camera_control_background</item>
+        <item name="android:scaleType">center</item>
+        <item name="tint">@android:color/white</item>
     </style>
 
-    <style name="SheetButton.Large">
-        <item name="android:layout_width">56dp</item>
-        <item name="android:layout_height">56dp</item>
+    <!-- How far a recording in the chat's camera is through its ten seconds -->
+    <style name="ChatRecordingProgress" parent="Widget.AppCompat.ProgressBar.Horizontal">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">4dp</item>
+        <item name="android:layout_gravity">bottom</item>
+        <item name="android:minHeight">4dp</item>
+        <item name="android:maxHeight">4dp</item>
+        <item name="android:progressDrawable">@drawable/chat_recording_progress</item>
     </style>
 
     <style name="ShapeAppearance.App.Bubble" parent="">
