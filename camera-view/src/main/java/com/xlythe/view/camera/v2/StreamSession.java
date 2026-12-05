@@ -220,7 +220,14 @@ class StreamSession extends PictureSession {
             // The caller is sending this somewhere the preview resolution will not fit. Take the
             // largest size the camera can feed MediaCodec within the bound, since an arbitrary
             // size is not guaranteed to configure.
-            Size[] supported = map.getOutputSizes(MediaCodec.class);
+            Size[] supported = mCameraView.outputSizes(Camera2Quirks.Output.PRIVATE,
+                    map.getOutputSizes(MediaCodec.class));
+            Size verified = mCameraView.verifiedSize(Camera2Quirks.Output.PRIVATE);
+            if (verified != null && fits(verified, maxSize)) {
+                // The size CameraX tested on a phone whose outputs are cropped at others.
+                super.initialize(verified);
+                return;
+            }
             List<Size> candidates = filter(supported, maxSize);
             if (!candidates.isEmpty()) {
                 // The preview's shape where the camera offers it, as CameraX picks: a camera crops

@@ -4117,8 +4117,13 @@ public class Camera2Module extends ICameraModule {
     protected boolean writesPictureFormat(CameraView.PictureFormat format) {
         if (format == CameraView.PictureFormat.RAW
                 || format == CameraView.PictureFormat.RAW_JPEG) {
-            // A drawn picture is a JPEG, so there is no sensor frame to write a DNG from.
-            return !isDrawingFrames() && writesRaw(getCameraCharacteristics());
+            // A drawn picture is a JPEG, so there is no sensor frame to write a DNG from. A few
+            // phones say they write RAW and get it wrong, or fail to write it beside a JPEG.
+            CameraCharacteristics characteristics = getCameraCharacteristics();
+            return !isDrawingFrames() && writesRaw(characteristics)
+                    && !Camera2Quirks.RAW_IS_BROKEN.matches(characteristics)
+                    && (format == CameraView.PictureFormat.RAW
+                            || !Camera2Quirks.RAW_BESIDE_JPEG_FAILS.matches(characteristics));
         }
         if (format == CameraView.PictureFormat.HEIF) {
             // The camera's own, or else encoded from its JPEG.
@@ -4216,6 +4221,46 @@ public class Camera2Module extends ICameraModule {
             }
         }
         return false;
+    }
+
+    /**
+     * The sizes the active camera offers an output, with the ones this phone gets wrong left out
+     * and the ones it leaves out put back; on every other phone, the sizes given.
+     */
+    @NonNull
+    Size[] outputSizes(@NonNull Camera2Quirks.Output output, @Nullable Size[] sizes) {
+        return Camera2Quirks.outputSizes(
+                getCameraCharacteristics(), activeCameraOrDefault(), output, sizes);
+    }
+
+    /**
+     * The sizes the active camera offers a recording, with the ones this phone gets wrong, or
+     * records wrong, left out; on every other phone, the sizes given.
+     */
+    @NonNull
+    Size[] recordingSizes(@Nullable Size[] sizes) {
+        return Camera2Quirks.recordingSizes(
+                getCameraCharacteristics(), activeCameraOrDefault(), sizes);
+    }
+
+    /**
+     * The size an output takes on a phone whose outputs are cropped at any size but the one
+     * CameraX tested; null on every other phone.
+     */
+    @Nullable
+    Size verifiedSize(@NonNull Camera2Quirks.Output output) {
+        return Camera2Quirks.verifiedSize(getCameraCharacteristics(), output);
+    }
+
+    /** The active camera's id, or the default camera's, which is 0, when it can't be read. */
+    @NonNull
+    private String activeCameraOrDefault() {
+        try {
+            return getActiveCamera();
+        } catch (CameraAccessException | RuntimeException error) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its id", error);
+            return "0";
+        }
     }
 
     /**

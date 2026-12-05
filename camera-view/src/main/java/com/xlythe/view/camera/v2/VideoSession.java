@@ -896,7 +896,7 @@ class VideoSession extends PictureSession {
         }
 
         private List<Size> getSizes(StreamConfigurationMap map) {
-            Size[] sizes = map.getOutputSizes(MediaRecorder.class);
+            Size[] sizes = mCameraView.recordingSizes(map.getOutputSizes(MediaRecorder.class));
 
             // StreamConfigurationMap.getOutputSizes(MediaRecorder.class) only tells us if the
             // camera supports these sizes. It does not tell us if MediaRecorder supports these
@@ -1047,8 +1047,12 @@ class VideoSession extends PictureSession {
         /** The size the camera writes this recording's frames at. */
         @NonNull
         Size chooseCameraSize(@NonNull StreamConfigurationMap map) {
-            return mHighSpeed != null ? mHighSpeed.mSize
-                    : chooseSize(getSizes(map), mPreviewSurface.mSize);
+            if (mHighSpeed != null) {
+                return mHighSpeed.mSize;
+            }
+            // A phone whose outputs are cropped at other sizes records at the one CameraX tested.
+            Size verified = mCameraView.verifiedSize(Camera2Quirks.Output.PRIVATE);
+            return verified != null ? verified : chooseSize(getSizes(map), mPreviewSurface.mSize);
         }
 
         /**
