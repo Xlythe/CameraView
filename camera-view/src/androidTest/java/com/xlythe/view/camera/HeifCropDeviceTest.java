@@ -4,7 +4,12 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import android.Manifest;
 import android.content.Context;
+import android.graphics.ImageFormat;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.params.StreamConfigurationMap;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.BitmapRegionDecoder;
@@ -13,30 +18,45 @@ import android.graphics.ImageDecoder;
 import android.graphics.Rect;
 import android.location.Location;
 import android.os.Build;
+import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
 import android.util.Size;
 
 import androidx.annotation.NonNull;
 import androidx.exifinterface.media.ExifInterface;
+import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.rule.GrantPermissionRule;
+
+import com.xlythe.view.camera.test.CameraTestActivity;
 
 import org.junit.After;
 import org.junit.Assume;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Random;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The camera's own HEIC cut to the view's shape (#449): encoded once, as a HEIF, keeping the tags
@@ -50,6 +70,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 @RunWith(AndroidJUnit4.class)
 public final class HeifCropDeviceTest {
+    /** The camera, for the picture taken through one. */
+    @Rule
+    public final GrantPermissionRule permissions =
+            GrantPermissionRule.grant(Manifest.permission.CAMERA);
+
     /** The tag this logs what it measured under. */
     private static final String TAG = "HeifCropDeviceTest";
     /** The frame as the sensor writes it: landscape. */
@@ -80,12 +105,143 @@ public final class HeifCropDeviceTest {
 
     @After
     public void restoreTheEncoders() {
+        CameraView.setDefaultBackend(CameraView.Backend.AUTO);
         if (Build.VERSION.SDK_INT >= 28) {
             PictureCrop.sHeifEncoder = mOwnCropEncoder;
             HeifPictures.sEncoder = mOwnRewriteEncoder;
         }
         for (File file : mFiles) {
             assertTrue(!file.exists() || file.delete());
+        }
+    }
+
+    /**
+     * On a camera that writes HEIC itself, a HEIF picture taken through Camera2 in a view of a
+     * shape the camera has no still of: cut once as a HEIF, to the view's shape upright, with the
+     * Exif and XMP the camera wrote. Checked by numbers alone, and every picture deleted.
+     */
+    @Test
+    public void aHeicTheCameraWritesIsCutOnceAsAHeifToTheView() throws Exception {
+        Assume.assumeTrue("the camera's own HEIC needs API 29", Build.VERSION.SDK_INT >= 29);
+        Assume.assumeTrue("no back camera here lists HEIC outputs", backListsHeic());
+        Context context = ApplicationProvider.getApplicationContext();
+        File original = file(context, "camera-original.heic");
+        File picture = file(context, "taken.heic");
+        AtomicInteger cutAsHeif = new AtomicInteger();
+        AtomicInteger madeHeifFromJpeg = new AtomicInteger();
+        PictureCrop.HeifRegionEncoder crop = mOwnCropEncoder;
+        HeifPictures.Encoder rewrite = mOwnRewriteEncoder;
+        PictureCrop.sHeifEncoder = (source, region, quality, heif) -> {
+            // The camera's HEIC as it wrote it, before it's cut or tagged, to compare against.
+            Files.copy(source.toPath(), original.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            cutAsHeif.incrementAndGet();
+            crop.encode(source, region, quality, heif);
+        };
+        HeifPictures.sEncoder = (jpeg, quality, heif) -> {
+            madeHeifFromJpeg.incrementAndGet();
+            rewrite.encode(jpeg, quality, heif);
+        };
+        CameraView.setDefaultBackend(CameraView.Backend.CAMERA2);
+        AtomicInteger viewWidth = new AtomicInteger();
+        AtomicInteger viewHeight = new AtomicInteger();
+        CountDownLatch saved = new CountDownLatch(1);
+        AtomicReference<String> failure = new AtomicReference<>();
+        try (ActivityScenario<CameraTestActivity> scenario =
+                     ActivityScenario.launch(CameraTestActivity.class)) {
+            CountDownLatch opened = new CountDownLatch(1);
+            scenario.onActivity(activity -> {
+                CameraView camera = activity.getCameraView();
+                camera.setFlash(CameraView.Flash.OFF);
+                camera.setShutterSoundEnabled(false);
+                camera.setImageConfirmationEnabled(false);
+                camera.setMatchPreviewAspectRatio(true);
+                camera.setPictureFormat(CameraView.PictureFormat.HEIF);
+                camera.setOnCameraStateChangedListener(
+                        new CameraView.OnCameraStateChangedListener() {
+                            @Override public void onCameraOpened() {
+                                opened.countDown();
+                            }
+
+                            @Override public void onCameraClosed() {}
+                        });
+                camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
+                    @Override public void onImageConfirmation() {}
+
+                    @Override public void onImageCaptured(File file) {
+                        saved.countDown();
+                    }
+
+                    @Override public void onFailure() {
+                        failure.set("the picture failed");
+                        saved.countDown();
+                    }
+                });
+                camera.open();
+            });
+            assertTrue("the camera should open", opened.await(30, TimeUnit.SECONDS));
+            // Settled, so the picture is the camera's own HEIC at the view's turn.
+            SystemClock.sleep(2_000);
+            scenario.onActivity(activity -> {
+                CameraView camera = activity.getCameraView();
+                assertEquals(CameraView.PictureFormat.HEIF, camera.getPictureFormat());
+                viewWidth.set(camera.getWidth());
+                viewHeight.set(camera.getHeight());
+                camera.takePicture(picture);
+            });
+            assertTrue("the picture should be saved", saved.await(30, TimeUnit.SECONDS));
+            scenario.onActivity(activity -> activity.getCameraView().close());
+        }
+        assertEquals(null, failure.get());
+
+        BitmapFactory.Options originalBounds = bounds(original);
+        BitmapFactory.Options cutBounds = bounds(picture);
+        MediaTags tags = MediaTags.open(picture);
+        int rotation = tags.getRotation();
+        boolean quarter = rotation % 180 != 0;
+        int uprightWidth = quarter ? cutBounds.outHeight : cutBounds.outWidth;
+        int uprightHeight = quarter ? cutBounds.outWidth : cutBounds.outHeight;
+        double viewShape = (double) viewWidth.get() / viewHeight.get();
+        report("camera", String.format(Locale.US, "%s: the camera wrote %dx%d (%d bytes);"
+                        + " cut once as a HEIF %d, from a JPEG %d; %dx%d stored, turned %d, shown"
+                        + " %dx%d (%.4f)"
+                        + " in a %dx%d view (%.4f); %d bytes", Build.MODEL,
+                originalBounds.outWidth, originalBounds.outHeight, original.length(),
+                cutAsHeif.get(), madeHeifFromJpeg.get(), cutBounds.outWidth,
+                cutBounds.outHeight, rotation, uprightWidth, uprightHeight,
+                (double) uprightWidth / uprightHeight, viewWidth.get(), viewHeight.get(),
+                viewShape, picture.length()));
+        assertEquals("cut once, as a HEIF", 1, cutAsHeif.get());
+        assertEquals("and never made a HEIF from a JPEG", 0, madeHeifFromJpeg.get());
+        assertEquals(MediaTags.FORMAT_HEIF, tags.getFormat());
+        assertEquals("image/heif", cutBounds.outMimeType);
+        assertTrue("cut along one side only", (cutBounds.outWidth == originalBounds.outWidth
+                && cutBounds.outHeight < originalBounds.outHeight)
+                || (cutBounds.outHeight == originalBounds.outHeight
+                && cutBounds.outWidth < originalBounds.outWidth));
+        assertEquals("the view's shape, upright", viewShape,
+                (double) uprightWidth / uprightHeight, 0.01);
+
+        ExifInterface before = new ExifInterface(original.getPath());
+        ExifInterface after = new ExifInterface(picture.getPath());
+        int compared = 0;
+        for (String tag : new String[] {ExifInterface.TAG_MAKE, ExifInterface.TAG_MODEL,
+                ExifInterface.TAG_EXPOSURE_TIME, ExifInterface.TAG_F_NUMBER,
+                ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, ExifInterface.TAG_FOCAL_LENGTH,
+                ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, ExifInterface.TAG_APERTURE_VALUE,
+                ExifInterface.TAG_METERING_MODE, ExifInterface.TAG_LENS_MODEL}) {
+            String written = before.getAttribute(tag);
+            if (written != null) {
+                assertEquals("the camera's " + tag, written, after.getAttribute(tag));
+                compared++;
+            }
+        }
+        Set<String> cameraXmp = xmpNamespaces(MediaTags.open(original));
+        Set<String> keptXmp = xmpNamespaces(tags);
+        report("tags", "kept " + compared + " of the camera's Exif tags; its XMP namespaces "
+                + cameraXmp + ", the cut's " + keptXmp);
+        assertTrue("the camera wrote Exif to compare", compared > 0);
+        for (String namespace : cameraXmp) {
+            assertTrue("the camera's XMP " + namespace, keptXmp.contains(namespace));
         }
     }
 
@@ -233,6 +389,59 @@ public final class HeifCropDeviceTest {
         Method run = saver.getDeclaredMethod("doInBackground", Void[].class);
         run.setAccessible(true);
         return (Boolean) run.invoke(task, (Object) new Void[0]);
+    }
+
+    /** Logs a measurement and puts it in the instrumentation output, where a run keeps it. */
+    private static void report(@NonNull String key, @NonNull String value) {
+        Log.i(TAG, key + ": " + value);
+        Bundle bundle = new Bundle();
+        bundle.putString(TAG + "." + key, value);
+        InstrumentationRegistry.getInstrumentation().sendStatus(0, bundle);
+    }
+
+    /** A picture's stored size and type, decoded no further. */
+    @NonNull
+    private static BitmapFactory.Options bounds(@NonNull File file) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getPath(), bounds);
+        return bounds;
+    }
+
+    /**
+     * The namespaces a file's XMP declares, but those {@link MediaTags#copyTo} leaves out as
+     * describing data a copy doesn't have.
+     */
+    @NonNull
+    private static Set<String> xmpNamespaces(@NonNull MediaTags tags) throws Exception {
+        Field container = MediaTags.class.getDeclaredField("mContainer");
+        container.setAccessible(true);
+        Set<String> namespaces = new HashSet<>(
+                ((MediaContainer) container.get(tags)).xmp().namespaces());
+        Field notCopied = MediaTags.class.getDeclaredField("NOT_COPIED");
+        notCopied.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Set<String> excluded = (Set<String>) notCopied.get(null);
+        namespaces.removeAll(excluded);
+        return namespaces;
+    }
+
+    /** Whether the first back camera lists HEIC outputs, which Camera2 then writes itself. */
+    private static boolean backListsHeic() throws Exception {
+        CameraManager manager = ApplicationProvider.getApplicationContext()
+                .getSystemService(CameraManager.class);
+        for (String id : manager.getCameraIdList()) {
+            CameraCharacteristics characteristics = manager.getCameraCharacteristics(id);
+            Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
+            if (facing == null || facing != CameraCharacteristics.LENS_FACING_BACK) {
+                continue;
+            }
+            StreamConfigurationMap map =
+                    characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            Size[] sizes = map == null ? null : map.getOutputSizes(ImageFormat.HEIC);
+            return sizes != null && sizes.length > 0;
+        }
+        return false;
     }
 
     /** A file in the app's cache, deleted after the test. */

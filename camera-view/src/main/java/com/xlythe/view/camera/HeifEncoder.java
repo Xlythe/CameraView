@@ -167,9 +167,57 @@ public final class HeifEncoder {
     @WorkerThread
     static void encodeRegion(@NonNull File picture, @NonNull Rect region, int quality,
             @NonNull File output) throws IOException {
+        long budget;
         try (JpegPixels pixels = new JpegPixels(picture, region)) {
-            long budget = (long) (pixels.jpegBytesAt(quality) * HEIF_SHARE_OF_JPEG);
-            encode(pixels, quality, false, budget, output);
+            try {
+                budget = (long) (pixels.jpegBytesAt(quality) * HEIF_SHARE_OF_JPEG);
+            } catch (IOException noRegions) {
+                // A Galaxy Tab S11 Ultra's own HEIC decodes whole but not a region at a time.
+                Log.d(TAG, picture + " doesn't decode a region at a time; decoding it whole",
+                        noRegions);
+                budget = -1;
+            }
+            if (budget >= 0) {
+                encode(pixels, quality, false, budget, output);
+                return;
+            }
+        }
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        Bitmap whole = BitmapFactory.decodeFile(picture.getPath(), options);
+        if (whole == null) {
+            throw new IOException("Unable to decode " + picture);
+        }
+        Bitmap part = whole;
+        try {
+            part = Bitmap.createBitmap(whole, region.left, region.top, region.width(),
+                    region.height());
+            encode(new BitmapPixels(part), quality, false,
+                    (long) (jpegBytesAt(part, quality) * HEIF_SHARE_OF_JPEG), output);
+        } finally {
+            if (part != whole) {
+                part.recycle();
+            }
+            whole.recycle();
+        }
+    }
+
+    /**
+     * About how many bytes a picture would take as a JPEG at a quality, from its middle band, as
+     * {@link JpegPixels#jpegBytesAt} measures one it decodes.
+     */
+    private static long jpegBytesAt(@NonNull Bitmap picture, int quality) {
+        int bandHeight = Math.min(picture.getHeight(), TILE);
+        Bitmap band = Bitmap.createBitmap(picture, 0, (picture.getHeight() - bandHeight) / 2,
+                picture.getWidth(), bandHeight);
+        try {
+            CountingOutputStream counted = new CountingOutputStream();
+            band.compress(Bitmap.CompressFormat.JPEG, quality, counted);
+            return counted.count * picture.getHeight() / bandHeight;
+        } finally {
+            if (band != picture) {
+                band.recycle();
+            }
         }
     }
 
