@@ -16,6 +16,8 @@ import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.hardware.display.DisplayManager;
 import android.location.Location;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -60,8 +62,10 @@ import androidx.core.content.ContextCompat;
 
 import com.xlythe.view.camera.gl.BackgroundReplacer;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
+import com.xlythe.view.camera.gl.ColorLut;
 import com.xlythe.view.camera.gl.FaceMask;
 import com.xlythe.view.camera.gl.FrameRenderer;
+import com.xlythe.view.camera.gl.LogCurve;
 import com.xlythe.view.camera.gl.SegmentationMask;
 import com.xlythe.view.camera.legacy.LegacyCameraModule;
 import com.xlythe.view.camera.pano.PanoramaFrame;
@@ -278,6 +282,12 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_STABILIZATION = "stabilization";
     /** Saved-state key for the time-lapse speed. */
     private static final String EXTRA_TIME_LAPSE_SPEED = "time_lapse_speed";
+    /** Saved-state key for the stabilization mode picked, by name, absent where none was. */
+    private static final String EXTRA_STABILIZATION_MODE = "stabilization_mode";
+    /** Saved-state key for the noise reduction level, by name. */
+    private static final String EXTRA_NOISE_REDUCTION = "noise_reduction";
+    /** Saved-state key for the sharpening level, by name. */
+    private static final String EXTRA_SHARPENING = "sharpening";
     /** Saved-state key for the lens picked, absent where none was. */
     private static final String EXTRA_LENS = "lens";
     /** Saved-state key for exposure compensation. */
@@ -292,6 +302,8 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_ISO = "iso";
     /** Saved-state key for the app's exposure time, in nanoseconds. */
     private static final String EXTRA_EXPOSURE_TIME = "exposure_time";
+    /** Saved-state key for how exposure is metered. */
+    private static final String EXTRA_METERING = "metering";
     /** Saved-state key for torch state. */
     private static final String EXTRA_TORCH = "torch";
     /** Saved-state key for low-light boost state. */
@@ -331,6 +343,17 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_GRID = "grid";
     /** Saved-state key for whether the level shows. */
     private static final String EXTRA_LEVEL = "level";
+    /** Saved-state key for the gain recordings are made at, in dB. */
+    private static final String EXTRA_AUDIO_GAIN = "audio_gain";
+    /** Saved-state key for whether recordings are silenced. */
+    private static final String EXTRA_AUDIO_MUTED = "audio_muted";
+    /** Saved-state key for whether wind's rumble is cut. */
+    private static final String EXTRA_WIND_NOISE_REDUCTION = "wind_noise_reduction";
+    /**
+     * Saved-state key for the chosen sound input's id, which finds it again while it stays
+     * connected, as it does across a rotation.
+     */
+    private static final String EXTRA_AUDIO_INPUT = "audio_input";
 
     /**
      * The lifecycle state of the camera and its preview surface.
@@ -373,6 +396,33 @@ public class CameraView extends FrameLayout {
         static Quality fromId(int id) {
             for (Quality q : values()) {
                 if (q.id == id) return q;
+            }
+            throw new IllegalArgumentException();
+        }
+    }
+
+    /** How the camera meters the scene to set its exposure. See {@link #setMetering}. */
+    public enum Metering {
+        /** The whole frame, as the camera weighs it itself. */
+        MATRIX(0),
+        /** The whole frame, weighted towards the middle. */
+        CENTER_WEIGHTED(1),
+        /**
+         * A small spot: where the preview was last tapped or focused on, or the middle before
+         * that.
+         */
+        SPOT(2);
+
+        /** Stable saved-state identifier. */
+        private final int id;
+
+        Metering(int id) {
+            this.id = id;
+        }
+
+        static Metering fromId(int id) {
+            for (Metering metering : values()) {
+                if (metering.id == id) return metering;
             }
             throw new IllegalArgumentException();
         }
@@ -479,7 +529,15 @@ public class CameraView extends FrameLayout {
 
     /** Selects standard or high dynamic range video when supported by the active backend. */
     public enum DynamicRange {
-        SDR(0), HDR(1);
+        SDR(0), HDR(1),
+
+        /**
+         * A flat log recording for grading, in 10 bits: the camera's HLG encoded with Apple
+         * Log's published curve, in BT.2020's primaries, which grading tools read as Apple Log.
+         * The preview shows it through the LUT {@link ColorLut#logLut} hands out, so it
+         * looks as the graded recording will. Pictures are taken as they would be in SDR.
+         */
+        LOG(2);
 
         /** Stable XML and saved-state identifier. */
         private final int id;
@@ -529,6 +587,33 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * How much processing a camera applies to noise or to edges, for
+     * {@link #setNoiseReduction} and {@link #setSharpening}. {@link #AUTO} leaves it to the
+     * camera, as before. {@link #OFF} applies none, which is what a pro working on the file later
+     * wants. {@link #FAST} applies what keeps the frame rate, and {@link #HIGH_QUALITY} the most
+     * the camera does, which can slow the stream.
+     */
+    public enum ProcessingLevel {
+        AUTO,
+        OFF,
+        FAST,
+        HIGH_QUALITY
+    }
+
+    /**
+     * Which stabilization the camera applies, for {@link #setStabilizationMode}.
+     * {@link #STANDARD} steadies recordings, {@link #PREVIEW} steadies the preview and with it
+     * everything the camera outputs, so what is seen is what is recorded, and {@link #OPTICAL}
+     * moves the lens rather than the image, which narrows nothing.
+     */
+    public enum StabilizationMode {
+        OFF,
+        STANDARD,
+        PREVIEW,
+        OPTICAL
+    }
+
+    /**
      * The file a picture is written as.
      *
      * <p>{@link #ULTRA_HDR} is a JPEG carrying a gain map: an HDR display uses it to brighten the
@@ -540,13 +625,21 @@ public class CameraView extends FrameLayout {
      * {@link #takePicture(File)}, and the DNG beside it under the same name, so {@code IMG_1.jpg}
      * gets {@code IMG_1.dng}. Either way the capture is reported once, after every file it writes
      * is on disk. {@link #takePicture()} files both in the gallery, under the same name.</p>
+     *
+     * <p>{@link #HEIF} is about half the size of a JPEG at the same quality, and
+     * {@link #takePicture()} files it as {@code .heic}. On the camera2 backend it is the
+     * camera's own HEIC, from Android 10 on a camera that writes one. Elsewhere it is encoded
+     * from the camera's JPEG, from Android 9 on a device with an HEVC encoder: the JPEG is taken
+     * at the highest quality and encoded at {@link #setPictureQuality the picture quality}, with
+     * the same pixels, Exif and XMP. A HEIF has no motion photo clip.</p>
      */
     public enum PictureFormat {
         /** What every camera writes. */
         JPEG,
         ULTRA_HDR,
         RAW,
-        RAW_JPEG
+        RAW_JPEG,
+        HEIF
     }
 
     /**
@@ -629,7 +722,16 @@ public class CameraView extends FrameLayout {
             performLongClick();
         }
         mIsLongPressMotionEvent = true;
+        if (isGestureEnabled(Gesture.LONG_PRESS_LOCK)) {
+            lockAt(mInitialMotionEventX, mInitialMotionEventY);
+        }
     };
+
+    /**
+     * Whether a long press is waiting for its focus request to finish before it holds focus and
+     * exposure there.
+     */
+    private boolean mLongPressLockPending;
 
     // For tap-to-focus
     @Nullable
@@ -790,6 +892,11 @@ public class CameraView extends FrameLayout {
     private TextureView mCameraView;
     /** Shows a preview that streams HDR as HDR, on the TextureView, where the display can. */
     private final HdrStreams mHdrStreams = new HdrStreams(this);
+    /**
+     * What the app asks of recordings' sound beyond what the camera does on its own, which the
+     * backend reads as each recording starts.
+     */
+    private final ProAudio mProAudio = new ProAudio();
     /**
      * Shows the capture waiting to be confirmed, whatever it is, filling the view as the preview
      * did; hidden while nothing waits.
@@ -1156,6 +1263,12 @@ public class CameraView extends FrameLayout {
         state.putInt(EXTRA_EXTENSION, getExtension().id);
         state.putBoolean(EXTRA_STABILIZATION, isStabilizationEnabled());
         state.putInt(EXTRA_TIME_LAPSE_SPEED, getTimeLapseSpeed());
+        StabilizationMode pickedStabilization = mCameraModule.getPickedStabilizationMode();
+        if (pickedStabilization != null) {
+            state.putString(EXTRA_STABILIZATION_MODE, pickedStabilization.name());
+        }
+        state.putString(EXTRA_NOISE_REDUCTION, getNoiseReduction().name());
+        state.putString(EXTRA_SHARPENING, getSharpening().name());
         state.putParcelable(EXTRA_LENS, getLens());
         state.putInt(EXTRA_EXPOSURE_COMPENSATION, getExposureCompensation());
         state.putInt(EXTRA_WHITE_BALANCE, getWhiteBalance().id);
@@ -1163,6 +1276,7 @@ public class CameraView extends FrameLayout {
         state.putInt(EXTRA_COLOR_TINT, getColorTint());
         state.putInt(EXTRA_ISO, getIso());
         state.putLong(EXTRA_EXPOSURE_TIME, getExposureTime(TimeUnit.NANOSECONDS));
+        state.putInt(EXTRA_METERING, getMetering().id);
         state.putBoolean(EXTRA_TORCH, isTorchEnabled());
         state.putBoolean(EXTRA_LOW_LIGHT_BOOST, isLowLightBoostEnabled());
         state.putBoolean(EXTRA_MOTION_PHOTO, isMotionPhotoEnabled());
@@ -1172,6 +1286,12 @@ public class CameraView extends FrameLayout {
         state.putLong(EXTRA_CAPTURE_DELAY, getCaptureDelay());
         state.putBoolean(EXTRA_GRID, isGridEnabled());
         state.putBoolean(EXTRA_LEVEL, isLevelEnabled());
+        state.putFloat(EXTRA_AUDIO_GAIN, getAudioGain());
+        state.putBoolean(EXTRA_AUDIO_MUTED, isAudioMuted());
+        state.putBoolean(EXTRA_WIND_NOISE_REDUCTION, isWindNoiseReductionEnabled());
+        if (Build.VERSION.SDK_INT >= 23 && getAudioInput() != null) {
+            state.putInt(EXTRA_AUDIO_INPUT, getAudioInput().getId());
+        }
         if (mImagePendingConfirmation != null) {
             state.putString(EXTRA_PENDING_IMAGE_FILE_PATH, mImagePendingConfirmation.getAbsolutePath());
             String[] paths = new String[mImagePendingFiles.size()];
@@ -1215,6 +1335,16 @@ public class CameraView extends FrameLayout {
             setExtension(Extension.fromId(state.getInt(EXTRA_EXTENSION, Extension.NONE.id)));
             setStabilizationEnabled(state.getBoolean(EXTRA_STABILIZATION));
             setTimeLapseSpeed(state.getInt(EXTRA_TIME_LAPSE_SPEED, 1));
+            // After the switch, which goes back to the best available.
+            StabilizationMode pickedStabilization = named(StabilizationMode.class,
+                    state.getString(EXTRA_STABILIZATION_MODE), null);
+            if (pickedStabilization != null) {
+                setStabilizationMode(pickedStabilization);
+            }
+            setNoiseReduction(named(ProcessingLevel.class,
+                    state.getString(EXTRA_NOISE_REDUCTION), ProcessingLevel.AUTO));
+            setSharpening(named(ProcessingLevel.class,
+                    state.getString(EXTRA_SHARPENING), ProcessingLevel.AUTO));
             setLens(state.getParcelable(EXTRA_LENS));
             setExposureCompensation(state.getInt(EXTRA_EXPOSURE_COMPENSATION));
             setWhiteBalance(WhiteBalance.fromId(
@@ -1224,6 +1354,7 @@ public class CameraView extends FrameLayout {
             setIso(state.getInt(EXTRA_ISO, ISO_AUTO));
             setExposureTime(state.getLong(EXTRA_EXPOSURE_TIME, EXPOSURE_TIME_AUTO),
                     TimeUnit.NANOSECONDS);
+            setMetering(Metering.fromId(state.getInt(EXTRA_METERING, Metering.MATRIX.id)));
             setTorchEnabled(state.getBoolean(EXTRA_TORCH));
             setLowLightBoostEnabled(state.getBoolean(EXTRA_LOW_LIGHT_BOOST));
             setMotionPhotoEnabled(state.getBoolean(EXTRA_MOTION_PHOTO));
@@ -1233,6 +1364,13 @@ public class CameraView extends FrameLayout {
             setCaptureDelay(state.getLong(EXTRA_CAPTURE_DELAY));
             setGridEnabled(state.getBoolean(EXTRA_GRID));
             setLevelEnabled(state.getBoolean(EXTRA_LEVEL));
+            setAudioGain(state.getFloat(EXTRA_AUDIO_GAIN));
+            setAudioMuted(state.getBoolean(EXTRA_AUDIO_MUTED));
+            setWindNoiseReductionEnabled(state.getBoolean(EXTRA_WIND_NOISE_REDUCTION));
+            if (Build.VERSION.SDK_INT >= 23 && state.containsKey(EXTRA_AUDIO_INPUT)) {
+                setAudioInput(AudioInputs.find(getContext(), state.getInt(EXTRA_AUDIO_INPUT)));
+            }
+
 
             if (state.containsKey(EXTRA_PENDING_IMAGE_FILE_PATH)) {
                 File file = new File(state.getString(EXTRA_PENDING_IMAGE_FILE_PATH));
@@ -1256,6 +1394,23 @@ public class CameraView extends FrameLayout {
             super.onRestoreInstanceState(savedState);
         }
         mHasSavedState = false;
+    }
+
+    /**
+     * The constant of an enum a saved state names, or a fallback where it names none, as a state
+     * saved before the key existed does.
+     */
+    @Nullable
+    private static <T extends Enum<T>> T named(@NonNull Class<T> type, @Nullable String name,
+            @Nullable T fallback) {
+        if (name == null) {
+            return fallback;
+        }
+        try {
+            return Enum.valueOf(type, name);
+        } catch (IllegalArgumentException unknown) {
+            return fallback;
+        }
     }
 
     @MainThread
@@ -1951,7 +2106,14 @@ public class CameraView extends FrameLayout {
      */
     @VisibleForTesting
     static String pictureExtension(PictureFormat format) {
-        return format == PictureFormat.RAW ? ".dng" : ".jpg";
+        switch (format) {
+            case RAW:
+                return ".dng";
+            case HEIF:
+                return ".heic";
+            default:
+                return ".jpg";
+        }
     }
 
     /**
@@ -2146,6 +2308,8 @@ public class CameraView extends FrameLayout {
         exitBarcodeScanner();
         exitTextRecognizer();
         stopFrameAnalysis();
+        // What a long press held belongs to the scene it was pressed on.
+        releaseLongPressLock();
         mSubjectTracking.release();
         mLocationTracker.stop();
         mAmbientSensors.stop();
@@ -2291,6 +2455,7 @@ public class CameraView extends FrameLayout {
         // during the call.
         CaptureRequests.Request request = mPictureRequests.begin(file, listener);
         try {
+            mCameraModule.beginPicture(file);
             boolean motionPhoto = mCameraModule.beginMotionPhoto(file);
             // Freezing the preview to show the picture is right for a still, and wrong in the
             // middle of a recording: the recording would freeze with it. A motion photo keeps the
@@ -2318,7 +2483,9 @@ public class CameraView extends FrameLayout {
      * same size, quality and format, mirrored as the preview is, with the same Exif, including
      * where it was taken when the location is known, and drawn through the renderer, filter or
      * mask when one is drawing. Two things differ: the flash never fires, and no picture clicks.
-     * Where the shutter sound is on, or the device requires it, the burst plays a click looped at
+     * In {@link PictureFormat#HEIF}, where each picture is encoded from the camera's JPEG, the
+     * pictures are reported as they are encoded, so more slowly than they are taken. Where the
+     * shutter sound is on, or the device requires it, the burst plays a click looped at
      * its rate while it runs, and a tone once it ends. Image confirmation does not apply. While something is drawing, each picture is drawn and written
      * before the next is taken, so the burst is slower.</p>
      *
@@ -2372,7 +2539,9 @@ public class CameraView extends FrameLayout {
         Log.v(TAG, "Starting a burst");
         String name = new SimpleDateFormat(CAPTURE_NAME, Locale.US).format(new Date());
         BurstDelivery delivery = new BurstDelivery(listener, fileInGallery);
-        Burst burst = new Burst(directory, name, count, delivery);
+        boolean heif = format == PictureFormat.HEIF
+                && mCameraModule.isPictureFormatSupported(PictureFormat.HEIF);
+        Burst burst = new Burst(directory, name, count, heif, getPictureQuality(), delivery);
         delivery.mBurst = burst;
         mBurst = burst;
         mCameraModule.takeBurst(burst);
@@ -2706,8 +2875,8 @@ public class CameraView extends FrameLayout {
         if (!mCameraModule.isRecording() || mCameraModule.isRecordingPaused()) {
             return;
         }
-        if (!mCameraModule.isRecordingPauseSupported()) {
-            Log.w(TAG, "This camera cannot pause a recording");
+        if (!isRecordingPauseSupported()) {
+            Log.w(TAG, "This camera cannot pause this recording");
             return;
         }
         mCameraModule.pauseRecording();
@@ -2740,13 +2909,15 @@ public class CameraView extends FrameLayout {
      * recording when asked to pause.
      *
      * <p>Nor does every recording pause: a time-lapse doesn't on any camera, nor, on some, does
-     * an HDR recording while frames are drawn. While one of those records this is false, and
+     * an HDR recording while frames are drawn, or one whose sound takes a gain, a mute, wind
+     * reduction or a level listener. While one of those records this is false, and
      * {@link #pauseRecording()} leaves it recording and {@link #isRecordingPaused()} false. While
      * nothing records, this answers for a recording started with the settings as they stand.</p>
      */
     @MainThread
     public boolean isRecordingPauseSupported() {
-        return mCameraModule.isRecordingPauseSupported();
+        // Sound recorded apart from the picture has no pause to keep the two in step.
+        return mCameraModule.isRecordingPauseSupported() && !mCameraModule.recordsSoundApart();
     }
 
     /**
@@ -3978,9 +4149,12 @@ public class CameraView extends FrameLayout {
      * Whether this camera can write pictures in a given format.
      *
      * <p>While a renderer, filter or mask is drawing, a picture is drawn as the preview shows it
-     * and written as a JPEG, so JPEG is the only format supported. Ultra HDR set beforehand
-     * falls back to JPEG, and a picture taken in RAW or RAW_JPEG set beforehand fails. Every
-     * format the camera writes is supported again once nothing is drawing.</p>
+     * and written as a JPEG, so JPEG, and HEIF encoded from it, are the only formats supported.
+     * Ultra HDR set beforehand falls back to JPEG, and a picture taken in RAW or RAW_JPEG set
+     * beforehand fails. Every format the camera writes is supported again once nothing is
+     * drawing.</p>
+     *
+     * <p>HEIF is supported in sRGB only: in {@link ColorSpace#DISPLAY_P3}, pictures stay JPEG.</p>
      */
     @MainThread
     public boolean isPictureFormatSupported(PictureFormat format) {
@@ -4138,6 +4312,7 @@ public class CameraView extends FrameLayout {
             return;
         }
         cancelZoomAnimation();
+        releaseLongPressLock();
         mRequestedLensFacing = null;
         // A subject seen through one lens is not in the other's frames, and the frames are sized
         // for the old lens, so both go; the next tap starts them again.
@@ -4163,6 +4338,7 @@ public class CameraView extends FrameLayout {
         }
 
         cancelZoomAnimation();
+        releaseLongPressLock();
         mSubjectTracking.release();
         mCameraModule.setLensFacing(lensFacing);
     }
@@ -4332,6 +4508,9 @@ public class CameraView extends FrameLayout {
         }
         if (mFocusListener != null) {
             mFocusListener.onFocusCompleted(area, locked);
+        }
+        if (mLongPressLockPending) {
+            holdLongPressLock();
         }
     }
 
@@ -4660,6 +4839,149 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * The sound inputs a recording can be made from: the built-in microphones, and whatever is
+     * plugged in or paired, such as a USB or wired microphone or a Bluetooth headset. Each has
+     * a product name and a type to show the user. Ask again when one is connected or removed,
+     * which {@link AudioManager#registerAudioDeviceCallback} hears.
+     */
+    @RequiresApi(23)
+    @MainThread
+    @NonNull
+    public List<AudioDeviceInfo> getAudioInputs() {
+        return AudioInputs.list(getContext());
+    }
+
+    /**
+     * Records from one of {@link #getAudioInputs()}, or with null, the default, from the
+     * microphone the camera chooses: the one facing the same way. Read as each recording starts.
+     * An input that goes away while one runs hands it back to the camera's choice.
+     */
+    @RequiresApi(23)
+    @MainThread
+    public void setAudioInput(@Nullable AudioDeviceInfo input) {
+        if (postedToMainThread("setAudioInput", () -> setAudioInput(input))) {
+            return;
+        }
+        mProAudio.setInput(input);
+    }
+
+    /** Returns the input recordings are made from, or null for the camera's choice. */
+    @RequiresApi(23)
+    @MainThread
+    @Nullable
+    public AudioDeviceInfo getAudioInput() {
+        return mProAudio.getInput();
+    }
+
+    /**
+     * Raises or lowers the level recordings are made at, in dB, from -60 to 30. 0, the default,
+     * records the sound as the microphone gives it; above 0, what is pushed past full scale
+     * clips. It changes the level of a recording that is running already, provided this, mute,
+     * wind reduction or a level listener was set before it started.
+     */
+    @MainThread
+    public void setAudioGain(@FloatRange(from = -60, to = 30) float gainDb) {
+        if (postedToMainThread("setAudioGain", () -> setAudioGain(gainDb))) {
+            return;
+        }
+        mProAudio.setGainDb(gainDb);
+    }
+
+    /** Returns the gain recordings are made at, in dB. See {@link #setAudioGain}. */
+    @MainThread
+    public float getAudioGain() {
+        return mProAudio.getGainDb();
+    }
+
+    /**
+     * Silences recordings while keeping their sound track, so the file plays like any other and
+     * an editor sees its sound. Off by default. Like {@link #setAudioGain}, it reaches a
+     * recording already running, provided one of these was in use when it started.
+     */
+    @MainThread
+    public void setAudioMuted(boolean muted) {
+        if (postedToMainThread("setAudioMuted", () -> setAudioMuted(muted))) {
+            return;
+        }
+        mProAudio.setMuted(muted);
+    }
+
+    /** Returns whether recordings are silenced. See {@link #setAudioMuted}. */
+    @MainThread
+    public boolean isAudioMuted() {
+        return mProAudio.isMuted();
+    }
+
+    /**
+     * Cuts the rumble wind makes on the microphone, as a camera's low-cut filter does: below
+     * about 100 Hz, where voices and music have little. Off by default.
+     * {@link #isWindNoiseReductionSupported()} says whether this device can.
+     */
+    @MainThread
+    public void setWindNoiseReductionEnabled(boolean enabled) {
+        if (postedToMainThread("setWindNoiseReductionEnabled",
+                () -> setWindNoiseReductionEnabled(enabled))) {
+            return;
+        }
+        mProAudio.setWindReductionEnabled(enabled);
+    }
+
+    /** Returns whether wind's rumble is cut. See {@link #setWindNoiseReductionEnabled}. */
+    @MainThread
+    public boolean isWindNoiseReductionEnabled() {
+        return mProAudio.isWindReductionEnabled();
+    }
+
+    /** Whether {@link #setWindNoiseReductionEnabled} can cut wind here: from Android 4.1. */
+    @MainThread
+    public boolean isWindNoiseReductionSupported() {
+        return Build.VERSION.SDK_INT >= 16;
+    }
+
+    /**
+     * Reports the level of the sound being recorded, twenty times a second while a recording
+     * runs, for a meter the app draws; or stops with null. Set it before the recording starts.
+     */
+    @MainThread
+    public void setOnAudioLevelListener(@Nullable OnAudioLevelListener listener) {
+        if (postedToMainThread("setOnAudioLevelListener",
+                () -> setOnAudioLevelListener(listener))) {
+            return;
+        }
+        mProAudio.setLevelListener(listener);
+    }
+
+    /** What the app asks of recordings' sound beyond what the camera does on its own. */
+    @NonNull
+    ProAudio getProAudio() {
+        return mProAudio;
+    }
+
+    /**
+     * Puts a processor between the microphone and the encoder of recordings that start from
+     * now, ahead of the gain, mute, wind reduction and the level meter. Recordings it reaches
+     * take the path that reads the microphone itself.
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void addSoundProcessor(@NonNull PcmProcessor processor) {
+        mProAudio.addProcessor(processor);
+    }
+
+    /**
+     * Takes a processor {@link #addSoundProcessor} put in back out.
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void removeSoundProcessor(@NonNull PcmProcessor processor) {
+        mProAudio.removeProcessor(processor);
+    }
+
+    /**
      * Plays a sound of the app's own in place of the platform's shutter click, or the click
      * again for 0. Recordings keep the platform's tones.
      *
@@ -4803,6 +5125,97 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isStabilizationSupported() {
         return mCameraModule.isStabilizationSupported();
+    }
+
+    /**
+     * Picks one kind of stabilization rather than the best available. {@link StabilizationMode#OFF}
+     * turns every kind off, the lens's too, where {@code setStabilizationEnabled(false)} leaves
+     * the camera's own default. Any other mode turns stabilization on, as
+     * {@link #isStabilizationEnabled()} then says. An open camera without the mode, as
+     * {@link #getSupportedStabilizationModes()} says, logs and ignores it. Picked while closed,
+     * it is kept across lenses, and one that lacks it applies the best it has.
+     * {@link #setStabilizationEnabled} goes back to the best available. Changing it reconfigures
+     * the camera, as turning stabilization on does.
+     */
+    @MainThread
+    public void setStabilizationMode(@NonNull StabilizationMode mode) {
+        if (postedToMainThread("setStabilizationMode", () -> setStabilizationMode(mode))) {
+            return;
+        }
+        mCameraModule.setStabilizationMode(mode);
+    }
+
+    /**
+     * The mode picked, or with stabilization turned on the best this camera has, or
+     * {@link StabilizationMode#OFF}.
+     */
+    @MainThread
+    @NonNull
+    public StabilizationMode getStabilizationMode() {
+        return mCameraModule.getStabilizationMode();
+    }
+
+    /** The modes this camera has, always with {@link StabilizationMode#OFF}. */
+    @MainThread
+    @NonNull
+    public Set<StabilizationMode> getSupportedStabilizationModes() {
+        return mCameraModule.getSupportedStabilizationModes();
+    }
+
+    /**
+     * How much the camera reduces noise, {@link ProcessingLevel#AUTO} by default. It applies to
+     * the preview, pictures and recordings. An open camera without the level, as
+     * {@link #getSupportedNoiseReductions()} says, logs and ignores it. Set while closed, it is
+     * kept across lenses, and one that lacks it keeps its own, as with AUTO.
+     */
+    @MainThread
+    public void setNoiseReduction(@NonNull ProcessingLevel level) {
+        if (postedToMainThread("setNoiseReduction", () -> setNoiseReduction(level))) {
+            return;
+        }
+        mCameraModule.setNoiseReduction(level);
+    }
+
+    /** The noise reduction set, {@link ProcessingLevel#AUTO} unless one was picked. */
+    @MainThread
+    @NonNull
+    public ProcessingLevel getNoiseReduction() {
+        return mCameraModule.getNoiseReduction();
+    }
+
+    /** The noise reduction levels this camera has, always with {@link ProcessingLevel#AUTO}. */
+    @MainThread
+    @NonNull
+    public Set<ProcessingLevel> getSupportedNoiseReductions() {
+        return mCameraModule.getSupportedNoiseReductions();
+    }
+
+    /**
+     * How much the camera sharpens edges, {@link ProcessingLevel#AUTO} by default. It applies to
+     * the preview, pictures and recordings. An open camera without the level, as
+     * {@link #getSupportedSharpenings()} says, logs and ignores it. Set while closed, it is kept
+     * across lenses, and one that lacks it keeps its own, as with AUTO.
+     */
+    @MainThread
+    public void setSharpening(@NonNull ProcessingLevel level) {
+        if (postedToMainThread("setSharpening", () -> setSharpening(level))) {
+            return;
+        }
+        mCameraModule.setSharpening(level);
+    }
+
+    /** The sharpening set, {@link ProcessingLevel#AUTO} unless one was picked. */
+    @MainThread
+    @NonNull
+    public ProcessingLevel getSharpening() {
+        return mCameraModule.getSharpening();
+    }
+
+    /** The sharpening levels this camera has, always with {@link ProcessingLevel#AUTO}. */
+    @MainThread
+    @NonNull
+    public Set<ProcessingLevel> getSupportedSharpenings() {
+        return mCameraModule.getSupportedSharpenings();
     }
 
     /**
@@ -4997,6 +5410,128 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isExposureCompensationSupported() {
         return mCameraModule.isExposureCompensationSupported();
+    }
+
+    /**
+     * Holds the camera's automatic exposure where it has settled, or lets it follow the scene
+     * again. Off by default.
+     *
+     * <p>While held, the exposure stays put as the scene brightens or darkens, as a camera app's
+     * AE lock does; {@link #setExposureCompensation} still shifts it. It takes a camera that can
+     * hold its exposure ({@link #isExposureLockSupported()}); on one that cannot, the request is
+     * kept and does nothing. A request made before the camera opens is kept, and so is one across
+     * a lens switch: the camera that opens holds whatever exposure it settles on first.</p>
+     */
+    @MainThread
+    public void setExposureLocked(boolean locked) {
+        if (postedToMainThread("setExposureLocked", () -> setExposureLocked(locked))) {
+            return;
+        }
+        mCameraModule.setAppExposureLocked(locked);
+    }
+
+    /**
+     * Returns whether {@link #setExposureLocked} holds the exposure. It reports the request, so a
+     * long press holding the exposure ({@link Gesture#LONG_PRESS_LOCK}) leaves it false.
+     */
+    @MainThread
+    public boolean isExposureLocked() {
+        return mCameraModule.isAppExposureLocked();
+    }
+
+    /** Returns whether the active camera can hold its automatic exposure. */
+    @MainThread
+    public boolean isExposureLockSupported() {
+        return mCameraModule.canLockExposure();
+    }
+
+    /**
+     * Holds the camera's automatic white balance where it has settled, or lets it follow the
+     * light again. Off by default.
+     *
+     * <p>While held, colours stay as they are when the light changes, so a scene lit by mixed
+     * light does not drift as the camera moves. It takes a camera that can hold its white balance
+     * ({@link #isWhiteBalanceLockSupported()}); on one that cannot, the request is kept and does
+     * nothing. It is kept before the camera opens and across a lens switch, as
+     * {@link #setExposureLocked} is.</p>
+     */
+    @MainThread
+    public void setWhiteBalanceLocked(boolean locked) {
+        if (postedToMainThread("setWhiteBalanceLocked", () -> setWhiteBalanceLocked(locked))) {
+            return;
+        }
+        mCameraModule.setAppWhiteBalanceLocked(locked);
+    }
+
+    /** Returns whether {@link #setWhiteBalanceLocked} holds the white balance. */
+    @MainThread
+    public boolean isWhiteBalanceLocked() {
+        return mCameraModule.isAppWhiteBalanceLocked();
+    }
+
+    /** Returns whether the active camera can hold its automatic white balance. */
+    @MainThread
+    public boolean isWhiteBalanceLockSupported() {
+        return mCameraModule.canLockWhiteBalance();
+    }
+
+    /**
+     * Holds the focus where it is, or lets the camera focus continuously again. Off by default.
+     *
+     * <p>While held, the camera stops refocusing as the scene moves; {@link #focus(Rect, Rect)}
+     * and a tap on the preview still focus on a point, and the focus is then held there. It
+     * takes a camera that can focus ({@link #isFocusSupported()}); on one that cannot, the request
+     * is kept and does nothing. It is kept before the camera opens and across a lens switch, as
+     * {@link #setExposureLocked} is.</p>
+     */
+    @MainThread
+    public void setFocusLocked(boolean locked) {
+        if (postedToMainThread("setFocusLocked", () -> setFocusLocked(locked))) {
+            return;
+        }
+        mCameraModule.setAppFocusLocked(locked);
+    }
+
+    /**
+     * Returns whether {@link #setFocusLocked} holds the focus. It reports the request, so a long
+     * press holding the focus ({@link Gesture#LONG_PRESS_LOCK}) leaves it false.
+     */
+    @MainThread
+    public boolean isFocusLocked() {
+        return mCameraModule.isAppFocusLocked();
+    }
+
+    /**
+     * Chooses how the camera meters the scene to set its exposure. {@link Metering#MATRIX} by
+     * default.
+     *
+     * <p>A camera that cannot meter the way asked ({@link #getSupportedMetering()}) keeps metering
+     * the whole frame, and the choice is kept for the next camera that can. It is kept before the
+     * camera opens and across a lens switch, and saved with the view's state.</p>
+     */
+    @MainThread
+    public void setMetering(@NonNull Metering metering) {
+        if (postedToMainThread("setMetering", () -> setMetering(metering))) {
+            return;
+        }
+        mCameraModule.setMetering(metering);
+    }
+
+    /** Returns how the camera meters the scene. See {@link #setMetering}. */
+    @MainThread
+    @NonNull
+    public Metering getMetering() {
+        return mCameraModule.getMetering();
+    }
+
+    /**
+     * Returns the ways the active camera can meter: always {@link Metering#MATRIX}, and the
+     * others on a camera that can be told where to meter.
+     */
+    @MainThread
+    @NonNull
+    public Set<Metering> getSupportedMetering() {
+        return mCameraModule.getSupportedMetering();
     }
 
     /**
@@ -5743,6 +6278,8 @@ public class CameraView extends FrameLayout {
                         // A tap on a code, or beside a lifted one, is the highlight's.
                         break;
                     }
+                    // A tap lets go of what a long press held.
+                    releaseLongPressLock();
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.ICE_CREAM_SANDWICH_MR1
                             && hasOnClickListeners()) {
                         performClick();
@@ -5757,6 +6294,47 @@ public class CameraView extends FrameLayout {
             dispatchGesture(gesture);
         }
         return true;
+    }
+
+    /**
+     * Focuses and meters at a point on the preview, then holds both there once the focus has
+     * finished, for {@link Gesture#LONG_PRESS_LOCK}.
+     */
+    @MainThread
+    private void lockAt(float x, float y) {
+        releaseLongPressLock();
+        Rect focusArea = meteringArea(x, y, 1f);
+        Rect meteringArea = meteringArea(x, y, 1.5f);
+        if (!isFocusSupported() || area(focusArea) == 0 || area(meteringArea) == 0) {
+            // Nothing to focus, so the exposure is held where it is.
+            holdLongPressLock();
+            return;
+        }
+        mLongPressLockPending = true;
+        focus(focusArea, meteringArea);
+    }
+
+    /** Holds what a long press asked for, and tells the app. */
+    @MainThread
+    private void holdLongPressLock() {
+        mLongPressLockPending = false;
+        mCameraModule.setLongPressLocked(true);
+        if (mFocusReticleEnabled && mFocusReticle != null) {
+            mFocusReticle.hold();
+        }
+        dispatchGesture(Gesture.LONG_PRESS_LOCK);
+    }
+
+    /** Lets go of what a long press held, or was about to. */
+    @MainThread
+    private void releaseLongPressLock() {
+        mLongPressLockPending = false;
+        if (mCameraModule.isLongPressLocked()) {
+            mCameraModule.setLongPressLocked(false);
+            if (mFocusReticle != null) {
+                mFocusReticle.release();
+            }
+        }
     }
 
     /** Tells the app's listener about a gesture it turned on. */
@@ -5822,7 +6400,18 @@ public class CameraView extends FrameLayout {
          * cameras on it. The first tap still focuses, or clicks, as a tap does; the second only
          * reports the gesture.
          */
-        DOUBLE_TAP(1);
+        DOUBLE_TAP(1),
+        /**
+         * A finger held still on the preview past the long-press timeout. Samsung's and Pixel's
+         * cameras lock exposure and focus on it, and so does this view while it is turned on: it
+         * focuses and meters where the finger is, then holds both there, with the reticle kept
+         * up in its locked colour, until the next tap. It is reported once both are held.
+         *
+         * <p>The hold is the gesture's own, beside {@link #setExposureLocked} and
+         * {@link #setFocusLocked}, which it leaves as they are; an app with its own lock UI turns
+         * this off and uses those.</p>
+         */
+        LONG_PRESS_LOCK(2);
 
         /** Stable saved-state identifier, a bit in the mask {@link #toMask} makes. */
         private final int id;
@@ -6321,6 +6910,17 @@ public class CameraView extends FrameLayout {
         /** Called on the main thread, once per change. */
         @MainThread
         void onZoomChanged(float zoomRatio);
+    }
+
+    /** Hears the level of the sound being recorded. See {@link #setOnAudioLevelListener}. */
+    public interface OnAudioLevelListener {
+        /**
+         * Called on the main thread with the last 50 ms of sound's level, in dBFS: its loudest
+         * sample, 0 at full scale, and its RMS, where a full-scale sine wave reads -3. Both are
+         * negative infinity in silence, as while muted.
+         */
+        @MainThread
+        void onAudioLevel(float peakDbfs, float rmsDbfs);
     }
 
     private class PinchToZoomGestureDetector extends ScaleGestureDetector implements ScaleGestureDetector.OnScaleGestureListener {

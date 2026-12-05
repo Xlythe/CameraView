@@ -9,7 +9,9 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.hardware.display.DisplayManager
 import android.hardware.display.DisplayManager.DisplayListener
+import android.media.AudioDeviceInfo
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Parcelable
@@ -49,6 +51,7 @@ import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.ZoomPreset
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
+import com.xlythe.view.camera.gl.ColorLut
 import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.text.RecognizedText
@@ -59,6 +62,9 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.nanoseconds
 import kotlin.time.Duration
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val TAG = "Camera"
 
@@ -97,7 +103,23 @@ enum class Gesture {
      * Two taps in quick succession at about the same place, on which Instagram and Snapchat switch
      * cameras. The first tap still focuses; the second only reports the gesture.
      */
-    DOUBLE_TAP
+    DOUBLE_TAP,
+    /**
+     * A finger held still on the preview, on which Samsung's and Pixel's cameras lock exposure and
+     * focus. The camera focuses and meters there and holds both, with the reticle kept up in its
+     * locked colour, until the next tap; it is reported once both are held.
+     */
+    LONG_PRESS_LOCK
+}
+
+/** How the camera meters the scene to set its exposure. See [CameraState.supportedMetering]. */
+enum class Metering {
+    /** The whole frame, as the camera weighs it itself. */
+    MATRIX,
+    /** The whole frame, weighted towards the middle. */
+    CENTER_WEIGHTED,
+    /** A small spot where the preview was last tapped or focused on, or the middle before that. */
+    SPOT
 }
 
 /** The range of colours a picture is recorded in. See [CameraState.supportedColorSpaces]. */
@@ -106,18 +128,44 @@ enum class ColorSpace {
     DISPLAY_P3
 }
 
-/** The file a picture is written as. See [CameraState.supportedPictureFormats]. */
+/** How much a camera processes noise or edges. See [CameraView.ProcessingLevel]. */
+enum class ProcessingLevel {
+    AUTO,
+    OFF,
+    FAST,
+    HIGH_QUALITY
+}
+
+/** Which stabilization a camera applies. See [CameraView.StabilizationMode]. */
+enum class StabilizationMode {
+    OFF,
+    STANDARD,
+    PREVIEW,
+    OPTICAL
+}
+
+/**
+ * The file a picture is written as. See [CameraState.supportedPictureFormats], and
+ * [CameraView.PictureFormat] for what each writes.
+ */
 enum class PictureFormat {
     JPEG,
     ULTRA_HDR,
     RAW,
-    RAW_JPEG
+    RAW_JPEG,
+    HEIF
 }
 
 /** Standard or high dynamic range video. See [CameraState.supportedDynamicRanges]. */
 enum class DynamicRange {
     SDR,
-    HDR
+    HDR,
+    /**
+     * A flat log recording for grading, in 10 bits, previewed through the LUT that
+     * `ColorLut.logLut()` hands out. [CameraState.supportedDynamicRanges] says where it can be
+     * recorded.
+     */
+    LOG
 }
 
 /** What a sweep covers. See [CameraController.startPanorama]. */
@@ -288,6 +336,28 @@ data class CameraState(
      * any camera, nor, on some, does an HDR recording while frames are drawn.
      */
     val isRecordingPauseSupported: Boolean = false,
+    /**
+     * The sound inputs [CameraSettings.audioInput] takes: the built-in microphones and whatever
+     * is plugged in or paired, as they were when the camera opened or last recomposed.
+     */
+    val audioInputs: List<AudioDeviceInfo> = emptyList(),
+    /** Whether [CameraSettings.windNoiseReductionEnabled] cuts wind here. */
+    val isWindNoiseReductionSupported: Boolean = false,
+    /** The levels [CameraSettings.noiseReduction] takes on this camera, always with AUTO. */
+    val supportedNoiseReductions: Set<ProcessingLevel> = setOf(ProcessingLevel.AUTO),
+    /** The levels [CameraSettings.sharpening] takes on this camera, always with AUTO. */
+    val supportedSharpenings: Set<ProcessingLevel> = setOf(ProcessingLevel.AUTO),
+    /** The modes [CameraSettings.stabilizationMode] takes on this camera, always with OFF. */
+    val supportedStabilizationModes: Set<StabilizationMode> = setOf(StabilizationMode.OFF),
+    /** Whether this camera can hold its automatic exposure where it has settled. */
+    val isExposureLockSupported: Boolean = false,
+    /** Whether this camera can hold its automatic white balance where it has settled. */
+    val isWhiteBalanceLockSupported: Boolean = false,
+    /**
+     * The ways this camera can meter: always [Metering.MATRIX], and the others on a camera that
+     * can be told where to meter.
+     */
+    val supportedMetering: Set<Metering> = emptySet(),
     /**
      * The physical lenses behind the camera, widest first, for [CameraSettings.lens], or empty
      * where there is no choice. See [CameraView.getLenses].
@@ -626,6 +696,13 @@ interface CameraController {
 
     /** Stops replacing the background, and draws through [Camera]'s frameRenderer again. */
     fun exitBackgroundReplacement()
+
+    /**
+     * The LUT that grades a [DynamicRange.LOG] recording, the one its preview was shown
+     * through: a `.cube` file in the app's cache, 33 samples a side, from the log curve to sRGB.
+     * Null while no camera shows this controller, or if the file can't be written.
+     */
+    suspend fun getLogLut(): Uri? = null
 
     /**
      * Paints [mask]'s texture onto every face the camera sees, in place of [Camera]'s
@@ -1122,6 +1199,18 @@ private class CameraControllerImpl(
         onCameraStateChanged()
     }
 
+    override suspend fun getLogLut(): Uri? {
+        val view = getView() ?: return null
+        return withContext(Dispatchers.IO) {
+            try {
+                ColorLut.logLut(view.context)
+            } catch (e: IOException) {
+                Log.e(TAG, "Unable to write the log LUT", e)
+                null
+            }
+        }
+    }
+
     override fun exitBackgroundReplacement() {
         val view = getView()
         if (view == null) {
@@ -1245,6 +1334,17 @@ private fun CameraView.readCameraState(): CameraState {
         maxExposureTime = getMaxExposureTime(TimeUnit.NANOSECONDS).nanoseconds,
         isRecordingPaused = isRecordingPaused,
         isRecordingPauseSupported = isRecordingPauseSupported,
+        audioInputs = if (Build.VERSION.SDK_INT >= 23) audioInputs else emptyList(),
+        isWindNoiseReductionSupported = isWindNoiseReductionSupported,
+        supportedNoiseReductions = supportedNoiseReductions.mapTo(mutableSetOf()) { it.toCompose() },
+        supportedSharpenings = supportedSharpenings.mapTo(mutableSetOf()) { it.toCompose() },
+        supportedStabilizationModes =
+            supportedStabilizationModes.mapTo(mutableSetOf()) { it.toCompose() },
+        isExposureLockSupported = isExposureLockSupported,
+        isWhiteBalanceLockSupported = isWhiteBalanceLockSupported,
+        supportedMetering = supported(Metering.entries) {
+            getSupportedMetering().contains(it.toCameraView())
+        },
         lenses = lenses
     )
 }
@@ -1258,6 +1358,12 @@ private fun WhiteBalance.toCameraView() = when (this) {
     WhiteBalance.TUNGSTEN -> CameraView.WhiteBalance.TUNGSTEN
     WhiteBalance.FLUORESCENT -> CameraView.WhiteBalance.FLUORESCENT
     WhiteBalance.WARM_FLUORESCENT -> CameraView.WhiteBalance.WARM_FLUORESCENT
+}
+
+private fun Metering.toCameraView() = when (this) {
+    Metering.MATRIX -> CameraView.Metering.MATRIX
+    Metering.CENTER_WEIGHTED -> CameraView.Metering.CENTER_WEIGHTED
+    Metering.SPOT -> CameraView.Metering.SPOT
 }
 
 private fun Quality.toCameraView() = when (this) {
@@ -1282,11 +1388,13 @@ private fun LensFacing.toCameraView() = when (this) {
 private fun Gesture.toCameraView() = when (this) {
     Gesture.SWIPE_VERTICAL -> CameraView.Gesture.SWIPE_VERTICAL
     Gesture.DOUBLE_TAP -> CameraView.Gesture.DOUBLE_TAP
+    Gesture.LONG_PRESS_LOCK -> CameraView.Gesture.LONG_PRESS_LOCK
 }
 
 private fun CameraView.Gesture.toCompose() = when (this) {
     CameraView.Gesture.SWIPE_VERTICAL -> Gesture.SWIPE_VERTICAL
     CameraView.Gesture.DOUBLE_TAP -> Gesture.DOUBLE_TAP
+    CameraView.Gesture.LONG_PRESS_LOCK -> Gesture.LONG_PRESS_LOCK
 }
 
 private fun ColorSpace.toCameraView() = when (this) {
@@ -1294,16 +1402,26 @@ private fun ColorSpace.toCameraView() = when (this) {
     ColorSpace.DISPLAY_P3 -> CameraView.ColorSpace.DISPLAY_P3
 }
 
+private fun ProcessingLevel.toCameraView() = CameraView.ProcessingLevel.valueOf(name)
+
+private fun CameraView.ProcessingLevel.toCompose() = ProcessingLevel.valueOf(name)
+
+private fun StabilizationMode.toCameraView() = CameraView.StabilizationMode.valueOf(name)
+
+private fun CameraView.StabilizationMode.toCompose() = StabilizationMode.valueOf(name)
+
 private fun PictureFormat.toCameraView() = when (this) {
     PictureFormat.JPEG -> CameraView.PictureFormat.JPEG
     PictureFormat.ULTRA_HDR -> CameraView.PictureFormat.ULTRA_HDR
     PictureFormat.RAW -> CameraView.PictureFormat.RAW
     PictureFormat.RAW_JPEG -> CameraView.PictureFormat.RAW_JPEG
+    PictureFormat.HEIF -> CameraView.PictureFormat.HEIF
 }
 
 private fun DynamicRange.toCameraView() = when (this) {
     DynamicRange.SDR -> CameraView.DynamicRange.SDR
     DynamicRange.HDR -> CameraView.DynamicRange.HDR
+    DynamicRange.LOG -> CameraView.DynamicRange.LOG
 }
 
 private fun PanoramaMode.toCameraView() = when (this) {
@@ -1369,6 +1487,10 @@ private fun Extension.toCameraView() = when (this) {
  * @param onReadings Receives what the camera exposes at, where it focuses and the colour
  *  temperature it balances for, for a pro readout: at most four times a second, and only when
  *  something changed. Null, the default, asks the camera for none of it.
+ * @param onAudioLevel Receives the level of the sound being recorded, twenty times a second while
+ *  a recording runs, in dBFS: its loudest sample, 0 at full scale, and its RMS, where a
+ *  full-scale sine wave reads -3; both negative infinity in silence. Null, the default, measures
+ *  nothing. Give it before the recording starts.
  */
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
@@ -1393,8 +1515,11 @@ fun Camera(
     onCountdown: (remainingMillis: Long) -> Unit = {},
     onCountdownCancelled: () -> Unit = {},
     onReadings: ((readings: CameraReadings) -> Unit)? = null,
+    onAudioLevel: ((peakDbfs: Float, rmsDbfs: Float) -> Unit)? = null,
 ) {
     val zoomSync = remember { ZoomSync() }
+    val context = LocalContext.current
+    LaunchedEffect(settings) { settings.restoreAudioInput(context) }
     val hoisted = controller as? HoistedCameraController
     // A controller from elsewhere, such as a test's fake, is not bound to anything; the camera
     // still runs from the settings.
@@ -1440,6 +1565,9 @@ fun Camera(
         extension = settings.extension,
         pictureQuality = settings.pictureQuality,
         stabilizationEnabled = settings.stabilizationEnabled,
+        stabilizationMode = settings.stabilizationMode,
+        noiseReduction = settings.noiseReduction,
+        sharpening = settings.sharpening,
         lowLightBoostEnabled = settings.lowLightBoostEnabled,
         motionPhotoEnabled = settings.motionPhotoEnabled,
         timeLapseSpeed = settings.timeLapseSpeed,
@@ -1457,6 +1585,15 @@ fun Camera(
         colorTint = settings.colorTint,
         iso = settings.iso,
         exposureTime = settings.exposureTime,
+        audioInput = settings.audioInput,
+        audioGain = settings.audioGain,
+        audioMuted = settings.audioMuted,
+        windNoiseReductionEnabled = settings.windNoiseReductionEnabled,
+        onAudioLevel = onAudioLevel,
+        exposureLocked = settings.exposureLocked,
+        whiteBalanceLocked = settings.whiteBalanceLocked,
+        focusLocked = settings.focusLocked,
+        metering = settings.metering,
         lens = settings.lens,
         controller = bound,
         state = published,
@@ -2297,6 +2434,9 @@ private fun CameraImpl(
     extension: Extension,
     pictureQuality: Int,
     stabilizationEnabled: Boolean,
+    stabilizationMode: StabilizationMode? = null,
+    noiseReduction: ProcessingLevel = ProcessingLevel.AUTO,
+    sharpening: ProcessingLevel = ProcessingLevel.AUTO,
     lowLightBoostEnabled: Boolean,
     motionPhotoEnabled: Boolean,
     timeLapseSpeed: Int,
@@ -2314,6 +2454,15 @@ private fun CameraImpl(
     colorTint: Int = 0,
     iso: Int = CameraView.ISO_AUTO,
     exposureTime: Duration? = null,
+    audioInput: AudioDeviceInfo? = null,
+    audioGain: Float = 0f,
+    audioMuted: Boolean = false,
+    windNoiseReductionEnabled: Boolean = false,
+    onAudioLevel: ((peakDbfs: Float, rmsDbfs: Float) -> Unit)? = null,
+    exposureLocked: Boolean = false,
+    whiteBalanceLocked: Boolean = false,
+    focusLocked: Boolean = false,
+    metering: Metering = Metering.MATRIX,
     lens: CameraLens? = null,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
@@ -2361,7 +2510,13 @@ private fun CameraImpl(
     val readingsListener = remember {
         CameraView.OnCameraReadingsListener { readings -> currentOnReadings?.invoke(readings) }
     }
+    val currentOnAudioLevel by rememberUpdatedState(onAudioLevel)
     val currentState by rememberUpdatedState(state)
+    // Installed only while a callback is given, since a level listener is what makes a recording
+    // measure its sound.
+    val audioLevelListener = remember {
+        CameraView.OnAudioLevelListener { peak, rms -> currentOnAudioLevel?.invoke(peak, rms) }
+    }
 
     // Takes the camera as an argument rather than closing over it, because it is declared ahead of
     // the view so that the listeners installed on the view can publish through it.
@@ -2547,8 +2702,13 @@ private fun CameraImpl(
             cameraView.setOnCameraStateChangedListener(null)
             cameraView.setOnZoomChangedListener(null)
             cameraView.setOnGestureListener(null)
+            cameraView.setOnAudioLevelListener(null)
         }
     }
+
+    // Whether the last update handed the view a stabilization mode, which the switch then has to
+    // clear when the mode goes back to null. A plain holder, so writing it recomposes nothing.
+    val stabilizationModeHanded = remember { BooleanArray(1) }
 
     // Wrap our View in a Composable, and then keep it up to date on updates.
     AndroidView(factory = { _ -> cameraView }, update = { view ->
@@ -2591,8 +2751,23 @@ private fun CameraImpl(
             view.extension = extension.toCameraView()
         }
         view.pictureQuality = pictureQuality
-        if (view.isStabilizationEnabled != stabilizationEnabled) {
+        if (stabilizationMode != null) {
+            // A mode picked wins over the switch, and turns it on or off itself.
+            if (view.stabilizationMode != stabilizationMode.toCameraView()) {
+                view.stabilizationMode = stabilizationMode.toCameraView()
+            }
+            stabilizationModeHanded[0] = true
+        } else if (view.isStabilizationEnabled != stabilizationEnabled
+            || stabilizationModeHanded[0]) {
+            // The switch goes back to the best available, dropping a mode handed before.
             view.isStabilizationEnabled = stabilizationEnabled
+            stabilizationModeHanded[0] = false
+        }
+        if (view.noiseReduction != noiseReduction.toCameraView()) {
+            view.noiseReduction = noiseReduction.toCameraView()
+        }
+        if (view.sharpening != sharpening.toCameraView()) {
+            view.sharpening = sharpening.toCameraView()
         }
         view.isLowLightBoostEnabled = lowLightBoostEnabled
         view.isMotionPhotoEnabled = motionPhotoEnabled
@@ -2622,6 +2797,25 @@ private fun CameraImpl(
             view.setExposureTime(exposureNanos, TimeUnit.NANOSECONDS)
         }
         view.setOnCameraReadingsListener(if (onReadings != null) readingsListener else null)
+        if (Build.VERSION.SDK_INT >= 23) {
+            view.audioInput = audioInput
+        }
+        view.audioGain = audioGain
+        view.isAudioMuted = audioMuted
+        view.isWindNoiseReductionEnabled = windNoiseReductionEnabled
+        view.setOnAudioLevelListener(if (onAudioLevel != null) audioLevelListener else null)
+        if (view.isExposureLocked != exposureLocked) {
+            view.isExposureLocked = exposureLocked
+        }
+        if (view.isWhiteBalanceLocked != whiteBalanceLocked) {
+            view.isWhiteBalanceLocked = whiteBalanceLocked
+        }
+        if (view.isFocusLocked != focusLocked) {
+            view.isFocusLocked = focusLocked
+        }
+        if (view.metering != metering.toCameraView()) {
+            view.metering = metering.toCameraView()
+        }
         // Picking one reconfigures the camera, so only a change reaches the view.
         if (view.lens != lens) {
             view.lens = lens

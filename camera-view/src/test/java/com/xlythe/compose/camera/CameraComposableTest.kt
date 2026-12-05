@@ -615,6 +615,10 @@ class CameraComposableTest {
         assertEquals(1 / 6f, published.exposureCompensationStep, 1e-6f)
         assertTrue(published.isStabilizationSupported)
         assertFalse(published.isLowLightBoostSupported)
+        assertEquals(StabilizationMode.values().toSet(), published.supportedStabilizationModes)
+        assertEquals("a camera listing no levels offers AUTO alone",
+            setOf(ProcessingLevel.AUTO), published.supportedNoiseReductions)
+        assertEquals(setOf(ProcessingLevel.AUTO), published.supportedSharpenings)
         assertTrue("a camera with one lens offers no choice", published.lenses.isEmpty())
     }
 
