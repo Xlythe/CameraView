@@ -22,6 +22,8 @@ public class CameraXAspectRatioTest {
     @Test
     public void eachRatioReachesTheRecorder() {
         assertEquals(AspectRatio.RATIO_4_3, recorded(CameraView.AspectRatio.RATIO_4_3));
+        assertEquals("a square's recording stays 4:3",
+                AspectRatio.RATIO_4_3, recorded(CameraView.AspectRatio.RATIO_1_1));
         assertEquals(AspectRatio.RATIO_16_9, recorded(CameraView.AspectRatio.RATIO_16_9));
     }
 
