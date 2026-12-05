@@ -444,8 +444,14 @@ public final class PauseRecordingDeviceTest {
         long[] afterPause = framesAfter(frameNs, paused - framesBefore.offsetNs);
         Log.i(TAG, String.format(Locale.US, "%s: the movie holds %d frames from after the pause",
                 backend, afterPause.length));
-        Assume.assumeTrue(backend + " wrote only " + afterPause.length + " frames after the"
-                + " pause, too few to place it", afterPause.length >= MIN_MATCHED);
+        int heardAfter = 0;
+        for (long frame : heard) {
+            heardAfter += frame >= resuming ? 1 : 0;
+        }
+        Assume.assumeTrue(String.format(Locale.US, "%s wrote only %d frames after the pause, too"
+                        + " few to place it: the camera delivered %d after the resume, of %d in"
+                        + " all", backend, afterPause.length, heardAfter, heard.length),
+                afterPause.length >= MIN_MATCHED);
         Match framesAfter = Match.clearest(afterPause, false,
                 Math.min(MIN_STRETCH_FRAMES, afterPause.length), heard, FRAME_TOLERANCES_NS);
         long frameIntervalNs = medianInterval(frameNs);
