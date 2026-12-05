@@ -439,6 +439,12 @@ abstract class SessionImpl implements Camera2Module.Session {
      * parameter on many cameras and changing it for one capture would reconfigure the stream.</p>
      */
     void applyStabilization(@NonNull CaptureRequest.Builder builder) {
+        CameraView.StabilizationMode picked = mCamera2Module.getStabilizationModePicked();
+        // A lens without the mode picked applies the best it has, as stabilization turned on.
+        if (picked != null && mCamera2Module.getSupportedStabilizationModes().contains(picked)) {
+            applyStabilizationMode(builder, picked);
+            return;
+        }
         if (!mCamera2Module.isStabilizationEnabled()) {
             return;
         }
@@ -453,6 +459,60 @@ abstract class SessionImpl implements Camera2Module.Session {
         } else if (Camera2Module.offersOpticalStabilization(characteristics)) {
             builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
                     CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON);
+        }
+    }
+
+    /**
+     * Applies one stabilization mode this camera has, picked over the best available. The digital
+     * modes leave the lens to the camera, as CameraX does. The optical mode turns digital
+     * stabilization off, as the platform recommends, and OFF turns the lens's off too. STANDARD
+     * only steadies what goes to an encoder, so a session without one leaves it off.
+     */
+    private void applyStabilizationMode(@NonNull CaptureRequest.Builder builder,
+            @NonNull CameraView.StabilizationMode mode) {
+        switch (mode) {
+            case PREVIEW:
+                // Listed only from API 33; checked again for lint.
+                if (Build.VERSION.SDK_INT >= 33) {
+                    builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                            CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION);
+                }
+                break;
+            case STANDARD:
+                builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, feedsAnEncoder()
+                        ? CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
+                        : CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
+                break;
+            case OPTICAL:
+                builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
+                builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON);
+                break;
+            default:
+                builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
+                        CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
+                builder.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
+                break;
+        }
+    }
+
+    /**
+     * Applies the noise reduction and sharpening asked for, where either is not AUTO and this
+     * camera lists it. Otherwise the request's template chooses.
+     */
+    void applyProcessing(@NonNull CaptureRequest.Builder builder) {
+        CameraView.ProcessingLevel noiseReduction = mCamera2Module.getNoiseReduction();
+        Integer noiseReductionMode = Camera2Module.processingMode(noiseReduction);
+        if (noiseReductionMode != null
+                && mCamera2Module.getSupportedNoiseReductions().contains(noiseReduction)) {
+            builder.set(CaptureRequest.NOISE_REDUCTION_MODE, noiseReductionMode);
+        }
+        CameraView.ProcessingLevel sharpening = mCamera2Module.getSharpening();
+        Integer edgeMode = Camera2Module.processingMode(sharpening);
+        if (edgeMode != null && mCamera2Module.getSupportedSharpenings().contains(sharpening)) {
+            builder.set(CaptureRequest.EDGE_MODE, edgeMode);
         }
     }
 

@@ -145,6 +145,7 @@ class StreamSession extends PictureSession {
         applyRegions(builder);
         applyZoom(builder);
         applyStabilization(builder);
+        applyProcessing(builder);
         applyFaceDetection(builder);
         builder.addTarget(getPreviewSurface().getSurface());
         builder.addTarget(mStreamSurface.getSurface());

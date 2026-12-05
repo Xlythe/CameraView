@@ -509,6 +509,33 @@ public class LegacyCameraModuleTest {
         assertFalse(module.isLowLightBoostEnabled());
     }
 
+    /**
+     * The old API offers no stabilization mode beyond OFF and no processing level beyond AUTO,
+     * and refuses the others while open, as the other backends refuse what a camera lacks.
+     */
+    @Test
+    public void onlyOffAndAutoAreOfferedAndTheRestRefusedWhileOpen() {
+        assertEquals(EnumSet.of(CameraView.StabilizationMode.OFF),
+                module.getSupportedStabilizationModes());
+        assertEquals(EnumSet.of(CameraView.ProcessingLevel.AUTO),
+                module.getSupportedNoiseReductions());
+        assertEquals(EnumSet.of(CameraView.ProcessingLevel.AUTO),
+                module.getSupportedSharpenings());
+        module.open();
+
+        module.setStabilizationMode(CameraView.StabilizationMode.OPTICAL);
+        module.setNoiseReduction(CameraView.ProcessingLevel.OFF);
+        module.setSharpening(CameraView.ProcessingLevel.HIGH_QUALITY);
+
+        assertFalse(module.isStabilizationEnabled());
+        assertEquals(CameraView.StabilizationMode.OFF, module.getStabilizationMode());
+        assertEquals(CameraView.ProcessingLevel.AUTO, module.getNoiseReduction());
+        assertEquals(CameraView.ProcessingLevel.AUTO, module.getSharpening());
+
+        module.setStabilizationMode(CameraView.StabilizationMode.OFF);
+        assertEquals(CameraView.StabilizationMode.OFF, module.getStabilizationMode());
+    }
+
     /** A picture's Exif reports the index the camera took, times its step. */
     @Test
     public void aPictureRecordsTheExposureBias() throws Exception {

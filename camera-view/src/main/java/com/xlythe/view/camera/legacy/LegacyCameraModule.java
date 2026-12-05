@@ -16,6 +16,7 @@ import android.graphics.SurfaceTexture;
 import android.graphics.YuvImage;
 import android.hardware.Camera;
 import android.location.Location;
+import android.media.AudioDeviceInfo;
 import android.media.CamcorderProfile;
 import android.media.MediaRecorder;
 import android.os.Build;
@@ -61,6 +62,7 @@ import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.RequiresPermission;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
 import androidx.collection.ArrayMap;
@@ -308,7 +310,7 @@ public class LegacyCameraModule extends ICameraModule {
             mPreviewSize = chooseOptimalPreviewSize(mCamera.getParameters().getSupportedPreviewSizes(), getWidth(), getHeight());
             parameters.setPreviewSize(getPreviewWidth(), getPreviewHeight());
             parameters.setPictureFormat(ImageFormat.JPEG);
-            parameters.setJpegQuality(getPictureQuality());
+            parameters.setJpegQuality(stillJpegQuality());
             applyPictureSize(parameters);
             applyFlash(parameters);
             float zoomRatio = applyZoom(parameters, mZoomRatio);
@@ -388,6 +390,24 @@ public class LegacyCameraModule extends ICameraModule {
     @Override
     public boolean isCameraReady() {
         return mCamera != null;
+    }
+
+    /** A picture to be encoded as HEIF is taken at the highest JPEG quality, so it is set anew. */
+    @Override
+    public void setPictureFormat(CameraView.PictureFormat format) {
+        super.setPictureFormat(format);
+        if (mCamera == null) {
+            return;
+        }
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            if (parameters.getJpegQuality() != stillJpegQuality()) {
+                parameters.setJpegQuality(stillJpegQuality());
+                mCamera.setParameters(parameters);
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not change its JPEG quality", e);
+        }
     }
 
     @Override
@@ -1067,6 +1087,7 @@ public class LegacyCameraModule extends ICameraModule {
         }
     }
 
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     @Override
     public void startRecording(File file) {
         if (mCamera == null) {
@@ -1090,6 +1111,8 @@ public class LegacyCameraModule extends ICameraModule {
                     "The old camera API cannot record slow motion"));
             return;
         }
+        // Before the recorder is set up, which leaves out sound recorded apart.
+        boolean sound = !prepareRecordingSound(file);
         mVideoFile = file;
         mVideoRecorder = new MediaRecorder();
         mRecordingPaused = false;
@@ -1099,7 +1122,9 @@ public class LegacyCameraModule extends ICameraModule {
 
         int timeLapseSpeed = getTimeLapseSpeed();
         mRecordingTimeLapse = timeLapseSpeed > 1;
-        if (timeLapseSpeed == 1) {
+        // A time-lapse has no sound, since sound sped up that far is noise.
+        sound &= timeLapseSpeed == 1;
+        if (sound) {
             // CAMCORDER rather than MIC: on a phone with several microphones it selects the
             // one facing the same way as the camera, and it applies the camcorder tuning
             // instead of the voice-call tuning. The voice tuning is automatic gain control and
@@ -1114,15 +1139,25 @@ public class LegacyCameraModule extends ICameraModule {
                 onVideoFailed(recordingError("The recorder refused the microphone", file, e));
                 return;
             }
+            if (Build.VERSION.SDK_INT >= 28) {
+                Inputs.choose(mVideoRecorder, this);
+            }
         }
         mVideoRecorder.setVideoSource(MediaRecorder.VideoSource.DEFAULT);
         CamcorderProfile profile = chooseProfile();
-        if (timeLapseSpeed == 1) {
-            mVideoRecorder.setProfile(profile);
-        } else {
+        if (timeLapseSpeed > 1) {
             // The camera hands its frames straight to the recorder, which keeps one in every
             // timeLapseSpeed of them itself.
             TimeLapse.setUpRecorder(mVideoRecorder, profile, timeLapseSpeed);
+        } else if (sound) {
+            mVideoRecorder.setProfile(profile);
+        } else {
+            // setProfile sets the sound up too, which MediaRecorder refuses without a source.
+            mVideoRecorder.setOutputFormat(profile.fileFormat);
+            mVideoRecorder.setVideoFrameRate(profile.videoFrameRate);
+            mVideoRecorder.setVideoSize(profile.videoFrameWidth, profile.videoFrameHeight);
+            mVideoRecorder.setVideoEncodingBitRate(profile.videoBitRate);
+            mVideoRecorder.setVideoEncoder(profile.videoCodec);
         }
         mVideoRecorder.setOutputFile(file.getAbsolutePath());
         mVideoRecorder.setMaxDuration((int) getMaxVideoDuration());
@@ -1209,6 +1244,23 @@ public class LegacyCameraModule extends ICameraModule {
                 // Fall-through
             default:
                 return CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_LOW);
+        }
+    }
+
+    /**
+     * Chooses a recording's sound input, apart from this class so that it names no class the
+     * old API's oldest platforms lack.
+     */
+    @RequiresApi(28)
+    private static final class Inputs {
+        private Inputs() {}
+
+        /** Records from the sound input the app chose, if it chose one. */
+        static void choose(@NonNull MediaRecorder recorder, @NonNull ICameraModule module) {
+            AudioDeviceInfo input = module.getAudioInput();
+            if (input != null && !recorder.setPreferredDevice(input)) {
+                Log.w(TAG, "The audio input " + input.getProductName() + " was refused");
+            }
         }
     }
 
@@ -1661,6 +1713,11 @@ public class LegacyCameraModule extends ICameraModule {
             return;
         }
         super.setStabilizationEnabled(enabled);
+    }
+
+    @Override
+    protected boolean hasActiveCamera() {
+        return mCamera != null;
     }
 
     /** Refused while a camera without low-light boost is open, as on the other backends. */

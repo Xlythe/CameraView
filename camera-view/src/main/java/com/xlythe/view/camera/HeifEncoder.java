@@ -1,6 +1,9 @@
-package com.xlythe.view.camera.edit;
+package com.xlythe.view.camera;
 
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.BitmapRegionDecoder;
+import android.graphics.Rect;
 import android.media.Image;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
@@ -10,14 +13,17 @@ import android.media.MediaMuxer;
 import android.os.Build;
 import android.util.Log;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 
 /**
@@ -28,9 +34,12 @@ import java.nio.ByteBuffer;
  * the muxer joins into one image, as cameras write them. A small picture whose width or height
  * is odd is cut in two the same way, since the encoders take even sizes only and the grid gives
  * the picture its exact size.</p>
+ *
+ * <p>Public for the picture editor, in a package of its own; not part of the API.</p>
  */
 @RequiresApi(28)
-final class HeifEncoder {
+@RestrictTo(RestrictTo.Scope.LIBRARY)
+public final class HeifEncoder {
     /** The tag this logs under. */
     private static final String TAG = "HeifEncoder";
 
@@ -77,9 +86,12 @@ final class HeifEncoder {
 
     private HeifEncoder() {}
 
-    /** Whether this device can write the format: HEIF from Android 9, AVIF from Android 14. */
-    @WorkerThread
-    static boolean isSupported(boolean avif) {
+    /**
+     * Whether this device can write the format: HEIF from Android 9, AVIF from Android 14. Quick
+     * enough for any thread, since the platform keeps the codec list once it has been read.
+     */
+    @AnyThread
+    public static boolean isSupported(boolean avif) {
         if (avif && Build.VERSION.SDK_INT < 34) {
             return false;
         }
@@ -115,15 +127,204 @@ final class HeifEncoder {
      * @throws IOException if the device has no encoder for it, or the encoder fails
      */
     @WorkerThread
-    static void encode(@NonNull Bitmap bitmap, int quality, boolean avif, @NonNull File output)
+    public static void encode(@NonNull Bitmap bitmap, int quality, boolean avif,
+            @NonNull File output)
             throws IOException {
+        encode(new BitmapPixels(bitmap), quality, avif, output);
+    }
+
+    /**
+     * Encodes a JPEG into a HEIF file, which is overwritten, decoding it a row of tiles at a
+     * time, so a picture of any size takes no more memory than one row of it. The pixels are
+     * written as they are stored, unrotated; the JPEG's tags, its orientation among them, are
+     * the caller's to copy.
+     *
+     * @param quality 0 to 100, as {@link Bitmap#compress} takes it
+     * @throws IOException if the JPEG can't be read, the device has no encoder for it, or the
+     *     encoder fails
+     */
+    @WorkerThread
+    public static void encodeJpeg(@NonNull File jpeg, int quality, @NonNull File output)
+            throws IOException {
+        try (JpegPixels pixels = new JpegPixels(jpeg)) {
+            long budget = (long) (pixels.jpegBytesAt(quality) * HEIF_SHARE_OF_JPEG);
+            encode(pixels, quality, false, budget, output);
+        }
+    }
+
+    /**
+     * The share of a JPEG's bytes a HEIF of the same picture is given: HEVC matches JPEG's
+     * quality in about half. An encoder's own quality scale is no guide, since encoders differ:
+     * a Pixel 6 Pro's at the top of its range wrote HEIFs two to six times the JPEG's size.
+     */
+    private static final float HEIF_SHARE_OF_JPEG = 0.5f;
+
+    /** Where the encoder reads a picture from, a tile at a time, row by row. */
+    @VisibleForTesting
+    interface Pixels {
+        int width();
+
+        int height();
+
+        /**
+         * Reads the ARGB pixels of a rectangle that lies wholly inside the picture into an
+         * array, a row every {@code stride} entries.
+         */
+        void read(@NonNull int[] pixels, int stride, int left, int top, int width, int height)
+                throws IOException;
+    }
+
+    /** A picture already decoded. */
+    private static final class BitmapPixels implements Pixels {
+        /** The picture. */
+        private final Bitmap mBitmap;
+
+        BitmapPixels(@NonNull Bitmap bitmap) {
+            mBitmap = bitmap;
+        }
+
+        @Override
+        public int width() {
+            return mBitmap.getWidth();
+        }
+
+        @Override
+        public int height() {
+            return mBitmap.getHeight();
+        }
+
+        @Override
+        public void read(@NonNull int[] pixels, int stride, int left, int top, int width,
+                int height) {
+            mBitmap.getPixels(pixels, 0, stride, left, top, width, height);
+        }
+    }
+
+    /**
+     * A JPEG decoded a band at a time: the full width, as tall as the band asked for. The tiles
+     * are read row by row, so each band is decoded once.
+     */
+    @VisibleForTesting
+    static final class JpegPixels implements Pixels, AutoCloseable {
+        /** Decodes the bands. */
+        private final BitmapRegionDecoder mDecoder;
+        /** The band last decoded, or null before the first. */
+        @Nullable
+        private Bitmap mBand;
+        /** Where the band last decoded starts and ends, in the picture's rows. */
+        private int mBandTop;
+        private int mBandBottom;
+
+        JpegPixels(@NonNull File jpeg) throws IOException {
+            mDecoder = Build.VERSION.SDK_INT >= 31
+                    ? BitmapRegionDecoder.newInstance(jpeg.getPath())
+                    : BitmapRegionDecoder.newInstance(jpeg.getPath(), false);
+            if (mDecoder == null) {
+                throw new IOException("Unable to decode " + jpeg);
+            }
+        }
+
+        @Override
+        public int width() {
+            return mDecoder.getWidth();
+        }
+
+        @Override
+        public int height() {
+            return mDecoder.getHeight();
+        }
+
+        @Override
+        public void read(@NonNull int[] pixels, int stride, int left, int top, int width,
+                int height) throws IOException {
+            if (mBand == null || top < mBandTop || top + height > mBandBottom) {
+                if (mBand != null) {
+                    mBand.recycle();
+                    mBand = null;
+                }
+                int bottom = Math.min(height(), top + height);
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                mBand = mDecoder.decodeRegion(new Rect(0, top, width(), bottom), options);
+                if (mBand == null) {
+                    throw new IOException("Unable to decode rows " + top + " to " + bottom);
+                }
+                mBandTop = top;
+                mBandBottom = bottom;
+            }
+            mBand.getPixels(pixels, 0, stride, left, top - mBandTop, width, height);
+        }
+
+        /**
+         * About how many bytes the picture would take as a JPEG at a quality, from its middle
+         * band, which is decoded and compressed for the measure.
+         */
+        long jpegBytesAt(int quality) throws IOException {
+            int bandHeight = Math.min(height(), TILE);
+            int top = (height() - bandHeight) / 2;
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            Bitmap band = mDecoder.decodeRegion(
+                    new Rect(0, top, width(), top + bandHeight), options);
+            if (band == null) {
+                throw new IOException("Unable to decode the middle of the picture");
+            }
+            try {
+                CountingOutputStream counted = new CountingOutputStream();
+                band.compress(Bitmap.CompressFormat.JPEG, quality, counted);
+                return counted.count * height() / bandHeight;
+            } finally {
+                band.recycle();
+            }
+        }
+
+        @Override
+        public void close() {
+            if (mBand != null) {
+                mBand.recycle();
+                mBand = null;
+            }
+            mDecoder.recycle();
+        }
+    }
+
+    /** Counts the bytes written to it, and keeps none. */
+    private static final class CountingOutputStream extends OutputStream {
+        /** How many bytes have been written. */
+        long count;
+
+        @Override
+        public void write(int b) {
+            count++;
+        }
+
+        @Override
+        public void write(@NonNull byte[] b, int off, int len) {
+            count += len;
+        }
+    }
+
+    /** Encodes a picture into a file, which is overwritten. */
+    @WorkerThread
+    private static void encode(@NonNull Pixels picture, int quality, boolean avif,
+            @NonNull File output) throws IOException {
+        encode(picture, quality, avif, 0 /* budgetBytes */, output);
+    }
+
+    /**
+     * Encodes a picture into a file, which is overwritten, at a quality, or within a number of
+     * bytes where one is given.
+     */
+    @WorkerThread
+    private static void encode(@NonNull Pixels picture, int quality, boolean avif,
+            long budgetBytes, @NonNull File output) throws IOException {
         String mime = videoMime(avif);
         MediaCodecInfo info = findEncoder(mime);
         if (info == null) {
             throw new IOException("This device has no " + mime + " encoder");
         }
-        int width = bitmap.getWidth();
-        int height = bitmap.getHeight();
+        int width = picture.width();
+        int height = picture.height();
         Grid grid = gridFor(width, height);
         MediaCodecInfo.CodecCapabilities capabilities = info.getCapabilitiesForType(mime);
         MediaCodecInfo.VideoCapabilities video = capabilities.getVideoCapabilities();
@@ -141,7 +342,20 @@ final class HeifEncoder {
         format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL);
         format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
         MediaCodecInfo.EncoderCapabilities encoder = capabilities.getEncoderCapabilities();
-        if (encoder != null && encoder.isBitrateModeSupported(
+        if (budgetBytes > 0) {
+            // A share of the bytes for each tile, which the encoder spends as it sees fit.
+            if (encoder != null && encoder.isBitrateModeSupported(
+                    MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)) {
+                format.setInteger(MediaFormat.KEY_BITRATE_MODE,
+                        MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR);
+            }
+            long bitsPerTile = budgetBytes * 8 / ((long) grid.columns * grid.rows);
+            int bitRate = (int) Math.min(Integer.MAX_VALUE, bitsPerTile * FRAME_RATE);
+            if (video != null) {
+                bitRate = video.getBitrateRange().clamp(bitRate);
+            }
+            format.setInteger(MediaFormat.KEY_BIT_RATE, Math.max(100_000, bitRate));
+        } else if (encoder != null && encoder.isBitrateModeSupported(
                 MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ)) {
             format.setInteger(MediaFormat.KEY_BITRATE_MODE,
                     MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ);
@@ -190,7 +404,7 @@ final class HeifEncoder {
                             }
                             int column = queued % grid.columns;
                             int row = queued / grid.columns;
-                            readTile(bitmap, column * grid.tileWidth, row * grid.tileHeight,
+                            readTile(picture, column * grid.tileWidth, row * grid.tileHeight,
                                     grid.tileWidth, grid.tileHeight, pixels);
                             writeYuv(pixels, grid.tileWidth, grid.tileHeight, image);
                             codec.queueInputBuffer(index, 0,
@@ -321,13 +535,24 @@ final class HeifEncoder {
     @VisibleForTesting
     static void readTile(@NonNull Bitmap bitmap, int left, int top, int width, int height,
             @NonNull int[] pixels) {
+        try {
+            readTile(new BitmapPixels(bitmap), left, top, width, height, pixels);
+        } catch (IOException e) {
+            throw new IllegalStateException("A decoded picture can always be read", e);
+        }
+    }
+
+    /** {@link #readTile(Bitmap, int, int, int, int, int[])}, from wherever the picture is. */
+    @VisibleForTesting
+    static void readTile(@NonNull Pixels picture, int left, int top, int width, int height,
+            @NonNull int[] pixels) throws IOException {
         // A tile wholly past the edge, as the second of a one pixel wide picture is, repeats
         // the edge itself.
-        int fromLeft = Math.min(left, bitmap.getWidth() - 1);
-        int fromTop = Math.min(top, bitmap.getHeight() - 1);
-        int readWidth = Math.min(left + width, bitmap.getWidth()) - fromLeft;
-        int readHeight = Math.min(top + height, bitmap.getHeight()) - fromTop;
-        bitmap.getPixels(pixels, 0, width, fromLeft, fromTop, readWidth, readHeight);
+        int fromLeft = Math.min(left, picture.width() - 1);
+        int fromTop = Math.min(top, picture.height() - 1);
+        int readWidth = Math.min(left + width, picture.width()) - fromLeft;
+        int readHeight = Math.min(top + height, picture.height()) - fromTop;
+        picture.read(pixels, width, fromLeft, fromTop, readWidth, readHeight);
         for (int y = 0; y < readHeight; y++) {
             int edge = pixels[y * width + readWidth - 1];
             for (int x = readWidth; x < width; x++) {
