@@ -616,6 +616,9 @@ public class FrameEffectSessionTest {
         assertEquals("a burst never fires the flash",
                 Integer.valueOf(CaptureRequest.FLASH_MODE_OFF),
                 stills().get(0).get(CaptureRequest.FLASH_MODE));
+        assertEquals("a burst picture is a frame captured after it was asked for",
+                Integer.valueOf(CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW),
+                stills().get(0).get(CaptureRequest.CONTROL_CAPTURE_INTENT));
 
         deliverDrawnPicture(still);
         assertEquals(1, heard.pictures.size());
