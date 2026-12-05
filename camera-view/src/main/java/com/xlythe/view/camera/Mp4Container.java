@@ -299,11 +299,24 @@ final class Mp4Container extends MediaContainer {
     /** The camera motion track, or null if the movie has none. */
     @Nullable
     private IsoBoxes.Box cameraMotionTrack() {
+        return trackWithSampleEntry(CameraMotionTrack.SAMPLE_ENTRY);
+    }
+
+    /** The lens-shift track, or null if the movie has none. */
+    @Nullable
+    private IsoBoxes.Box lensShiftTrack() {
+        return trackWithSampleEntry(LensShiftTrack.SAMPLE_ENTRY);
+    }
+
+    /** The first track whose first sample entry is of the given type, or null. */
+    @Nullable
+    private IsoBoxes.Box trackWithSampleEntry(@NonNull String sampleEntry) {
         if (mMoov == null) {
             return null;
         }
         for (IsoBoxes.Box child : IsoBoxes.children(mMoov, mRoot, 0)) {
-            if ("trak".equals(child.type) && CameraMotionTrack.isCameraMotion(mMoov, child)) {
+            if ("trak".equals(child.type)
+                    && CameraMotionTrack.hasSampleEntry(mMoov, child, sampleEntry)) {
                 return child;
             }
         }
@@ -366,6 +379,14 @@ final class Mp4Container extends MediaContainer {
                 : CameraMotionTrack.table(mMoov, track, movieTimescale());
     }
 
+    @Nullable
+    @Override
+    CameraMotionTrack.Table lensShifts() {
+        IsoBoxes.Box track = lensShiftTrack();
+        return track == null ? null
+                : CameraMotionTrack.table(mMoov, track, movieTimescale());
+    }
+
     /**
      * Writes readings into a movie as its camera motion track: the samples in an mdat of their
      * own at the end of the file, and a track in the moov that finds them there. The movie's own
@@ -378,13 +399,46 @@ final class Mp4Container extends MediaContainer {
     @WorkerThread
     static boolean addCameraMotion(@NonNull File file, @NonNull List<byte[]> samples,
             @NonNull long[] timesUs) throws IOException {
+        return addTimedMetadata(file, CameraMotionTrack.SAMPLE_ENTRY,
+                CameraMotionTrack.HANDLER_NAME, samples, timesUs);
+    }
+
+    /**
+     * Writes lens shifts into a movie as its lens-shift track, as {@link #addCameraMotion}
+     * writes readings.
+     *
+     * @param samples each shift, encoded as {@link LensShiftTrack} lays it out
+     * @param timesUs each shift's time on the movie's clock, rising, none before 0
+     * @return false if the file cannot be written, is fragmented or already has a lens-shift
+     *     track
+     */
+    @WorkerThread
+    static boolean addLensShifts(@NonNull File file, @NonNull List<byte[]> samples,
+            @NonNull long[] timesUs) throws IOException {
+        return addTimedMetadata(file, LensShiftTrack.SAMPLE_ENTRY, LensShiftTrack.HANDLER_NAME,
+                samples, timesUs);
+    }
+
+    /**
+     * Writes samples into a movie as a timed metadata track laid out as a CAMM track is: the
+     * samples in an mdat of their own at the end of the file, and a track in the moov that finds
+     * them there. The movie's own samples never move. Samples after the movie ends are left out.
+     *
+     * @param sampleEntry the track's sample entry, which no track of the movie may have yet
+     * @param handlerName what the track's handler box names it
+     */
+    @WorkerThread
+    private static boolean addTimedMetadata(@NonNull File file, @NonNull String sampleEntry,
+            @NonNull String handlerName, @NonNull List<byte[]> samples, @NonNull long[] timesUs)
+            throws IOException {
         Mp4Container container;
         try (ByteSource source = ByteSource.of(file)) {
             container = read(source, file.canWrite());
         }
         long durationUs = container.movieDurationUs();
         if (!container.canWrite() || container.mFragmented || container.movieHeader() < 0
-                || container.nextTrackId() == 0 || container.cameraMotionTrack() != null
+                || container.nextTrackId() == 0
+                || container.trackWithSampleEntry(sampleEntry) != null
                 || container.mTopLevel.isEmpty()) {
             return false;
         }
@@ -432,7 +486,7 @@ final class Mp4Container extends MediaContainer {
                 try (ByteSource source = ByteSource.of(file)) {
                     grown = read(source, true);
                 }
-                grown.mAddedTracks.add(CameraMotionTrack.trak(
+                grown.mAddedTracks.add(CameraMotionTrack.trak(sampleEntry, handlerName,
                         Arrays.copyOf(timesUs, count), sizes, length + header.length,
                         container.nextTrackId(), container.movieTimescale()));
                 grown.markDirty();
