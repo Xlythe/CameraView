@@ -32,6 +32,10 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.CameraView">
+        <!-- Google Play services downloads the subject segmentation model as the app installs. -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="subject_segment" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
