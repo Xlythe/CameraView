@@ -608,6 +608,12 @@ mCameraView.enterBarcodeScanner(new CameraView.BarcodeDetectorListener() {
   @Override public void onBarcodeDismissed(Barcode barcode) { ... }
 }, Barcode.Format.QR_CODE);
 ```
+In Compose, the controller's barcodes are a flow that scans while it is collected, starting again
+each time the camera opens.
+```kotlin
+val barcodes by controller.barcodes(Barcode.Format.QR_CODE)
+    .collectAsStateWithLifecycle(initialValue = emptyList())
+```
 
 Recognises the text the camera can see, on the device, and lets the user select and copy it.
 Add the model for each script you read to your own dependencies:
