@@ -6731,6 +6731,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     static int recorderAspectRatio(@NonNull CameraView.AspectRatio aspectRatio) {
         switch (aspectRatio) {
             case RATIO_4_3:
+            case RATIO_1_1:
+                // A square is cropped from a 4:3 picture.
                 return AspectRatio.RATIO_4_3;
             case RATIO_16_9:
                 return AspectRatio.RATIO_16_9;

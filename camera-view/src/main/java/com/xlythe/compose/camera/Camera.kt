@@ -150,7 +150,8 @@ enum class AspectRatio {
     AUTO,
     VIEW,
     RATIO_4_3,
-    RATIO_16_9
+    RATIO_16_9,
+    RATIO_1_1
 }
 
 /**
@@ -1598,6 +1599,7 @@ private fun AspectRatio.toCameraView() = when (this) {
     AspectRatio.VIEW -> CameraView.AspectRatio.VIEW
     AspectRatio.RATIO_4_3 -> CameraView.AspectRatio.RATIO_4_3
     AspectRatio.RATIO_16_9 -> CameraView.AspectRatio.RATIO_16_9
+    AspectRatio.RATIO_1_1 -> CameraView.AspectRatio.RATIO_1_1
 }
 
 private fun PictureFormat.toCameraView() = when (this) {
