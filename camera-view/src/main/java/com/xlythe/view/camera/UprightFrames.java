@@ -4,16 +4,19 @@ import android.graphics.Bitmap;
 import android.graphics.ImageFormat;
 import android.media.Image;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
+import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
 import java.nio.ByteBuffer;
 
 /**
- * Turns a camera's YUV frame into a small upright bitmap, for a model that takes pictures rather
- * than camera frames, as MediaPipe's tasks do.
+ * Turns a camera's YUV frame upright: into a small bitmap, for a model that takes pictures rather
+ * than camera frames, as MediaPipe's tasks do, or into NV21 at full size, for ML Kit's text
+ * recognition, which boxes words where they are only in text that reads the right way up.
  *
  * <p>It reads only the samples it keeps, so a full-size frame costs no more than a small one, and
  * it turns the frame upright as it reads, so the model sees faces and hands the right way up
@@ -112,6 +115,122 @@ public final class UprightFrames {
             }
         }
         return Bitmap.createBitmap(argb, outWidth, outHeight, Bitmap.Config.ARGB_8888);
+    }
+
+    /**
+     * The frame copied into NV21 and turned on the way: a full-size luma plane, then a half-size
+     * plane of V and U bytes, interleaved. The image is only read, and can be closed once this
+     * returns.
+     *
+     * @param rotationDegrees the clockwise turn: 0, 90, 180 or 270
+     */
+    @AnyThread
+    @NonNull
+    static byte[] toNv21(@NonNull Image image, int rotationDegrees) {
+        Image.Plane[] planes = image.getPlanes();
+        return toNv21(planes[0].getBuffer(), planes[0].getRowStride(),
+                planes[0].getPixelStride(), planes[1].getBuffer(), planes[1].getRowStride(),
+                planes[1].getPixelStride(), planes[2].getBuffer(), planes[2].getRowStride(),
+                planes[2].getPixelStride(), image.getWidth(), image.getHeight(),
+                rotationDegrees);
+    }
+
+    /**
+     * NV21 bytes turned clockwise. A frame that needs no turn comes back as it is.
+     *
+     * @param rotationDegrees the clockwise turn: 0, 90, 180 or 270
+     */
+    @AnyThread
+    @NonNull
+    static byte[] toNv21(@NonNull byte[] nv21, int width, int height, int rotationDegrees) {
+        if (((rotationDegrees % 360) + 360) % 360 == 0) {
+            return nv21;
+        }
+        int luma = width * height;
+        return toNv21(ByteBuffer.wrap(nv21), width, 1,
+                ByteBuffer.wrap(nv21, luma + 1, nv21.length - luma - 1).slice(), width, 2,
+                ByteBuffer.wrap(nv21, luma, nv21.length - luma).slice(), width, 2,
+                width, height, rotationDegrees);
+    }
+
+    /**
+     * Three planes, laid out as YUV_420_888 describes them, copied into NV21 and turned
+     * clockwise. Each plane is read from its start, wherever its position is. The frame's sides
+     * are even, as a camera's are, which the half-size chroma needs.
+     */
+    @VisibleForTesting
+    @AnyThread
+    @NonNull
+    static byte[] toNv21(@NonNull ByteBuffer y, int yRowStride, int yPixelStride,
+            @NonNull ByteBuffer u, int uRowStride, int uPixelStride,
+            @NonNull ByteBuffer v, int vRowStride, int vPixelStride,
+            int width, int height, int rotationDegrees) {
+        int turn = ((rotationDegrees % 360) + 360) % 360;
+        int luma = width * height;
+        int chromaWidth = width / 2;
+        int chromaHeight = height / 2;
+        byte[] out = new byte[luma + 2 * chromaWidth * chromaHeight];
+        int outWidth = turn % 180 == 0 ? width : height;
+        byte[] row = new byte[width];
+        ByteBuffer rows = y.duplicate();
+        for (int line = 0; line < height; line++) {
+            int from = line * yRowStride;
+            if (yPixelStride == 1) {
+                rows.position(from);
+                rows.get(row, 0, width);
+            } else {
+                for (int x = 0; x < width; x++) {
+                    row[x] = y.get(from + x * yPixelStride);
+                }
+            }
+            int at = rowStart(line, width, height, outWidth, turn);
+            int step = rowStep(outWidth, turn);
+            for (int x = 0; x < width; x++) {
+                out[at] = row[x];
+                at += step;
+            }
+        }
+        int outChromaWidth = turn % 180 == 0 ? chromaWidth : chromaHeight;
+        for (int line = 0; line < chromaHeight; line++) {
+            int at = rowStart(line, chromaWidth, chromaHeight, outChromaWidth, turn);
+            int step = rowStep(outChromaWidth, turn);
+            int fromV = line * vRowStride;
+            int fromU = line * uRowStride;
+            for (int x = 0; x < chromaWidth; x++) {
+                out[luma + 2 * at] = v.get(fromV + x * vPixelStride);
+                out[luma + 2 * at + 1] = u.get(fromU + x * uPixelStride);
+                at += step;
+            }
+        }
+        return out;
+    }
+
+    /** Where the first pixel of a row lands, once a width by height frame is turned. */
+    private static int rowStart(int line, int width, int height, int outWidth, int turn) {
+        switch (turn) {
+            case 90:
+                return height - 1 - line;
+            case 180:
+                return (height - 1 - line) * outWidth + width - 1;
+            case 270:
+                return (width - 1) * outWidth + line;
+            default:
+                return line * outWidth;
+        }
+    }
+
+    /** How far the next pixel along a row lands from the last, once the frame is turned. */
+    private static int rowStep(int outWidth, int turn) {
+        switch (turn) {
+            case 90:
+                return outWidth;
+            case 180:
+                return -1;
+            case 270:
+                return -outWidth;
+            default:
+                return 1;
+        }
     }
 
     /** The whole-pixel stride that brings the longer side within the bound. */
