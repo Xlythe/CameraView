@@ -1,6 +1,5 @@
 <resources>
-    <style name="Theme.CameraView" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#121212</item>
+    <style name="Theme.CameraView" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowSplashScreenBackground">#000000</item>
         <item name="android:windowSplashScreenAnimatedIcon">@android:color/transparent</item>
     </style>
