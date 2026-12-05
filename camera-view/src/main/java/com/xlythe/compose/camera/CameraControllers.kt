@@ -20,9 +20,12 @@ import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.Face
 import com.xlythe.view.camera.FrameStream
+import com.xlythe.view.camera.MotionStream
 import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.FaceMask
+import com.xlythe.view.camera.text.RecognizedText
+import com.xlythe.view.camera.text.TextRecognizer
 import java.io.File
 
 private const val TAG = "CameraController"
@@ -120,6 +123,14 @@ internal class HoistedCameraController : CameraController {
     override suspend fun recordVideo(file: File?): CaptureResult =
         target("recordVideo")?.recordVideo(file) ?: unbound()
 
+    override fun pauseRecording() {
+        target("pauseRecording")?.pauseRecording()
+    }
+
+    override fun resumeRecording() {
+        target("resumeRecording")?.resumeRecording()
+    }
+
     @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])
     override fun stream(): VideoStream? = target("stream")?.stream()
 
@@ -206,6 +217,15 @@ internal class HoistedCameraController : CameraController {
         target("exitBarcodeScanner")?.exitBarcodeScanner()
     }
 
+    @RequiresPermission(Manifest.permission.CAMERA)
+    override fun enterTextRecognizer(@TextRecognizer.Script script: Int,
+            listener: (RecognizedText) -> Unit): Boolean =
+        target("enterTextRecognizer")?.enterTextRecognizer(script, listener) ?: false
+
+    override fun exitTextRecognizer() {
+        target("exitTextRecognizer")?.exitTextRecognizer()
+    }
+
     override fun focus(focusArea: Rect, meteringArea: Rect) {
         target("focus")?.focus(focusArea, meteringArea)
     }
@@ -217,6 +237,13 @@ internal class HoistedCameraController : CameraController {
 
     override fun stopFrameAnalysis() {
         target("stopFrameAnalysis")?.stopFrameAnalysis()
+    }
+
+    override fun startMotionStream(listener: (sample: MotionStream.Sample) -> Unit): Boolean =
+        target("startMotionStream")?.startMotionStream(listener) ?: false
+
+    override fun stopMotionStream() {
+        target("stopMotionStream")?.stopMotionStream()
     }
 
     override fun setFaceDetectionListener(
@@ -257,6 +284,8 @@ internal class HoistedCameraController : CameraController {
     override fun exitBackgroundReplacement() {
         target("exitBackgroundReplacement")?.exitBackgroundReplacement()
     }
+
+    override suspend fun getLogLut(): Uri? = target("getLogLut")?.getLogLut()
 
     @RequiresPermission(Manifest.permission.CAMERA)
     override fun applyFaceMask(mask: FaceMask?): Boolean =

@@ -14,8 +14,11 @@ import java.util.List;
  * as four coloured quarters of its upright size: red, green, blue and yellow, from the top left.
  * It develops a linear raw's tile as four quarters too: cyan, magenta, white and black. It
  * develops a CFA raw as its tiles, each in one colour by its place in the list, after checking
- * each is a JPEG XL of its tile's size. Its Brotli reads only stored meta-blocks, which is what the
- * tests write.
+ * each is a JPEG XL of its tile's size; as the add-on, it asks only for the tiles under the part
+ * shown and the two pixels around it, or at a sample size above 1 under the blocks it averages,
+ * and colours each block by its top left pixel. It develops a corrected linear raw's part shown
+ * the same way, by the tiles under it, noting its corrections. Its Brotli reads only stored
+ * meta-blocks, which is what the tests write.
  */
 public final class FakeJxlCodec {
     private FakeJxlCodec() {}
@@ -57,10 +60,14 @@ public final class FakeJxlCodec {
         return bitmap;
     }
 
+    /** How many linear raw tiles have been developed since the count was last set to 0. */
+    public static int linearDevelopments;
+
     public static Bitmap developLinearRaw(byte[] tile, float[] recipe, int sampleSize) {
         if (recipe.length < 44) {
             return null;
         }
+        linearDevelopments++;
         return quarters(tile, sampleSize, Color.CYAN, Color.MAGENTA, Color.WHITE, Color.BLACK);
     }
 
@@ -69,6 +76,9 @@ public final class FakeJxlCodec {
 
     /** How many times each CFA tile was asked for, the last time a CFA raw was developed. */
     public static int[] cfaTileReads = new int[0];
+
+    /** How many CFA raws, or regions of them, have been developed since this was set to 0. */
+    public static int cfaDevelopments;
 
     /** Whether developing a CFA raw fails, as a native development that refuses a tile does. */
     public static boolean failCfa;
@@ -85,12 +95,95 @@ public final class FakeJxlCodec {
         int left = layout[9];
         int width = (layout[11] - left + sampleSize - 1) / sampleSize;
         int height = (layout[10] - top + sampleSize - 1) / sampleSize;
+        cfaDevelopments++;
+        // The image rows and columns the add-on reads: two either side of the part shown, or
+        // the blocks it averages, inside the active area.
+        int margin = sampleSize > 1 ? 0 : 2;
+        int firstRow = Math.max(layout[4], top - margin);
+        int endRow = Math.min(layout[6], sampleSize > 1 ? top + height * sampleSize
+                : layout[10] + margin);
+        int firstColumn = Math.max(layout[5], left - margin);
+        int endColumn = Math.min(layout[7], sampleSize > 1 ? left + width * sampleSize
+                : layout[11] + margin);
         cfaTileReads = new int[tiles.size()];
-        for (int i = 0; i < tiles.size(); i++) {
-            int[] info = getInfo(tiles.get(i));
-            cfaTileReads[i]++;
-            if (info == null || info[0] != tileWidth || info[1] != tileHeight) {
-                return null;
+        for (int row = firstRow / tileHeight; row <= (endRow - 1) / tileHeight; row++) {
+            for (int column = firstColumn / tileWidth; column <= (endColumn - 1) / tileWidth;
+                    column++) {
+                int i = row * across + column;
+                int[] info = getInfo(tiles.get(i));
+                cfaTileReads[i]++;
+                if (info == null || info[0] != tileWidth || info[1] != tileHeight) {
+                    return null;
+                }
+            }
+        }
+        int[] pixels = new int[width * height];
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                int tile = ((top + y * sampleSize) / tileHeight) * across
+                        + (left + x * sampleSize) / tileWidth;
+                pixels[y * width + x] = CFA_TILE_COLORS[tile % CFA_TILE_COLORS.length];
+            }
+        }
+        return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888);
+    }
+
+    /** The corrections the last corrected CFA development was given, or null. */
+    public static float[] lastCorrections;
+
+    /** How many corrected CFA developments there have been since this was set to 0. */
+    public static int correctedDevelopments;
+
+    /** Develops a CFA raw as the uncorrected development does, noting the corrections. */
+    public static Bitmap developCfaRaw(List<byte[]> tiles, int[] layout, float[] recipe,
+            float[] corrections, int sampleSize) {
+        lastCorrections = corrections;
+        correctedDevelopments++;
+        return developCfaRaw(tiles, layout, recipe, sampleSize);
+    }
+
+    /** The corrections the last corrected linear development was given, or null. */
+    public static float[] lastLinearCorrections;
+
+    /** The layout the last corrected linear development was given, or null. */
+    public static int[] lastLinearLayout;
+
+    /** How many corrected linear developments there have been since this was set to 0. */
+    public static int correctedLinearDevelopments;
+
+    /** Which tiles the last corrected linear development asked for, a count each. */
+    public static int[] linearTileReads = new int[0];
+
+    /**
+     * Develops the part of a linear raw its layout shows, each pixel in the colour of the tile
+     * under it, after checking each tile under the part is a JPEG XL of three channels at most
+     * the tile's size; and notes the corrections.
+     */
+    public static Bitmap developLinearRaw(List<byte[]> tiles, int[] layout, float[] recipe,
+            float[] linearization, float[] corrections, int sampleSize) {
+        if (layout.length != 12 || recipe.length < 44) {
+            return null;
+        }
+        lastLinearCorrections = corrections;
+        lastLinearLayout = layout;
+        correctedLinearDevelopments++;
+        int tileWidth = layout[2];
+        int tileHeight = layout[3];
+        int across = (layout[0] + tileWidth - 1) / tileWidth;
+        int top = layout[8];
+        int left = layout[9];
+        int width = (layout[11] - left + sampleSize - 1) / sampleSize;
+        int height = (layout[10] - top + sampleSize - 1) / sampleSize;
+        linearTileReads = new int[tiles.size()];
+        for (int row = top / tileHeight; row <= (layout[10] - 1) / tileHeight; row++) {
+            for (int column = left / tileWidth; column <= (layout[11] - 1) / tileWidth;
+                    column++) {
+                int i = row * across + column;
+                int[] info = getInfo(tiles.get(i));
+                linearTileReads[i]++;
+                if (info == null || info[0] > tileWidth || info[1] > tileHeight) {
+                    return null;
+                }
             }
         }
         int[] pixels = new int[width * height];

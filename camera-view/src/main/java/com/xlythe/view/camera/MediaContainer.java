@@ -138,8 +138,18 @@ abstract class MediaContainer {
         return Float.NaN;
     }
 
-    /** Stages the heading, or its removal for NaN. */
-    void setHeading(float degrees) throws IOException {
+    /** Whether the heading is from magnetic north, as the file says; false for true north. */
+    boolean headingMagnetic() {
+        return false;
+    }
+
+    /** Stages the heading from true north, or its removal for NaN. */
+    final void setHeading(float degrees) throws IOException {
+        setHeading(degrees, false);
+    }
+
+    /** Stages the heading from magnetic north or true north, or its removal for NaN. */
+    void setHeading(float degrees, boolean magnetic) throws IOException {
         throw new UnsupportedOperationException();
     }
 
@@ -291,6 +301,12 @@ abstract class MediaContainer {
     /** Where a recording's camera motion samples are, or null if it has none. */
     @Nullable
     CameraMotionTrack.Table cameraMotion() {
+        return null;
+    }
+
+    /** Where a recording's lens-shift samples are, or null if it has none. */
+    @Nullable
+    CameraMotionTrack.Table lensShifts() {
         return null;
     }
 

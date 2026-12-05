@@ -58,6 +58,10 @@ import com.xlythe.view.camera.PlaybackSession;
 import com.xlythe.view.camera.R;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.VideoView;
+import com.xlythe.view.camera.text.RecognizedText;
+import com.xlythe.view.camera.text.TextSelectionView;
+import com.xlythe.view.camera.text.TranslatedText;
+import com.xlythe.view.camera.text.TranslatedTextView;
 
 import java.io.File;
 import java.io.IOException;
@@ -334,6 +338,31 @@ public class MediaView extends FrameLayout {
     /** Whether a held motion photo is playing its clip. */
     private boolean mHolding;
 
+    /** Text the user can select in the picture, in its upright pixels, or null. */
+    @Nullable
+    private RecognizedText mRecognizedText;
+
+    /** Text drawn in place of what the picture says, in its upright pixels, or null. */
+    @Nullable
+    private TranslatedText mTranslatedText;
+
+    /** Lets the user select the picture's text, while it shows a picture with some. */
+    @Nullable
+    private TextSelectionView mTextSelection;
+
+    /** Draws the translated text over the picture, while it shows a picture with some. */
+    @Nullable
+    private TranslatedTextView mTranslation;
+
+    /** Whether the touch under way is the text selection's rather than the picture's. */
+    private boolean mTouchOnSelection;
+
+    /** Whether the rest of the touch under way goes nowhere, once a long press selected a word. */
+    private boolean mSwallowingTouch;
+
+    /** Reused to map the picture's upright pixels into this view. */
+    private final Matrix mPictureToView = new Matrix();
+
     /** Whether the window is held in HDR colour mode. */
     @Nullable
     private Window mHdrWindow;
@@ -454,10 +483,128 @@ public class MediaView extends FrameLayout {
         load(file == null ? null : ImageLocation.of(file));
     }
 
-    /** Shows a file behind a Uri, such as one in the gallery. */
+    /**
+     * Shows a file behind a Uri, such as one in the gallery.
+     *
+     * <p>A uri over the network, {@code rtsp}, {@code http} or {@code https}, is played as a video
+     * feed: an IP camera, an HLS playlist or a DASH manifest, as {@link VideoView#setUri} plays
+     * them. A feed can't be read ahead to tell what it is, so a picture over the network isn't
+     * shown.</p>
+     */
     @MainThread
     public void setUri(@Nullable Uri uri) {
         load(uri == null ? null : ImageLocation.of(uri));
+    }
+
+    /**
+     * Lets the user select and copy text in the picture shown, as a {@link TextSelectionView}
+     * does, wherever it is zoomed and panned to: long-press a word, drag the handles, and copy
+     * from the platform's toolbar. Give the text in the picture's own pixels, the right way up
+     * and at its full size, as {@link com.xlythe.view.camera.text.TextRecognizer#recognize}
+     * gives it for the picture decoded that way. Pictures and motion photos only; it is
+     * forgotten when another file is shown.
+     *
+     * @param text the text, or null for none
+     */
+    @MainThread
+    public void setRecognizedText(@Nullable RecognizedText text) {
+        mRecognizedText = text;
+        layTextOver();
+    }
+
+    /**
+     * Draws text in place of what the picture says, a translation say, wherever it is zoomed
+     * and panned to. Give it in the picture's own pixels, as for
+     * {@link #setRecognizedText}. Pictures and motion photos only; it is forgotten when another
+     * file is shown.
+     *
+     * @param text the text, or null for none
+     */
+    @MainThread
+    public void setTranslatedText(@Nullable TranslatedText text) {
+        mTranslatedText = text;
+        layTextOver();
+    }
+
+    /** The picture showing, which text can be laid over, or null. */
+    @Nullable
+    private LargeImageView textPicture() {
+        return (mType == PICTURE || mType == MOTION_PHOTO) && mContent instanceof LargeImageView
+                ? (LargeImageView) mContent : null;
+    }
+
+    /** Lays the text views over the picture, or takes away the ones it has nothing for. */
+    @MainThread
+    private void layTextOver() {
+        LargeImageView picture = textPicture();
+        TranslatedText translated = picture == null ? null : mTranslatedText;
+        RecognizedText recognized = picture == null ? null : mRecognizedText;
+        if (translated == null && mTranslation != null) {
+            removeView(mTranslation);
+            mTranslation = null;
+        } else if (translated != null && mTranslation == null) {
+            mTranslation = new TranslatedTextView(getContext());
+            mTranslation.setVisibility(INVISIBLE);
+            addView(mTranslation, indexOfChild(picture) + 1, new LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        if (recognized == null && mTextSelection != null) {
+            mTextSelection.setText(null);
+            removeView(mTextSelection);
+            mTextSelection = null;
+            mTouchOnSelection = false;
+        } else if (recognized != null) {
+            if (mTextSelection == null) {
+                mTextSelection = new TextSelectionView(getContext());
+                mTextSelection.setVisibility(INVISIBLE);
+                View below = mTranslation != null ? mTranslation : picture;
+                addView(mTextSelection, indexOfChild(below) + 1, new LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+            if (mTextSelection.getText() != recognized) {
+                mTextSelection.setText(recognized);
+            }
+        }
+        if (picture != null) {
+            picture.setOnPictureMovedListener(
+                    mTranslation != null || mTextSelection != null ? this::placeText : null);
+            placeText();
+        }
+    }
+
+    /** Puts the text where the picture is drawn now. */
+    @MainThread
+    private void placeText() {
+        LargeImageView picture = textPicture();
+        if (picture == null || !picture.getPictureToView(mPictureToView)) {
+            // Shown once the picture has been, so it never flashes up where the picture is not.
+            return;
+        }
+        TranslatedText translated = mTranslatedText;
+        if (mTranslation != null && translated != null) {
+            mTranslation.setText(translated.transform(mPictureToView));
+            mTranslation.setVisibility(VISIBLE);
+        }
+        if (mTextSelection != null) {
+            mTextSelection.setTextMatrix(mPictureToView);
+            mTextSelection.setVisibility(VISIBLE);
+        }
+    }
+
+    /** Takes the text views away, keeping the text for a picture shown again. */
+    @MainThread
+    private void removeTextViews() {
+        if (mTranslation != null) {
+            removeView(mTranslation);
+            mTranslation = null;
+        }
+        if (mTextSelection != null) {
+            mTextSelection.setText(null);
+            removeView(mTextSelection);
+            mTextSelection = null;
+        }
+        mTouchOnSelection = false;
     }
 
     /** Hears whether each file could be shown. */
@@ -500,6 +647,9 @@ public class MediaView extends FrameLayout {
         clearContent();
         mGeneration++;
         mLocation = location;
+        // Read from the picture that was showing, so it means nothing over the next one.
+        mRecognizedText = null;
+        mTranslatedText = null;
         mDetection = null;
         mType = UNKNOWN;
         mReported = false;
@@ -508,6 +658,13 @@ public class MediaView extends FrameLayout {
             return;
         }
         final int generation = mGeneration;
+        if (!location.isFile() && VideoView.isNetworkUri(location.uri())) {
+            // A feed has nothing to read ahead of the player, and an RTSP camera nothing the
+            // detector could open at all, so it is a video, played as VideoView plays feeds.
+            onDetected(generation, new MediaDetector.Detection(VIDEO, false, null, null,
+                    new float[] {0, 0, 1, 1}, null));
+            return;
+        }
         final Context context = getContext().getApplicationContext();
         mExecutor.execute(() -> {
             MediaDetector.Detection detection;
@@ -556,6 +713,7 @@ public class MediaView extends FrameLayout {
             case PICTURE:
             case MOTION_PHOTO:
                 showPicture(new LargeImageView(getContext()), location);
+                layTextOver();
                 break;
             case PANORAMA:
                 showPicture(new PanoramaView(getContext()), location);
@@ -651,9 +809,8 @@ public class MediaView extends FrameLayout {
             @Override
             public void onPrepared() {
                 if (generation == mGeneration) {
-                    MediaPlayer player = video.getMediaPlayer();
                     video.setVolume(mVolume);
-                    mDuration = safeDuration(player);
+                    mDuration = (int) Math.min(Integer.MAX_VALUE, video.getDurationMillis());
                     reportLoaded();
                     invalidate();
                 }
@@ -747,6 +904,7 @@ public class MediaView extends FrameLayout {
     private void clearContent() {
         stopClip();
         releasePlayer();
+        removeTextViews();
         if (mContent != null) {
             if (mContent instanceof PhotosphereView) {
                 ((PhotosphereView) mContent).clearVideo();
@@ -1293,8 +1451,62 @@ public class MediaView extends FrameLayout {
             // The still stays where it was while its clip plays.
             return true;
         }
+        TextSelectionView selection = mTextSelection;
+        View content = mContent;
+        if (selection != null && selection.getVisibility() == VISIBLE && content != null) {
+            if (action == MotionEvent.ACTION_DOWN) {
+                mSwallowingTouch = false;
+                mTouchOnSelection = selection.claimsTouchAt(event.getX() - selection.getLeft(),
+                        event.getY() - selection.getTop());
+            }
+            // A touch on the selection is the selection's. Every other one zooms and pans the
+            // picture, even over a word, and a long press on a word selects it.
+            boolean handled = mSwallowingTouch
+                    || dispatchToChild(mTouchOnSelection ? selection : content, event);
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                mTouchOnSelection = false;
+                mSwallowingTouch = false;
+            }
+            return handled || action == MotionEvent.ACTION_DOWN;
+        }
         boolean handled = super.dispatchTouchEvent(event);
         return handled || action == MotionEvent.ACTION_DOWN;
+    }
+
+    /** Hands a touch to one child, in its own coordinates. */
+    private boolean dispatchToChild(@NonNull View child, @NonNull MotionEvent event) {
+        MotionEvent local = MotionEvent.obtain(event);
+        local.offsetLocation(getScrollX() - child.getLeft(), getScrollY() - child.getTop());
+        boolean handled = child.dispatchTouchEvent(local);
+        local.recycle();
+        return handled;
+    }
+
+    /**
+     * Selects the word under a long press, if there is one, and hands the rest of the touch to
+     * the selection rather than the picture.
+     *
+     * @return whether a word was selected
+     */
+    private boolean selectWordUnder(@NonNull MotionEvent event) {
+        TextSelectionView selection = mTextSelection;
+        View content = mContent;
+        if (selection == null || selection.getVisibility() != VISIBLE || content == null
+                || mTouchOnSelection || mSwallowingTouch) {
+            return false;
+        }
+        if (!selection.selectWordIfAt(event.getX() - selection.getLeft(),
+                event.getY() - selection.getTop())) {
+            return false;
+        }
+        // What the picture was doing with the finger stops there.
+        MotionEvent cancel = MotionEvent.obtain(event);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        dispatchToChild(content, cancel);
+        cancel.recycle();
+        // The rest of the touch goes nowhere: the selection never saw it begin.
+        mSwallowingTouch = true;
+        return true;
     }
 
     /** A tap: plays or pauses, where tapping does. */
@@ -1338,11 +1550,19 @@ public class MediaView extends FrameLayout {
 
         @Override
         public void onLongPress(@NonNull MotionEvent event) {
+            if (selectWordUnder(event)) {
+                return;
+            }
             if (mType == MOTION_PHOTO && mHoldToPlay) {
                 // What the still was doing with the finger stops there.
                 MotionEvent cancel = MotionEvent.obtain(event);
                 cancel.setAction(MotionEvent.ACTION_CANCEL);
-                MediaView.super.dispatchTouchEvent(cancel);
+                if (mTextSelection != null && mContent != null) {
+                    // Touches go straight to the picture while there is text over it.
+                    dispatchToChild(mContent, cancel);
+                } else {
+                    MediaView.super.dispatchTouchEvent(cancel);
+                }
                 cancel.recycle();
                 startClip();
             }
@@ -1369,10 +1589,10 @@ public class MediaView extends FrameLayout {
                 if (!video.isPrepared()) {
                     return;
                 }
-                MediaPlayer player = video.getMediaPlayer();
                 if (video.isPlaying() || duration > 0) {
-                    position = player.getCurrentPosition();
-                    duration = player.getDuration();
+                    // Whichever player plays it: the platform's, or media3's for a feed.
+                    position = (int) Math.min(Integer.MAX_VALUE, video.getPositionMillis());
+                    duration = (int) Math.min(Integer.MAX_VALUE, video.getDurationMillis());
                 }
             } else if (mPlayer != null && mPlayerPrepared) {
                 position = mPlayer.getCurrentPosition();

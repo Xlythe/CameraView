@@ -128,9 +128,10 @@ final class SubjectTracking {
     /**
      * Starts the frames tracking needs ahead of a tap, so that the first one is answered at once.
      *
-     * @return whether frames are running. False where this camera cannot track, or where its
+     * @return whether frames are running. False where this camera cannot track, where its
      *     frames are already taken by frame analysis, the barcode scanner, a sweep, a
-     *     replaced background or a face mask. Framing analysis gives them up to tracking.
+     *     replaced background or a face mask, and while a photo mode is on, whose camera hands
+     *     out no frames. Framing analysis gives them up to tracking.
      */
     @MainThread
     boolean prepare() {
@@ -138,7 +139,8 @@ final class SubjectTracking {
             return true;
         }
         if (!mModule.isSubjectTrackingSupported() || mView.isReadingFrames()
-                || mView.isReplacingBackground() || mView.isShowingFaceMask()) {
+                || mView.isReplacingBackground() || mView.isShowingFaceMask()
+                || mModule.isPhotoModeOn()) {
             return false;
         }
         // Tracking takes the frames framing analysis was reading, until it lets them go.
@@ -237,12 +239,13 @@ final class SubjectTracking {
 
     /**
      * Reads frames from frame analysis, which hands them over on a thread of its own. The caller
-     * has checked the camera permission.
+     * has checked the camera permission. The library's canvas, since a photo mode does not wait
+     * for these frames: setting one lets the subject go first.
      */
     @RequiresApi(21)
     @MainThread
     private void startFrameStream() {
-        FrameStream stream = FrameStream.forLibrary(mModule.getCanvas(),
+        FrameStream stream = FrameStream.forLibrary(mModule.getLibraryCanvas(),
                 new FrameStream.Params().setMaxSize(new Size(MAX_FRAME_WIDTH, MAX_FRAME_HEIGHT)),
                 frame -> {
                     Image.Plane luma = frame.getImage().getPlanes()[0];

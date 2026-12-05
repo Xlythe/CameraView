@@ -10,6 +10,7 @@ import static org.junit.Assert.assertTrue;
 import android.graphics.ImageFormat;
 import android.graphics.Matrix;
 import android.media.FakeImage;
+import android.media.Image;
 import android.media.ImageReader;
 import android.os.Looper;
 import android.util.Size;
@@ -76,7 +77,14 @@ public class FrameStreamTest {
         private final boolean mFlipped;
 
         final CountDownLatch attached = new CountDownLatch(1);
+        /** Counted down as the stream starts to give the surface back. */
+        final CountDownLatch detaching = new CountDownLatch(1);
         final CountDownLatch detached = new CountDownLatch(1);
+        /**
+         * Held until counted down, as a camera that takes a while to let go of the surface, or
+         * null to let go at once.
+         */
+        @Nullable CountDownLatch letGo;
         final AtomicReference<Size> requestedMaxSize = new AtomicReference<>();
         /** The stream's provider, once attached. */
         final AtomicReference<VideoRecorder.SurfaceProvider> provider = new AtomicReference<>();
@@ -104,6 +112,10 @@ public class FrameStreamTest {
 
         @Override
         public void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+            detaching.countDown();
+            if (letGo != null) {
+                awaitQuietly(letGo);
+            }
             detached.countDown();
         }
 
@@ -437,6 +449,73 @@ public class FrameStreamTest {
         finish.countDown();
         assertTrue("the image goes once the analyzer returns", awaitClosed(image));
         assertTrue("and every reader with it", awaitOpenReaders(0));
+    }
+
+    /**
+     * A frame that reaches the reader while the camera lets go of the surface is let go too,
+     * unread: the camera writes there until its session without the reader is up, and a reader
+     * nobody empties holds up the camera's other streams.
+     */
+    @Test
+    public void framesArrivingWhileTheSurfaceGoesAreLetGo() throws Exception {
+        FakeCanvas canvas = new FakeCanvas(640, 480, 0, false);
+        canvas.letGo = new CountDownLatch(1);
+        FrameCollector frames = new FrameCollector();
+        FrameStream stream = start(canvas, frames, new FrameStream.Params());
+        ImageReader reader = awaitReader(canvas);
+
+        Thread closer = new Thread(stream::close, "closer");
+        closer.start();
+        assertTrue(canvas.detaching.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        FakeImage image = FakeImage.yuv(640, 480);
+        ShadowInjectableImageReader.offerImage(reader, image);
+
+        assertTrue("the frame is let go while the surface goes", awaitClosed(image));
+        assertEquals("unread", 0, frames.count());
+        assertEquals("from a reader still open", 1, ShadowInjectableImageReader.openReaderCount());
+        canvas.letGo.countDown();
+        assertTrue(canvas.detached.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        assertTrue("the reader closes once the camera has let go", awaitOpenReaders(0));
+        closer.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
+    }
+
+    /**
+     * While the analyzer is busy with a frame, the frames the camera writes meanwhile are taken
+     * in as they land and all but the newest let go at once, so the camera never runs out of
+     * buffers. The newest is analyzed next.
+     */
+    @Test
+    public void framesArrivingWhileOneIsAnalyzedAreTakenInKeepingTheNewest() throws Exception {
+        FakeCanvas canvas = new FakeCanvas(640, 480, 0, false);
+        CountDownLatch analyzing = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        List<Image> analyzed = new CopyOnWriteArrayList<>();
+        start(canvas, frame -> {
+            analyzed.add(frame.getImage());
+            if (analyzed.size() == 1) {
+                analyzing.countDown();
+                awaitQuietly(finish);
+            }
+        }, new FrameStream.Params());
+        ImageReader reader = awaitReader(canvas);
+        ShadowInjectableImageReader.offerImage(reader, FakeImage.yuv(640, 480));
+        assertTrue(analyzing.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+
+        FakeImage older = FakeImage.yuv(640, 480);
+        FakeImage newest = FakeImage.yuv(640, 480);
+        ShadowInjectableImageReader.offerImage(reader, older);
+        ShadowInjectableImageReader.offerImage(reader, newest);
+
+        assertTrue("an older frame goes while the analyzer is still busy", awaitClosed(older));
+        assertFalse("the newest is kept for the analyzer", newest.isClosed());
+        finish.countDown();
+        for (long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS);
+                analyzed.size() < 2 && System.nanoTime() < deadline; ) {
+            Thread.sleep(5);
+        }
+        assertEquals(2, analyzed.size());
+        assertSame("the newest is analyzed next", newest, analyzed.get(1));
+        assertTrue("and let go once analyzed", awaitClosed(newest));
     }
 
     /** Ending the stream closes every reader it made, including one the camera never reached. */
