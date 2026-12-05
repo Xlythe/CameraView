@@ -86,6 +86,17 @@
                 android:layout_marginTop="72dp"
                 android:orientation="vertical">
 
+                <!-- Three pictures two stops apart, for an HDR merge -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/bracket"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/bracket"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    app:backgroundTint="#80000000"
+                    app:cornerRadius="20dp" />
+
                 <!-- The shape of pictures and recordings, stepped by MainFragment on a tap -->
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/aspect_ratio"
