@@ -2523,23 +2523,6 @@ public class CameraView extends FrameLayout {
     }
 
     /**
-     * Whether {@link Quality#MAX} takes pictures from every pixel of this camera's sensor. A
-     * 50 or 200 megapixel sensor combines neighbouring pixels by default, for a quarter or a
-     * sixteenth of that; at MAX it is read out in full, where the camera allows apps to.
-     *
-     * <p>A full read-out takes longer and is noisier in dim light. The picture is taken binned
-     * while frames are drawn, beside a RAW picture or a recording, and while another camera
-     * streams beside this one. False on a camera whose sensor gives no more pixels read out in
-     * full, and on the CameraX and old camera backends, which take MAX from the binned sensor.
-     * Cameras on one device differ, so read it once the camera has opened, and again after a
-     * lens switch.</p>
-     */
-    @MainThread
-    public boolean isFullResolutionSupported() {
-        return mCameraModule.isFullResolutionSupported();
-    }
-
-    /**
      * Sets the maximum video duration before {@link OnVideoCapturedListener#onVideoCaptured(File)}
      * is called automatically. Use {@link #INDEFINITE_VIDEO_DURATION} to disable the timeout.
      */

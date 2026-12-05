@@ -144,20 +144,6 @@
                     android:textColor="#FFFFFF"
                     android:visibility="gone" />
 
-                <!-- Full resolution, shown by MainFragment where MAX can read the sensor out in
-                     full -->
-                <CheckBox
-                    android:id="@+id/full_resolution"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:background="@drawable/control_scrim"
-                    android:buttonTint="#FFFFFF"
-                    android:paddingEnd="16dp"
-                    android:text="@string/full_resolution"
-                    android:textColor="#FFFFFF"
-                    android:visibility="gone" />
-
                 <!-- The histogram or waveform CameraView reports, drawn by the sample -->
                 <com.xlythe.sample.camera.ScopeView
                     android:id="@+id/scope"

@@ -316,48 +316,6 @@ public class Camera2Module extends ICameraModule {
         return stillSize;
     }
 
-    @Override
-    public boolean isFullResolutionSupported() {
-        return Build.VERSION.SDK_INT >= 31 && readsOutLarger(getCameraCharacteristics());
-    }
-
-    /**
-     * Whether a camera's sensor read out unbinned gives a larger JPEG than any binned one, which
-     * is when a MAX picture switches to it.
-     *
-     * <p>Public for the device tests, which ask it of each lens to know what to expect.</p>
-     */
-    @RequiresApi(31)
-    @VisibleForTesting
-    public static boolean readsOutLarger(@Nullable CameraCharacteristics characteristics) {
-        if (characteristics == null) {
-            return false;
-        }
-        StreamConfigurationMap unbinned = maximumResolutionMap(characteristics);
-        Size[] fullSizes = unbinned == null ? null : unbinned.getOutputSizes(ImageFormat.JPEG);
-        Size full = fullSizes == null ? null : largestWithin(Arrays.asList(fullSizes), null);
-        if (full == null) {
-            return false;
-        }
-        StreamConfigurationMap binned =
-                characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-        if (binned == null) {
-            return true;
-        }
-        List<Size> binnedSizes = new ArrayList<>();
-        Size[] standard = binned.getOutputSizes(ImageFormat.JPEG);
-        if (standard != null) {
-            binnedSizes.addAll(Arrays.asList(standard));
-        }
-        Size[] high = binned.getHighResolutionOutputSizes(ImageFormat.JPEG);
-        if (high != null) {
-            binnedSizes.addAll(Arrays.asList(high));
-        }
-        Size largest = largestWithin(binnedSizes, null);
-        return largest == null || (long) full.getWidth() * full.getHeight()
-                > (long) largest.getWidth() * largest.getHeight();
-    }
-
     /**
      * The stream configurations of this camera's sensor read out unbinned, or null when it has
      * none a still can use. See {@link #maximumResolutionMap}.

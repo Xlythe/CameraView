@@ -619,8 +619,6 @@ class CameraComposableTest {
         assertEquals("the extensions are the camera's own, which it has none of",
                 setOf(Extension.NONE), published.supportedExtensions)
         assertEquals(setOf(PictureFormat.JPEG), published.supportedPictureFormats)
-        assertFalse("the plain fake camera's sensor has no unbinned readout",
-            published.isFullResolutionSupported)
         assertFalse(published.isRecording)
         assertFalse(published.isAnalyzingFrames)
         assertTrue("the fake camera publishes its optics",

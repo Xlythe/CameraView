@@ -230,27 +230,13 @@
             android:textColor="#FFFFFF"
             android:visibility="gone" />
 
-        <!-- Full resolution, shown by MainFragment where MAX can read the sensor out in full -->
-        <CheckBox
-            android:id="@+id/full_resolution"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_below="@+id/log"
-            android:layout_alignParentEnd="true"
-            android:layout_alignWithParentIfMissing="true"
-            android:layout_marginEnd="16dp"
-            android:buttonTint="#FFFFFF"
-            android:text="@string/full_resolution"
-            android:textColor="#FFFFFF"
-            android:visibility="gone" />
-
-        <!-- The palm timer, shown by MainFragment where it can run, below RAW, HDR, HEIF, log and
-             full resolution, or in their place where they are hidden -->
+        <!-- The palm timer, shown by MainFragment where it can run, below RAW, HDR, HEIF and log
+             or in their place where they are hidden -->
         <CheckBox
             android:id="@+id/palm_timer"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_below="@+id/full_resolution"
+            android:layout_below="@+id/log"
             android:layout_alignParentEnd="true"
             android:layout_alignWithParentIfMissing="true"
             android:layout_marginTop="8dp"

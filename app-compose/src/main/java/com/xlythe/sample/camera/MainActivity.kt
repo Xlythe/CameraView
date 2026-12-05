@@ -133,7 +133,6 @@ import com.xlythe.compose.camera.PhotoMode
 import com.xlythe.compose.camera.PictureFormat
 import com.xlythe.compose.camera.ProcessingLevel
 import com.xlythe.compose.camera.StabilizationMode
-import com.xlythe.compose.camera.Quality
 import com.xlythe.compose.camera.Permissions
 import com.xlythe.compose.camera.Video
 import com.xlythe.compose.camera.rememberVideoController
@@ -402,8 +401,6 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val motionPhotoSupported = cameraState?.isMotionPhotoSupported == true
     // Flat log video for grading, where the camera can record it, and the LUT that grades it.
     val logSupported = cameraState?.supportedDynamicRanges?.contains(DynamicRange.LOG) == true
-    // Pictures from every pixel of the sensor, where MAX can read it out in full.
-    val fullResolutionSupported = cameraState?.isFullResolutionSupported == true
     // The frame rates the next recording can be taken at for slow motion, where the camera can.
     val slowMotionFrameRates = cameraState?.supportedSlowMotionFrameRates.orEmpty()
     // A lens that cannot keep the rate records at normal speed. Asked only once a camera is open,
@@ -981,22 +978,6 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                         },
                         fontWeight = FontWeight.SemiBold
                     )
-                }
-            }
-
-            // On a row of its own, so the controls above keep their room.
-            if (fullResolutionSupported) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Checkbox(
-                        checked = settings.quality == Quality.MAX,
-                        onCheckedChange = {
-                            settings.quality = if (it) Quality.MAX else Quality.HIGH
-                        })
-                    Text("Full res", color = Color.White)
                 }
             }
         } else {

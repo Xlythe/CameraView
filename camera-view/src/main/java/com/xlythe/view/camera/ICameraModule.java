@@ -2652,14 +2652,6 @@ public abstract class ICameraModule {
         return mQuality;
     }
 
-    /**
-     * Whether {@link CameraView.Quality#MAX} reads this camera's sensor out in full. See
-     * {@link CameraView#isFullResolutionSupported}. A backend with no such mode says no.
-     */
-    public boolean isFullResolutionSupported() {
-        return false;
-    }
-
     public void setMaxVideoDuration(long duration) {
         mMaxVideoDuration = duration;
     }

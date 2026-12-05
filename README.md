@@ -134,7 +134,6 @@ minZoomRatio, maxZoomRatio, zoomPresets, isExposureCompensationSupported,
 minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supportedColorSpaces,
 supportedPictureFormats, supportedDynamicRanges, supportedPhotoModes, isStabilizationSupported,
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
-isFullResolutionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isRecordingPaused, isRecordingPauseSupported,
 isAnalyzingFrames, isFrameEffectSupported, isReplacingBackground, isCapturingPanorama,
 supportedSlowMotionFrameRates, supportedWhiteBalances, isColorTemperatureSupported,
@@ -392,13 +391,6 @@ VIEW takes the view's shape; RATIO_4_3 and RATIO_16_9 take the largest size of t
 quality allows, on every backend. RATIO_1_1 takes a picture at 4:3 and crops it to its centre
 square, on every backend; a recording stays 4:3, and so does an Ultra HDR picture or a motion
 photo, whose gain map or clip a crop would lose.
-
-At quality max on the camera2 backend, a picture is read from every pixel of a sensor that
-combines neighbouring pixels by default, as 50 and 200 megapixel ones do, where the camera allows
-apps to: isFullResolutionSupported() says whether the camera now open does. CameraX and the old
-camera API take max from the binned sensor, and say not. Such a picture takes longer and
-is noisier in dim light, and it is binned again while frames are drawn, beside a RAW picture or a
-recording, and while another camera streams.
 
 exposureCompensation is an index rather than a number of stops, from
 getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth
