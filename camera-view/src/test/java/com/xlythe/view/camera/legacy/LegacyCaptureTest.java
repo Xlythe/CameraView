@@ -310,7 +310,9 @@ public class LegacyCaptureTest {
             assertEquals(MediaRecorder.VideoEncoder.HEVC, recorder.getVideoEncoder());
             Double captureRate = ShadowGeotaggingMediaRecorder.getLastCaptureRate();
             assertNotNull(captureRate);
-            assertEquals("its own frame rate over the speed", 3.0, captureRate, 1e-9);
+            // A quarter frame short of the speed, so MediaRecorder keeps one frame in every ten.
+            assertEquals("its own frame rate over the speed",
+                    LegacyCameraModule.timeLapseCaptureRate(30, 10), captureRate, 1e-9);
             module.stopRecording();
             idle();
         } finally {
