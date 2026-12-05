@@ -29,6 +29,7 @@ import android.widget.Toast;
 
 import com.xlythe.fragment.camera.CameraFragment;
 import com.xlythe.view.camera.CameraReadings;
+import com.xlythe.view.camera.Bracket;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.ZoomPreset;
@@ -294,6 +295,35 @@ public class MainFragment extends CameraFragment {
         mLock = view.findViewById(R.id.lock);
         mIso = view.findViewById(R.id.iso);
         mShutter = view.findViewById(R.id.shutter);
+        // Darker, metered and brighter, each filed in the gallery; the metered one opens in View.
+        view.findViewById(R.id.bracket).setOnClickListener(v -> {
+            CameraView cameraView = mCameraView;
+            if (cameraView == null) {
+                return;
+            }
+            v.setEnabled(false);
+            cameraView.takeBracket(Bracket.exposure(-2, 0, 2), new Bracket.Callback() {
+                @Override
+                public void onBracketImageSaved(@NonNull Uri uri, float step) {
+                    if (Math.abs(step) < 0.1f || mLastPicture == null) {
+                        mLastPicture = uri;
+                    }
+                }
+
+                @Override
+                public void onBracketFinished(int count) {
+                    v.setEnabled(true);
+                    if (mViewLast != null) {
+                        mViewLast.setEnabled(mLastPicture != null);
+                    }
+                    if (isAdded()) {
+                        Toast.makeText(requireContext(),
+                                getString(R.string.bracket_taken, count), Toast.LENGTH_SHORT)
+                                .show();
+                    }
+                }
+            });
+        });
         mIso.setOnClickListener(v -> {
             CameraView cameraView = mCameraView;
             if (cameraView != null) {

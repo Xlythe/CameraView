@@ -9,6 +9,7 @@ import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
+import kotlin.math.abs
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -116,6 +117,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xlythe.view.camera.Barcode
+import com.xlythe.view.camera.Bracket
 import com.xlythe.compose.camera.AspectRatio
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraView
@@ -808,6 +810,30 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                 }
             }
 
+            // Three pictures two stops apart, filed in the gallery, for an HDR merge. The metered
+            // one is the one View opens.
+            var bracketing by remember { mutableStateOf(false) }
+            TextButton(
+                onClick = {
+                    bracketing = true
+                    cameraController.takeBracket(
+                        Bracket.exposure(-2f, 0f, 2f),
+                        onImageSaved = { uri, step ->
+                            if (abs(step) < 0.1f || lastSaved == null) lastSaved = uri
+                        },
+                        onFinished = { count ->
+                            bracketing = false
+                            Toast.makeText(context, "Bracketed $count pictures", Toast.LENGTH_SHORT)
+                                .show()
+                        }
+                    )
+                },
+                enabled = cameraState != null && !bracketing,
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            ) {
+                Text("±2 EV", fontWeight = FontWeight.SemiBold)
+            }
+
             // The recording's sound: mute, wind reduction, gain and the input.
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1299,7 +1325,8 @@ fun QrCodeDemoScreen() {
                                     try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.url))) } catch (_: Exception) {}
                                 }
                                 wifi != null && wifi.ssid != null -> "Connect Wi-Fi: ${wifi.ssid}" to {
-                                    Toast.makeText(context, "Connecting to Wi-Fi: ${wifi.ssid}", Toast.LENGTH_SHORT).show()
+                                    // The system's own panel saves the network, filled in.
+                                    try { wifi.createJoinIntent()?.let { context.startActivity(it) } } catch (_: Exception) {}
                                 }
                                 phone != null && phone.number != null -> "Call: ${phone.number}" to {
                                     try { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${phone.number}"))) } catch (_: Exception) {}

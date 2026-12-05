@@ -4045,17 +4045,18 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
-    /**
-     * CameraX's Recorder pauses on every API level CameraX runs on, but a time-lapse does not
-     * pause on any camera: it stamps the frames it keeps on a schedule, which the gap the Recorder
-     * takes out for a pause would put behind the frames before it. The recording in progress
-     * answers for itself, and the speed the next one takes otherwise.
-     */
+    /** CameraX's Recorder pauses on every API level CameraX runs on, and so does a time-lapse. */
     @MainThread
     @Override public boolean isRecordingPauseSupported() {
-        return mVideoRecording != null ? mTimeLapse == null : getTimeLapseSpeed() <= 1;
+        return true;
     }
 
+    /**
+     * Pauses the Recorder, or a time-lapse's schedule. A time-lapse stamps the frames it keeps on
+     * a compressed schedule, and the Recorder takes the time it was paused off the frames after
+     * it on the scale they were taken at, which would put them behind the frames before it. So
+     * the Recorder records on, given no frames while the schedule is paused.
+     */
     @MainThread
     @Override public void pauseRecording() {
         Recording recording = mVideoRecording;
@@ -4064,7 +4065,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         // The Recorder reads its own clock for the pause a moment later, on its executor.
         long pausedNs = SystemClock.elapsedRealtimeNanos();
         try {
-            recording.pause();
+            if (mTimeLapse != null) {
+                mTimeLapse.pause();
+            } else {
+                recording.pause();
+            }
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to pause CameraX recording", error);
             return;
@@ -4083,7 +4088,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (recording == null || mState == State.STOPPING || !mRecordingPaused) return;
         long resumedNs = SystemClock.elapsedRealtimeNanos();
         try {
-            recording.resume();
+            if (mTimeLapse != null) {
+                mTimeLapse.resume();
+            } else {
+                recording.resume();
+            }
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to resume CameraX recording", error);
             return;
@@ -5501,6 +5510,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 mMainHandler.post(() -> onFrameResult(iso, time, focus, temperature));
             }
         });
+    }
+
+    @Override public int getMeteredIso() {
+        return mMeteredIso;
+    }
+
+    @Override public long getMeteredExposureTimeNanos() {
+        return mMeteredTimeNanos;
     }
 
     /** Whether a frame stream is attached, whose frames are analyzed. */
