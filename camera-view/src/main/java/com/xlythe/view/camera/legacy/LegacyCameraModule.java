@@ -307,7 +307,8 @@ public class LegacyCameraModule extends ICameraModule {
             Camera.Parameters parameters = mCamera.getParameters();
             int cameraOrientation = getRelativeCameraOrientation();
             mCamera.setDisplayOrientation(cameraOrientation);
-            mPreviewSize = chooseOptimalPreviewSize(mCamera.getParameters().getSupportedPreviewSizes(), getWidth(), getHeight());
+            mPreviewSize = chooseOptimalPreviewSize(mCamera.getParameters().getSupportedPreviewSizes(),
+                    getWidth(), getHeight(), cameraOrientation % 180 != 0);
             parameters.setPreviewSize(getPreviewWidth(), getPreviewHeight());
             parameters.setPictureFormat(ImageFormat.JPEG);
             parameters.setJpegQuality(stillJpegQuality());
@@ -2466,25 +2467,69 @@ public class LegacyCameraModule extends ICameraModule {
         return mPreviewSize.height;
     }
 
-    private static Camera.Size chooseOptimalPreviewSize(List<Camera.Size> choices, int width, int height) {
+    /**
+     * The preview size for a view of the given size: the smallest listed size that covers it.
+     *
+     * <p>The view is compared as it stands first, so wherever a size covers it that way, the
+     * choice is the one this always made. Where none does, it is compared in the sensor's
+     * orientation, which the camera lists its sizes in, and failing that the size closest to its
+     * shape is taken, the largest of those equally close. The first size listed can be a square
+     * stream whose metering areas don't line up with what it shows.</p>
+     *
+     * @param turned whether the preview is turned a quarter turn to reach the display
+     */
+    private static Camera.Size chooseOptimalPreviewSize(List<Camera.Size> choices, int width,
+            int height, boolean turned) {
         if (DEBUG) {
             Log.d(TAG, String.format("Initializing PreviewSurface with width=%s and height=%s", width, height));
         }
-        // Collect the supported resolutions that are at least as big as the preview Surface
+        Camera.Size covering = smallestCovering(choices, width, height);
+        if (covering != null) {
+            return covering;
+        }
+        int frameWidth = turned ? height : width;
+        int frameHeight = turned ? width : height;
+        if (turned) {
+            covering = smallestCovering(choices, frameWidth, frameHeight);
+            if (covering != null) {
+                return covering;
+            }
+        }
+        Log.w(TAG, "No preview size covers the view; taking the closest in shape");
+        return closestInShape(choices, frameWidth, frameHeight);
+    }
+
+    /** The smallest size at least as wide and as tall as given, or null when none is. */
+    @Nullable
+    private static Camera.Size smallestCovering(List<Camera.Size> choices, int width, int height) {
         List<Camera.Size> bigEnough = new ArrayList<>();
         for (Camera.Size option : choices) {
             if (option.width >= width && option.height >= height) {
                 bigEnough.add(option);
             }
         }
+        return bigEnough.isEmpty() ? null : Collections.min(bigEnough, new CompareSizesByArea());
+    }
 
-        // Pick the smallest of those, assuming we found any
-        if (bigEnough.size() > 0) {
-            return Collections.min(bigEnough, new CompareSizesByArea());
-        } else {
-            Log.e(TAG, "Couldn't find any suitable preview size");
-            return choices.get(0);
+    /**
+     * The size whose shape is closest to the given one's, the largest of those equally close. The
+     * shapes are compared in whole numbers, so sizes of exactly the same shape tie.
+     */
+    private static Camera.Size closestInShape(List<Camera.Size> choices, int width, int height) {
+        Comparator<Camera.Size> byArea = new CompareSizesByArea();
+        Camera.Size best = choices.get(0);
+        for (Camera.Size option : choices) {
+            // Each is |w / h - width / height|, multiplied through by option.h * best.h * height.
+            long distance = Math.abs((long) option.width * height - (long) option.height * width)
+                    * best.height;
+            long bestDistance = Math.abs((long) best.width * height - (long) best.height * width)
+                    * option.height;
+            if (distance < bestDistance
+                    || (distance == bestDistance && byArea.compare(option, best) > 0)) {
+                best = option;
+            }
         }
+        return best;
     }
 
     private static class CompareSizesByArea implements Comparator<Camera.Size> {
