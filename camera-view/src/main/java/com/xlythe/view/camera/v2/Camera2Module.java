@@ -45,6 +45,7 @@ import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.BusyCameraRetry;
 import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.OpenCameras;
+import com.xlythe.view.camera.CameraLens;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.DngWriter;
 import com.xlythe.view.camera.ExifCaptureParameters;
@@ -321,7 +322,8 @@ public class Camera2Module extends ICameraModule {
      */
     @Nullable
     StreamConfigurationMap getMaximumResolutionMap() {
-        if (Build.VERSION.SDK_INT < 31) {
+        // A lens picked streams binned, as its camera's unbinned sizes are the logical camera's.
+        if (Build.VERSION.SDK_INT < 31 || activeLens() != null) {
             return null;
         }
         try {
@@ -928,6 +930,13 @@ public class Camera2Module extends ICameraModule {
     private Session mRegisteringSession;
 
     /**
+     * The session {@link #setSession} builds once the one before it has closed, or null. Any
+     * session asked for meanwhile takes its place.
+     */
+    @Nullable
+    private Session mNextSession;
+
+    /**
      * The currently active session. See {@link PictureSession} and {@link VideoSession}.
      */
     @Nullable
@@ -1007,12 +1016,6 @@ public class Camera2Module extends ICameraModule {
     private boolean mRecordingPaused;
 
     /**
-     * Whether the recording in progress is one that does not pause: see
-     * {@link #nextRecordingRefusesPause}. Decided as it starts, from what it was started with.
-     */
-    private boolean mRecordingRefusesPause;
-
-    /**
      * Incremented for every open/close cycle so callbacks from an obsolete camera request can be
      * rejected without disturbing the current device.
      */
@@ -1090,6 +1093,13 @@ public class Camera2Module extends ICameraModule {
     @Nullable
     private CameraDevice mPendingCloseDevice;
 
+    /**
+     * The session the camera is being closed and opened again for, on a phone where a new session
+     * on an open camera crashes it, which the camera starts once it opens; null otherwise.
+     */
+    @Nullable
+    private Session mSessionAfterReopen;
+
     /** A camera kept open after it was closed, for a picture whose shutter had fired, or null. */
     @Nullable
     private PictureDrain mPictureDrain;
@@ -1141,7 +1151,9 @@ public class Camera2Module extends ICameraModule {
 
                 mBusyRetry.cancel();
                 mCameraDevice = cameraDevice;
-                setSession(newPictureSession());
+                Session reopenedFor = mSessionAfterReopen;
+                mSessionAfterReopen = null;
+                setSession(reopenedFor != null ? reopenedFor : newPictureSession());
             }
 
             @Override
@@ -1323,6 +1335,17 @@ public class Camera2Module extends ICameraModule {
     }
 
     private void setSession(Session requested) {
+        // A session asked for now is newer than one still waiting for the session before it to
+        // close: a recording started as a stream comes or goes, say, outranks the session the
+        // stream asked for.
+        mNextSession = null;
+        if (mIsOpen && mCameraDevice == null && mSessionAfterReopen != null) {
+            // The camera is closing to open again for a session; this newer one takes its place,
+            // as it would have followed it on a camera that stays open.
+            closeSession(mSessionAfterReopen);
+            mSessionAfterReopen = requested;
+            return;
+        }
         if (!mIsOpen || mCameraDevice == null) {
             if (DEBUG) Log.w(TAG, "Cannot start a session without an open CameraDevice");
             closeSession(requested);
@@ -1342,6 +1365,10 @@ public class Camera2Module extends ICameraModule {
         try {
             // Clean up any previous sessions
             boolean hasPreviousState = false;
+            boolean photoMode = (Build.VERSION.SDK_INT >= 31
+                    && (session instanceof ExtensionSession
+                            || mActiveSession instanceof ExtensionSession
+                            || mRegisteringSession instanceof ExtensionSession));
             if (mCaptureSession != null) {
                 mCaptureSession.stopRepeating();
                 // Aborting gets the next session configured sooner, but on a few phones it
@@ -1378,14 +1405,28 @@ public class Camera2Module extends ICameraModule {
                 hasPreviousState = true;
             }
             if (hasPreviousState) {
-                mHandler.post(() -> setSession(session));
+                if (Camera2Quirks.reopensForNewSession(getCameraCharacteristics(), photoMode)) {
+                    reopenFor(session);
+                } else {
+                    mNextSession = session;
+                    mHandler.post(() -> {
+                        if (mNextSession != session) {
+                            closeSession(session);
+                            return;
+                        }
+                        setSession(session);
+                    });
+                }
                 return;
             }
 
             // Assume this is a brand new session that's never been set up. Claim ownership before
             // initialization so any failure can clean up this exact session.
             mRegisteringSession = session;
-            CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(getActiveCamera());
+            // A lens picked streams the sizes it lists, which can differ from its camera's.
+            CameraLens lens = activeLens();
+            CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(
+                    lens == null ? getActiveCamera() : lens.getPhysicalCameraId());
             StreamConfigurationMap map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             if (map == null) {
                 throw new IllegalStateException("Camera has no stream configuration map");
@@ -1465,6 +1506,27 @@ public class Camera2Module extends ICameraModule {
             }
             failSession(session, null, "Failed to create capture session", e);
         }
+    }
+
+    /**
+     * Closes the camera and opens it again for a session, as a lens switch does, on a phone where
+     * a new session on an open camera crashes or stalls it. The session starts once the camera
+     * opens again; the camera is still wanted all the while, so nothing is reported closed.
+     */
+    @MainThread
+    private void reopenFor(@NonNull Session session) {
+        CameraDevice device = mCameraDevice;
+        if (device == null) {
+            mHandler.post(() -> setSession(session));
+            return;
+        }
+        Log.d(TAG, "Opening the camera again for " + session.getClass().getSimpleName());
+        mCameraDevice = null;
+        mSessionAfterReopen = session;
+        int generation = ++mGeneration;
+        mPendingOpenGeneration = generation;
+        mPendingCloseDevice = device;
+        DeviceCloser.close(device);
     }
 
     /** Whether a session was built beside a stream other than the one attached now. */
@@ -1746,6 +1808,11 @@ public class Camera2Module extends ICameraModule {
             HighSpeedCapture.createSession(device, surfaces, callback, mHandler);
             return;
         }
+        CameraLens lens = activeLens();
+        if (lens != null && Build.VERSION.SDK_INT >= 28) {
+            createLensSession(device, session, surfaces, lens.getPhysicalCameraId(), callback);
+            return;
+        }
         if (Build.VERSION.SDK_INT >= 33 && hasTenBitOutput(session, surfaces)) {
             createTenBitSession(device, session, surfaces, callback);
             return;
@@ -1767,6 +1834,36 @@ public class Camera2Module extends ICameraModule {
         SessionConfiguration configuration = new SessionConfiguration(
                 SessionConfiguration.SESSION_REGULAR, outputs, mHandler::post, callback);
         configuration.setColorSpace(named);
+        device.createCaptureSession(configuration);
+    }
+
+    /**
+     * Builds a session every output of which streams from one physical lens, in the colour space
+     * and dynamic range the other paths here would give it.
+     */
+    @RequiresApi(28)
+    private void createLensSession(@NonNull CameraDevice device, @NonNull Session session,
+            @NonNull List<Surface> surfaces, @NonNull String physicalCameraId,
+            @NonNull CameraCaptureSession.StateCallback callback) throws CameraAccessException {
+        boolean tenBit = Build.VERSION.SDK_INT >= 33 && hasTenBitOutput(session, surfaces);
+        List<OutputConfiguration> outputs = new ArrayList<>(surfaces.size());
+        for (Surface surface : surfaces) {
+            OutputConfiguration output = new OutputConfiguration(surface);
+            output.setPhysicalCameraId(physicalCameraId);
+            if (tenBit && Build.VERSION.SDK_INT >= 33) {
+                setProfile(output, session.getDynamicRangeProfile(surface));
+            }
+            outputs.add(output);
+        }
+        SessionConfiguration configuration = new SessionConfiguration(
+                SessionConfiguration.SESSION_REGULAR, outputs, mHandler::post, callback);
+        if (!tenBit && Build.VERSION.SDK_INT >= 34
+                && getColorSpace() != CameraView.ColorSpace.SRGB) {
+            ColorSpace.Named named = namedColorSpace(getColorSpace());
+            if (named != null) {
+                configuration.setColorSpace(named);
+            }
+        }
         device.createCaptureSession(configuration);
     }
 
@@ -2099,6 +2196,7 @@ public class Camera2Module extends ICameraModule {
         mRegisteringSession = null;
         mActiveSession = null;
         mCameraDevice = null;
+        dropSessionAfterReopen();
 
         if (captureSession != null) {
             if (cameraDevice != null && abortsBeforeClosing(cameraDevice)) {
@@ -2234,6 +2332,7 @@ public class Camera2Module extends ICameraModule {
         if (mPictureDrain != null) {
             mPictureDrain.finish();
         }
+        dropSessionAfterReopen();
         Session registeringSession = mRegisteringSession;
         mCaptureSession = null;
         mRegisteringSession = null;
@@ -2247,6 +2346,14 @@ public class Camera2Module extends ICameraModule {
         mPictureDrain.start();
         mIsPaused = false;
         mIsRecording = false;
+    }
+
+    /** Gives up the session a reopening camera was to start, for a camera no longer opening. */
+    @MainThread
+    private void dropSessionAfterReopen() {
+        Session session = mSessionAfterReopen;
+        mSessionAfterReopen = null;
+        closeSession(session);
     }
 
     /** Whether the open camera is finishing a picture whose shutter has fired. */
@@ -2707,6 +2814,10 @@ public class Camera2Module extends ICameraModule {
     @NonNull
     @Override
     public float[] getZoomPresets() {
+        CameraLens lens = activeLens();
+        if (lens != null) {
+            return new float[] {lens.getZoomRatio()};
+        }
         Range<Float> range = zoomRange();
         try {
             return zoomPresets(mCameraManager, getActiveCamera(),
@@ -2774,6 +2885,78 @@ public class Camera2Module extends ICameraModule {
                 largestSensorWidth(characteristics), largestPictureWidth(characteristics)));
     }
 
+    @NonNull
+    @Override
+    public List<CameraLens> getLenses() {
+        try {
+            return lenses(mCameraManager, getActiveCamera());
+        } catch (CameraAccessException | RuntimeException e) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its lenses", e);
+            return Collections.emptyList();
+        }
+    }
+
+    @Override
+    public void setLens(@Nullable CameraLens lens) {
+        CameraLens before = activeLens();
+        super.setLens(lens);
+        CameraLens after = activeLens();
+        if (before == null ? after == null : before.equals(after)) {
+            return;
+        }
+        // Every stream changes lens, which takes a new session; it applies the zoom anew.
+        restartActiveSession();
+    }
+
+    /**
+     * The physical lenses behind a camera, widest first, or none where there is no choice: a
+     * camera with one lens, or one before API 28, which cannot stream from a lens of its own.
+     * Only lenses that can stream as the camera does count.
+     *
+     * <p>Public for the CameraX backend, which reaches the same characteristics through the camera
+     * id underneath it.</p>
+     */
+    @NonNull
+    public static List<CameraLens> lenses(@NonNull CameraManager cameraManager,
+            @NonNull String cameraId) throws CameraAccessException {
+        if (Build.VERSION.SDK_INT < 28) {
+            return Collections.emptyList();
+        }
+        CameraCharacteristics characteristics = cameraManager.getCameraCharacteristics(cameraId);
+        float focalLength = defaultFocalLength(characteristics);
+        float sensorWidth = sensorWidth(characteristics);
+        List<CameraLens> lenses = new ArrayList<>();
+        for (String physicalId : physicalCameraIds(characteristics)) {
+            CameraCharacteristics lens;
+            try {
+                lens = cameraManager.getCameraCharacteristics(physicalId);
+            } catch (CameraAccessException | IllegalArgumentException e) {
+                Log.w(TAG, "Unable to inspect physical camera " + physicalId, e);
+                continue;
+            }
+            if (!contains(lens.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES),
+                    CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE)) {
+                // A depth or monochrome camera behind the logical one, not a lens to frame with.
+                continue;
+            }
+            float lensFocalLength = defaultFocalLength(lens);
+            float ratio = ZoomMath.lensStop(
+                    lensFocalLength, sensorWidth(lens), focalLength, sensorWidth);
+            if (ratio <= 0f) {
+                continue;
+            }
+            SizeF sensor = lens.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+            float diagonal = sensor == null ? 0f : (float) Math.hypot(
+                    sensor.getWidth(), sensor.getHeight());
+            lenses.add(CameraLens.of(cameraId, physicalId, ratio, lensFocalLength, diagonal));
+        }
+        if (lenses.size() < 2) {
+            return Collections.emptyList();
+        }
+        Collections.sort(lenses, (a, b) -> Float.compare(a.getZoomRatio(), b.getZoomRatio()));
+        return Collections.unmodifiableList(lenses);
+    }
+
     /**
      * The physical cameras behind a logical one, which is how a phone with several lenses on one
      * side publishes them.
@@ -2795,6 +2978,33 @@ public class Camera2Module extends ICameraModule {
             }
         }
         return Collections.emptySet();
+    }
+
+    /**
+     * Whether the active camera may be streaming from its ultra-wide lens: a physical camera that
+     * sits below 1 on the logical camera's zoom scale. Anything that can't be told, which includes
+     * a camera that hasn't said which lens it streams from, counts as may be, as CameraX counts
+     * it, since the answer only decides whether a workaround applies.
+     *
+     * @param physicalCameraId the lens the preview last said it streamed from, or null
+     */
+    boolean mayBeOnUltraWide(@Nullable String physicalCameraId) {
+        if (physicalCameraId == null) {
+            return true;
+        }
+        try {
+            CameraCharacteristics logical =
+                    mCameraManager.getCameraCharacteristics(getActiveCamera());
+            CameraCharacteristics physical =
+                    mCameraManager.getCameraCharacteristics(physicalCameraId);
+            float stop = ZoomMath.lensStop(defaultFocalLength(physical), sensorWidth(physical),
+                    defaultFocalLength(logical), sensorWidth(logical));
+            // A lens that publishes no optics sits at 0, which counts too.
+            return stop < 1f;
+        } catch (CameraAccessException | RuntimeException e) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its lens " + physicalCameraId, e);
+            return true;
+        }
     }
 
     /** The lens a zoom ratio of 1 means, which is the first a camera lists. See fieldOfView. */
@@ -2838,11 +3048,16 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
-     * The active camera's zoom range, or the narrower one a photo mode's session lists; 1 to 1
-     * when it cannot zoom or cannot be read.
+     * The active camera's zoom range: held at the lens picked, or else the narrower one a photo
+     * mode's session lists; 1 to 1 when it cannot zoom or cannot be read.
      */
     @NonNull
     private Range<Float> zoomRange() {
+        CameraLens lens = activeLens();
+        if (lens != null) {
+            // Held at the lens picked, which the camera would otherwise leave as it zooms.
+            return new Range<>(lens.getZoomRatio(), lens.getZoomRatio());
+        }
         Session session = mActiveSession;
         Range<Float> sessionRange = session == null ? null : session.getZoomRatioRange();
         if (sessionRange != null) {
@@ -2896,6 +3111,13 @@ public class Camera2Module extends ICameraModule {
      * from one to the next. A crop region could only ever zoom within one lens.</p>
      */
     private void applyZoom(@NonNull Session session) throws CameraAccessException {
+        if (activeLens() != null) {
+            // A stream drawn from one lens shows all of it, which the logical camera's zoom
+            // controls would otherwise crop or switch away from.
+            session.setZoomRatio(null);
+            session.setCropRegion(null);
+            return;
+        }
         CameraCharacteristics characteristics =
                 mCameraManager.getCameraCharacteristics(getActiveCamera());
         if (zoomRatioRange(characteristics) != null) {
@@ -3617,6 +3839,16 @@ public class Camera2Module extends ICameraModule {
                 : exposure.withinFrame(maxFrameNanos, isos.getUpper());
     }
 
+    @Override
+    public int getMeteredIso() {
+        return mMeteredIso;
+    }
+
+    @Override
+    public long getMeteredExposureTimeNanos() {
+        return mMeteredTimeNanos;
+    }
+
     /**
      * Reads a frame's result: what the camera's own metering chose, while it chooses, for working
      * out an exposure with one half fixed, and the readings for the view.
@@ -4080,8 +4312,13 @@ public class Camera2Module extends ICameraModule {
     protected boolean writesPictureFormat(CameraView.PictureFormat format) {
         if (format == CameraView.PictureFormat.RAW
                 || format == CameraView.PictureFormat.RAW_JPEG) {
-            // A drawn picture is a JPEG, so there is no sensor frame to write a DNG from.
-            return !isDrawingFrames() && writesRaw(getCameraCharacteristics());
+            // A drawn picture is a JPEG, so there is no sensor frame to write a DNG from. A few
+            // phones say they write RAW and get it wrong, or fail to write it beside a JPEG.
+            CameraCharacteristics characteristics = getCameraCharacteristics();
+            return !isDrawingFrames() && writesRaw(characteristics)
+                    && !Camera2Quirks.RAW_IS_BROKEN.matches(characteristics)
+                    && (format == CameraView.PictureFormat.RAW
+                            || !Camera2Quirks.RAW_BESIDE_JPEG_FAILS.matches(characteristics));
         }
         if (format == CameraView.PictureFormat.HEIF) {
             // The camera's own, or else encoded from its JPEG.
@@ -4182,6 +4419,46 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
+     * The sizes the active camera offers an output, with the ones this phone gets wrong left out
+     * and the ones it leaves out put back; on every other phone, the sizes given.
+     */
+    @NonNull
+    Size[] outputSizes(@NonNull Camera2Quirks.Output output, @Nullable Size[] sizes) {
+        return Camera2Quirks.outputSizes(
+                getCameraCharacteristics(), activeCameraOrDefault(), output, sizes);
+    }
+
+    /**
+     * The sizes the active camera offers a recording, with the ones this phone gets wrong, or
+     * records wrong, left out; on every other phone, the sizes given.
+     */
+    @NonNull
+    Size[] recordingSizes(@Nullable Size[] sizes) {
+        return Camera2Quirks.recordingSizes(
+                getCameraCharacteristics(), activeCameraOrDefault(), sizes);
+    }
+
+    /**
+     * The size an output takes on a phone whose outputs are cropped at any size but the one
+     * CameraX tested; null on every other phone.
+     */
+    @Nullable
+    Size verifiedSize(@NonNull Camera2Quirks.Output output) {
+        return Camera2Quirks.verifiedSize(getCameraCharacteristics(), output);
+    }
+
+    /** The active camera's id, or the default camera's, which is 0, when it can't be read. */
+    @NonNull
+    private String activeCameraOrDefault() {
+        try {
+            return getActiveCamera();
+        } catch (CameraAccessException | RuntimeException error) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its id", error);
+            return "0";
+        }
+    }
+
+    /**
      * The active camera's characteristics, or null when they cannot be read.
      *
      * <p>DngCreator needs them whole rather than a key at a time, to describe the frame it
@@ -4216,6 +4493,15 @@ public class Camera2Module extends ICameraModule {
             }
         };
         mHandler.postDelayed(mPendingPictureTimeout, PENDING_PICTURE_TIMEOUT_MILLIS);
+    }
+
+    /**
+     * Whether a session is on its way and none is configured: the camera is configuring it, or it
+     * waits for the one before it to close. Nothing can be captured until it is configured.
+     */
+    private boolean isSessionComing() {
+        return mIsOpen && mCameraDevice != null && mCaptureSession == null
+                && (mRegisteringSession != null || mNextSession != null);
     }
 
     /** Takes the picture that was waiting for this session, if there was one. */
@@ -4302,6 +4588,10 @@ public class Camera2Module extends ICameraModule {
     @VisibleForTesting
     static boolean writesUltraHdr(
             CameraCharacteristics characteristics, CameraView.ColorSpace colorSpace) {
+        // A Pixel whose build doesn't report the fix gives its Ultra HDR an abnormal colour tone.
+        if (Camera2Quirks.ULTRA_HDR_TONE_WRONG.matches(characteristics)) {
+            return false;
+        }
         StreamConfigurationMap map =
                 characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
         Size[] sizes = map == null ? null : map.getOutputSizes(ImageFormat.JPEG_R);
@@ -4451,7 +4741,8 @@ public class Camera2Module extends ICameraModule {
      * together from LIMITED hardware upwards - that combination is what a camera app's
      * video-snapshot button uses - with the still no larger than the recording. LEGACY hardware
      * guarantees nothing of the sort, and a session it cannot configure costs the recording as
-     * well as the picture, so there it records without one.</p>
+     * well as the picture, so there it records without one. So does a phone known to lose a
+     * picture taken beside a recording.</p>
      */
     @Override
     public boolean isSnapshotWhileRecordingSupported() {
@@ -4538,10 +4829,14 @@ public class Camera2Module extends ICameraModule {
 
     boolean isRecordingSnapshotSupported() {
         try {
-            Integer level = mCameraManager.getCameraCharacteristics(getActiveCamera())
-                    .get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+            CameraCharacteristics characteristics =
+                    mCameraManager.getCameraCharacteristics(getActiveCamera());
+            Integer level =
+                    characteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
             return level != null
-                    && level != CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY;
+                    && level != CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
+                    && !Camera2Quirks.STILL_FAILS_BESIDE_RECORDING.matches(characteristics)
+                    && !Camera2Quirks.STILL_FAILS_BESIDE_FRONT_RECORDING.matches(characteristics);
         } catch (CameraAccessException | RuntimeException error) {
             if (DEBUG) Log.d(TAG, "Camera cannot report its hardware level", error);
             return false;
@@ -4808,8 +5103,9 @@ public class Camera2Module extends ICameraModule {
         // A format change rebuilds the session, as a renderer coming or going does, and the camera
         // configures the new one on its own schedule, so a caller who sets a format and takes a
         // picture on the next line arrives before the session that can honour it exists. It waits
-        // rather than failing for a reason the caller cannot see.
-        if (mAwaitingStillSession) {
+        // rather than failing for a reason the caller cannot see, as it does for any session on
+        // its way, such as one rebuilt for a stream coming or going.
+        if (mAwaitingStillSession || isSessionComing()) {
             awaitSessionThenCapture(file);
             return;
         }
@@ -4834,7 +5130,8 @@ public class Camera2Module extends ICameraModule {
     @Override
     protected void startBurst(@NonNull Burst burst) {
         // A burst waits for the session a new format needs, as takePicture does.
-        if (mAwaitingStillSession && mPendingBurst == null && mPendingPictureFile == null) {
+        if ((mAwaitingStillSession || isSessionComing())
+                && mPendingBurst == null && mPendingPictureFile == null) {
             awaitSessionThenBurst(burst);
             return;
         }
@@ -4907,7 +5204,6 @@ public class Camera2Module extends ICameraModule {
         prepareRecordingSound(file);
         mIsRecording = true;
         mRecordingPaused = false;
-        mRecordingRefusesPause = nextRecordingRefusesPause();
         // Both sessions size the preview alike, so this is a no-op unless a camera gives the
         // recording's session another preview, as a slow-motion session can; then the preview is
         // carried across, not snapped.
@@ -4955,38 +5251,26 @@ public class Camera2Module extends ICameraModule {
      * what was already written, the file's writer gives up on it, and stop() fails: the
      * recording is lost. So a recording pauses here from API 30.
      *
-     * <p>Nor does every recording pause: see {@link #nextRecordingRefusesPause}. The recording in
-     * progress answers for itself, and the settings the next one would start with otherwise.</p>
+     * <p>A time-lapse a renderer draws pauses from API 24: it records no sound, and it pauses its
+     * own schedule rather than the recorder. One the camera writes straight into MediaRecorder,
+     * where GL will not run, pauses the recorder, from API 30 as any recording does. The
+     * recording in progress answers for itself, and the settings the next one would start with
+     * otherwise.</p>
      */
-    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.R)
+    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.N)
     @Override
     public boolean isRecordingPauseSupported() {
-        if (Build.VERSION.SDK_INT < 30) {
-            return false;
-        }
-        if (!mIsRecording) {
-            return !nextRecordingRefusesPause();
-        }
-        // The session says once it has built its recorder, in case what decides it has changed
-        // since the recording was asked for.
-        return !mRecordingRefusesPause && !(mActiveSession instanceof VideoSession
-                && ((VideoSession) mActiveSession).recordsThroughHlgRecorder());
-    }
-
-    /**
-     * Whether a recording started now would be one that does not pause. A time-lapse doesn't: it
-     * stamps the frames it keeps on a schedule, which the gap a recorder takes out for a pause
-     * would put behind the frames before it. Nor does HDR drawn through an effect, which an
-     * {@link HlgRecorder} writes in MediaRecorder's place, and that has no pause.
-     */
-    private boolean nextRecordingRefusesPause() {
-        if (getTimeLapseSpeed() > 1) {
+        if (Build.VERSION.SDK_INT >= 30) {
             return true;
         }
-        // As VideoSession decides it: slow motion and a time-lapse are SDR, and the rest of HDR
-        // drawn through an effect goes to an HlgRecorder from API 34.
-        return Build.VERSION.SDK_INT >= 34 && getSlowMotionFrameRate() == 0 && recordsHdr()
-                && getEffect() != null;
+        if (Build.VERSION.SDK_INT < 24) {
+            return false;
+        }
+        if (mIsRecording) {
+            return mActiveSession instanceof VideoSession
+                    && ((VideoSession) mActiveSession).drawsTimeLapse();
+        }
+        return getTimeLapseSpeed() > 1 && getSlowMotionFrameRate() == 0 && isGlAvailable();
     }
 
     @MainThread

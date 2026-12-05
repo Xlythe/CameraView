@@ -18,9 +18,10 @@ import android.os.Looper;
 import android.os.Parcelable;
 import android.util.SparseArray;
 import android.view.ContextThemeWrapper;
-import android.view.HapticFeedbackConstants;
 import android.view.View;
 import android.widget.FrameLayout;
+
+import com.xlythe.view.camera.ui.Haptics;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -90,6 +91,36 @@ public class GridAndLevelTest {
         assertEquals("still there as it fades", View.VISIBLE, grid.getVisibility());
         ShadowLooper.idleMainLooper(250, java.util.concurrent.TimeUnit.MILLISECONDS);
         assertEquals(View.GONE, grid.getVisibility());
+    }
+
+    /** The level fades in and out with the language's fade, and at once with animations off. */
+    @Test
+    public void theLevelFadesInAndOut() {
+        LevelIndicator level = new LevelIndicator(context);
+        level.setVisibility(View.GONE);
+
+        level.setShown(true);
+        assertEquals(View.VISIBLE, level.getVisibility());
+        assertEquals("transparent as it starts", 0f, level.getAlpha(), 0.01f);
+        ShadowLooper.idleMainLooper(250, java.util.concurrent.TimeUnit.MILLISECONDS);
+        assertEquals("then opaque", 1f, level.getAlpha(), 0.01f);
+
+        level.setShown(false);
+        assertEquals("still there as it fades", View.VISIBLE, level.getVisibility());
+        ShadowLooper.idleMainLooper(100, java.util.concurrent.TimeUnit.MILLISECONDS);
+        level.setShown(true);
+        ShadowLooper.idleMainLooper(250, java.util.concurrent.TimeUnit.MILLISECONDS);
+        assertEquals("shown again mid-fade, it stays", View.VISIBLE, level.getVisibility());
+        assertEquals(1f, level.getAlpha(), 0.01f);
+
+        setAnimatorDurationScale(0);
+        try {
+            level.setShown(false);
+            ShadowLooper.idleMainLooper();
+            assertEquals("gone at once with animations off", View.GONE, level.getVisibility());
+        } finally {
+            setAnimatorDurationScale(1);
+        }
     }
 
     /** The lines divide the part of the view the preview shows in, not the whole view. */
@@ -167,6 +198,9 @@ public class GridAndLevelTest {
         assertEquals(View.VISIBLE, level.getVisibility());
         assertTrue(saveAndRestore(camera).isLevelEnabled());
         camera.setLevelEnabled(false);
+        // It fades out first, with the language's fade.
+        assertEquals(View.VISIBLE, level.getVisibility());
+        ShadowLooper.idleMainLooper(250, java.util.concurrent.TimeUnit.MILLISECONDS);
         assertEquals(View.GONE, level.getVisibility());
 
         CameraView themed = new CameraView(context, Robolectric.buildAttributeSet()
@@ -267,7 +301,7 @@ public class GridAndLevelTest {
         up = up(0.4f, 0);
         level.update(up[0], up[1], up[2], 0);
         assertTrue(level.isLevel());
-        assertEquals(HapticFeedbackConstants.CLOCK_TICK,
+        assertEquals(Haptics.foundFeedback(),
                 shadowOf(level).lastHapticFeedbackPerformed());
         // Two frames by hand, 1/60 s and then 50 ms: about a third of the way at that rate.
         level.onFrame(1_000_000_000L);
@@ -296,7 +330,7 @@ public class GridAndLevelTest {
 
         up = up(-0.2f, 0);
         level.update(up[0], up[1], up[2], 0);
-        assertEquals(HapticFeedbackConstants.CLOCK_TICK,
+        assertEquals(Haptics.foundFeedback(),
                 shadowOf(level).lastHapticFeedbackPerformed());
     }
 
@@ -487,7 +521,7 @@ public class GridAndLevelTest {
         level.update(0, 0, 1, 0);
         assertTrue(level.isTopDown());
         assertTrue(level.isLevel());
-        assertEquals(HapticFeedbackConstants.CLOCK_TICK,
+        assertEquals(Haptics.foundFeedback(),
                 shadowOf(level).lastHapticFeedbackPerformed());
         frames(500);
         assertEquals(1, level.getFlatLit(), 0.001f);

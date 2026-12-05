@@ -76,6 +76,8 @@ public class VideoEditorFragment extends Fragment {
     private static final String ARG_URI = "uri";
     /** Where the playhead was, kept across a configuration change, in milliseconds. */
     private static final String STATE_TIME = "time";
+    /** Whether the saved video is to be steadied, kept across a configuration change. */
+    private static final String STATE_STABILIZED = "stabilized";
 
     /** How opaque an app bar icon is while there is nothing for it to do. */
     private static final int DISABLED_ICON_ALPHA = 97;
@@ -101,6 +103,8 @@ public class VideoEditorFragment extends Fragment {
     private long mDurationMs;
     /** Where the playhead is, in milliseconds from the video's start. */
     private long mTimeMs;
+    /** Whether the saved video is steadied, from its recorded motion or else its frames. */
+    private boolean mStabilized;
     /** Whether a save is under way. */
     private boolean mSaving;
 
@@ -163,6 +167,8 @@ public class VideoEditorFragment extends Fragment {
                 view.findViewById(R.id.video_editor_ease_spring)};
         mProgress = view.findViewById(R.id.video_editor_progress);
         mTimeMs = savedInstanceState == null ? 0 : savedInstanceState.getLong(STATE_TIME);
+        mStabilized = savedInstanceState != null
+                && savedInstanceState.getBoolean(STATE_STABILIZED);
 
         setUpTimeline();
         setUpTools(view);
@@ -188,6 +194,7 @@ public class VideoEditorFragment extends Fragment {
     public void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putLong(STATE_TIME, mTimeMs);
+        outState.putBoolean(STATE_STABILIZED, mStabilized);
     }
 
     @Override
@@ -488,6 +495,12 @@ public class VideoEditorFragment extends Fragment {
                 R.raw.sticker_star, "image/gif", mOverlays);
         root.findViewById(R.id.video_editor_text).setOnClickListener(
                 v -> StickerTools.editText(requireContext(), mOverlays));
+        View stabilize = root.findViewById(R.id.video_editor_stabilize);
+        stabilize.setActivated(mStabilized);
+        stabilize.setOnClickListener(v -> {
+            mStabilized = !mStabilized;
+            v.setActivated(mStabilized);
+        });
         for (int i = 0; i < EASINGS.length; i++) {
             int easing = EASINGS[i];
             mEasingButtons[i].setOnClickListener(v -> setEasing(easing));
@@ -524,6 +537,7 @@ public class VideoEditorFragment extends Fragment {
     private VideoEdits edits() {
         return new VideoEdits.Builder()
                 .setOverlays(mOverlays.getOverlays(), mVideoWidth, mVideoHeight)
+                .setStabilized(mStabilized)
                 .build();
     }
 

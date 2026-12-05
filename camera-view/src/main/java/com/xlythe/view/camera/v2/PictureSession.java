@@ -37,6 +37,7 @@ import com.xlythe.view.camera.ExifNoRoomException;
 import com.xlythe.view.camera.HeifPictures;
 import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.PendingPicture;
+import com.xlythe.view.camera.PictureCrop;
 import com.xlythe.view.camera.RawCapturePairer;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.GlMath;
@@ -95,6 +96,26 @@ class PictureSession extends PreviewSession {
     private static final int METERING_START_FRAMES = 3;
 
     /**
+     * How long a picture lit by the torch, in place of a misbehaving flash, waits for exposure to
+     * settle under it before it is taken regardless. CameraX gives it the same.
+     */
+    @VisibleForTesting
+    static final long TORCH_SETTLE_TIMEOUT_MILLIS = 5_000;
+
+    /**
+     * Frames under the torch after which a camera that doesn't say what its flash is doing is
+     * taken to have lit it.
+     */
+    private static final int TORCH_LIT_FRAMES = 3;
+
+    /**
+     * How long a picture waits for the preview's first frames, on a phone where a still sent too
+     * soon fails, before it is sent regardless. Ten frames take a third of a second.
+     */
+    @VisibleForTesting
+    static final long REPEATING_FRAMES_TIMEOUT_MILLIS = 1_000;
+
+    /**
      * How many burst pictures of the camera's own frames are asked for at once: enough that the
      * next is always queued while the last is encoded, and few enough that little is still to
      * come once the burst is stopped. A drawn burst asks for one at a time, since the renderer
@@ -119,6 +140,23 @@ class PictureSession extends PreviewSession {
     /** A flash picture waiting on auto-exposure to meter, or null. */
     @Nullable
     private volatile Metering mMetering;
+
+    /** A picture waiting for exposure to settle under the torch lit for its flash, or null. */
+    @Nullable
+    private volatile TorchSettle mTorchSettle;
+
+    /** Whether the preview stopped repeating for a flash picture, and waits for it to be in. */
+    private boolean mPreviewStoppedForFlash;
+
+    /** A picture or burst waiting for the preview's first frames, or null. */
+    @Nullable
+    private HeldStill mHeldStill;
+
+    /**
+     * Whether a picture has waited for the preview's first frames in this session already, by
+     * getting them or by timing out; none waits again after.
+     */
+    private boolean mRepeatingFramesAwaited;
 
     /**
      * The picture whose shutter has fired and which has not been reported yet, which a closing
@@ -383,6 +421,15 @@ class PictureSession extends PreviewSession {
             mMetering = null;
             getHandler().removeCallbacks(metering);
         }
+        TorchSettle settle = mTorchSettle;
+        if (settle != null) {
+            mTorchSettle = null;
+            getHandler().removeCallbacks(settle);
+        }
+        HeldStill held = mHeldStill;
+        if (held != null) {
+            held.abandon();
+        }
         mPictureSurface.close();
         mRawSurface.close();
         if (mMotionSurface != null) {
@@ -463,6 +510,14 @@ class PictureSession extends PreviewSession {
         if (metering != null && metering.mTriggered) {
             metering.onResult(result);
         }
+        TorchSettle settle = mTorchSettle;
+        if (settle != null) {
+            settle.onResult(result);
+        }
+        HeldStill held = mHeldStill;
+        if (held != null) {
+            held.onFrame();
+        }
     }
 
     void takePicture(@NonNull File file, @NonNull CameraDevice device, @NonNull CameraCaptureSession session) {
@@ -472,9 +527,13 @@ class PictureSession extends PreviewSession {
                     "This camera cannot take a picture in its current configuration"));
             return;
         }
-        if (mMetering != null) {
+        if (mMetering != null || mTorchSettle != null || mHeldStill != null) {
             Log.w(TAG, "Ignoring a picture asked for while another meters for its flash");
             onImageFailed(new CameraError.Cancelled("Another picture is being taken"));
+            return;
+        }
+        if (holdForRepeatingFrames(() -> takePicture(file, device, session),
+                () -> onImageFailed(getModule().closedError()))) {
             return;
         }
         CameraView.PictureFormat format = getPictureFormat();
@@ -536,7 +595,9 @@ class PictureSession extends PreviewSession {
         // The torch takes the flash strategy's place on every request, so nothing fires to meter
         // for.
         if (!isTorchLit() && flashWillFire(hasFlash(), getFlash(), getAeState())) {
-            if (metersForFlash()) {
+            if (metersForFlash() && usesTorchAsFlash()) {
+                lightTorchForFlash(device, session, targets);
+            } else if (metersForFlash()) {
                 meterForFlash(device, session, targets);
             } else {
                 captureStill(device, session, targets, false /* fromBuffer */, false /* metered */,
@@ -642,6 +703,15 @@ class PictureSession extends PreviewSession {
             CameraCaptureSession.CaptureCallback rawCallback =
                     targets.mRaw ? mRawSurface.captureCallback() : null;
             Shutter shutter = targets.mShutter;
+            // A Galaxy A71 5G never completes a picture that fires the flash in the dark while
+            // the preview repeats, so the preview stops for it, as CameraX stops it. Not while
+            // recording, which would lose the frames.
+            if (!burst && !feedsAnEncoder() && firesFlash(builder)
+                    && Camera2Quirks.FLASH_STILL_NEEDS_PREVIEW_STOPPED.matches(
+                            getModule().getCameraCharacteristics())) {
+                session.stopRepeating();
+                mPreviewStoppedForFlash = true;
+            }
             session.capture(builder.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override
                 public void onCaptureStarted(@NonNull CameraCaptureSession session,
@@ -665,6 +735,7 @@ class PictureSession extends PreviewSession {
                     if (metered) {
                         endMetering(device, session);
                     }
+                    afterFlashPicture(device, session, burst);
                     if (rawCallback != null) {
                         rawCallback.onCaptureCompleted(session, request, result);
                     }
@@ -676,6 +747,7 @@ class PictureSession extends PreviewSession {
                 @Override
                 public void onCaptureFailed(@NonNull CameraCaptureSession session,
                         @NonNull CaptureRequest request, @NonNull CaptureFailure failure) {
+                    afterFlashPicture(device, session, burst);
                     if (rawCallback != null) {
                         rawCallback.onCaptureFailed(session, request, failure);
                     }
@@ -711,6 +783,34 @@ class PictureSession extends PreviewSession {
             mPictureSurface.abandonPicture(error);
             mRawSurface.abandonPicture(error);
             abandonDrawnPicture(error);
+            afterFlashPicture(device, session, burst);
+        }
+    }
+
+    /** Whether a still request fires the flash, which the camera's auto-exposure decides. */
+    private static boolean firesFlash(@NonNull CaptureRequest.Builder builder) {
+        Integer aeMode = builder.get(CaptureRequest.CONTROL_AE_MODE);
+        return aeMode != null && (aeMode == CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
+                || aeMode == CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH);
+    }
+
+    /**
+     * Puts the preview back as it was once a picture is in: without the torch lit in the flash's
+     * place, and repeating again where it stopped for the picture. A burst's pictures never
+     * change either.
+     */
+    @MainThread
+    private void afterFlashPicture(@NonNull CameraDevice device,
+            @NonNull CameraCaptureSession session, boolean burst) {
+        if (burst || (!isTorchAsFlash() && !mPreviewStoppedForFlash)) {
+            return;
+        }
+        setTorchAsFlash(false);
+        mPreviewStoppedForFlash = false;
+        try {
+            onInvalidate(device, session);
+        } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+            Log.w(TAG, "Failed to restore the preview after a flash picture", e);
         }
     }
 
@@ -730,7 +830,8 @@ class PictureSession extends PreviewSession {
         applyExposureCompensation(builder);
         applyManualFocus(builder);
         applyWhiteBalance(builder);
-        MeteringRectangle metering = mMeteringRectangle;
+        MeteringRectangle metering =
+                mMeteringRectangle == null ? null : focusRegion(mMeteringRectangle);
         Rect cropRegion = mCropRegion;
         if (Build.VERSION.SDK_INT >= 31 && mPictureSurface.isMaximumResolution()) {
             builder.set(CaptureRequest.SENSOR_PIXEL_MODE,
@@ -814,9 +915,13 @@ class PictureSession extends PreviewSession {
     void startBurst(@NonNull Burst burst, @NonNull CameraDevice device,
             @NonNull CameraCaptureSession session) {
         if (!hasStillCapture() || mBurstCapture != null || mMetering != null
+                || mTorchSettle != null || mHeldStill != null
                 || mDrawnPicture != null || mPictureSurface.hasPicture()) {
             Log.w(TAG, "This camera cannot take a burst in its current configuration");
             burst.end();
+            return;
+        }
+        if (holdForRepeatingFrames(() -> startBurst(burst, device, session), burst::end)) {
             return;
         }
         FrameRenderThread effect = getModule().getEffect();
@@ -1019,6 +1124,217 @@ class PictureSession extends PreviewSession {
     }
 
     /**
+     * Holds a picture or burst until the preview has given the frames it waits for, on a phone
+     * where a still sent too soon after the preview starts fails. Once one has waited, by getting
+     * them or by timing out, none waits again in this session.
+     *
+     * @param send sends the picture or burst, once it may go
+     * @param abandon tells its caller it never went, should the session close first
+     * @return whether it is held, and is sent later rather than now
+     */
+    @MainThread
+    private boolean holdForRepeatingFrames(@NonNull Runnable send, @NonNull Runnable abandon) {
+        if (mRepeatingFramesAwaited || !awaitsRepeatingFrames()) {
+            return false;
+        }
+        HeldStill held = new HeldStill(send, abandon);
+        mHeldStill = held;
+        getHandler().postDelayed(held, REPEATING_FRAMES_TIMEOUT_MILLIS);
+        return true;
+    }
+
+    /**
+     * A picture or burst waiting for the preview's first frames. Runs as the timeout too, so it
+     * goes late rather than never.
+     */
+    private final class HeldStill implements Runnable {
+        /** Sends the picture or burst. */
+        private final Runnable mSend;
+
+        /** Tells the caller the picture or burst never went. */
+        private final Runnable mAbandon;
+
+        HeldStill(@NonNull Runnable send, @NonNull Runnable abandon) {
+            mSend = send;
+            mAbandon = abandon;
+        }
+
+        /** Hears that the preview gave another frame. */
+        @MainThread
+        void onFrame() {
+            if (!awaitsRepeatingFrames()) {
+                send();
+            }
+        }
+
+        @MainThread
+        @Override
+        public void run() {
+            if (mHeldStill == this) {
+                Log.w(TAG, "The preview never gave the frames a picture waits for; sending it");
+                send();
+            }
+        }
+
+        @MainThread
+        private void send() {
+            if (mHeldStill != this) {
+                return;
+            }
+            release();
+            mSend.run();
+        }
+
+        /** Gives the picture or burst up, for a session that closes before it goes. */
+        @MainThread
+        void abandon() {
+            if (mHeldStill != this) {
+                return;
+            }
+            release();
+            mAbandon.run();
+        }
+
+        @MainThread
+        private void release() {
+            mHeldStill = null;
+            mRepeatingFramesAwaited = true;
+            getHandler().removeCallbacks(this);
+        }
+    }
+
+    /**
+     * Whether the torch lights this picture in place of the flash: on the phones whose flash
+     * misbehaves, and on a Galaxy S24 while its ultra-wide may be the lens in use.
+     */
+    private boolean usesTorchAsFlash() {
+        CameraCharacteristics characteristics = getModule().getCameraCharacteristics();
+        return Camera2Quirks.usesTorchAsFlash(characteristics)
+                || (Camera2Quirks.ULTRA_WIDE_FLASH_UNDEREXPOSES.matches(characteristics)
+                        && getModule().mayBeOnUltraWide(getActivePhysicalCameraId()));
+    }
+
+    /**
+     * Takes a flash picture by the torch's light, on a phone whose flash misbehaves, as CameraX
+     * takes it there: the torch is lit on the preview, exposure is left to settle under it, and
+     * the picture is taken with it still lit. It goes out once the picture is in.
+     *
+     * <p>On the older quirks' phones the exposure settles on its own, since CameraX never tested
+     * auto-exposure's metering there. On the Galaxy S24 the metering runs as for any flash
+     * picture, with the torch lit instead of a pre-flash.</p>
+     */
+    @MainThread
+    private void lightTorchForFlash(@NonNull CameraDevice device,
+            @NonNull CameraCaptureSession session, @NonNull Targets targets) {
+        setTorchAsFlash(true);
+        try {
+            onInvalidate(device, session);
+        } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+            Log.e(TAG, "Failed to light the torch for the picture", e);
+            setTorchAsFlash(false);
+            CameraError error = CameraErrors.fromThrowable("Could not light the torch", e);
+            mPictureSurface.abandonPicture(error);
+            mRawSurface.abandonPicture(error);
+            abandonDrawnPicture(error);
+            return;
+        }
+        if (!Camera2Quirks.usesTorchAsFlash(getModule().getCameraCharacteristics())) {
+            meterForFlash(device, session, targets);
+            return;
+        }
+        TorchSettle settle = new TorchSettle(device, session, targets);
+        mTorchSettle = settle;
+        getHandler().postDelayed(settle, TORCH_SETTLE_TIMEOUT_MILLIS);
+    }
+
+    /**
+     * A picture waiting for exposure to settle under the torch lit in the flash's place.
+     *
+     * <p>Settled is what CameraX waits for: exposure converged, focus done or off, and white
+     * balance converged or unreported. Exposure must say so, since a camera may report a flash
+     * required for as long as the torch is lit. Runs as the timeout too, so the picture is taken
+     * late rather than never.</p>
+     */
+    private final class TorchSettle implements Runnable {
+        /** The camera the picture is taken on once exposure settles. */
+        private final CameraDevice mDevice;
+
+        /** The session the picture is taken in once exposure settles. */
+        private final CameraCaptureSession mSession;
+
+        /** The outputs the waiting picture writes to. */
+        private final Targets mTargets;
+
+        /**
+         * Frames since the torch was asked for, for a camera that doesn't report its flash mode,
+         * which is then taken to be lit after a few.
+         */
+        private int mFrames;
+
+        TorchSettle(@NonNull CameraDevice device, @NonNull CameraCaptureSession session,
+                @NonNull Targets targets) {
+            mDevice = device;
+            mSession = session;
+            mTargets = targets;
+        }
+
+        @MainThread
+        void onResult(@NonNull CaptureResult result) {
+            mFrames++;
+            Integer flashMode = result.get(CaptureResult.FLASH_MODE);
+            boolean lit = flashMode == null
+                    ? mFrames > TORCH_LIT_FRAMES
+                    : flashMode == CaptureResult.FLASH_MODE_TORCH;
+            if (lit && settled(result)) {
+                finish();
+            }
+        }
+
+        @MainThread
+        @Override
+        public void run() {
+            if (mTorchSettle == this) {
+                Log.w(TAG, "Exposure never settled under the torch; taking the picture anyway");
+                finish();
+            }
+        }
+
+        @MainThread
+        private void finish() {
+            if (mTorchSettle != this) {
+                return;
+            }
+            mTorchSettle = null;
+            getHandler().removeCallbacks(this);
+            captureStill(mDevice, mSession, mTargets, false /* fromBuffer */, false /* metered */,
+                    false /* burst */);
+        }
+    }
+
+    /** Whether a frame's exposure, focus and white balance have settled under the torch. */
+    @VisibleForTesting
+    static boolean settled(@NonNull CaptureResult result) {
+        Integer aeMode = result.get(CaptureResult.CONTROL_AE_MODE);
+        Integer aeState = result.get(CaptureResult.CONTROL_AE_STATE);
+        boolean exposure = (aeMode != null && aeMode == CaptureResult.CONTROL_AE_MODE_OFF)
+                || (aeState != null && aeState == CaptureResult.CONTROL_AE_STATE_CONVERGED);
+        Integer afMode = result.get(CaptureResult.CONTROL_AF_MODE);
+        Integer afState = result.get(CaptureResult.CONTROL_AF_STATE);
+        boolean focus = (afMode != null && afMode == CaptureResult.CONTROL_AF_MODE_OFF)
+                || afState == null
+                || afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED
+                || afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_UNFOCUSED
+                || afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+                || afState == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
+        Integer awbMode = result.get(CaptureResult.CONTROL_AWB_MODE);
+        Integer awbState = result.get(CaptureResult.CONTROL_AWB_STATE);
+        boolean whiteBalance = (awbMode != null && awbMode == CaptureResult.CONTROL_AWB_MODE_OFF)
+                || awbState == null
+                || awbState == CaptureResult.CONTROL_AWB_STATE_CONVERGED;
+        return exposure && focus && whiteBalance;
+    }
+
+    /**
      * Starts auto-exposure's precapture sequence, which meters the scene with a pre-flash, and
      * takes the picture once it finishes. Without it the flash fires on an exposure chosen for
      * the dark.
@@ -1183,12 +1499,24 @@ class PictureSession extends PreviewSession {
         boolean quarterTurned = (orientation / 90) % 2 != 0;
         int width = quarterTurned ? mPictureSurface.getHeight() : mPictureSurface.getWidth();
         int height = quarterTurned ? mPictureSurface.getWidth() : mPictureSurface.getHeight();
+        Size shape = mPictureSurface.pictureShape();
+        Rect shaped = shape == null ? null : PictureCrop.centerCrop(width, height,
+                0 /* drawn upright */, shape.getWidth(), shape.getHeight());
+        // The renderer draws the still over the whole of its surface, so a surface of the view's
+        // shape alone would squeeze the whole frame into it. The cut is made where the frame is
+        // read instead: the middle of the upright frame, as CameraX's view port keeps.
+        float[] crop = shaped == null ? GlMath.identity() : GlMath.centerCrop(
+                (float) shaped.width() / width, (float) shaped.height() / height);
+        if (shaped != null) {
+            width = shaped.width();
+            height = shaped.height();
+        }
         SafeCloseImageReader reader =
                 new SafeCloseImageReader(width, height, PixelFormat.RGBA_8888, 2 /* maxImages */);
         boolean armed = effect.drawStillInto(reader.getSurface(), new Size(width, height),
                 GlMath.ScaleType.FILL_CENTER,
-                (surfaceTextureMatrix, into) -> System.arraycopy(
-                        GlMath.uprightMatrix(surfaceTextureMatrix, orientation, mirrored),
+                (surfaceTextureMatrix, into) -> System.arraycopy(GlMath.multiply(
+                        GlMath.uprightMatrix(surfaceTextureMatrix, orientation, mirrored), crop),
                         0, into, 0, into.length),
                 () -> {});
         if (!armed) {
@@ -1502,9 +1830,16 @@ class PictureSession extends PreviewSession {
         // How the picture was taken, for the tags the camera's JPEG leaves out
         private final ExifCaptureParameters mExifParameters;
 
+        // The upright shape the picture is cut to, the view's, or null to keep the whole frame
+        @Nullable
+        private final Size mShape;
+
+        // The quality a cut picture is encoded again at, which is the one the caller asked for
+        private final int mQuality;
+
         ImageSaver(Context context, @Nullable Location location,
                 SafeCloseImageReader.Frame frame, int orientation, boolean reversed, File file,
-                ExifCaptureParameters exifParameters) {
+                ExifCaptureParameters exifParameters, @Nullable Size shape, int quality) {
             mContext = context.getApplicationContext();
             mLocation = location;
             mFrame = frame;
@@ -1513,6 +1848,8 @@ class PictureSession extends PreviewSession {
             mIsReversed = reversed;
             mFile = file;
             mExifParameters = exifParameters;
+            mShape = shape;
+            mQuality = quality;
         }
 
         /**
@@ -1521,7 +1858,7 @@ class PictureSession extends PreviewSession {
          */
         ImageSaver(Context context, @Nullable Location location, @NonNull byte[] bytes,
                 int orientation, boolean reversed, File file,
-                ExifCaptureParameters exifParameters) {
+                ExifCaptureParameters exifParameters, @Nullable Size shape, int quality) {
             mContext = context.getApplicationContext();
             mLocation = location;
             mFrame = null;
@@ -1530,6 +1867,8 @@ class PictureSession extends PreviewSession {
             mIsReversed = reversed;
             mFile = file;
             mExifParameters = exifParameters;
+            mShape = shape;
+            mQuality = quality;
         }
 
         /** @return true only when the picture reached disk, so a failure is never reported as one. */
@@ -1560,6 +1899,8 @@ class PictureSession extends PreviewSession {
                 }
                 return false;
             }
+            // Cut once it is on disk, where the camera's Exif can be copied onto the cut.
+            cropToShape();
 
             try {
                 if (MediaTags.open(mFile).getFormat() == MediaTags.FORMAT_HEIF) {
@@ -1579,6 +1920,24 @@ class PictureSession extends PreviewSession {
             }
 
             return true;
+        }
+
+        /**
+         * Cuts the picture down to {@link #mShape}, or leaves the whole frame when it cannot be:
+         * a picture that is not cropped is better than no picture.
+         */
+        @WorkerThread
+        private void cropToShape() {
+            Size shape = mShape;
+            if (shape == null) {
+                return;
+            }
+            try {
+                PictureCrop.cropJpeg(mFile, mOrientation, shape.getWidth(), shape.getHeight(),
+                        mQuality);
+            } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                Log.e(TAG, "Failed to crop the picture to the view's shape", e);
+            }
         }
 
         /** Adds what the camera's own Exif leaves out. */
@@ -1608,7 +1967,10 @@ class PictureSession extends PreviewSession {
                 ByteBuffer buffer = planes[0].getBuffer();
                 data = new byte[buffer.capacity()];
                 buffer.get(data);
-                return data;
+                // A few phones write stray bytes before a JPEG, or pad it to tens of megabytes.
+                // Only a plain JPEG: an Ultra HDR one carries its gain map past its end marker.
+                return image.getFormat() == ImageFormat.JPEG
+                        ? Camera2Quirks.repairJpeg(data) : data;
             } else if (image.getFormat() == ImageFormat.YUV_420_888) {
                 data = NV21toJPEG(
                         YUV_420_888toNV21(image),
@@ -1708,7 +2070,21 @@ class PictureSession extends PreviewSession {
                 }
             }
 
-            return Arrays.asList(sizes);
+            Camera2Quirks.Output output = output();
+            return Arrays.asList(output == null ? sizes : mCameraView.outputSizes(output, sizes));
+        }
+
+        /** The kind of output this still is to the device quirks, or null for one they skip. */
+        @Nullable
+        private Camera2Quirks.Output output() {
+            switch (mImageFormat) {
+                case ImageFormat.JPEG:
+                    return Camera2Quirks.Output.JPEG;
+                case ImageFormat.YUV_420_888:
+                    return Camera2Quirks.Output.YUV;
+                default:
+                    return null;
+            }
         }
 
         /**
@@ -1727,8 +2103,10 @@ class PictureSession extends PreviewSession {
                 return unbinned;
             }
             for (Size[] group : new Size[][] {
-                    map.getOutputSizes(ImageFormat.JPEG),
-                    map.getHighResolutionOutputSizes(ImageFormat.JPEG)}) {
+                    mCameraView.outputSizes(Camera2Quirks.Output.JPEG,
+                            map.getOutputSizes(ImageFormat.JPEG)),
+                    mCameraView.outputSizes(Camera2Quirks.Output.JPEG,
+                            map.getHighResolutionOutputSizes(ImageFormat.JPEG))}) {
                 if (group == null) {
                     continue;
                 }
@@ -1769,7 +2147,9 @@ class PictureSession extends PreviewSession {
                                 mOrientation,
                                 mIsReversed,
                                 mFile,
-                                mExifParameters) {
+                                mExifParameters,
+                                mShape,
+                                mCameraView.getPictureQuality()) {
                             @UiThread
                             @Override
                             protected void onPostExecute(Boolean saved) {
@@ -1779,6 +2159,7 @@ class PictureSession extends PreviewSession {
                         mFile = null;
                         mPicture = null;
                         mLocation = null;
+                        mShape = null;
                     } else {
                         Log.w(TAG, "OnImageAvailable called but no file to write to");
                         onImageFailed(new CameraError.Unknown(
@@ -1816,6 +2197,10 @@ class PictureSession extends PreviewSession {
         /** Where the picture for {@link #mFile} was taken, or null to leave it untagged. */
         @Nullable
         private Location mLocation;
+
+        /** The shape the picture for {@link #mFile} is cut to, or null to keep the whole frame. */
+        @Nullable
+        private Size mShape;
 
         /** The burst whose frames this reader collects, or null when none is running. */
         @Nullable
@@ -1860,7 +2245,12 @@ class PictureSession extends PreviewSession {
                     ? getMaximumResolutionSizes(sizes) : new ArrayList<>();
             List<Size> choices = new ArrayList<>(sizes);
             choices.addAll(unbinned);
-            super.initialize(chooseSize(within(choices, maxSize), mPreviewSurface.mSize));
+            // A phone whose outputs are cropped at other sizes takes the one CameraX tested
+            // there, where the still may be that large.
+            Camera2Quirks.Output output = output();
+            Size verified = output == null ? null : mCameraView.verifiedSize(output);
+            super.initialize(verified != null && fits(verified, maxSize) ? verified
+                    : chooseSize(within(choices, maxSize), mPreviewSurface.mSize));
             mMaximumResolution = unbinned.contains(mSize);
             if (mImageReader != null) {
                 // Initialized again - a session can be, when the camera is reconfigured - and an
@@ -1906,12 +2296,26 @@ class PictureSession extends PreviewSession {
             mOrientation = mCameraView.getRelativeCameraOrientation();
             mIsReversed = isUsingFrontFacingCamera();
             mLocation = getLocation();
+            mShape = pictureShape();
             if (mFile.exists()) {
                 Log.w(TAG, "File already exists. Deleting.");
                 if (!mFile.delete()) {
                     Log.w(TAG, "Failed to delete existing file.");
                 }
             }
+        }
+
+        /**
+         * The upright shape a picture taken now is cut to: the view's, where outputs take its
+         * shape, or null to keep the whole frame. A ratio asked for wins over the view's shape.
+         */
+        @MainThread
+        @Nullable
+        private Size pictureShape() {
+            int width = mCameraView.getWidth();
+            int height = mCameraView.getHeight();
+            return mCameraView.matchesViewShape() && width > 0 && height > 0
+                    ? new Size(width, height) : null;
         }
 
         /** Reports the outstanding picture lost, if there is one. */
@@ -1921,6 +2325,7 @@ class PictureSession extends PreviewSession {
             mFile = null;
             mPicture = null;
             mLocation = null;
+            mShape = null;
             if (file != null && picture != null) {
                 picture.onWritten(file, error);
             }
@@ -2012,7 +2417,9 @@ class PictureSession extends PreviewSession {
                     mCameraView.getRelativeCameraOrientation(),
                     isUsingFrontFacingCamera(),
                     file,
-                    owed.mExifParameters) {
+                    owed.mExifParameters,
+                    pictureShape(),
+                    mCameraView.getPictureQuality()) {
                 @UiThread
                 @Override
                 protected void onPostExecute(Boolean saved) {

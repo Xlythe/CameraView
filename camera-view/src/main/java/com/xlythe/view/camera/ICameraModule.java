@@ -40,8 +40,8 @@ import com.xlythe.view.camera.text.TextRecognizer;
 
 import java.io.File;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.EnumSet;
@@ -171,6 +171,9 @@ public abstract class ICameraModule {
      * See {@link CameraView.ProcessingLevel}.
      */
     private volatile CameraView.ProcessingLevel mSharpening = CameraView.ProcessingLevel.AUTO;
+    /** The lens picked, or null for the camera to switch lenses as it zooms. Guarded by this. */
+    @Nullable
+    private CameraLens mLens;
     /** Requested exposure compensation index. */
     private int mExposureCompensation;
     /**
@@ -743,14 +746,14 @@ public abstract class ICameraModule {
                 synchronized (mPendingAttaches) {
                     mPendingAttaches.add(surfaceProvider);
                 }
-                new Handler(Looper.getMainLooper()).post(() -> {
+                new Handler(Looper.getMainLooper()).post(() -> afterPictures(() -> {
                     synchronized (mPendingAttaches) {
                         if (!mPendingAttaches.remove(surfaceProvider)) {
                             return;
                         }
                     }
                     ICameraModule.this.attachSurface(surfaceProvider);
-                });
+                }));
             }
 
             @Override
@@ -944,6 +947,40 @@ public abstract class ICameraModule {
     public abstract void takePicture(File file);
 
     /**
+     * Pictures {@link #requestPicture} asked for that haven't been reported yet. Main thread
+     * only.
+     */
+    private int mPicturesInFlight;
+
+    /**
+     * The longest a stream waits to be attached for a picture never reported: a picture is
+     * reported within a second or two, and the stream gives up on its surface after ten.
+     */
+    private static final long PICTURE_HOLD_MILLIS = 5000;
+
+    /**
+     * Streams waiting to be attached until the pictures in flight are reported. Main thread
+     * only.
+     */
+    private final List<Runnable> mWaitingForPictures = new ArrayList<>();
+
+    /** Where the wait for pictures is timed. */
+    private final Handler mPicturesHandler = new Handler(Looper.getMainLooper());
+
+    /** Lets the streams waiting for pictures go ahead, for pictures never reported. */
+    private final Runnable mPicturesTimeout = this::runWaitingForPictures;
+
+    /**
+     * Takes a picture as {@link #capturePicture} does, for the view, counting it until it is
+     * reported, so that a stream coming or going meanwhile waits for it.
+     */
+    @MainThread
+    final void requestPicture(File file) {
+        mPicturesInFlight++;
+        capturePicture(file);
+    }
+
+    /**
      * Takes a picture in the photo mode that is on: through {@link #takePicture} where the camera
      * runs the mode itself or none is on; as a burst the library merges for its own night, HDR
      * and auto; and as one picture the library processes as it is saved for its own face retouch
@@ -965,6 +1002,50 @@ public abstract class ICameraModule {
             }
         }
         takePicture(file);
+    }
+
+    /**
+     * Attaches a stream now, or once the pictures in flight are reported. Attaching rebuilds a
+     * camera2 session or rebinds CameraX's use cases, which would cut a picture being taken
+     * short, and a stream such as detections' can arrive just after a picture was asked for.
+     * A picture never reported holds it back no longer than {@link #PICTURE_HOLD_MILLIS}.
+     *
+     * <p>A stream going doesn't wait: its frames back up in the camera until its reader is
+     * read or let go, and a picture can queue behind them.</p>
+     */
+    @MainThread
+    private void afterPictures(@NonNull Runnable change) {
+        if (mPicturesInFlight == 0) {
+            change.run();
+            return;
+        }
+        mWaitingForPictures.add(change);
+        mPicturesHandler.removeCallbacks(mPicturesTimeout);
+        mPicturesHandler.postDelayed(mPicturesTimeout, PICTURE_HOLD_MILLIS);
+    }
+
+    /** Notes a picture reported, saved or failed, on whichever thread the backend reports it. */
+    @AnyThread
+    private void onPictureReported() {
+        mPicturesHandler.post(() -> {
+            if (mPicturesInFlight > 0) {
+                mPicturesInFlight--;
+            }
+            if (mPicturesInFlight == 0) {
+                runWaitingForPictures();
+            }
+        });
+    }
+
+    /** Runs the streams' changes that were waiting for pictures, in the order they came. */
+    @MainThread
+    private void runWaitingForPictures() {
+        mPicturesHandler.removeCallbacks(mPicturesTimeout);
+        List<Runnable> waiting = new ArrayList<>(mWaitingForPictures);
+        mWaitingForPictures.clear();
+        for (Runnable change : waiting) {
+            change.run();
+        }
     }
 
     /**
@@ -1065,6 +1146,7 @@ public abstract class ICameraModule {
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public void showImageConfirmation(@NonNull File file, @NonNull List<File> files) {
+        onPictureReported();
         Integer photoMode = removePictureToProcess(file);
         if (photoMode != null && files.size() == 1) {
             // The library's own processing for the mode, before anything else is written in.
@@ -1119,6 +1201,7 @@ public abstract class ICameraModule {
     /** Reports a picture that failed, and why, which the app is told as a {@link CameraError}. */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public void onImageFailed(@NonNull CameraError error) {
+        onPictureReported();
         // A picture that failed is not processed; a later one may have its name.
         synchronized (mPicturesToProcess) {
             mPicturesToProcess.clear();
@@ -1849,6 +1932,15 @@ public abstract class ICameraModule {
     }
 
     /**
+     * Called on the main thread once a recording has been reported: its file to its listeners,
+     * or its failure, or held for the user to confirm. A backend that held work back so as not
+     * to delay the file does it now.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected void onVideoReported() {}
+
+    /**
      * Records the camera's motion with each video, or null before the first one. Volatile, as
      * the camera's threads tell it of frames.
      */
@@ -2540,6 +2632,37 @@ public abstract class ICameraModule {
      */
     @NonNull
     public abstract float[] getZoomPresets();
+
+    /**
+     * The physical lenses behind the open camera, widest first, or none where there is no choice:
+     * a camera with one lens, or a backend that cannot pick one.
+     */
+    @NonNull
+    public List<CameraLens> getLenses() {
+        return Collections.emptyList();
+    }
+
+    /**
+     * Picks the lens every stream comes from, or null for the camera to switch lenses as it zooms.
+     * A lens of another camera is kept, and applies once that camera is open again. Backends that
+     * apply it override this to reconfigure.
+     */
+    public synchronized void setLens(@Nullable CameraLens lens) {
+        mLens = lens;
+    }
+
+    /** The lens picked, whether or not it is the open camera's, or null. */
+    @Nullable
+    public synchronized CameraLens getLens() {
+        return mLens;
+    }
+
+    /** The lens picked, where it is one of the open camera's, which is when it applies. */
+    @Nullable
+    protected final CameraLens activeLens() {
+        CameraLens lens = getLens();
+        return lens != null && getLenses().contains(lens) ? lens : null;
+    }
 
     /**
      * Zooms to a position in the camera's range, from 0 to {@link #getMaxZoomLevel}.
@@ -3559,6 +3682,23 @@ public abstract class ICameraModule {
     }
 
     /**
+     * The ISO the camera's own metering last chose, or 0 before it has or where the backend
+     * cannot say, which a bracket steps its exposure from.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public int getMeteredIso() {
+        return 0;
+    }
+
+    /** The exposure time the camera's own metering last chose, in nanoseconds, or 0. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public long getMeteredExposureTimeNanos() {
+        return 0;
+    }
+
+    /**
      * Hands what the camera reports of a frame to the view's readings listener, at most four times
      * a second and only when something changed. Called on the main thread.
      */
@@ -4103,6 +4243,8 @@ public abstract class ICameraModule {
     public float outputRatio() {
         switch (mAspectRatio) {
             case RATIO_4_3:
+            case RATIO_1_1:
+                // A square is cropped from a 4:3 picture.
                 return 4f / 3;
             case RATIO_16_9:
                 return 16f / 9;
