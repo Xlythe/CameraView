@@ -36,23 +36,23 @@
         </LinearLayout>
 
         <LinearLayout
-            android:id="@+id/home_stream"
+            android:id="@+id/home_call"
             style="@style/HomeItem">
 
             <ImageView
                 style="@style/HomeItemIcon"
                 android:importantForAccessibility="no"
-                android:src="@drawable/ic_videocam" />
+                android:src="@drawable/ic_video_call" />
 
             <LinearLayout style="@style/HomeItemText">
 
                 <TextView
                     style="@style/HomeItemTitle"
-                    android:text="@string/home_stream" />
+                    android:text="@string/home_call" />
 
                 <TextView
                     style="@style/HomeItemSummary"
-                    android:text="@string/home_stream_summary" />
+                    android:text="@string/home_call_summary" />
 
             </LinearLayout>
 
