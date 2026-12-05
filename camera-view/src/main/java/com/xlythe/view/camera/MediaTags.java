@@ -42,6 +42,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TimeZone;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -1522,6 +1523,40 @@ public final class MediaTags {
         return samples;
     }
 
+    /**
+     * How far optical stabilisation moved the lens while a video was recorded, in order:
+     * CameraView records it with every video where the camera reports it. Each sample's time is
+     * on the video's own clock, as {@link #getMotionSamples()}'s are, so a stabiliser can take
+     * off what the lens already steadied before it turns the picture by the gyroscope.
+     *
+     * @return the samples, or an empty list if the file has no lens-shift track or it could not
+     *     be read
+     */
+    @WorkerThread
+    @NonNull
+    public List<LensShiftSample> getLensShiftSamples() {
+        CameraMotionTrack.Table table = mContainer.lensShifts();
+        if (table == null || mOpener == null) {
+            return new ArrayList<>();
+        }
+        List<LensShiftSample> samples = new ArrayList<>(table.sizes.length);
+        try (ByteSource source = ByteSource.of(mOpener.open())) {
+            for (int i = 0; i < table.sizes.length; i++) {
+                if (table.offsets[i] + table.sizes[i] > source.length()) {
+                    break;
+                }
+                LensShiftSample sample = LensShiftTrack.decode(
+                        source.bytes(table.offsets[i], table.sizes[i]), table.timesUs[i]);
+                if (sample != null) {
+                    samples.add(sample);
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Unable to read the lens's shifts", e);
+        }
+        return samples;
+    }
+
     /** The motion photo's clip, if the file is a motion photo, or null. */
     @WorkerThread
     @Nullable
@@ -2105,6 +2140,50 @@ public final class MediaTags {
         public String toString() {
             return "MotionSample{type=" + mType + ", timeUs=" + mTimeUs + ", values="
                     + Arrays.toString(mValues) + "}";
+        }
+    }
+
+    /**
+     * How far optical stabilisation had moved the lens's optical centre at one moment of a
+     * recording, as the camera measured it: in pixels of the picture as the video stores it, x
+     * to its right and y down it, before any turn a player gives it. A picture stored mirrored
+     * is measured as it is stored.
+     */
+    public static final class LensShiftSample {
+        /** When it was measured, in microseconds on the video's clock. */
+        private final long mTimeUs;
+
+        /** How far the optical centre had moved along the stored picture's x, in its pixels. */
+        private final float mX;
+
+        /** How far the optical centre had moved down the stored picture's y, in its pixels. */
+        private final float mY;
+
+        LensShiftSample(long timeUs, float x, float y) {
+            mTimeUs = timeUs;
+            mX = x;
+            mY = y;
+        }
+
+        /** When it was measured, from the start of the video, on its clock, in the given unit. */
+        public long getTime(@NonNull TimeUnit unit) {
+            return unit.convert(mTimeUs, TimeUnit.MICROSECONDS);
+        }
+
+        /** How far the optical centre had moved to the right of the stored picture, in pixels. */
+        public float getX() {
+            return mX;
+        }
+
+        /** How far the optical centre had moved down the stored picture, in pixels. */
+        public float getY() {
+            return mY;
+        }
+
+        @NonNull
+        @Override
+        public String toString() {
+            return "LensShiftSample{timeUs=" + mTimeUs + ", x=" + mX + ", y=" + mY + "}";
         }
     }
 
