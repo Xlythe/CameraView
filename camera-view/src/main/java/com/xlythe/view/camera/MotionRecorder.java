@@ -1270,12 +1270,22 @@ final class MotionRecorder implements SensorEventListener {
         long spanUs = spanUs(frameTimesUs);
         long frameUs = endFrameIntervalUs(frameTimesUs);
         long countedNs = firstFrameNs(anchors, spanUs, frameUs);
+        if (frameTimesUs == null) {
+            return countedNs;
+        }
         // Only the frames before the first pause are matched: the recorder times the rest by its
         // own clock.
-        return anchors.framesShown || frameTimesUs == null ? countedNs
-                : matchFrames(countedNs, latestStartNs(anchors, countedNs, spanUs, frameUs),
-                        anchors.frames, framesBeforePause(frameTimesUs, countedNs,
-                                anchors.pausedNs, anchors.timeScale), anchors.timeScale);
+        long latestNs = latestStartNs(anchors, countedNs, spanUs, frameUs);
+        long[] beforePause = framesBeforePause(frameTimesUs, countedNs, anchors.pausedNs,
+                anchors.timeScale);
+        if (anchors.framesShown) {
+            // Frames heard of as the preview showed them leave gaps where it skipped some, so
+            // only a clear match moves the count.
+            long clear = clearMatch(countedNs, latestNs, anchors.frames, beforePause,
+                    anchors.timeScale);
+            return clear != NO_MATCH ? clear : countedNs;
+        }
+        return matchFrames(countedNs, latestNs, anchors.frames, beforePause, anchors.timeScale);
     }
 
     /**
@@ -1680,18 +1690,10 @@ final class MotionRecorder implements SensorEventListener {
         if (heardNs.length == 0 || frameTimesUs.length == 0) {
             return countedNs;
         }
-        int count = Math.min(frameTimesUs.length, MATCH_FRAMES);
-        long[] offsetsNs = new long[count];
-        for (int i = 0; i < count; i++) {
-            int at = count == 1 ? 0
-                    : (int) ((long) i * (frameTimesUs.length - 1) / (count - 1));
-            offsetsNs[i] = captureNs(frameTimesUs[at] - frameTimesUs[0], timeScale);
-        }
-        for (long toleranceNs : CLEAR_TOLERANCES_NS) {
-            long clear = clearMatch(countedNs, latestNs, heardNs, offsetsNs, toleranceNs);
-            if (clear != NO_MATCH) {
-                return clear;
-            }
+        long[] offsetsNs = offsetsNs(frameTimesUs, timeScale);
+        long clear = clearMatch(countedNs, latestNs, heardNs, offsetsNs);
+        if (clear != NO_MATCH) {
+            return clear;
         }
         long best = countedNs;
         int bestScore = -1;
@@ -1715,6 +1717,50 @@ final class MotionRecorder implements SensorEventListener {
 
     /** What {@link #clearMatch} says when no start stands out. */
     private static final long NO_MATCH = Long.MIN_VALUE;
+
+    /**
+     * {@link #clearMatch(long, long, long[], long[], long)} at the finest of
+     * {@link #CLEAR_TOLERANCES_NS} where a start stands out, for the movie's frame times.
+     *
+     * @param frameTimesUs where the movie shows each frame, rising, from its first
+     * @param timeScale how much longer the movie shows a moment than it took
+     */
+    @VisibleForTesting
+    static long clearMatch(long countedNs, long latestNs, @NonNull long[] heardNs,
+            @NonNull long[] frameTimesUs, double timeScale) {
+        if (heardNs.length == 0 || frameTimesUs.length == 0) {
+            return NO_MATCH;
+        }
+        return clearMatch(countedNs, latestNs, heardNs, offsetsNs(frameTimesUs, timeScale));
+    }
+
+    /** {@link #clearMatch(long, long, long[], long[], long)} at the finest tolerance it can. */
+    private static long clearMatch(long countedNs, long latestNs, @NonNull long[] heardNs,
+            @NonNull long[] offsetsNs) {
+        for (long toleranceNs : CLEAR_TOLERANCES_NS) {
+            long clear = clearMatch(countedNs, latestNs, heardNs, offsetsNs, toleranceNs);
+            if (clear != NO_MATCH) {
+                return clear;
+            }
+        }
+        return NO_MATCH;
+    }
+
+    /**
+     * How long after the movie's first frame each of up to {@link #MATCH_FRAMES} of its frames,
+     * evenly picked, was captured.
+     */
+    @NonNull
+    private static long[] offsetsNs(@NonNull long[] frameTimesUs, double timeScale) {
+        int count = Math.min(frameTimesUs.length, MATCH_FRAMES);
+        long[] offsetsNs = new long[count];
+        for (int i = 0; i < count; i++) {
+            int at = count == 1 ? 0
+                    : (int) ((long) i * (frameTimesUs.length - 1) / (count - 1));
+            offsetsNs[i] = captureNs(frameTimesUs[at] - frameTimesUs[0], timeScale);
+        }
+        return offsetsNs;
+    }
 
     /**
      * Where the movie's first frame stands on the clock if one start lands the most of its frames
