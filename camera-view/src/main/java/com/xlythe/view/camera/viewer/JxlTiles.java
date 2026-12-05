@@ -32,7 +32,7 @@ import java.util.List;
  *
  * <p>A raw with corrections, CFA or linear, is handed to the add-on with its pieces together, as a
  * CFA raw is, since its opcodes read across their edges; its whole is developed a part at a
- * time.</p>
+ * time. So is a linear raw rendered with its profile's look.</p>
  */
 final class JxlTiles {
     /** The longest a single strip or tile may be, against a file that lies. */
@@ -124,7 +124,7 @@ final class JxlTiles {
     @NonNull
     static Bitmap develop(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
             @NonNull LinearRaws.Recipe recipe, int sampleSize) throws IOException {
-        if (recipe.corrections == null) {
+        if (recipe.corrections == null && recipe.look == null) {
             return develop(channel, raw, recipe.numbers, recipe.linearization, sampleSize);
         }
         int span = Math.max(1, CORRECTED_LINEAR_PIECE / sampleSize) * sampleSize;
@@ -166,11 +166,12 @@ final class JxlTiles {
     static Bitmap developRegion(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
             @NonNull LinearRaws.Recipe recipe,
             @NonNull Rect region, int sampleSize) throws IOException {
-        if (recipe.corrections == null) {
+        if (recipe.corrections == null && recipe.look == null) {
             return developRegion(channel, raw, recipe.numbers, recipe.linearization, region,
                     sampleSize);
         }
-        if (!raw.linearRaw || !JpegXl.canCorrectLinearRaws()) {
+        if (!raw.linearRaw || (recipe.look == null ? !JpegXl.canCorrectLinearRaws()
+                : !JpegXl.canRenderLooks())) {
             throw new IOException("A corrected JPEG XL linear raw needs an add-on that corrects");
         }
         if (region.left < 0 || region.top < 0 || region.right > raw.width
@@ -182,8 +183,13 @@ final class JxlTiles {
         layout[CfaRaws.LAYOUT_CROP + 1] = raw.left + region.left;
         layout[CfaRaws.LAYOUT_CROP + 2] = raw.top + region.bottom;
         layout[CfaRaws.LAYOUT_CROP + 3] = raw.left + region.right;
-        Bitmap developed = JpegXl.developLinearRaw(pieces(channel, raw), layout, recipe.numbers,
-                recipe.linearization, recipe.corrections, sampleSize);
+        Bitmap developed = recipe.look == null
+                ? JpegXl.developLinearRaw(pieces(channel, raw), layout, recipe.numbers,
+                        recipe.linearization, recipe.corrections, sampleSize)
+                : JpegXl.developLinearRaw(pieces(channel, raw), layout, recipe.numbers,
+                        recipe.linearization,
+                        recipe.corrections == null ? new float[0] : recipe.corrections,
+                        recipe.look, sampleSize);
         if (developed == null) {
             throw new IOException("Unable to develop a corrected JPEG XL linear raw");
         }
@@ -271,6 +277,9 @@ final class JxlTiles {
         if (recipe.corrections != null && !JpegXl.canCorrectCfaRaws()) {
             throw new IOException("A corrected JPEG XL CFA raw needs an add-on that corrects");
         }
+        if (recipe.look != null && !JpegXl.canRenderLooks()) {
+            throw new IOException("A JPEG XL raw's look needs an add-on that renders looks");
+        }
         List<byte[]> pieces = pieces(channel, raw);
         if (region.left < 0 || region.top < 0 || region.right > raw.width
                 || region.bottom > raw.height || region.isEmpty()) {
@@ -283,10 +292,14 @@ final class JxlTiles {
         layout[CfaRaws.LAYOUT_CROP + 3] = raw.left + region.right;
         // A piece that can't be read fails the development, which the add-on's bridge logs and
         // reports as null.
-        Bitmap developed = recipe.corrections == null
-                ? JpegXl.developCfaRaw(pieces, layout, recipe.numbers, sampleSize)
-                : JpegXl.developCfaRaw(pieces, layout, recipe.numbers, recipe.corrections,
-                        sampleSize);
+        Bitmap developed = recipe.look != null
+                ? JpegXl.developCfaRaw(pieces, layout, recipe.numbers,
+                        recipe.corrections == null ? new float[0] : recipe.corrections,
+                        recipe.look, sampleSize)
+                : recipe.corrections == null
+                        ? JpegXl.developCfaRaw(pieces, layout, recipe.numbers, sampleSize)
+                        : JpegXl.developCfaRaw(pieces, layout, recipe.numbers,
+                                recipe.corrections, sampleSize);
         if (developed == null) {
             throw new IOException("Unable to develop a JPEG XL CFA raw");
         }

@@ -34,6 +34,10 @@ import java.util.List;
  * FixVignetteRadial, in its order. These are handed over as corrections; a raw with none develops
  * without. {@link LinearRaws} reads a linear raw's opcodes with the same parsers.</p>
  *
+ * <p>Where the profile has a look and the add-on renders looks, the white-balanced values are
+ * rendered with it, as {@link LinearRaws#look} describes, in place of the matrix and tone
+ * table.</p>
+ *
  * <p>A raw the development can't follow gives way to the file's other images: a pattern other
  * than Bayer's 2x2, floating-point samples, a black level varying by row or column, a
  * DefaultScale other than 1, or an opcode it doesn't apply that may not be skipped; and, where
@@ -245,10 +249,16 @@ final class CfaRaws {
         @Nullable
         final float[] corrections;
 
-        Recipe(@NonNull int[] layout, @NonNull float[] numbers, @Nullable float[] corrections) {
+        /** The profile's look, as the add-on renders it; or null for none. */
+        @Nullable
+        final float[] look;
+
+        Recipe(@NonNull int[] layout, @NonNull float[] numbers, @Nullable float[] corrections,
+                @Nullable float[] look) {
             this.layout = layout;
             this.numbers = numbers;
             this.corrections = corrections;
+            this.look = look;
         }
     }
 
@@ -263,12 +273,12 @@ final class CfaRaws {
     @NonNull
     static Recipe recipe(@NonNull FileChannel channel, @NonNull RawPreview.Found raw)
             throws IOException {
-        return recipe(channel, raw, JpegXl.canCorrectCfaRaws());
+        return recipe(channel, raw, JpegXl.canCorrectCfaRaws(), JpegXl.canRenderLooks());
     }
 
     /**
      * The layout and recipe that develop a JPEG XL CFA raw, with corrections where the add-on
-     * makes them, or as an add-on that doesn't would develop it.
+     * makes them, or as an add-on that doesn't would develop it; without a look.
      *
      * @throws IOException if its tags cannot be read, or it needs something this doesn't do
      */
@@ -277,6 +287,20 @@ final class CfaRaws {
     @NonNull
     static Recipe recipe(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
             boolean correct) throws IOException {
+        return recipe(channel, raw, correct, false);
+    }
+
+    /**
+     * The layout and recipe that develop a JPEG XL CFA raw, with corrections and the profile's
+     * look where the add-on follows them.
+     *
+     * @throws IOException if its tags cannot be read, or it needs something this doesn't do
+     */
+    @VisibleForTesting
+    @WorkerThread
+    @NonNull
+    static Recipe recipe(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
+            boolean correct, boolean looks) throws IOException {
         if (!raw.cfaRaw) {
             throw new IOException("Not a CFA raw");
         }
@@ -344,7 +368,8 @@ final class CfaRaws {
             }
         }
         LinearRaws.toneTable(numbers, RECIPE_TONE);
-        return new Recipe(layout, numbers, corrections);
+        return new Recipe(layout, numbers, corrections,
+                looks ? LinearRaws.look(ifds[0], true) : null);
     }
 
     /**
