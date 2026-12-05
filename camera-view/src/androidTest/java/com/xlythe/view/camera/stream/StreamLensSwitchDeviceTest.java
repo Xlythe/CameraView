@@ -50,8 +50,10 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -59,8 +61,9 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * A stream through a lens switch, on every backend: the stream carries on under its one header,
  * and the new lens's frames arrive at the stream's size from a key frame at the switch, shown as
- * the new lens shows them in a stream of its own. The video is decoded with the platform's software decoder, frame by frame, and the
- * frames after the switch have to be the stream's size and carry a picture rather than black.
+ * the new lens shows them in a stream of its own. The video is decoded with the platform's
+ * software decoder once it has ended, and the frames after the switch have to be the stream's
+ * size and carry a picture rather than black.
  *
  * <p>On an emulator, a frame from before the switch and one from after are kept in the app's
  * external files, under {@code lens-switch}, to look at.</p>
@@ -140,6 +143,8 @@ public final class StreamLensSwitchDeviceTest {
             assertTrue("the second video never ended", ownReader.ended.await(10, TimeUnit.SECONDS));
             onMain(camera::close);
         }
+        reader.decodeAll();
+        ownReader.decodeAll();
 
         List<Frame> before = new ArrayList<>();
         List<Frame> after = new ArrayList<>();
@@ -164,7 +169,8 @@ public final class StreamLensSwitchDeviceTest {
         if (DeviceState.isEmulator()) {
             // A phone's frames are of the room it is in, which is kept nowhere.
             save(reader.beforeImage, "sdk" + Build.VERSION.SDK_INT + "-" + backend + "-before.png");
-            save(reader.afterImage, "sdk" + Build.VERSION.SDK_INT + "-" + backend + "-after.png");
+            save(reader.lastPicture(),
+                    "sdk" + Build.VERSION.SDK_INT + "-" + backend + "-after.png");
         }
 
         assertEquals(result, 1, reader.headers);
@@ -371,22 +377,32 @@ public final class StreamLensSwitchDeviceTest {
         }
     }
 
-    /** Reads the stream as a transport would, and decodes each frame as it arrives. */
+    /**
+     * Reads the stream as a transport would, keeping each frame as it arrives, and decodes them
+     * once the stream has ended.
+     *
+     * <p>Reading does nothing else, so a frame arrives as soon as the encoder puts it out: a
+     * reader that decoded as it went would fall behind and hold the encoder back, and then a
+     * frame from before the switch would arrive after it.</p>
+     */
     private static final class Reader extends Thread {
         private final DataInputStream mIn;
         private final String mDecoderName;
         final List<Frame> frames = new ArrayList<>();
+        /** The video frames that arrived, in order, header and configurations included. */
+        private final List<VideoFrame> mArrived = new ArrayList<>();
+        /** What each of {@link #mArrived} is measured into, or null for a header. */
+        private final List<Frame> mMeasured = new ArrayList<>();
         final CountDownLatch ended = new CountDownLatch(1);
         volatile VideoFrame header;
         volatile int headers;
         volatile int configurations;
-        /** A decoded frame from early on, and the last one decoded, as pictures. */
-        volatile Bitmap beforeImage;
-        volatile Bitmap afterImage;
-        /** The last decoded frame's luma, a row at a time, and its size. */
-        volatile byte[] lastLuma;
-        volatile int lastWidth;
-        volatile int lastHeight;
+        /** The first frame decoded, as a picture. */
+        Bitmap beforeImage;
+        /** The last decoded frame's luma, sampled a row at a time, and the samples' size. */
+        byte[] lastLuma;
+        int lastWidth;
+        int lastHeight;
 
         Reader(@NonNull InputStream in, @NonNull String decoderName) {
             super("StreamLensSwitchReader");
@@ -396,7 +412,6 @@ public final class StreamLensSwitchDeviceTest {
 
         @Override
         public void run() {
-            MediaCodec decoder = null;
             try {
                 while (true) {
                     int length;
@@ -408,116 +423,183 @@ public final class StreamLensSwitchDeviceTest {
                     byte[] bytes = new byte[length];
                     mIn.readFully(bytes);
                     VideoFrame frame = VideoFrame.fromBytes(bytes);
+                    Frame arrived = null;
                     if (frame.getType() == VideoFrame.Type.HEADER) {
                         headers++;
                         header = frame;
+                    } else {
+                        if ((frame.getFlags() & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                            configurations++;
+                        }
+                        arrived = new Frame();
+                        arrived.arrivedMillis = SystemClock.elapsedRealtime();
+                        arrived.key = (frame.getFlags() & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
+                        synchronized (frames) {
+                            frames.add(arrived);
+                        }
+                    }
+                    synchronized (mArrived) {
+                        mArrived.add(frame);
+                        mMeasured.add(arrived);
+                    }
+                }
+            } catch (IOException | RuntimeException e) {
+                Log.w(TAG, "The stream stopped being read", e);
+            } finally {
+                ended.countDown();
+            }
+        }
+
+        /**
+         * Decodes what arrived, in order, with a decoder made at each header, and measures each
+         * picture into the frame it came from.
+         */
+        void decodeAll() throws IOException {
+            List<VideoFrame> arrived;
+            List<Frame> measured;
+            synchronized (mArrived) {
+                arrived = new ArrayList<>(mArrived);
+                measured = new ArrayList<>(mMeasured);
+            }
+            MediaCodec decoder = null;
+            Map<Long, Frame> byTime = new HashMap<>();
+            try {
+                for (int i = 0; i < arrived.size(); i++) {
+                    VideoFrame frame = arrived.get(i);
+                    if (frame.getType() == VideoFrame.Type.HEADER) {
+                        if (decoder != null) {
+                            drain(decoder, byTime);
+                            decoder.release();
+                        }
                         MediaFormat format = MediaFormat.createVideoFormat(
                                 MediaFormat.MIMETYPE_VIDEO_AVC, frame.getWidth(),
                                 frame.getHeight());
                         decoder = MediaCodec.createByCodecName(mDecoderName);
                         decoder.configure(format, null, null, 0);
                         decoder.start();
+                        byTime.clear();
                         continue;
                     }
-                    if ((frame.getFlags() & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
-                        configurations++;
+                    if (decoder == null) {
+                        continue;
                     }
-                    Frame arrived = new Frame();
-                    arrived.arrivedMillis = SystemClock.elapsedRealtime();
-                    arrived.key = (frame.getFlags() & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
-                    synchronized (frames) {
-                        frames.add(arrived);
+                    int in = decoder.dequeueInputBuffer(1_000_000);
+                    if (in < 0) {
+                        continue;
                     }
-                    if (decoder != null) {
-                        decode(decoder, frame, arrived);
+                    ByteBuffer input = decoder.getInputBuffer(in);
+                    input.clear();
+                    input.put(frame.getData());
+                    if ((frame.getFlags() & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                        byTime.put(frame.getPresentationTimeUs(), measured.get(i));
                     }
+                    decoder.queueInputBuffer(in, 0, frame.getData().length,
+                            frame.getPresentationTimeUs(), frame.getFlags());
+                    takePictures(decoder, byTime, 10_000);
                 }
-            } catch (IOException | RuntimeException e) {
-                Log.w(TAG, "The stream stopped being read", e);
+                if (decoder != null) {
+                    drain(decoder, byTime);
+                }
             } finally {
                 if (decoder != null) {
-                    try {
-                        decoder.stop();
-                    } catch (IllegalStateException e) {
-                        // Already stopped by a failure.
-                    }
                     decoder.release();
                 }
-                ended.countDown();
             }
         }
 
-        /** Decodes a frame, waiting a little for its picture, and measures it. */
-        private void decode(@NonNull MediaCodec decoder, @NonNull VideoFrame frame,
-                @NonNull Frame arrived) {
-            int in = decoder.dequeueInputBuffer(100_000);
-            if (in < 0) {
-                return;
+        /** Ends a decoder's input and measures every picture still to come out of it. */
+        private void drain(@NonNull MediaCodec decoder, @NonNull Map<Long, Frame> byTime) {
+            int in = decoder.dequeueInputBuffer(1_000_000);
+            if (in >= 0) {
+                decoder.queueInputBuffer(in, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                takePictures(decoder, byTime, 1_000_000);
             }
-            ByteBuffer input = decoder.getInputBuffer(in);
-            input.clear();
-            input.put(frame.getData());
-            decoder.queueInputBuffer(in, 0, frame.getData().length,
-                    frame.getPresentationTimeUs(), frame.getFlags());
+            decoder.stop();
+        }
+
+        /**
+         * Measures the pictures the decoder has put out, waiting up to a time for each, until
+         * none comes or the decoder says its stream has ended.
+         */
+        private void takePictures(@NonNull MediaCodec decoder, @NonNull Map<Long, Frame> byTime,
+                long waitUs) {
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            int out = decoder.dequeueOutputBuffer(info, 50_000);
-            while (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED
-                    || out == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
-                out = decoder.dequeueOutputBuffer(info, 50_000);
-            }
-            if (out < 0) {
-                return;
-            }
-            try (Image image = decoder.getOutputImage(out)) {
-                if (image != null) {
-                    measure(image, arrived);
+            while (true) {
+                int out = decoder.dequeueOutputBuffer(info, waitUs);
+                if (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED
+                        || out == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
+                    continue;
+                }
+                if (out < 0) {
+                    return;
+                }
+                Frame frame = byTime.remove(info.presentationTimeUs);
+                if (frame != null && info.size > 0) {
+                    try (Image image = decoder.getOutputImage(out)) {
+                        if (image != null) {
+                            measure(image, frame);
+                        }
+                    }
+                }
+                decoder.releaseOutputBuffer(out, false);
+                if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                    return;
                 }
             }
-            decoder.releaseOutputBuffer(out, false);
         }
 
-        /** The decoded picture's size, how much its luma spreads, and the picture itself. */
-        private void measure(@NonNull Image image, @NonNull Frame arrived) {
-            arrived.decoded = true;
-            arrived.width = image.getCropRect().width();
-            arrived.height = image.getCropRect().height();
+        /**
+         * The decoded picture's size, how much its luma spreads, and the picture itself, sampled
+         * every few pixels.
+         */
+        private void measure(@NonNull Image image, @NonNull Frame frame) {
+            frame.decoded = true;
+            frame.width = image.getCropRect().width();
+            frame.height = image.getCropRect().height();
             Image.Plane luma = image.getPlanes()[0];
             ByteBuffer buffer = luma.getBuffer();
             int step = 4;
-            int columns = arrived.width / step;
-            int rows = arrived.height / step;
+            int columns = frame.width / step;
+            int rows = frame.height / step;
             double sum = 0;
             double squares = 0;
-            int[] pixels = new int[columns * rows];
+            byte[] samples = new byte[columns * rows];
             for (int row = 0; row < rows; row++) {
                 for (int column = 0; column < columns; column++) {
                     int at = (image.getCropRect().top + row * step) * luma.getRowStride()
                             + (image.getCropRect().left + column * step) * luma.getPixelStride();
-                    int value = buffer.get(at) & 0xFF;
-                    sum += value;
-                    squares += (double) value * value;
-                    pixels[row * columns + column] = Color.rgb(value, value, value);
+                    byte value = buffer.get(at);
+                    samples[row * columns + column] = value;
+                    sum += value & 0xFF;
+                    squares += (double) (value & 0xFF) * (value & 0xFF);
                 }
             }
-            byte[] copy = new byte[arrived.width * arrived.height];
-            for (int row = 0; row < arrived.height; row++) {
-                for (int column = 0; column < arrived.width; column++) {
-                    copy[row * arrived.width + column] = buffer.get(
-                            (image.getCropRect().top + row) * luma.getRowStride()
-                                    + (image.getCropRect().left + column) * luma.getPixelStride());
-                }
-            }
-            lastWidth = arrived.width;
-            lastHeight = arrived.height;
-            lastLuma = copy;
             int count = columns * rows;
             double mean = sum / count;
-            arrived.lumaSpread = Math.sqrt(Math.max(0, squares / count - mean * mean));
-            Bitmap picture = Bitmap.createBitmap(pixels, columns, rows, Bitmap.Config.ARGB_8888);
+            frame.lumaSpread = Math.sqrt(Math.max(0, squares / count - mean * mean));
+            lastLuma = samples;
+            lastWidth = columns;
+            lastHeight = rows;
             if (beforeImage == null) {
-                beforeImage = picture;
+                beforeImage = picture(samples, columns, rows);
             }
-            afterImage = picture;
+        }
+
+        /** The last decoded frame as a picture, or null for none. */
+        @Nullable
+        Bitmap lastPicture() {
+            return lastLuma == null ? null : picture(lastLuma, lastWidth, lastHeight);
+        }
+
+        /** Luma samples as a grey picture. */
+        @NonNull
+        private static Bitmap picture(@NonNull byte[] samples, int columns, int rows) {
+            int[] pixels = new int[samples.length];
+            for (int i = 0; i < samples.length; i++) {
+                int value = samples[i] & 0xFF;
+                pixels[i] = Color.rgb(value, value, value);
+            }
+            return Bitmap.createBitmap(pixels, columns, rows, Bitmap.Config.ARGB_8888);
         }
     }
 }
