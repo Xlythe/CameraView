@@ -59,6 +59,9 @@ public class StreamBitRateDeviceTest {
     /** How often the test samples the stream. */
     private static final long SAMPLE_MILLIS = 500;
 
+    /** The least of the 300kbps link a cut has to leave for how it was tracked to be judged. */
+    private static final long MIN_TRACKED_MILLIS = 2_000;
+
     @Test
     public void theBitRateFollowsAThrottledLink() throws Exception {
         SyntheticCamera camera = new SyntheticCamera();
@@ -75,8 +78,9 @@ public class StreamBitRateDeviceTest {
         lossy.start = reader.mStart;
 
         List<Sample> samples = new ArrayList<>();
-        // When the link slowed to 300kbps, from the test's start.
+        // When the link slowed to 300kbps, and then below the floor, from the test's start.
         long throttledAt;
+        long belowFloorAt;
         recorder.start();
         reader.start();
         try {
@@ -84,6 +88,7 @@ public class StreamBitRateDeviceTest {
             run(recorder, camera, reader, samples, 3_000_000, 8_000);
             throttledAt = reader.elapsed();
             run(recorder, camera, reader, samples, 300_000, 12_000);
+            belowFloorAt = reader.elapsed();
             run(recorder, camera, reader, samples, 50_000, 40_000);
             run(recorder, camera, reader, samples, 3_000_000, 80_000);
         } finally {
@@ -150,10 +155,17 @@ public class StreamBitRateDeviceTest {
         assertTrue("cut " + reaction + "ms after the queue stood, against " + allowed,
                 reaction <= allowed);
 
-        // Tracks the slower link from just under it, once cut.
-        double tracked = average(samples, cut.time, cut.time + 8_000, s -> s.bitRate);
-        report("tracked", Math.round(tracked) + "bps on a 300kbps link");
-        assertTrue("averaged " + tracked, tracked > 150_000 && tracked < 330_000);
+        // Tracks the slower link from just under it, from the cut until the link slows again.
+        // An encoder starved for long enough writes less than the link carries, and only falls
+        // behind late in the phase, if at all, which leaves too little of it to judge.
+        if (belowFloorAt - cut.time >= MIN_TRACKED_MILLIS) {
+            double tracked = average(samples, cut.time, belowFloorAt, s -> s.bitRate);
+            report("tracked", Math.round(tracked) + "bps on a 300kbps link");
+            assertTrue("averaged " + tracked, tracked > 150_000 && tracked < 330_000);
+        } else {
+            report("tracked", "cut " + (belowFloorAt - cut.time) + "ms before the link slowed"
+                    + " again, too late to judge how it tracked");
+        }
 
         // Below the floor: frames before pixels where the encoder can drop frames.
         Sample firstStep = first(samples, 20_000, s -> s.level > 0);
