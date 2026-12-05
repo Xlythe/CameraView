@@ -58,8 +58,11 @@ public final class FrameStream implements Closeable {
     /** How long to wait before asking the camera for another frame. */
     private static final long IDLE_POLL_MILLIS = 10;
 
-    /** Two buffers let the camera fill one while the analyzer reads the other. */
-    private static final int BUFFER_COUNT = 2;
+    /**
+     * Three buffers: one the analyzer reads, the newest frame kept for it meanwhile, and one more
+     * taken in to replace that, so the camera always has somewhere to write.
+     */
+    private static final int BUFFER_COUNT = 3;
 
     /**
      * The surface frame analysis reads planes from, as a backend is handed it.
@@ -383,6 +386,11 @@ public final class FrameStream implements Closeable {
         };
         mCanvas.attachSurface(provider);
 
+        // Keeps the reader emptied while a frame is analyzed, so a slow analyzer never leaves
+        // the camera without a buffer, which holds up its requests, the preview's among them.
+        Thread keeper = new Thread(readers::keepNewestWhileAnalyzing, "CameraView-FrameKeeper");
+        keeper.setDaemon(true);
+        keeper.start();
         try {
             readers.awaitFirst(SURFACE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             while (mIsAlive.get()) {
@@ -395,8 +403,10 @@ public final class FrameStream implements Closeable {
                     }
                     continue;
                 }
-                Configured frames = readers.current();
-                Image image = frames == null ? null : frames.reader.acquireLatestImage();
+                Kept kept = readers.takeKept();
+                Configured frames = kept != null ? kept.from : readers.current();
+                Image image = kept != null ? kept.image
+                        : frames == null ? null : frames.reader.acquireLatestImage();
                 if (image == null) {
                     try {
                         readers.awaitOffer(IDLE_POLL_MILLIS);
@@ -409,9 +419,11 @@ public final class FrameStream implements Closeable {
                 // A frame in the newest reader means the camera writes there now, and no longer
                 // into the readers before it.
                 readers.closeRetiredOnFrameFrom(frames.reader);
+                readers.setAnalyzing(true);
                 try {
                     analyze(image, frames.configuration.orientation, frames.configuration.flipped);
                 } finally {
+                    readers.setAnalyzing(false);
                     image.close();
                 }
             }
@@ -505,6 +517,13 @@ public final class FrameStream implements Closeable {
 
         /** Whether the stream has ended, after which no surface is handed out. */
         private boolean mClosed;
+
+        /** Whether the pump is analyzing a frame, while which the readers are kept emptied. */
+        private boolean mAnalyzing;
+
+        /** The newest frame taken from a reader while the pump was busy, for it next, or null. */
+        @Nullable
+        private Kept mKept;
 
         Readers(int imageFormat) {
             mImageFormat = imageFormat;
@@ -615,6 +634,73 @@ public final class FrameStream implements Closeable {
             }
         }
 
+        /** Says whether the pump is analyzing a frame, so the readers are kept emptied or not. */
+        @WorkerThread
+        synchronized void setAnalyzing(boolean analyzing) {
+            mAnalyzing = analyzing;
+            notifyAll();
+        }
+
+        /** The frame kept for the pump while it was busy, now the pump's, or null. */
+        @WorkerThread
+        @Nullable
+        synchronized Kept takeKept() {
+            Kept kept = mKept;
+            mKept = null;
+            return kept;
+        }
+
+        /**
+         * Until the stream ends: while the pump analyzes a frame, takes every frame the camera
+         * writes as it lands, keeping only the newest for the pump and letting the rest go.
+         */
+        @WorkerThread
+        synchronized void keepNewestWhileAnalyzing() {
+            try {
+                while (!mClosed) {
+                    if (!mAnalyzing) {
+                        wait();
+                        continue;
+                    }
+                    keepNewest();
+                    wait(IDLE_POLL_MILLIS);
+                }
+            } catch (InterruptedException ended) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        /** Takes in what the camera has written since, keeping only the newest frame. */
+        private void keepNewest() {
+            Configured current = mCurrent;
+            if (current != null) {
+                while (true) {
+                    Image next;
+                    try {
+                        next = current.reader.acquireNextImage();
+                    } catch (IllegalStateException full) {
+                        break;
+                    }
+                    if (next == null) {
+                        break;
+                    }
+                    dropKept();
+                    mKept = new Kept(next, current);
+                }
+            }
+            for (ImageReader reader : mRetired) {
+                closeLatest(reader);
+            }
+        }
+
+        /** Lets go of the frame kept for the pump, if there is one. */
+        private void dropKept() {
+            if (mKept != null) {
+                mKept.image.close();
+                mKept = null;
+            }
+        }
+
         /** Lets go, unread, of the newest frame in each reader and of a frame handed over. */
         @WorkerThread
         void drain() {
@@ -622,6 +708,7 @@ public final class FrameStream implements Closeable {
             synchronized (this) {
                 offered = mOffered;
                 mOffered = null;
+                dropKept();
                 if (mCurrent != null) {
                     closeLatest(mCurrent.reader);
                 }
@@ -650,6 +737,10 @@ public final class FrameStream implements Closeable {
         /** Closes the readers the backend has moved on from. */
         @AnyThread
         synchronized void closeRetired() {
+            if (mKept != null && mRetired.contains(mKept.from.reader)) {
+                // Closed with its reader otherwise, and handed to the pump closed.
+                dropKept();
+            }
             for (ImageReader reader : mRetired) {
                 reader.close();
             }
@@ -665,6 +756,8 @@ public final class FrameStream implements Closeable {
             Offered waiting;
             synchronized (this) {
                 mClosed = true;
+                notifyAll();
+                dropKept();
                 closeRetired();
                 if (mCurrent != null) {
                     mCurrent.reader.close();
@@ -676,6 +769,20 @@ public final class FrameStream implements Closeable {
             if (waiting != null) {
                 waiting.release.run();
             }
+        }
+    }
+
+    /** A frame taken from a reader while the pump was busy, with what its reader said of it. */
+    @RequiresApi(19)
+    private static final class Kept {
+        /** The frame, which is closed once analyzed or replaced by a newer one. */
+        final Image image;
+        /** The reader it came from, and what the backend said about its frames. */
+        final Configured from;
+
+        Kept(@NonNull Image image, @NonNull Configured from) {
+            this.image = image;
+            this.from = from;
         }
     }
 

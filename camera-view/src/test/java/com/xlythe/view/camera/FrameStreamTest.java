@@ -10,6 +10,7 @@ import static org.junit.Assert.assertTrue;
 import android.graphics.ImageFormat;
 import android.graphics.Matrix;
 import android.media.FakeImage;
+import android.media.Image;
 import android.media.ImageReader;
 import android.util.Size;
 import android.view.Surface;
@@ -29,6 +30,7 @@ import org.robolectric.annotation.Config;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -448,6 +450,45 @@ public class FrameStreamTest {
         assertTrue(canvas.detached.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         assertTrue("the reader closes once the camera has let go", awaitOpenReaders(0));
         closer.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
+    }
+
+    /**
+     * While the analyzer is busy with a frame, the frames the camera writes meanwhile are taken
+     * in as they land and all but the newest let go at once, so the camera never runs out of
+     * buffers. The newest is analyzed next.
+     */
+    @Test
+    public void framesArrivingWhileOneIsAnalyzedAreTakenInKeepingTheNewest() throws Exception {
+        FakeCanvas canvas = new FakeCanvas(640, 480, 0, false);
+        CountDownLatch analyzing = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        List<Image> analyzed = new CopyOnWriteArrayList<>();
+        start(canvas, frame -> {
+            analyzed.add(frame.getImage());
+            if (analyzed.size() == 1) {
+                analyzing.countDown();
+                awaitQuietly(finish);
+            }
+        }, new FrameStream.Params());
+        ImageReader reader = awaitReader(canvas);
+        ShadowInjectableImageReader.offerImage(reader, FakeImage.yuv(640, 480));
+        assertTrue(analyzing.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+
+        FakeImage older = FakeImage.yuv(640, 480);
+        FakeImage newest = FakeImage.yuv(640, 480);
+        ShadowInjectableImageReader.offerImage(reader, older);
+        ShadowInjectableImageReader.offerImage(reader, newest);
+
+        assertTrue("an older frame goes while the analyzer is still busy", awaitClosed(older));
+        assertFalse("the newest is kept for the analyzer", newest.isClosed());
+        finish.countDown();
+        for (long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS);
+                analyzed.size() < 2 && System.nanoTime() < deadline; ) {
+            Thread.sleep(5);
+        }
+        assertEquals(2, analyzed.size());
+        assertSame("the newest is analyzed next", newest, analyzed.get(1));
+        assertTrue("and let go once analyzed", awaitClosed(newest));
     }
 
     /** Ending the stream closes every reader it made, including one the camera never reached. */
