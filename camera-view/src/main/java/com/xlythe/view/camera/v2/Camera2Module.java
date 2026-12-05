@@ -1076,6 +1076,13 @@ public class Camera2Module extends ICameraModule {
     @Nullable
     private CameraDevice mPendingCloseDevice;
 
+    /**
+     * The session the camera is being closed and opened again for, on a phone where a new session
+     * on an open camera crashes it, which the camera starts once it opens; null otherwise.
+     */
+    @Nullable
+    private Session mSessionAfterReopen;
+
     /** A camera kept open after it was closed, for a picture whose shutter had fired, or null. */
     @Nullable
     private PictureDrain mPictureDrain;
@@ -1127,7 +1134,9 @@ public class Camera2Module extends ICameraModule {
 
                 mBusyRetry.cancel();
                 mCameraDevice = cameraDevice;
-                setSession(newPictureSession());
+                Session reopenedFor = mSessionAfterReopen;
+                mSessionAfterReopen = null;
+                setSession(reopenedFor != null ? reopenedFor : newPictureSession());
             }
 
             @Override
@@ -1309,6 +1318,13 @@ public class Camera2Module extends ICameraModule {
         // close: a recording started as a stream comes or goes, say, outranks the session the
         // stream asked for.
         mNextSession = null;
+        if (mIsOpen && mCameraDevice == null && mSessionAfterReopen != null) {
+            // The camera is closing to open again for a session; this newer one takes its place,
+            // as it would have followed it on a camera that stays open.
+            closeSession(mSessionAfterReopen);
+            mSessionAfterReopen = requested;
+            return;
+        }
         if (!mIsOpen || mCameraDevice == null) {
             if (DEBUG) Log.w(TAG, "Cannot start a session without an open CameraDevice");
             closeSession(requested);
@@ -1328,6 +1344,10 @@ public class Camera2Module extends ICameraModule {
         try {
             // Clean up any previous sessions
             boolean hasPreviousState = false;
+            boolean photoMode = (Build.VERSION.SDK_INT >= 31
+                    && (session instanceof ExtensionSession
+                            || mActiveSession instanceof ExtensionSession
+                            || mRegisteringSession instanceof ExtensionSession));
             if (mCaptureSession != null) {
                 mCaptureSession.stopRepeating();
                 // Aborting gets the next session configured sooner, but on a few phones it
@@ -1364,14 +1384,18 @@ public class Camera2Module extends ICameraModule {
                 hasPreviousState = true;
             }
             if (hasPreviousState) {
-                mNextSession = session;
-                mHandler.post(() -> {
-                    if (mNextSession != session) {
-                        closeSession(session);
-                        return;
-                    }
-                    setSession(session);
-                });
+                if (Camera2Quirks.reopensForNewSession(getCameraCharacteristics(), photoMode)) {
+                    reopenFor(session);
+                } else {
+                    mNextSession = session;
+                    mHandler.post(() -> {
+                        if (mNextSession != session) {
+                            closeSession(session);
+                            return;
+                        }
+                        setSession(session);
+                    });
+                }
                 return;
             }
 
@@ -1461,6 +1485,27 @@ public class Camera2Module extends ICameraModule {
             }
             failSession(session, null, "Failed to create capture session", e);
         }
+    }
+
+    /**
+     * Closes the camera and opens it again for a session, as a lens switch does, on a phone where
+     * a new session on an open camera crashes or stalls it. The session starts once the camera
+     * opens again; the camera is still wanted all the while, so nothing is reported closed.
+     */
+    @MainThread
+    private void reopenFor(@NonNull Session session) {
+        CameraDevice device = mCameraDevice;
+        if (device == null) {
+            mHandler.post(() -> setSession(session));
+            return;
+        }
+        Log.d(TAG, "Opening the camera again for " + session.getClass().getSimpleName());
+        mCameraDevice = null;
+        mSessionAfterReopen = session;
+        int generation = ++mGeneration;
+        mPendingOpenGeneration = generation;
+        mPendingCloseDevice = device;
+        DeviceCloser.close(device);
     }
 
     /** Whether a session was built beside a stream other than the one attached now. */
@@ -2130,6 +2175,7 @@ public class Camera2Module extends ICameraModule {
         mRegisteringSession = null;
         mActiveSession = null;
         mCameraDevice = null;
+        dropSessionAfterReopen();
 
         if (captureSession != null) {
             try {
@@ -2172,6 +2218,7 @@ public class Camera2Module extends ICameraModule {
         if (mPictureDrain != null) {
             mPictureDrain.finish();
         }
+        dropSessionAfterReopen();
         Session registeringSession = mRegisteringSession;
         mCaptureSession = null;
         mRegisteringSession = null;
@@ -2185,6 +2232,14 @@ public class Camera2Module extends ICameraModule {
         mPictureDrain.start();
         mIsPaused = false;
         mIsRecording = false;
+    }
+
+    /** Gives up the session a reopening camera was to start, for a camera no longer opening. */
+    @MainThread
+    private void dropSessionAfterReopen() {
+        Session session = mSessionAfterReopen;
+        mSessionAfterReopen = null;
+        closeSession(session);
     }
 
     /** Whether the open camera is finishing a picture whose shutter has fired. */

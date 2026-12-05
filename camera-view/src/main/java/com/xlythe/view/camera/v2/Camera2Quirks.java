@@ -533,6 +533,61 @@ enum Camera2Quirks {
         boolean matches(@Nullable CameraCharacteristics characteristics) {
             return brandIs("Samsung") || alwaysTrimsJpeg();
         }
+    },
+
+    /**
+     * A new session on an open camera crashes or stalls its HAL.
+     *
+     * <p>CameraX's CloseCameraDeviceOnCameraGraphCloseQuirk (b/282871038, b/369300443,
+     * b/425588561, b/426104225, b/369291594, b/385881561, b/445897456), for the phones it names
+     * unconditionally: the Samsungs on an Exynos 7570 or 7870, the Snapdragon Galaxy S9 and S9+,
+     * and the Xperia 1 V. The camera is closed and opened again for every new session there.
+     * CameraX names Oppo, OnePlus, Realme and Vivo phones too, for the close it defers, which we
+     * never do.</p>
+     */
+    NEW_SESSION_NEEDS_REOPEN {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return (isFrom("Samsung") && (hardwareOrBoardContains("7570")
+                    || hardwareOrBoardContains("7870")
+                    || deviceStartsWith("starqlte") || deviceStartsWith("star2qlte")
+                    || modelStartsWithAnyOf("sm-g960u", "sm-g9600", "sm-g960w", "sm-g965u",
+                            "sm-g9650", "sm-g965w")))
+                    || (isFrom("Sony") && (deviceStartsWith("XQ-DQ") || deviceStartsWith("SO")
+                            || deviceStartsWith("A301SO")));
+        }
+    },
+
+    /**
+     * Switching to or from a photo mode's session on an open camera can black the preview out.
+     *
+     * <p>CameraX's CloseCameraDeviceOnCameraGraphCloseQuirk again, for the phones it names only
+     * with Extensions: Samsung from API 31 to 34, and the Xiaomi 14 and 14 Ultra. The camera is
+     * closed and opened again there for a session that runs a photo mode, or follows one.</p>
+     */
+    PHOTO_MODE_SWITCH_NEEDS_REOPEN {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return (isFrom("Samsung") && Build.VERSION.SDK_INT >= 31
+                    && Build.VERSION.SDK_INT <= 34)
+                    || (isFrom("Xiaomi") && (deviceIs("aurora") || deviceIs("houji")));
+        }
+    },
+
+    /**
+     * A new session on an open LEGACY camera deadlocks the framework, or crashes it.
+     *
+     * <p>camera2-pipe's Camera2Quirks.shouldCloseCameraBeforeCreatingCaptureSession (b/237341513,
+     * b/359062845, b/342263275, b/379347826): every LEGACY camera up to API 32, and the Moto
+     * E20's front camera. The camera is closed and opened again for every new session there,
+     * which also keeps a LEGACY camera from configuring one surface into a second session.</p>
+     */
+    LEGACY_NEW_SESSION_NEEDS_REOPEN {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return (Build.VERSION.SDK_INT <= 32 && isLegacy(characteristics))
+                    || (brandIs("motorola") && modelIs("moto e20") && isFront(characteristics));
+        }
     };
 
     /**
@@ -676,6 +731,20 @@ enum Camera2Quirks {
             default:
                 return new Size(3264, 1836);
         }
+    }
+
+    /**
+     * Whether the camera is closed and opened again for a new session on this phone and camera,
+     * rather than the session created on it while it stays open.
+     *
+     * @param photoMode whether the new session, or the one it replaces, runs a photo mode
+     */
+    @AnyThread
+    static boolean reopensForNewSession(@Nullable CameraCharacteristics characteristics,
+            boolean photoMode) {
+        return NEW_SESSION_NEEDS_REOPEN.matches(characteristics)
+                || LEGACY_NEW_SESSION_NEEDS_REOPEN.matches(characteristics)
+                || (photoMode && PHOTO_MODE_SWITCH_NEEDS_REOPEN.matches(characteristics));
     }
 
     /**
@@ -1033,6 +1102,21 @@ enum Camera2Quirks {
                         && "Spreadtrum".equalsIgnoreCase(Build.SOC_MANUFACTURER))
                 || hardwareStartsWith("ums")
                 || (isFrom("Itel") && hardwareStartsWith("sp"));
+    }
+
+    /** Whether the phone's hardware or board name contains this, ignoring case. */
+    @AnyThread
+    private static boolean hardwareOrBoardContains(@NonNull String part) {
+        String wanted = part.toLowerCase(Locale.US);
+        return (Build.HARDWARE != null && Build.HARDWARE.toLowerCase(Locale.US).contains(wanted))
+                || (Build.BOARD != null && Build.BOARD.toLowerCase(Locale.US).contains(wanted));
+    }
+
+    /** Whether the phone's device name starts with this, ignoring case. */
+    @AnyThread
+    private static boolean deviceStartsWith(@NonNull String prefix) {
+        String device = Build.DEVICE;
+        return device != null && device.regionMatches(true, 0, prefix, 0, prefix.length());
     }
 
     /** Whether the phone's hardware name starts with this, ignoring case. */
