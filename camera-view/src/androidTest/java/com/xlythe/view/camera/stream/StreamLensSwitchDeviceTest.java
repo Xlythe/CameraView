@@ -62,8 +62,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * the switch. The video is decoded with the platform's software decoder, frame by frame, and the
  * frames after the switch have to be the stream's size and carry a picture rather than black.
  *
- * <p>A frame from before the switch and one from after are kept in the app's external files,
- * under {@code lens-switch}, to look at.</p>
+ * <p>On an emulator, a frame from before the switch and one from after are kept in the app's
+ * external files, under {@code lens-switch}, to look at.</p>
  */
 @RunWith(Parameterized.class)
 @SdkSuppress(minSdkVersion = 21)
@@ -159,8 +159,11 @@ public final class StreamLensSwitchDeviceTest {
                 reader.configurations, before.size(), after.size(), keyFramesAfter, decodedAfter,
                 lastAfter);
         Log.i(TAG, result);
-        save(reader.beforeImage, "sdk" + Build.VERSION.SDK_INT + "-" + backend + "-before.png");
-        save(reader.afterImage, "sdk" + Build.VERSION.SDK_INT + "-" + backend + "-after.png");
+        if (DeviceState.isEmulator()) {
+            // A phone's frames are of the room it is in, which is kept nowhere.
+            save(reader.beforeImage, "sdk" + Build.VERSION.SDK_INT + "-" + backend + "-before.png");
+            save(reader.afterImage, "sdk" + Build.VERSION.SDK_INT + "-" + backend + "-after.png");
+        }
 
         assertEquals(result, 1, reader.headers);
         assertEquals("one encoder for the whole stream: " + result, 1, reader.configurations);
