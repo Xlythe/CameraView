@@ -27,7 +27,6 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.lang.reflect.Constructor;
@@ -156,19 +155,26 @@ public final class HeifCropDeviceTest {
                 exif.getAttribute(ExifInterface.TAG_MAKE));
         assertEquals("the camera's XMP", "Camera title", tags.getTitle());
 
-        // Within the bytes a JPEG of the same pixels at the quality takes, as a HEIF made from
-        // a JPEG is: the camera's, before the cut was encoded.
+        // At the bit budget the quality asks for, as a HEIF made from a JPEG gets: the same
+        // part, cut as a JPEG at the quality and encoded as a HEIF, as it was before. How close
+        // either lands to its budget is the device's encoder's.
         @SuppressWarnings("deprecation") // The only form before API 31, which this runs on too.
         BitmapRegionDecoder decoder = BitmapRegionDecoder.newInstance(
                 file(context, "camera.heic").getPath(), false);
         Bitmap kept = decoder.decodeRegion(new Rect(0, EDGE, WIDTH, HEIGHT - EDGE), null);
         decoder.recycle();
-        ByteArrayOutputStream jpeg = new ByteArrayOutputStream();
-        assertTrue(kept.compress(Bitmap.CompressFormat.JPEG, QUALITY, jpeg));
-        Log.i(TAG, String.format(Locale.US, "the part kept as a JPEG at %d: %d bytes; the HEIF"
-                + " is %.0f%% of it", QUALITY, jpeg.size(), 100.0 * picture.length() / jpeg.size()));
-        assertTrue("the HEIF's " + picture.length() + " bytes against the JPEG's " + jpeg.size(),
-                picture.length() < jpeg.size());
+        File asJpeg = file(context, "kept.jpg");
+        try (FileOutputStream output = new FileOutputStream(asJpeg)) {
+            assertTrue(kept.compress(Bitmap.CompressFormat.JPEG, QUALITY, output));
+        }
+        File viaJpeg = file(context, "via-jpeg.heic");
+        HeifEncoder.encodeJpeg(asJpeg, QUALITY, viaJpeg);
+        Log.i(TAG, String.format(Locale.US, "the part kept: %d bytes as a JPEG at %d, %d as a"
+                        + " HEIF made from it, %d as this cut", asJpeg.length(), QUALITY,
+                viaJpeg.length(), picture.length()));
+        assertTrue("the cut's " + picture.length() + " bytes against the " + viaJpeg.length()
+                        + " of a HEIF made from a JPEG of it",
+                picture.length() <= viaJpeg.length() * 3 / 2);
         File[] left = picture.getParentFile().listFiles((dir, name) -> name.startsWith("crop-"));
         assertFalse("no scratch file is left beside it", left != null && left.length > 0);
     }
