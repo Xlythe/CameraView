@@ -33,9 +33,11 @@ import java.util.Map;
  * the DNG SDK does: the white found from AsShotNeutral by iterating, its temperature by
  * Robertson's method, and each matrix weighted by inverse temperature between the two
  * illuminants'. With one calibration, or an illuminant of no known temperature, the D65 one is
- * used where there is one. The profile's hue and saturation map,
- * look table and tone curve aren't applied, so colour and contrast differ a little from the
- * camera's own rendering.</p>
+ * used where there is one.</p>
+ *
+ * <p>Where the profile has a look (a ProfileHueSatMap, ProfileLookTable or ProfileToneCurve) and
+ * the add-on renders looks, the raw is rendered as the DNG SDK's dng_render renders it instead:
+ * see {@link #look}. A profile without one, or an add-on without looks, renders as above.</p>
  *
  * <p>Where the add-on corrects linear raws, the development also follows the raw's stored rows and
  * columns interleaved, and its opcodes: OpcodeList2's MapPolynomial and GainMap on each of their
@@ -160,7 +162,106 @@ final class LinearRaws {
     static final int LAYOUT_SIZE = CfaRaws.LAYOUT_PLANES;
 
     /** The DNG tag of the profile's own change to BaselineExposure. */
-    private static final int TAG_BASELINE_EXPOSURE_OFFSET = 51110;
+    private static final int TAG_BASELINE_EXPOSURE_OFFSET = 51109;
+
+    /** The DNG tag of whether a render darkens the shadows by default: 1 for not. */
+    private static final int TAG_DEFAULT_BLACK_RENDER = 51110;
+
+    /** The DNG tag of how much a render's default shadows are scaled by. */
+    private static final int TAG_SHADOW_SCALE = 50739;
+
+    /** The DNG tag of whether the raw is scene-referred, 0, or output-referred, 1. */
+    private static final int TAG_COLORIMETRIC_REFERENCE = 50879;
+
+    /** The DNG tag of the profile's hue and saturation map's hue, saturation and value steps. */
+    private static final int TAG_HUE_SAT_MAP_DIMS = 50937;
+
+    /** The DNG tag of the hue and saturation map for the first calibration's illuminant. */
+    private static final int TAG_HUE_SAT_MAP_DATA_1 = 50938;
+
+    /** The DNG tag of the hue and saturation map for the second calibration's illuminant. */
+    private static final int TAG_HUE_SAT_MAP_DATA_2 = 50939;
+
+    /** The DNG tag of the profile's tone curve: input and output pairs, 0 to 1. */
+    private static final int TAG_PROFILE_TONE_CURVE = 50940;
+
+    /** The DNG tag of the profile's look table's hue, saturation and value steps. */
+    private static final int TAG_LOOK_TABLE_DIMS = 50981;
+
+    /** The DNG tag of the profile's look table. */
+    private static final int TAG_LOOK_TABLE_DATA = 50982;
+
+    /** The DNG tag of how the hue and saturation map's values are spaced: 1 for sRGB's encoding. */
+    private static final int TAG_HUE_SAT_MAP_ENCODING = 51107;
+
+    /** The DNG tag of how the look table's values are spaced: 1 for sRGB's encoding. */
+    private static final int TAG_LOOK_TABLE_ENCODING = 51108;
+
+    /** The shadows a render darkens by default, as the DNG SDK's dng_render: 5, in thousandths. */
+    private static final double DEFAULT_SHADOWS = 5;
+
+    /** How many entries each of a look's tables has: 4096 steps from 0 to 1, as the SDK's. */
+    @VisibleForTesting
+    static final int LOOK_TABLE_ENTRIES = 4097;
+
+    /** Where a look's camera white starts: each camera value is held at it first. */
+    @VisibleForTesting
+    static final int LOOK_WHITE = 0;
+
+    /** Where a look's matrix from the camera's values to linear ProPhoto RGB starts, by rows. */
+    @VisibleForTesting
+    static final int LOOK_TO_PROPHOTO = 3;
+
+    /** Where a look's matrix from linear ProPhoto RGB to linear sRGB starts, by rows. */
+    @VisibleForTesting
+    static final int LOOK_TO_SRGB = 12;
+
+    /**
+     * Where a look's exposure ramp starts: its black, its slope above it, the radius it is
+     * rounded over, and that rounding's quadratic's scale.
+     */
+    @VisibleForTesting
+    static final int LOOK_RAMP = 21;
+
+    /**
+     * Where a look's hue and saturation map's hue, saturation and value steps start, then 1 if
+     * its values are sRGB-encoded; no hue steps for none.
+     */
+    @VisibleForTesting
+    static final int LOOK_HUE_SAT_MAP = 25;
+
+    /** Where a look's look table's steps and encoding start, as the map's. */
+    @VisibleForTesting
+    static final int LOOK_TABLE = 29;
+
+    /** Where a look's tone table starts: the tone curve, linear in and out. */
+    @VisibleForTesting
+    static final int LOOK_TONE = 33;
+
+    /** Where a look's table of sRGB's encoding starts, which encodes a map's values too. */
+    @VisibleForTesting
+    static final int LOOK_GAMMA = LOOK_TONE + LOOK_TABLE_ENTRIES;
+
+    /** Where a look's table of sRGB's decoding starts. */
+    @VisibleForTesting
+    static final int LOOK_DECODE = LOOK_GAMMA + LOOK_TABLE_ENTRIES;
+
+    /**
+     * Where a look's maps start: the hue and saturation map's entries, then the look table's,
+     * each value step by hue step by saturation step, each a hue shift in degrees, a saturation
+     * scale and a value scale.
+     */
+    @VisibleForTesting
+    static final int LOOK_MAPS = LOOK_DECODE + LOOK_TABLE_ENTRIES;
+
+    /** The most hue, saturation or value steps a map is followed for, against a file that lies. */
+    private static final int MAX_MAP_STEPS = 4096;
+
+    /** ProPhoto RGB's primaries to XYZ D50, by rows, as the DNG SDK's dng_space_ProPhoto. */
+    private static final double[] PROPHOTO = {
+            0.7977, 0.1352, 0.0313,
+            0.2880, 0.7119, 0.0001,
+            0.0000, 0.0000, 0.8249};
 
     /** The DNG tag of the sensor's unmasked pixels: top, left, bottom and right. */
     private static final int TAG_ACTIVE_AREA = 50829;
@@ -247,6 +348,10 @@ final class LinearRaws {
         @Nullable
         final float[] corrections;
 
+        /** The profile's look, from {@link #look}, as the add-on renders it; or null for none. */
+        @Nullable
+        final float[] look;
+
         /**
          * Where the raw lies and how it is tiled, as {@link CfaRaws#LAYOUT_CROP} and the rest
          * lay a CFA raw's, of {@link #LAYOUT_SIZE} values; the part shown is the raw's crop.
@@ -255,10 +360,11 @@ final class LinearRaws {
         final int[] layout;
 
         Recipe(@NonNull float[] numbers, @Nullable float[] linearization,
-                @Nullable float[] corrections, @NonNull int[] layout) {
+                @Nullable float[] corrections, @Nullable float[] look, @NonNull int[] layout) {
             this.numbers = numbers;
             this.linearization = linearization;
             this.corrections = corrections;
+            this.look = look;
             this.layout = layout;
         }
     }
@@ -266,8 +372,8 @@ final class LinearRaws {
     private LinearRaws() {}
 
     /**
-     * How to develop a JPEG XL linear raw, with what the add-on follows: its LinearizationTable
-     * and corrections.
+     * How to develop a JPEG XL linear raw, with what the add-on follows: its LinearizationTable,
+     * corrections and the profile's look.
      *
      * @throws IOException if its tags cannot be read, or it needs something this doesn't do: a
      *     linearization table the add-on doesn't follow, a varying black level, a missing colour
@@ -277,19 +383,33 @@ final class LinearRaws {
     @NonNull
     static Recipe of(@NonNull FileChannel channel, @NonNull RawPreview.Found raw)
             throws IOException {
-        return of(channel, raw, JpegXl.canLinearizeLinearRaws(), JpegXl.canCorrectLinearRaws());
+        return of(channel, raw, JpegXl.canLinearizeLinearRaws(), JpegXl.canCorrectLinearRaws(),
+                JpegXl.canRenderLooks());
     }
 
     /**
      * How to develop a JPEG XL linear raw, where the add-on does or doesn't follow a
-     * LinearizationTable, and does or doesn't correct linear raws: with corrections, the
-     * recipe's polynomials are the identity and the corrections carry OpcodeList2's.
+     * LinearizationTable, and does or doesn't correct linear raws, without a look.
      */
     @VisibleForTesting
     @WorkerThread
     @NonNull
     static Recipe of(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
             boolean tables, boolean correct) throws IOException {
+        return of(channel, raw, tables, correct, false);
+    }
+
+    /**
+     * How to develop a JPEG XL linear raw, where the add-on does or doesn't follow a
+     * LinearizationTable, does or doesn't correct linear raws, and does or doesn't render
+     * looks: with corrections, the recipe's polynomials are the identity and the corrections
+     * carry OpcodeList2's.
+     */
+    @VisibleForTesting
+    @WorkerThread
+    @NonNull
+    static Recipe of(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
+            boolean tables, boolean correct, boolean looks) throws IOException {
         Ifd[] ifds = ifds(channel, raw.ifd);
         Ifd image = ifds[1];
         float[] recipe = new float[RECIPE_TONE + TONE_SIZE];
@@ -324,7 +444,7 @@ final class LinearRaws {
         layout[CfaRaws.LAYOUT_CROP + 2] = raw.top + raw.height;
         layout[CfaRaws.LAYOUT_CROP + 3] = raw.left + raw.width;
         return new Recipe(recipe, tables ? linearization(channel, raw) : null, corrections,
-                layout);
+                looks ? look(ifds[0], false) : null, layout);
     }
 
     /**
@@ -716,6 +836,52 @@ final class LinearRaws {
     @NonNull
     static double[] colourMatrix(@NonNull Ifd ifd0, @Nullable double[] neutralOut)
             throws IOException {
+        Colour colour = colour(ifd0);
+        if (neutralOut != null) {
+            System.arraycopy(colour.neutral, 0, neutralOut, 0, 3);
+        }
+        return scale(multiply(pcsToSrgb(), colour.cameraToPcs), Math.pow(2, colour.exposure));
+    }
+
+    /** A raw's colour, as the camera profile and the white balance give it. */
+    private static final class Colour {
+        /**
+         * The camera's values to XYZ D50, the DNG profile connection space: the neutral to D50's
+         * white at a luminance of 1.
+         */
+        @NonNull
+        final double[] cameraToPcs;
+
+        /** AsShotNeutral, or the neutral AsShotWhiteXY gives, scaled so its largest is 1. */
+        @NonNull
+        final double[] neutral;
+
+        /** The white the neutral stands for, as a chromaticity. */
+        @NonNull
+        final double[] whiteXy;
+
+        /** BaselineExposure and BaselineExposureOffset, in stops. */
+        final double exposure;
+
+        Colour(@NonNull double[] cameraToPcs, @NonNull double[] neutral,
+                @NonNull double[] whiteXy, double exposure) {
+            this.cameraToPcs = cameraToPcs;
+            this.neutral = neutral;
+            this.whiteXy = whiteXy;
+            this.exposure = exposure;
+        }
+    }
+
+    /** XYZ D50 to linear sRGB, by Bradford's adaptation to D65. */
+    @NonNull
+    private static double[] pcsToSrgb() throws IOException {
+        return multiply(XYZ_TO_SRGB, bradford(xyz(D50[0], D50[1]), xyz(D65[0], D65[1])));
+    }
+
+    /** A raw's colour, from IFD0's profile and white balance. */
+    @WorkerThread
+    @NonNull
+    private static Colour colour(@NonNull Ifd ifd0) throws IOException {
         double[] balance = ifd0.numbers(TAG_ANALOG_BALANCE);
         double[] analog = balance != null && balance.length == 3
                 ? diagonal(balance[0], balance[1], balance[2]) : diagonal(1, 1, 1);
@@ -754,9 +920,6 @@ final class LinearRaws {
         }
         neutral = new double[] {neutral[0] / largest, neutral[1] / largest,
                 neutral[2] / largest};
-        if (neutralOut != null) {
-            System.arraycopy(neutral, 0, neutralOut, 0, 3);
-        }
         double[] cameraToXyz;
         if (forwardMatrix != null) {
             double[] reference = apply(toReference, neutral);
@@ -773,9 +936,295 @@ final class LinearRaws {
         }
         double exposure = first(ifd0, TAG_BASELINE_EXPOSURE)
                 + first(ifd0, TAG_BASELINE_EXPOSURE_OFFSET);
-        double[] xyzToSrgb = multiply(XYZ_TO_SRGB, bradford(xyz(D50[0], D50[1]),
-                xyz(D65[0], D65[1])));
-        return scale(multiply(xyzToSrgb, cameraToXyz), Math.pow(2, exposure));
+        return new Colour(cameraToXyz, neutral, whiteXy, exposure);
+    }
+
+    /**
+     * The camera profile's look, as the add-on renders it, or null for a profile without one:
+     * no ProfileHueSatMap, ProfileLookTable or ProfileToneCurve that can be followed.
+     *
+     * <p>As the DNG SDK's dng_render: each camera value is held at the camera's white, and the
+     * camera's values go to linear ProPhoto RGB, held to 0..1 (the profile's matrices with the
+     * white balance in, without the exposure). The ProfileHueSatMap follows, the two weighed by
+     * the white's colour temperature as the matrices are; then the exposure ramp, BaselineExposure
+     * and BaselineExposureOffset over a default black of 0.5% of white (none where
+     * DefaultBlackRender says so, or for an output-referred raw), rounded into black; then the
+     * ProfileLookTable; then the tone curve, on the largest and smallest of each pixel's values
+     * and the middle one between them: the ProfileToneCurve by the SDK's spline, or this class's
+     * filmic curve in place of Adobe's default curve (none for an output-referred raw), after the
+     * SDK's darkening for a negative exposure. Last, linear sRGB and its encoding.</p>
+     *
+     * @param whiteBalanced whether the add-on renders white-balanced values held at 1, as a CFA
+     *     raw's are
+     * @throws IOException if the profile's colour can't be worked out
+     */
+    @WorkerThread
+    @Nullable
+    static float[] look(@NonNull Ifd ifd0, boolean whiteBalanced) throws IOException {
+        int[] hueSatSteps = steps(ifd0, TAG_HUE_SAT_MAP_DIMS);
+        double[] hueSat1 = entries(ifd0, TAG_HUE_SAT_MAP_DATA_1, hueSatSteps);
+        double[] hueSat2 = entries(ifd0, TAG_HUE_SAT_MAP_DATA_2, hueSatSteps);
+        int[] tableSteps = steps(ifd0, TAG_LOOK_TABLE_DIMS);
+        double[] table = entries(ifd0, TAG_LOOK_TABLE_DATA, tableSteps);
+        Spline curve = Spline.of(ifd0.numbers(TAG_PROFILE_TONE_CURVE));
+        if (hueSat1 == null && table == null && curve == null) {
+            return null;
+        }
+        Colour colour = colour(ifd0);
+        int hueSatCount = hueSat1 == null ? 0 : hueSat1.length;
+        float[] look = new float[LOOK_MAPS + hueSatCount + (table == null ? 0 : table.length)];
+        double[] proPhotoToPcs = toPcs(PROPHOTO);
+        double[] toProPhoto = multiply(invert(proPhotoToPcs), colour.cameraToPcs);
+        double[] white = colour.neutral;
+        if (whiteBalanced) {
+            toProPhoto = multiply(toProPhoto, diagonal(white[0], white[1], white[2]));
+            white = new double[] {1, 1, 1};
+        }
+        double[] toSrgb = multiply(pcsToSrgb(), proPhotoToPcs);
+        for (int i = 0; i < 9; i++) {
+            look[LOOK_TO_PROPHOTO + i] = (float) toProPhoto[i];
+            look[LOOK_TO_SRGB + i] = (float) toSrgb[i];
+        }
+        for (int i = 0; i < 3; i++) {
+            look[LOOK_WHITE + i] = (float) white[i];
+        }
+
+        // The exposure ramp, as the SDK's dng_function_exposure_ramp.
+        boolean outputReferred = first(ifd0, TAG_COLORIMETRIC_REFERENCE) != 0;
+        double shadows = outputReferred || first(ifd0, TAG_DEFAULT_BLACK_RENDER) == 1 ? 0
+                : DEFAULT_SHADOWS;
+        double[] shadowScale = ifd0.numbers(TAG_SHADOW_SCALE);
+        double rampWhite = 1 / Math.pow(2, Math.max(0, colour.exposure));
+        double black = Math.min(rampWhite * 0.99, shadows * 0.001
+                * (shadowScale != null && shadowScale.length > 0 ? shadowScale[0] : 1));
+        double slope = 1 / (rampWhite - black);
+        double radius = Math.min(0.5 * black, 1 / (16 * slope));
+        look[LOOK_RAMP] = (float) black;
+        look[LOOK_RAMP + 1] = (float) slope;
+        look[LOOK_RAMP + 2] = (float) radius;
+        look[LOOK_RAMP + 3] = radius > 0 ? (float) (slope / (4 * radius)) : 0;
+
+        // The maps: the hue and saturation map weighed between the two as dng_render does.
+        int at = LOOK_MAPS;
+        if (hueSat1 != null) {
+            put(look, LOOK_HUE_SAT_MAP, hueSatSteps, first(ifd0, TAG_HUE_SAT_MAP_ENCODING) == 1);
+            float weight = (float) hueSatWeight(ifd0, colour, hueSat2 != null);
+            for (int i = 0; i < hueSat1.length; i++) {
+                look[at++] = weight >= 1 || hueSat2 == null ? (float) hueSat1[i]
+                        : weight <= 0 ? (float) hueSat2[i]
+                        : weight * (float) hueSat1[i] + (1 - weight) * (float) hueSat2[i];
+            }
+        }
+        if (table != null) {
+            put(look, LOOK_TABLE, tableSteps, first(ifd0, TAG_LOOK_TABLE_ENCODING) == 1);
+            for (double entry : table) {
+                look[at++] = (float) entry;
+            }
+        }
+
+        // The tables: the tone curve after the darkening, and sRGB's encoding and decoding.
+        for (int i = 0; i < LOOK_TABLE_ENTRIES; i++) {
+            double x = i / (LOOK_TABLE_ENTRIES - 1.0);
+            double darkened = exposureTone(x, colour.exposure);
+            look[LOOK_TONE + i] = (float) (curve != null ? curve.at(darkened)
+                    : outputReferred ? darkened : tone(darkened));
+            look[LOOK_GAMMA + i] = (float) srgb(x);
+            look[LOOK_DECODE + i] = (float) (x <= 0.04045 ? x / 12.92
+                    : Math.pow((x + 0.055) / 1.055, 2.4));
+        }
+        return look;
+    }
+
+    /** A map's steps and encoding, where a look holds them. */
+    private static void put(@NonNull float[] look, int at, @NonNull int[] steps,
+            boolean encoded) {
+        look[at] = steps[0];
+        look[at + 1] = steps[1];
+        look[at + 2] = steps[2];
+        look[at + 3] = encoded ? 1 : 0;
+    }
+
+    /**
+     * A map's hue, saturation and value steps, or null without them or with too few: a hue step
+     * or more, two saturation steps or more. No value steps, or 0, is one.
+     */
+    @Nullable
+    private static int[] steps(@NonNull Ifd ifd0, int tag) throws IOException {
+        double[] steps = ifd0.numbers(tag);
+        if (steps == null || (steps.length != 2 && steps.length != 3)) {
+            return null;
+        }
+        int hues = (int) steps[0];
+        int saturations = (int) steps[1];
+        int values = steps.length == 3 ? Math.max(1, (int) steps[2]) : 1;
+        if (hues < 1 || saturations < 2 || hues > MAX_MAP_STEPS
+                || saturations > MAX_MAP_STEPS || values > MAX_MAP_STEPS) {
+            return null;
+        }
+        return new int[] {hues, saturations, values};
+    }
+
+    /** A map's entries, three each, or null without them or without as many as its steps. */
+    @Nullable
+    private static double[] entries(@NonNull Ifd ifd0, int tag, @Nullable int[] steps)
+            throws IOException {
+        if (steps == null) {
+            return null;
+        }
+        double[] entries = ifd0.numbers(tag);
+        long count = 3L * steps[0] * steps[1] * steps[2];
+        return entries != null && entries.length == count ? entries : null;
+    }
+
+    /**
+     * The first hue and saturation map's weight, as the DNG SDK's HueSatMapForWhite: by the
+     * white's colour temperature between the two illuminants', in inverse temperature; 1 with
+     * one map, or an illuminant of no known temperature.
+     */
+    private static double hueSatWeight(@NonNull Ifd ifd0, @NonNull Colour colour, boolean two)
+            throws IOException {
+        double t1 = temperature(first(ifd0, TAG_CALIBRATION_ILLUMINANT_1));
+        double t2 = temperature(first(ifd0, TAG_CALIBRATION_ILLUMINANT_2));
+        if (!two || t1 <= 0 || t2 <= 0 || t1 == t2) {
+            return 1;
+        }
+        double low = Math.min(t1, t2);
+        double high = Math.max(t1, t2);
+        double t = temperatureOf(colour.whiteXy);
+        double g = t <= low ? 1 : t >= high ? 0 : (1 / t - 1 / high) / (1 / low - 1 / high);
+        return t1 < t2 ? g : 1 - g;
+    }
+
+    /**
+     * The DNG SDK's darkening for a negative exposure, which dng_render puts before the tone
+     * curve: the exposure's slope below a quarter, and a quadratic to 1 above.
+     */
+    @VisibleForTesting
+    static double exposureTone(double x, double exposure) {
+        if (exposure >= 0) {
+            return x;
+        }
+        double slope = Math.pow(2, exposure);
+        double a = 16.0 / 9.0 * (1 - slope);
+        double b = slope - 0.5 * a;
+        double c = 1 - a - b;
+        return x <= 0.25 ? x * slope : (a * x + b) * x + c;
+    }
+
+    /** A colour space's matrix to XYZ D50, scaled so its white is D50, as the SDK's. */
+    @NonNull
+    private static double[] toPcs(@NonNull double[] m) {
+        double[] white = xyz(D50[0], D50[1]);
+        double[] sums = apply(m, new double[] {1, 1, 1});
+        return multiply(diagonal(white[0] / sums[0], white[1] / sums[1], white[2] / sums[2]), m);
+    }
+
+    /**
+     * A ProfileToneCurve as the DNG SDK's dng_spline_solver solves it: a cubic through each
+     * point, its slopes such that the curve is smooth to the second derivative, which is 0 at
+     * the ends; the end points' outputs past them.
+     */
+    @VisibleForTesting
+    static final class Spline {
+        /** Each point's input, rising. */
+        @NonNull
+        private final double[] mX;
+
+        /** Each point's output. */
+        @NonNull
+        private final double[] mY;
+
+        /** Each point's slope. */
+        @NonNull
+        private final double[] mS;
+
+        private Spline(@NonNull double[] x, @NonNull double[] y) {
+            mX = x;
+            mY = y;
+            int n = x.length;
+            double[] s = new double[n];
+            double a = x[1] - x[0];
+            double b = (y[1] - y[0]) / a;
+            s[0] = b;
+            for (int j = 2; j < n; j++) {
+                double c = x[j] - x[j - 1];
+                double d = (y[j] - y[j - 1]) / c;
+                s[j - 1] = (b * c + d * a) / (a + c);
+                a = c;
+                b = d;
+            }
+            s[n - 1] = 2 * b - s[n - 2];
+            s[0] = 2 * s[0] - s[1];
+            if (n > 2) {
+                double[] e = new double[n];
+                double[] f = new double[n];
+                double[] g = new double[n];
+                f[0] = 0.5;
+                e[n - 1] = 0.5;
+                g[0] = 0.75 * (s[0] + s[1]);
+                g[n - 1] = 0.75 * (s[n - 2] + s[n - 1]);
+                for (int j = 1; j < n - 1; j++) {
+                    a = (x[j + 1] - x[j - 1]) * 2;
+                    e[j] = (x[j + 1] - x[j]) / a;
+                    f[j] = (x[j] - x[j - 1]) / a;
+                    g[j] = 1.5 * s[j];
+                }
+                for (int j = 1; j < n; j++) {
+                    a = 1 - f[j - 1] * e[j];
+                    if (j != n - 1) {
+                        f[j] /= a;
+                    }
+                    g[j] = (g[j] - g[j - 1] * e[j]) / a;
+                }
+                for (int j = n - 2; j >= 0; j--) {
+                    g[j] = g[j] - f[j] * g[j + 1];
+                }
+                s = g;
+            }
+            mS = s;
+        }
+
+        /**
+         * A tone curve's spline, or null for none or one the SDK wouldn't take: fewer than two
+         * points, a value outside 0..1, or inputs that don't rise.
+         */
+        @Nullable
+        static Spline of(@Nullable double[] pairs) {
+            if (pairs == null || pairs.length < 4 || pairs.length % 2 != 0) {
+                return null;
+            }
+            double[] x = new double[pairs.length / 2];
+            double[] y = new double[x.length];
+            for (int i = 0; i < x.length; i++) {
+                x[i] = pairs[2 * i];
+                y[i] = pairs[2 * i + 1];
+                if (!(x[i] >= 0 && x[i] <= 1 && y[i] >= 0 && y[i] <= 1)
+                        || (i > 0 && !(x[i] > x[i - 1]))) {
+                    return null;
+                }
+            }
+            return new Spline(x, y);
+        }
+
+        /** The curve at an input, as the SDK's Evaluate and EvaluateSplineSegment. */
+        double at(double t) {
+            int n = mX.length;
+            if (t <= mX[0]) {
+                return mY[0];
+            }
+            if (t >= mX[n - 1]) {
+                return mY[n - 1];
+            }
+            int j = 1;
+            while (t > mX[j]) {
+                j++;
+            }
+            double a = mX[j] - mX[j - 1];
+            double b = (t - mX[j - 1]) / a;
+            double c = (mX[j] - t) / a;
+            return ((mY[j - 1] * (2 - c + b) + mS[j - 1] * a * b) * c * c)
+                    + ((mY[j] * (2 - b + c) - mS[j] * a * c) * b * b);
+        }
     }
 
     /**

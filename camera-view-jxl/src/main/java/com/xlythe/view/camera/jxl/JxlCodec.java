@@ -439,6 +439,106 @@ public final class JxlCodec {
     }
 
     /**
+     * Develops a DNG's JPEG XL CFA raw as {@link #developCfaRaw(List, int[], float[], float[],
+     * int)} does, its pixels rendered with the camera profile's look in place of the recipe's
+     * matrix and tone table.
+     *
+     * <p>As the DNG SDK's dng_render: each white-balanced value held at the look's white, then
+     * the look's matrix to linear ProPhoto RGB, held to 0..1; the hue and saturation map; the
+     * exposure ramp; the look table; the tone table on each pixel's largest and smallest value,
+     * its middle one placed between them as it lay; the matrix to linear sRGB, held to 0..1; and
+     * the table of sRGB's encoding.</p>
+     *
+     * @param corrections as that method has them, or none for a raw without, which develops a
+     *     row of tiles at a time as {@link #developCfaRaw(List, int[], float[], int)} does
+     * @param look the camera white; the matrix from the camera's values to linear ProPhoto RGB
+     *     and from that to linear sRGB, by rows; the exposure ramp's black, slope, rounding radius
+     *     and the rounding quadratic's scale; the hue and saturation map's hue, saturation and
+     *     value steps (no hue steps for none) and 1 if its values are sRGB-encoded, and the same
+     *     for the look table; the tone table, the table of sRGB's encoding and that of its
+     *     decoding, 4097 entries each from 0 to 1; then the hue and saturation map's entries and
+     *     the look table's, value step by hue step by saturation step, each a hue shift in
+     *     degrees, a saturation scale and a value scale
+     * @return the developed picture in ARGB_8888, or null if it cannot be developed
+     * @throws OutOfMemoryError if there is not the memory to develop it
+     */
+    @WorkerThread
+    @Nullable
+    public static Bitmap developCfaRaw(@NonNull List<byte[]> tiles, @NonNull int[] layout,
+            @NonNull float[] recipe, @NonNull float[] corrections, @NonNull float[] look,
+            int sampleSize) {
+        if (!isAvailable() || sampleSize < 1 || layout.length < LAYOUT_TABLE
+                || recipe.length < CFA_RECIPE_TONE + 2) {
+            return null;
+        }
+        long shownHeight = (long) layout[LAYOUT_CROP + 2] - layout[LAYOUT_CROP];
+        long shownWidth = (long) layout[LAYOUT_CROP + 3] - layout[LAYOUT_CROP + 1];
+        if (shownWidth <= 0 || shownHeight <= 0) {
+            return null;
+        }
+        long width = (shownWidth + sampleSize - 1) / sampleSize;
+        long height = (shownHeight + sampleSize - 1) / sampleSize;
+        if (width * height > MAX_PIXELS) {
+            return null;
+        }
+        Bitmap bitmap = Bitmap.createBitmap((int) width, (int) height, Bitmap.Config.ARGB_8888);
+        boolean developed = false;
+        try {
+            developed = nativeDevelopLookCfa(tiles, layout, recipe, corrections, look, bitmap,
+                    sampleSize);
+        } finally {
+            if (!developed) {
+                bitmap.recycle();
+            }
+        }
+        return developed ? bitmap : null;
+    }
+
+    /**
+     * Develops a DNG's JPEG XL linear raw as {@link #developLinearRaw(List, int[], float[],
+     * float[], float[], int)} does, its pixels rendered with the camera profile's look as
+     * {@link #developCfaRaw(List, int[], float[], float[], float[], int)} renders them, from
+     * camera values not white balanced.
+     *
+     * @param corrections as that method has them, or none for a raw without
+     * @param look as that method has it
+     * @return the developed picture in ARGB_8888, or null if it cannot be developed
+     * @throws OutOfMemoryError if there is not the memory to develop it
+     */
+    @WorkerThread
+    @Nullable
+    public static Bitmap developLinearRaw(@NonNull List<byte[]> tiles, @NonNull int[] layout,
+            @NonNull float[] recipe, @Nullable float[] linearization,
+            @NonNull float[] corrections, @NonNull float[] look, int sampleSize) {
+        if (!isAvailable() || sampleSize < 1 || layout.length != LINEAR_LAYOUT_SIZE
+                || recipe.length < RECIPE_TONE + 2
+                || (linearization != null && linearization.length < 2)) {
+            return null;
+        }
+        long shownHeight = (long) layout[LAYOUT_CROP + 2] - layout[LAYOUT_CROP];
+        long shownWidth = (long) layout[LAYOUT_CROP + 3] - layout[LAYOUT_CROP + 1];
+        if (shownWidth <= 0 || shownHeight <= 0) {
+            return null;
+        }
+        long width = (shownWidth + sampleSize - 1) / sampleSize;
+        long height = (shownHeight + sampleSize - 1) / sampleSize;
+        if (width * height > MAX_PIXELS) {
+            return null;
+        }
+        Bitmap bitmap = Bitmap.createBitmap((int) width, (int) height, Bitmap.Config.ARGB_8888);
+        boolean developed = false;
+        try {
+            developed = nativeDevelopLookLinear(tiles, layout, recipe, linearization,
+                    corrections, look, bitmap, sampleSize);
+        } finally {
+            if (!developed) {
+                bitmap.recycle();
+            }
+        }
+        return developed ? bitmap : null;
+    }
+
+    /**
      * The samples of one strip or tile of a linear raw, decoded as {@link #developLinearRaw}
      * decodes them, for the device tests to check its development against a reference.
      *
@@ -526,6 +626,15 @@ public final class JxlCodec {
     private static native boolean nativeDevelopCorrectedLinear(@NonNull List<byte[]> tiles,
             @NonNull int[] layout, @NonNull float[] recipe, @Nullable float[] linearization,
             @NonNull float[] corrections, @NonNull Bitmap bitmap, int sampleSize);
+
+    private static native boolean nativeDevelopLookCfa(@NonNull List<byte[]> tiles,
+            @NonNull int[] layout, @NonNull float[] recipe, @NonNull float[] corrections,
+            @NonNull float[] look, @NonNull Bitmap bitmap, int sampleSize);
+
+    private static native boolean nativeDevelopLookLinear(@NonNull List<byte[]> tiles,
+            @NonNull int[] layout, @NonNull float[] recipe, @Nullable float[] linearization,
+            @NonNull float[] corrections, @NonNull float[] look, @NonNull Bitmap bitmap,
+            int sampleSize);
 
     @Nullable
     private static native byte[] nativeDecompress(@NonNull byte[] brotli, int maxBytes);

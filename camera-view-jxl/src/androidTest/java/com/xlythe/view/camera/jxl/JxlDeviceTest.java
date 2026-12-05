@@ -1076,6 +1076,72 @@ public class JxlDeviceTest {
     }
 
     /**
+     * Stage E2's test files, where the run script has put them, and the fixtures themselves: each
+     * camera profile's look rendered, its ProfileHueSatMap, ProfileLookTable, ProfileToneCurve,
+     * their sRGB encodings and a negative exposure alone or together, kept losslessly for the
+     * host's reference with how an add-on without looks renders the fixtures. Regions of a linear
+     * and a CFA raw rendered with a look develop exactly as that part of the whole.
+     */
+    @Test
+    public void profileLooksRenderAsTheyShould() throws IOException {
+        File input = new File(mContext.getFilesDir(), "jxl-develop-input");
+        Assume.assumeTrue("No Stage E2 files", new File(input, "linear-look-all.dng").isFile());
+        File folder = developFolder();
+        StringBuilder report = new StringBuilder();
+        File linear = copy(DNG);
+        File cfa = copy(CFA_DNG);
+        assertTrue(LinearRawProbe.hasLook(linear));
+        writePng(LinearRawProbe.developWithoutLook(linear, 1), new File(folder,
+                "linear-plain.png"));
+        writePng(LinearRawProbe.developCfaWithoutLook(cfa, 1), new File(folder,
+                "cfa-plain.png"));
+        String[] kinds = {"", "-hsm", "-table", "-curve", "-srgb", "-dark", "-all"};
+        for (String kind : kinds) {
+            File linearDng = kind.isEmpty() ? linear : new File(input, "linear-look" + kind
+                    + ".dng");
+            File cfaDng = kind.isEmpty() ? cfa : new File(input, "cfa-look" + kind + ".dng");
+            long start = SystemClock.elapsedRealtime();
+            Bitmap linearLook = LinearRawProbe.develop(linearDng, 1);
+            long linearMillis = SystemClock.elapsedRealtime() - start;
+            start = SystemClock.elapsedRealtime();
+            Bitmap cfaLook = LinearRawProbe.developCfa(cfaDng, 1);
+            long cfaMillis = SystemClock.elapsedRealtime() - start;
+            writePng(linearLook, new File(folder, "linear-look" + kind + ".png"));
+            writePng(cfaLook, new File(folder, "cfa-look" + kind + ".png"));
+            report.append("look").append(kind.isEmpty() ? " (the fixture's)" : kind)
+                    .append(": linear raw in ").append(linearMillis).append(" ms, CFA raw in ")
+                    .append(cfaMillis).append(" ms\n");
+            if (kind.equals("-all")) {
+                Bitmap linearHalf = LinearRawProbe.develop(linearDng, 2);
+                Bitmap cfaHalf = LinearRawProbe.developCfa(cfaDng, 2);
+                writePng(linearHalf, new File(folder, "linear-look-all-s2.png"));
+                writePng(cfaHalf, new File(folder, "cfa-look-all-s2.png"));
+                int[][] linearRegions = {{0, 0, 300, 300}, {1001, 603, 2048, 1365}};
+                for (int[] r : linearRegions) {
+                    assertSameAsWhole("linear look", linearLook, r, 1,
+                            TiledRawProbe.developRegion(linearDng, r[0], r[1], r[2], r[3], 1));
+                }
+                int[] linearGrid = {512, 256, 1536, 1024};
+                assertSameAsWhole("linear look at 1/2", linearHalf, linearGrid, 2,
+                        TiledRawProbe.developRegion(linearDng, linearGrid[0], linearGrid[1],
+                                linearGrid[2], linearGrid[3], 2));
+                int[][] cfaRegions = {{0, 0, 200, 200}, {3, 5, 486, 487}};
+                for (int[] r : cfaRegions) {
+                    assertSameAsWhole("CFA look", cfaLook, r, 1,
+                            TiledRawProbe.developCfaRegion(cfaDng, r[0], r[1], r[2], r[3], 1));
+                }
+                int[] cfaGrid = {244, 244, 488, 488};
+                assertSameAsWhole("CFA look at 1/2", cfaHalf, cfaGrid, 2,
+                        TiledRawProbe.developCfaRegion(cfaDng, cfaGrid[0], cfaGrid[1], cfaGrid[2],
+                                cfaGrid[3], 2));
+            }
+        }
+        try (OutputStream out = new FileOutputStream(new File(folder, "looks.txt"))) {
+            out.write(report.toString().getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /**
      * Stage D's 50 MP raw with a phone's corrections (Android's GainMaps over a lens's shading,
      * bad pixels and a WarpRectilinear), where the run script has put it: as
      * {@link #aFiftyMegapixelRawDevelopsATileAtATime}, every tile gathered with its corrections.
