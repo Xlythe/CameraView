@@ -11,6 +11,7 @@ import android.app.RemoteAction;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
@@ -129,6 +130,41 @@ public class TextSelectionEntityTest {
         float off = 36 * density;
         assertTrue("beside it at " + centres[1], Math.abs(centres[1] - (100 - off)) < 1f
                 || Math.abs(centres[1] - (120 + off)) < 1f);
+    }
+
+    /**
+     * Text moved with a zoomed picture, as a MediaView moves it under a translation, keeps its
+     * entities: a tap where the number is drawn now selects all of it, and its actions come out
+     * beside it there.
+     */
+    @Test
+    public void anEntityInMovedTextIsSelectedWhereItIsDrawnNow() {
+        Matrix moved = new Matrix();
+        moved.setTranslate(20, 150);
+        view.setTextMatrix(moved);
+
+        tap(150 + 20, 110 + 150);
+        idle(OUT);
+
+        assertEquals("650 555 0100", view.getSelectedText());
+        assertEquals(1, view.getActions().size());
+        assertBesideTheNumber(20, 150);
+    }
+
+    /** Actions already out move with the text when the picture under it moves. */
+    @Test
+    public void theActionsMoveWithTheText() {
+        tap(150, 110);
+        idle(OUT);
+        assertBesideTheNumber(0, 0);
+
+        Matrix moved = new Matrix();
+        moved.setTranslate(20, 150);
+        view.setTextMatrix(moved);
+        idle(OUT);
+
+        assertEquals("650 555 0100", view.getSelectedText());
+        assertBesideTheNumber(20, 150);
     }
 
     @Test
@@ -288,6 +324,22 @@ public class TextSelectionEntityTest {
         view.actionsAt(AnimationUtils.currentAnimationTimeMillis(), centres,
                 new float[index + 1]);
         tap(centres[index * 2], centres[index * 2 + 1]);
+    }
+
+    /**
+     * That the action is out beside the number, which runs from 100 to 300 across and 100 to 120
+     * down before it is moved by this much: about its middle, above or below it.
+     */
+    private void assertBesideTheNumber(float dx, float dy) {
+        float[] centres = new float[2];
+        float[] growth = new float[1];
+        view.actionsAt(AnimationUtils.currentAnimationTimeMillis(), centres, growth);
+        assertEquals(1f, growth[0], 0.001f);
+        float density = activity.getResources().getDisplayMetrics().density;
+        assertEquals(200f + dx, centres[0], 1f);
+        float off = 36 * density;
+        assertTrue("beside it at " + centres[1], Math.abs(centres[1] - (100 + dy - off)) < 1f
+                || Math.abs(centres[1] - (120 + dy + off)) < 1f);
     }
 
     private void tap(float x, float y) {

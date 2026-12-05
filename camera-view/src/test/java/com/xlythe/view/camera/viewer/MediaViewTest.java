@@ -34,6 +34,7 @@ import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.view.MotionEvent;
 import android.view.TextureView;
+import android.view.ViewConfiguration;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -47,6 +48,10 @@ import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.MediaTestFiles;
 import com.xlythe.view.camera.VideoView;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
+import com.xlythe.view.camera.text.RecognizedText;
+import com.xlythe.view.camera.text.TextSelectionView;
+import com.xlythe.view.camera.text.TranslatedText;
+import com.xlythe.view.camera.text.TranslatedTextView;
 
 import org.junit.After;
 import org.junit.Before;
@@ -71,6 +76,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.io.OutputStream;
 import java.nio.file.Files;
+import java.util.Collections;
+import java.util.concurrent.TimeUnit;
 
 /** What MediaView finds a file to be, and how it shows and plays it. */
 @RunWith(RobolectricTestRunner.class)
@@ -204,6 +211,94 @@ public class MediaViewTest {
     private void show(File file) {
         mView.setFile(file);
         ShadowLooper.idleMainLooper();
+    }
+
+    /** Waits for the picture to load, which LargeImageView decodes on a thread of its own. */
+    private void waitForThePicture() throws InterruptedException {
+        for (int i = 0; i < 500 && mRecorder.loaded != MediaView.PICTURE; i++) {
+            Thread.sleep(10);
+            ShadowLooper.idleMainLooper();
+        }
+        assertEquals(MediaView.PICTURE, mRecorder.loaded);
+        mView.draw(new Canvas(Bitmap.createBitmap(400, 300, Bitmap.Config.ARGB_8888)));
+    }
+
+    /** The child of a type the view laid over its picture, or null. */
+    private <T extends View> T child(Class<T> type) {
+        for (int i = 0; i < mView.getChildCount(); i++) {
+            if (type.isInstance(mView.getChildAt(i))) {
+                return type.cast(mView.getChildAt(i));
+            }
+        }
+        return null;
+    }
+
+    /** One word, "Hello", from (8, 8) to (40, 24) of a picture. */
+    private static RecognizedText hello() {
+        float[] corners = {8, 8, 40, 8, 40, 24, 8, 24};
+        RecognizedText.Word word = new RecognizedText.Word("Hello", corners, 0.9f, "en", 0, 5);
+        RecognizedText.Line line = new RecognizedText.Line("Hello", corners, 0.9f, "en",
+                Collections.singletonList(word));
+        return new RecognizedText(Collections.singletonList(new RecognizedText.Block("Hello",
+                corners, 0.9f, "en", Collections.singletonList(line))));
+    }
+
+    /**
+     * Text over a picture is drawn where the picture is, and a long press on a word selects it
+     * rather than leaving it to the picture.
+     */
+    @Test
+    public void textOverAPictureFollowsItAndALongPressSelectsAWord() throws Exception {
+        show(file(jpeg(64, 48, null), ".jpg"));
+        waitForThePicture();
+        RecognizedText text = hello();
+        Bitmap picture = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888);
+        picture.eraseColor(Color.BLUE);
+        TranslatedText translated = new TranslatedText.Builder(text, picture)
+                .setText(text.getBlocks().get(0), "Hallo").build();
+
+        mView.setRecognizedText(text);
+        mView.setTranslatedText(translated);
+        mView.draw(new Canvas(Bitmap.createBitmap(400, 300, Bitmap.Config.ARGB_8888)));
+
+        TextSelectionView selection = child(TextSelectionView.class);
+        TranslatedTextView translation = child(TranslatedTextView.class);
+        assertNotNull(selection);
+        assertNotNull(translation);
+        assertEquals(View.VISIBLE, selection.getVisibility());
+        assertEquals(View.VISIBLE, translation.getVisibility());
+        assertEquals("Hallo", translation.getText().getText());
+        assertTrue("the selection lies over the picture",
+                mView.indexOfChild(selection) > mView.indexOfChild(mView.getContentView()));
+
+        // The middle of the word, where the picture is drawn.
+        Matrix pictureToView = new Matrix();
+        assertTrue(((LargeImageView) mView.getContentView()).getPictureToView(pictureToView));
+        float[] middle = {24, 16};
+        pictureToView.mapPoints(middle);
+        long down = SystemClock.uptimeMillis();
+        mView.dispatchTouchEvent(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN,
+                middle[0], middle[1], 0));
+        ShadowLooper.idleMainLooper(ViewConfiguration.getLongPressTimeout() + 50,
+                TimeUnit.MILLISECONDS);
+        mView.dispatchTouchEvent(MotionEvent.obtain(down, SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_UP, middle[0], middle[1], 0));
+        assertEquals("Hello", selection.getSelectedText());
+
+        // Another file forgets the text read from this one.
+        show(file(jpeg(32, 24, null), ".jpg"));
+        assertNull(child(TextSelectionView.class));
+        assertNull(child(TranslatedTextView.class));
+    }
+
+    /** Text given for something that isn't a picture lays nothing over it. */
+    @Test
+    public void textOverAnythingButAPictureIsNotShown() throws IOException {
+        show(file(ApngDecoderTest.everyOperation(), ".png"));
+        ShadowLooper.idleMainLooper();
+        assertEquals(MediaView.ANIMATION, mView.getMediaType());
+        mView.setRecognizedText(hello());
+        assertNull(child(TextSelectionView.class));
     }
 
     @Test

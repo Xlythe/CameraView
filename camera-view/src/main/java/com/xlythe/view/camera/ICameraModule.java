@@ -1218,6 +1218,14 @@ public abstract class ICameraModule {
     private static final int MAX_EXPOSURES = 64;
 
     /**
+     * How long a written burst picture waits for what its motion needs: the capture result that
+     * says how it was exposed, which can come back after the picture itself, and the readings to
+     * the end of that exposure, which come in a little after they were read.
+     */
+    @VisibleForTesting
+    static final long MOTION_WAIT_MILLIS = 1_000;
+
+    /**
      * An exposure the old camera API's pictures take from their own Exif once written, as that
      * API says nothing of it as the picture is taken.
      */
@@ -1326,23 +1334,48 @@ public abstract class ICameraModule {
                 eldest.next();
                 eldest.remove();
             }
+            // A picture written before its exposure was known waits for it.
+            mExposures.notifyAll();
         }
     }
 
     /**
      * What writes the camera's motion over a burst picture's exposure into its file, or null
-     * where its exposure or any readings are not known, so there is nothing to write.
+     * where nothing has been read, so there is nothing to write. Neither the picture's exposure
+     * nor the readings to its end need be in yet: the writer waits up to
+     * {@link #MOTION_WAIT_MILLIS} for them.
      */
     @MainThread
     @Nullable
     Runnable pictureMotionWriter(@NonNull File file) {
         MotionHistory history = mMotionHistory;
-        boolean exposed;
+        return history != null && history.hasReadings()
+                ? () -> writePictureMotion(file, MOTION_WAIT_MILLIS) : null;
+    }
+
+    /**
+     * Waits until a burst picture's exposure has been noted, or the deadline, on
+     * {@link System#nanoTime()}'s clock, has passed.
+     *
+     * @return whether it was noted
+     */
+    @WorkerThread
+    private boolean awaitExposure(@NonNull File file, long deadlineNanos) {
         synchronized (mExposures) {
-            exposed = mExposures.containsKey(file);
+            while (!mExposures.containsKey(file)) {
+                long left = deadlineNanos - System.nanoTime();
+                if (left <= 0) {
+                    return false;
+                }
+                try {
+                    TimeUnit.NANOSECONDS.timedWait(mExposures, left);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+            return true;
         }
-        return exposed && history != null && history.hasReadings()
-                ? () -> writePictureMotion(file) : null;
     }
 
     /**
@@ -1352,12 +1385,32 @@ public abstract class ICameraModule {
      */
     @WorkerThread
     void writePictureMotion(@NonNull File file) {
+        writePictureMotion(file, 0);
+    }
+
+    /**
+     * {@link #writePictureMotion(File)}, waiting up to the given time for the picture's exposure
+     * to be noted and for the readings to its end to come in.
+     */
+    @WorkerThread
+    private void writePictureMotion(@NonNull File file, long waitMillis) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis);
+        awaitExposure(file, deadline);
         try {
             MediaTags tags = MediaTags.open(file);
             MediaTags.CaptureSettings settings = tags.getCaptureSettings();
             double seconds = settings == null ? Double.NaN : settings.getExposureTime();
+            long fileExposureNs = seconds > 0 ? Math.round(seconds * 1e9) : 0;
+            PictureExposure exposure;
+            synchronized (mExposures) {
+                exposure = mExposures.get(file);
+            }
+            MotionHistory history = mMotionHistory;
+            if (exposure != null && history != null) {
+                history.awaitReadingSince(motionEndNs(exposure, fileExposureNs), deadline);
+            }
             List<MediaTags.MotionSample> samples = pictureMotion(file, tags.getRotation(),
-                    seconds > 0 ? Math.round(seconds * 1e9) : 0);
+                    fileExposureNs);
             if (samples == null) {
                 return;
             }
@@ -1391,10 +1444,9 @@ public abstract class ICameraModule {
         if (exposure == null || history == null) {
             return null;
         }
-        long exposureNs = exposure.exposureNs == EXPOSURE_FROM_FILE
-                ? Math.max(0, fileExposureNs) : exposure.exposureNs;
+        long exposureNs = exposureNs(exposure, fileExposureNs);
         long fromNs = exposure.startNs - FrameMotion.MARGIN_NS;
-        long toNs = exposure.startNs + exposureNs + exposure.skewNs + FrameMotion.MARGIN_NS;
+        long toNs = motionEndNs(exposure, fileExposureNs);
         List<MotionHistory.Reading> readings = history.between(fromNs, toNs);
         if (readings.isEmpty()) {
             return null;
@@ -1404,6 +1456,21 @@ public abstract class ICameraModule {
                 exposure.front);
         return FrameMotion.over(readings, exposure.startNs, exposureNs, exposure.skewNs,
                 MotionRecorder.axes(exposure.sensorOrientation, exposure.front), pictureTurn);
+    }
+
+    /** How long each row of a burst picture was exposed, in nanoseconds. */
+    private static long exposureNs(@NonNull PictureExposure exposure, long fileExposureNs) {
+        return exposure.exposureNs == EXPOSURE_FROM_FILE
+                ? Math.max(0, fileExposureNs) : exposure.exposureNs;
+    }
+
+    /**
+     * The last moment a burst picture keeps the readings to, on the elapsed-realtime clock: the
+     * end of its last row's exposure, and a margin.
+     */
+    private static long motionEndNs(@NonNull PictureExposure exposure, long fileExposureNs) {
+        return exposure.startNs + exposureNs(exposure, fileExposureNs) + exposure.skewNs
+                + FrameMotion.MARGIN_NS;
     }
 
     /** Now, on the elapsed-realtime clock, in nanoseconds. */

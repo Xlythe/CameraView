@@ -226,10 +226,9 @@ public class FocusReticle extends View {
     @UiThread
     public void hold() {
         mHeld = true;
-        if (mAnimator != null) {
-            mAnimator.cancel();
-            mAnimator = null;
-        }
+        // A lock the camera reported just before is waiting out its hold to let go, which would
+        // take the held reticle away with it.
+        cancelAnimation();
         mColor = mLockedColor;
         mConvergence = 1f;
         mAlpha = 1f;
@@ -300,15 +299,21 @@ public class FocusReticle extends View {
         return animator;
     }
 
-    private void animate(@NonNull ValueAnimator animator, long duration, long delay,
-            @Nullable Runnable onEnd) {
+    /** Stops the running animation, and one still waiting out a hold to start. */
+    private void cancelAnimation() {
         if (mAnimator != null) {
             mAnimator.cancel();
+            mAnimator = null;
         }
         if (mPendingStart != null) {
             mMain.removeCallbacks(mPendingStart);
             mPendingStart = null;
         }
+    }
+
+    private void animate(@NonNull ValueAnimator animator, long duration, long delay,
+            @Nullable Runnable onEnd) {
+        cancelAnimation();
         animator.setDuration(duration);
         if (onEnd != null) {
             animator.addListener(new AnimatorListenerAdapter() {

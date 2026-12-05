@@ -7,11 +7,13 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Matrix;
+import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.view.TextureView;
@@ -28,7 +30,10 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowSystemClock;
 
+import java.lang.reflect.Field;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -298,6 +303,53 @@ public class ExposureToolsTest {
         assertEquals("sampled only for the reports", 10, ShadowRampTextureView.samples());
     }
 
+    /**
+     * A main thread that falls behind still hears at most ten reports a second. Here a frame
+     * runs late, ahead of a report already waiting, so the next sample comes back while that
+     * report still waits; the main thread then falls behind past when both were due.
+     */
+    @Test
+    public void theListenersHearTenTimesASecondAtMostWhenTheMainThreadFallsBehind()
+            throws Exception {
+        ExposureTools tools = attach(null);
+        List<Long> heardAt = new ArrayList<>();
+        tools.setOnHistogramListener(histogram -> heardAt.add(SystemClock.uptimeMillis()));
+        long start = SystemClock.uptimeMillis();
+
+        // A first sample that takes 50 ms to work out, heard at once.
+        tools.onPreviewFrame();
+        awaitWorker(tools);
+        ShadowSystemClock.advanceBy(Duration.ofMillis(50));
+        ShadowLooper.idleMainLooper();
+        // The next, 100 ms after the first was taken, waits until 100 ms after the first report.
+        ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS);
+        tools.onPreviewFrame();
+        awaitWorker(tools);
+        ShadowLooper.idleMainLooper();
+        // A frame due before that report runs 60 ms after it, and takes 30 ms.
+        ShadowSystemClock.advanceBy(Duration.ofMillis(110));
+        tools.onPreviewFrame();
+        awaitWorker(tools);
+        ShadowSystemClock.advanceBy(Duration.ofMillis(30));
+        ShadowLooper.idleMainLooper();
+        // The next frame's sample comes back while the last still waits for its turn.
+        ShadowLooper.idleMainLooper(70, TimeUnit.MILLISECONDS);
+        tools.onPreviewFrame();
+        awaitWorker(tools);
+        ShadowLooper.idleMainLooper();
+        // Then the main thread falls behind, past when that one was due.
+        ShadowSystemClock.advanceBy(Duration.ofMillis(120));
+        ShadowLooper.idleMainLooper();
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+
+        assertTrue("heard " + heardAt.size(), heardAt.size() >= 3);
+        for (int i = 1; i < heardAt.size(); i++) {
+            assertTrue("reports at " + (heardAt.get(i - 1) - start) + " and "
+                            + (heardAt.get(i) - start) + " ms",
+                    heardAt.get(i) - heardAt.get(i - 1) >= ExposureTools.REPORT_INTERVAL_MILLIS);
+        }
+    }
+
     /** With an overlay showing, the preview is sampled twenty times a second, for its marks. */
     @Test
     public void overlaysAreSampledTwentyTimesASecond() {
@@ -542,6 +594,18 @@ public class ExposureToolsTest {
         }
         tools.setPreview(preview);
         return tools;
+    }
+
+    /**
+     * Waits for the worker to finish the sample it was given, which posts its numbers to the
+     * main thread, without running the main thread.
+     */
+    private static void awaitWorker(ExposureTools tools) throws Exception {
+        Field field = ExposureTools.class.getDeclaredField("mWorkerThread");
+        field.setAccessible(true);
+        HandlerThread worker = (HandlerThread) field.get(tools);
+        assertNotNull("no sample was taken", worker);
+        shadowOf(worker.getLooper()).idle();
     }
 
     /** Runs the main looper until the condition holds, while the worker works. */

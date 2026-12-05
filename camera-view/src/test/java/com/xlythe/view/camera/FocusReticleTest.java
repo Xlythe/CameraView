@@ -111,6 +111,39 @@ public class FocusReticleTest {
         assertTrue("then gone at once", !drawsSomething());
     }
 
+    /**
+     * A lock the camera reported just before a long press held it stays up while it is held,
+     * past when the settled lock would have let go.
+     */
+    @Test
+    public void aLockHeldSoonAfterItSettledStaysUpWhileHeld() {
+        reticle.showAt(AREA);
+        idle(Motion.MORPH_MILLIS);
+        reticle.settle(true);
+        idle(100);
+
+        reticle.hold();
+        idle(450 + Motion.CLEAR_MILLIS + 100);
+
+        assertTrue(reticle.isHeld());
+        assertTrue("still drawn while held", drawsSomething());
+    }
+
+    /** The same with animations off, as on the test emulators. */
+    @Test
+    public void withAnimationsOffALockHeldSoonAfterItSettledStaysUpWhileHeld() {
+        setDurationScale(0f);
+        reticle.showAt(AREA);
+        idle(16);
+        reticle.settle(true);
+        idle(100);
+
+        reticle.hold();
+        idle(450 + 100);
+
+        assertTrue("still drawn while held", drawsSomething());
+    }
+
     @Test
     public void aLockGlowsOnlyFaintlyPastItsStroke() {
         reticle.showAt(AREA);
