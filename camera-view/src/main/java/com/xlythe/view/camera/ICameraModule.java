@@ -1710,14 +1710,16 @@ public abstract class ICameraModule {
 
     /**
      * Whether this backend's recorder gives the next recording the sound the app asked for by
-     * itself: processed, when {@code processing}, and from the chosen input, when {@code input}.
-     * Where it can't, the recording's sound is recorded apart from its picture. The platform's
-     * MediaRecorder processes nothing, and takes an input from API 28.
+     * itself: processed, when {@code processing}, from the chosen input, when {@code input}, and
+     * from the chosen direction, when {@code direction}. Where it can't, the recording's sound is
+     * recorded apart from its picture. The platform's MediaRecorder processes nothing, takes an
+     * input from API 28 and a direction from API 29.
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
-    protected boolean recordsSoundItself(boolean processing, boolean input) {
-        return !processing && (!input || Build.VERSION.SDK_INT >= 28);
+    protected boolean recordsSoundItself(boolean processing, boolean input, boolean direction) {
+        return !processing && (!input || Build.VERSION.SDK_INT >= 28)
+                && (!direction || Build.VERSION.SDK_INT >= 29);
     }
 
     /**
@@ -1770,8 +1772,10 @@ public abstract class ICameraModule {
         ProAudio audio = getProAudio();
         boolean processing = audio.needsProcessing();
         boolean input = audio.hasInput();
-        return (processing || input) && getSlowMotionFrameRate() == 0 && getTimeLapseSpeed() == 1
-                && Build.VERSION.SDK_INT >= 16 && !recordsSoundItself(processing, input);
+        boolean direction = audio.hasDirection();
+        return (processing || input || direction) && getSlowMotionFrameRate() == 0
+                && getTimeLapseSpeed() == 1 && Build.VERSION.SDK_INT >= 16
+                && !recordsSoundItself(processing, input, direction);
     }
 
     /**
@@ -1813,6 +1817,20 @@ public abstract class ICameraModule {
     @Nullable
     public final AudioDeviceInfo getAudioInput() {
         return getProAudio().getInput();
+    }
+
+    /**
+     * The way the app chose for the microphone to listen, or
+     * {@link CameraView#MICROPHONE_DIRECTION_CAMERA} for the way the camera faces, which is
+     * also what this answers below API 29, where no other can be chosen.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @CameraView.MicrophoneDirection
+    public final int getMicrophoneDirection() {
+        ProAudio audio = getProAudio();
+        return audio.hasDirection() ? audio.getDirection()
+                : CameraView.MICROPHONE_DIRECTION_CAMERA;
     }
 
     /** Lets go of sound recorded apart from a recording that didn't finish. */

@@ -1,5 +1,6 @@
 package com.xlythe.view.camera;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -190,6 +191,84 @@ public class ProAudioTest {
         short[] samples = new short[8];
         process(audio, samples, 2);
         assertEquals(2000, samples[0], 1);
+    }
+
+    /** A direction is asked of the platform only from Android 10, which can point one. */
+    @Test
+    public void aDirectionIsAskedFromAndroid10() {
+        ProAudio audio = new ProAudio();
+        assertEquals(CameraView.MICROPHONE_DIRECTION_CAMERA, audio.getDirection());
+        assertFalse(audio.hasDirection());
+        audio.setDirection(CameraView.MICROPHONE_DIRECTION_AWAY_FROM_USER);
+        assertTrue(audio.hasDirection());
+        assertFalse("a direction alone needs no processing", audio.needsProcessing());
+    }
+
+    @Test
+    @Config(sdk = 28)
+    public void belowAndroid10NoDirectionIsAsked() {
+        ProAudio audio = new ProAudio();
+        audio.setDirection(CameraView.MICROPHONE_DIRECTION_TOWARDS_USER);
+        assertFalse(audio.hasDirection());
+    }
+
+    /**
+     * A stream's chain is a recording's without the library's own processors, since a stream
+     * changes its voice itself: the gain still works on the sound as it comes.
+     */
+    @Test
+    public void aStreamsChainLeavesTheVoiceToTheStream() {
+        ProAudio audio = new ProAudio();
+        audio.addProcessor(new PcmProcessor() {
+            @Override
+            public void configure(int sampleRate, int channelCount) {}
+
+            @Override
+            public void process(@NonNull short[] samples, int offset, int count) {
+                for (int i = offset; i < offset + count; i++) {
+                    samples[i] = 1000;
+                }
+            }
+        });
+        audio.setGainDb(6.0206f);
+        ProAudio.Chain chain = audio.newStreamChain(new Handler(Looper.getMainLooper()));
+        chain.configure(RATE, 1);
+        short[] samples = {100, -100, 200, -200};
+        chain.process(samples, 0, samples.length);
+        assertEquals(200, samples[0], 1);
+        assertEquals(-400, samples[3], 1);
+    }
+
+    /**
+     * A running stream hears mute, gain and the level listener as they change, with nothing in
+     * use as it started: with nothing set, its sound passes through exactly as it came.
+     */
+    @Test
+    public void aRunningStreamHearsTheSettingsAtOnce() {
+        ProAudio audio = new ProAudio();
+        ProAudio.Chain chain = audio.newStreamChain(new Handler(Looper.getMainLooper()));
+        chain.configure(RATE, 1);
+        short[] sound = sine(1000, 0.5, RATE / 10, 1);
+
+        short[] untouched = sound.clone();
+        chain.process(untouched, 0, untouched.length);
+        assertArrayEquals("nothing set leaves it as it came", sound, untouched);
+
+        audio.setMuted(true);
+        short[] muted = sound.clone();
+        chain.process(muted, 0, muted.length);
+        assertEquals(0, rms(muted, 0, muted.length), 0);
+
+        audio.setMuted(false);
+        audio.setGainDb(-6.0206f);
+        List<float[]> readings = new ArrayList<>();
+        audio.setLevelListener((peak, rms) -> readings.add(new float[] {peak, rms}));
+        short[] quieter = sound.clone();
+        chain.process(quieter, 0, quieter.length);
+        ShadowLooper.idleMainLooper();
+        assertEquals(rms(sound, 0, sound.length) / 2, rms(quieter, 0, quieter.length), 2);
+        assertEquals(2, readings.size());
+        assertEquals(-12.04f, readings.get(0)[0], 0.1f);
     }
 
     /** dBFS of full scale is 0, of silence negative infinity. */

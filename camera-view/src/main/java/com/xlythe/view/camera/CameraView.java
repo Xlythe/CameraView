@@ -227,6 +227,25 @@ public class CameraView extends FrameLayout {
     /** The highest {@link #setPitch pitch}: an octave up. */
     public static final float MAX_PITCH = 2f;
 
+    /**
+     * Which way the microphone listens for recordings and streams: one of the
+     * {@code MICROPHONE_DIRECTION_} constants. See {@link #setMicrophoneDirection}.
+     */
+    @Retention(RetentionPolicy.SOURCE)
+    @IntDef({MICROPHONE_DIRECTION_CAMERA, MICROPHONE_DIRECTION_TOWARDS_USER,
+            MICROPHONE_DIRECTION_AWAY_FROM_USER})
+    public @interface MicrophoneDirection {}
+
+    /**
+     * The microphone listens the way the camera faces, as the camera's own recordings do. The
+     * default.
+     */
+    public static final int MICROPHONE_DIRECTION_CAMERA = 0;
+    /** The microphone listens towards the user, on the screen's side, whichever lens records. */
+    public static final int MICROPHONE_DIRECTION_TOWARDS_USER = 1;
+    /** The microphone listens away from the user, on the back's side, whichever lens records. */
+    public static final int MICROPHONE_DIRECTION_AWAY_FROM_USER = 2;
+
     public static final String ACTION_CAMERA_STATE_CHANGED = "com.xlythe.view.camera.CAMERA_STATE_CHANGED";
 
     /**
@@ -410,6 +429,8 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_VOICE = "voice";
     /** Saved-state key for the pitch recordings are made at. */
     private static final String EXTRA_PITCH = "pitch";
+    /** Saved-state key for the way the microphone listens. */
+    private static final String EXTRA_MICROPHONE_DIRECTION = "microphone_direction";
 
     /**
      * The lifecycle state of the camera and its preview surface.
@@ -1540,6 +1561,7 @@ public class CameraView extends FrameLayout {
         state.putBoolean(EXTRA_FOCUS_PEAKING, isFocusPeakingEnabled());
         state.putInt(EXTRA_VOICE, getVoice());
         state.putFloat(EXTRA_PITCH, getPitch());
+        state.putInt(EXTRA_MICROPHONE_DIRECTION, getMicrophoneDirection());
         if (mImagePendingConfirmation != null) {
             state.putString(EXTRA_PENDING_IMAGE_FILE_PATH, mImagePendingConfirmation.getAbsolutePath());
             String[] paths = new String[mImagePendingFiles.size()];
@@ -1630,6 +1652,8 @@ public class CameraView extends FrameLayout {
             setFocusPeakingEnabled(state.getBoolean(EXTRA_FOCUS_PEAKING));
             setVoice(state.getInt(EXTRA_VOICE, VOICE_NONE));
             setPitch(state.getFloat(EXTRA_PITCH, 1f));
+            setMicrophoneDirection(state.getInt(EXTRA_MICROPHONE_DIRECTION,
+                    MICROPHONE_DIRECTION_CAMERA));
 
 
             if (state.containsKey(EXTRA_PENDING_IMAGE_FILE_PATH)) {
@@ -3237,10 +3261,10 @@ public class CameraView extends FrameLayout {
      *
      * <p>Nor does every recording pause: a time-lapse doesn't on any camera, nor, on some, does
      * an HDR recording while frames are drawn, or one whose sound takes a gain, a mute, wind
-     * reduction, a level listener, a voice or a pitch. While one of those records this is false,
-     * and {@link #pauseRecording()} leaves it recording and {@link #isRecordingPaused()} false.
-     * While nothing records, this answers for a recording started with the settings as they
-     * stand.</p>
+     * reduction, a level listener, a voice, a pitch or a microphone direction. While one of those
+     * records this is false, and {@link #pauseRecording()} leaves it recording and
+     * {@link #isRecordingPaused()} false. While nothing records, this answers for a recording
+     * started with the settings as they stand.</p>
      */
     @MainThread
     public boolean isRecordingPauseSupported() {
@@ -3311,7 +3335,11 @@ public class CameraView extends FrameLayout {
 
     /**
      * Starts a video stream. The stream will continue until {@link VideoStream#close} is called.
-     * Its sound takes the {@link #setVoice voice} and {@link #setPitch pitch} set as it starts.
+     * Its sound takes the {@link #setVoice voice}, {@link #setPitch pitch},
+     * {@link #setAudioInput input} and {@link #setMicrophoneDirection microphone direction} set
+     * as it starts, and the {@link #setAudioGain gain}, {@link #setAudioMuted mute},
+     * {@link #setWindNoiseReductionEnabled wind reduction} and
+     * {@link #setOnAudioLevelListener level listener} as they are set while it runs.
      *
      * @return A stream that can be shared to a remote device.
      * @throws IllegalStateException if the stream has video and the camera is not open, or a
@@ -3341,6 +3369,7 @@ public class CameraView extends FrameLayout {
         return new VideoStream.Builder().attach(mCameraModule).setParams(params)
                 .setVoice(voice == null ? VOICE_NONE : voice.getVoice(),
                         voice == null ? 1f : voice.getPitch())
+                .setProAudio(mProAudio)
                 .build();
     }
 
@@ -5654,10 +5683,10 @@ public class CameraView extends FrameLayout {
     }
 
     /**
-     * The sound inputs a recording can be made from: the built-in microphones, and whatever is
-     * plugged in or paired, such as a USB or wired microphone or a Bluetooth headset. Each has
-     * a product name and a type to show the user. Ask again when one is connected or removed,
-     * which {@link AudioManager#registerAudioDeviceCallback} hears.
+     * The sound inputs a recording or a stream can be made from: the built-in microphones, and
+     * whatever is plugged in or paired, such as a USB or wired microphone or a Bluetooth headset.
+     * Each has a product name and a type to show the user. Ask again when one is connected or
+     * removed, which {@link AudioManager#registerAudioDeviceCallback} hears.
      */
     @RequiresApi(23)
     @MainThread
@@ -5667,9 +5696,9 @@ public class CameraView extends FrameLayout {
     }
 
     /**
-     * Records from one of {@link #getAudioInputs()}, or with null, the default, from the
-     * microphone the camera chooses: the one facing the same way. Read as each recording starts.
-     * An input that goes away while one runs hands it back to the camera's choice.
+     * Records and streams from one of {@link #getAudioInputs()}, or with null, the default, from
+     * the microphone the camera chooses: the one facing the same way. Read as each recording and
+     * stream starts. An input that goes away while one runs hands it back to the camera's choice.
      */
     @RequiresApi(23)
     @MainThread
@@ -5680,7 +5709,7 @@ public class CameraView extends FrameLayout {
         mProAudio.setInput(input);
     }
 
-    /** Returns the input recordings are made from, or null for the camera's choice. */
+    /** Returns the input recordings and streams are made from, or null for the camera's choice. */
     @RequiresApi(23)
     @MainThread
     @Nullable
@@ -5689,10 +5718,45 @@ public class CameraView extends FrameLayout {
     }
 
     /**
-     * Raises or lowers the level recordings are made at, in dB, from -60 to 30. 0, the default,
-     * records the sound as the microphone gives it; above 0, what is pushed past full scale
-     * clips. It changes the level of a recording that is running already, provided this, mute,
-     * wind reduction or a level listener was set before it started.
+     * Chooses which way the microphone listens for recordings and streams that start from now:
+     * {@link #MICROPHONE_DIRECTION_TOWARDS_USER}, say, for a vlogger's own voice while the back
+     * camera films, or {@link #MICROPHONE_DIRECTION_CAMERA}, the default, the way the camera
+     * faces. {@link #isMicrophoneDirectionSupported()} says whether this device can; where it
+     * can't, the microphone listens the way the camera faces. A phone with one microphone hears
+     * every way alike. An {@link #setAudioInput input} the app chose comes first.
+     */
+    @MainThread
+    public void setMicrophoneDirection(@MicrophoneDirection int direction) {
+        if (direction < MICROPHONE_DIRECTION_CAMERA
+                || direction > MICROPHONE_DIRECTION_AWAY_FROM_USER) {
+            throw new IllegalArgumentException("No such microphone direction: " + direction);
+        }
+        if (postedToMainThread("setMicrophoneDirection",
+                () -> setMicrophoneDirection(direction))) {
+            return;
+        }
+        mProAudio.setDirection(direction);
+    }
+
+    /** Returns which way the microphone listens. See {@link #setMicrophoneDirection}. */
+    @MainThread
+    @MicrophoneDirection
+    public int getMicrophoneDirection() {
+        return mProAudio.getDirection();
+    }
+
+    /** Whether {@link #setMicrophoneDirection} can choose a direction here: from Android 10. */
+    @MainThread
+    public boolean isMicrophoneDirectionSupported() {
+        return Build.VERSION.SDK_INT >= 29;
+    }
+
+    /**
+     * Raises or lowers the level recordings and streams are made at, in dB, from -60 to 30. 0,
+     * the default, records the sound as the microphone gives it; above 0, what is pushed past
+     * full scale clips. It changes the level of a stream that is running already, and of a
+     * recording, provided this, mute, wind reduction or a level listener was set before it
+     * started.
      */
     @MainThread
     public void setAudioGain(@FloatRange(from = -60, to = 30) float gainDb) {
@@ -5702,16 +5766,18 @@ public class CameraView extends FrameLayout {
         mProAudio.setGainDb(gainDb);
     }
 
-    /** Returns the gain recordings are made at, in dB. See {@link #setAudioGain}. */
+    /** Returns the gain recordings and streams are made at, in dB. See {@link #setAudioGain}. */
     @MainThread
     public float getAudioGain() {
         return mProAudio.getGainDb();
     }
 
     /**
-     * Silences recordings while keeping their sound track, so the file plays like any other and
-     * an editor sees its sound. Off by default. Like {@link #setAudioGain}, it reaches a
-     * recording already running, provided one of these was in use when it started.
+     * Silences recordings and streams while keeping their sound, so a file plays like any other
+     * and an editor sees its sound, and a stream's receiver hears silence rather than losing its
+     * sound. Off by default. Like {@link #setAudioGain}, it reaches a stream already running at
+     * once, so a call can mute without starting over, and a recording already running, provided
+     * one of these was in use when it started.
      */
     @MainThread
     public void setAudioMuted(boolean muted) {
@@ -5721,16 +5787,16 @@ public class CameraView extends FrameLayout {
         mProAudio.setMuted(muted);
     }
 
-    /** Returns whether recordings are silenced. See {@link #setAudioMuted}. */
+    /** Returns whether recordings and streams are silenced. See {@link #setAudioMuted}. */
     @MainThread
     public boolean isAudioMuted() {
         return mProAudio.isMuted();
     }
 
     /**
-     * Cuts the rumble wind makes on the microphone, as a camera's low-cut filter does: below
-     * about 100 Hz, where voices and music have little. Off by default.
-     * {@link #isWindNoiseReductionSupported()} says whether this device can.
+     * Cuts the rumble wind makes on the microphone, as a camera's low-cut filter does, in
+     * recordings and streams: below about 100 Hz, where voices and music have little. Off by
+     * default. {@link #isWindNoiseReductionSupported()} says whether this device can.
      */
     @MainThread
     public void setWindNoiseReductionEnabled(boolean enabled) {
@@ -5754,8 +5820,10 @@ public class CameraView extends FrameLayout {
     }
 
     /**
-     * Reports the level of the sound being recorded, twenty times a second while a recording
-     * runs, for a meter the app draws; or stops with null. Set it before the recording starts.
+     * Reports the level of the sound being recorded or streamed, twenty times a second while a
+     * recording or a stream runs, for a meter the app draws; or stops with null. Set it before a
+     * recording starts; a running stream reports from the moment it is set. While a recording and
+     * a stream run at once it hears both.
      */
     @MainThread
     public void setOnAudioLevelListener(@Nullable OnAudioLevelListener listener) {

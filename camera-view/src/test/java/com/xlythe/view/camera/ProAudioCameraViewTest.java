@@ -5,7 +5,9 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.media.AudioDeviceInfo;
@@ -156,6 +158,59 @@ public class ProAudioCameraViewTest {
         assertFalse(camera.isRecordingPauseSupported());
         camera.setPitch(1f);
         assertTrue(camera.isRecordingPauseSupported());
+    }
+
+    /**
+     * The microphone direction is the camera's until the app chooses another, which is kept,
+     * survives a restore, and is refused when it is none of the three.
+     */
+    @Test
+    public void theMicrophoneDirectionIsKept() {
+        CameraView camera = new CameraView(activity);
+        assertEquals(CameraView.MICROPHONE_DIRECTION_CAMERA, camera.getMicrophoneDirection());
+        assertTrue(camera.isMicrophoneDirectionSupported());
+        camera.setMicrophoneDirection(CameraView.MICROPHONE_DIRECTION_TOWARDS_USER);
+        assertEquals(CameraView.MICROPHONE_DIRECTION_TOWARDS_USER,
+                camera.getMicrophoneDirection());
+        try {
+            camera.setMicrophoneDirection(7);
+            fail("taken");
+        } catch (IllegalArgumentException expected) {
+            // No such direction.
+        }
+
+        camera.setId(42);
+        SparseArray<Parcelable> state = new SparseArray<>();
+        camera.saveHierarchyState(state);
+        CameraView restored = new CameraView(activity);
+        restored.setId(42);
+        restored.restoreHierarchyState(state);
+        assertEquals(CameraView.MICROPHONE_DIRECTION_TOWARDS_USER,
+                restored.getMicrophoneDirection());
+    }
+
+    @Test
+    @Config(sdk = 28)
+    public void belowAndroid10NoDirectionIsSupported() {
+        assertFalse(new CameraView(activity).isMicrophoneDirectionSupported());
+    }
+
+    /**
+     * A stream reads its camera's input, direction, gain, mute, wind reduction and level
+     * listener: the same settings recordings read, which reach it as they change.
+     */
+    @Test
+    public void aStreamReadsItsCamerasSound() {
+        Shadows.shadowOf(activity.getApplication()).grantPermissions(
+                Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
+        CameraView camera = new CameraView(activity);
+        VideoStream stream = camera.stream(new VideoStream.Params.Builder()
+                .setVideoEnabled(false).build());
+        try {
+            assertSame(camera.getProAudio(), stream.getProAudio());
+        } finally {
+            stream.close();
+        }
     }
 
     private static AudioDeviceInfo input(int type) {
