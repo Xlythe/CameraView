@@ -57,6 +57,7 @@ import androidx.camera.camera2.interop.SessionConfigCamera2Configurator;
 import androidx.camera.core.CameraEffect;
 import androidx.camera.core.CameraInfo;
 import androidx.camera.core.ExperimentalLensFacing;
+import androidx.camera.core.ExtendableBuilder;
 import androidx.camera.core.ExperimentalZeroShutterLag;
 import androidx.camera.core.DynamicRange;
 import androidx.camera.core.ExposureState;
@@ -127,9 +128,13 @@ import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.TimeLapse;
 import com.xlythe.view.camera.gl.GlMath;
+import com.xlythe.view.camera.gl.HdrEglSurface;
+import com.xlythe.view.camera.gl.HdrFrameRenderer;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensGeometry;
+import com.xlythe.view.camera.LensShifts;
 import com.xlythe.view.camera.ManualExposure;
+import com.xlythe.view.camera.MeteringAreas;
 import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.PendingPicture;
 import com.xlythe.view.camera.PermissionChecker;
@@ -191,6 +196,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private static final long RECORDING_FINALIZE_TIMEOUT_MILLIS = 10_000;
     /** Delay allowing a removed stream surface to settle before restoring stabilization. */
     private static final long STREAM_RECONFIGURE_DELAY_MILLIS = 500;
+    /**
+     * How long a bound camera's auto-exposure and white balance run before a hold keeps them,
+     * since CameraX says nothing of when they settle.
+     */
+    private static final long SETTLE_MILLIS = 1_500;
+    /** How long CameraX's focus-and-metering action stands before it cancels itself. */
+    private static final long TAP_AUTO_CANCEL_MILLIS = 5_000;
     /** The frame rate a time-lapse plays back at, which CameraX records at unless told otherwise. */
     private static final int TIME_LAPSE_FRAME_RATE = 30;
     /** A frame at 30 frames a second, in nanoseconds. */
@@ -424,6 +436,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     /** The GL effect every frame passes through, while a caller has asked for one. */
     @Nullable private FrameEffect mFrameEffect;
     /**
+     * An effect replaced by one made for another HDR setting, whose context could or couldn't
+     * draw HLG; let go after the next unbind, once CameraX has stopped drawing into it.
+     */
+    @Nullable private FrameEffect mRetiredFrameEffect;
+    /**
      * The lenses, front or back, that would not bind a motion photo's preview beside the others,
      * so they are not asked again while this module lives.
      */
@@ -586,6 +603,40 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private boolean mClosingAfterPicture;
     /** The burst being taken, or null. Rebinding waits for it, as it does for a picture. */
     @Nullable private Burst mBurst;
+    /**
+     * Whether the bound camera has had time to settle, so that a hold keeps a settled exposure
+     * rather than a camera's first guess. Main thread.
+     */
+    private boolean mSettled;
+    /** Applies the holds once the bound camera has had time to settle. */
+    private final Runnable mSettleRunnable = () -> {
+        mSettled = true;
+        applyRequestOptionsOnMainThread();
+    };
+    /**
+     * Which lens has had its moment to settle since the camera opened, or null for none. A rebind
+     * of that lens keeps what it settled on.
+     */
+    @Nullable private Boolean mSettledFrontFacing;
+    /**
+     * The metering area of the point last focused on, in {@link CameraView#focus}'s coordinates,
+     * where a spot meters, or null for none. Main thread.
+     */
+    @Nullable private Rect mFocusedArea;
+    /** The focus area of the point last focused on, where a held focus holds, or null. */
+    @Nullable private Rect mFocusedFocusArea;
+    /** Whether a focus-and-metering action of the holds' or the metering's is standing. */
+    private boolean mStandingAction;
+    /** Whether the standing action holds the focus. */
+    private boolean mFocusHoldApplied;
+    /** The exposure areas the standing action meters, or null before one. */
+    @Nullable private List<MeteringAreas.Area> mAppliedAreas;
+    /** Stands the app's metering again once a tap's own action has cancelled itself. */
+    private final Runnable mReapplyMetering = () -> {
+        mStandingAction = false;
+        mAppliedAreas = null;
+        applyStandingActionOnMainThread();
+    };
     /** Pending maximum-duration stop task for the active recording. */
     @Nullable private Runnable mDurationStopTask;
     /** Pending still-image timeout task. */
@@ -622,6 +673,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private boolean mSnapshotPreviewStabilizationSupported;
     /** Snapshot of video stabilization availability guarded by mSnapshotLock. */
     private boolean mSnapshotVideoStabilizationSupported;
+    /** Snapshot of optical stabilization availability guarded by mSnapshotLock. */
+    private boolean mSnapshotOpticalStabilizationSupported;
+    /** Snapshot of the noise reduction levels on offer guarded by mSnapshotLock. */
+    private Set<CameraView.ProcessingLevel> mSnapshotNoiseReductions =
+            EnumSet.of(CameraView.ProcessingLevel.AUTO);
+    /** Snapshot of the sharpening levels on offer guarded by mSnapshotLock. */
+    private Set<CameraView.ProcessingLevel> mSnapshotSharpenings =
+            EnumSet.of(CameraView.ProcessingLevel.AUTO);
     /** Snapshot of exposure-control availability guarded by mSnapshotLock. */
     private boolean mSnapshotExposureSupported;
     /** Snapshot of minimum exposure compensation guarded by mSnapshotLock. */
@@ -685,6 +744,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         boolean hdrSupported = false;
         boolean previewStabilizationSupported = false;
         boolean videoStabilizationSupported = false;
+        boolean opticalStabilizationSupported = false;
+        Set<CameraView.ProcessingLevel> noiseReductions = EnumSet.of(CameraView.ProcessingLevel.AUTO);
+        Set<CameraView.ProcessingLevel> sharpenings = EnumSet.of(CameraView.ProcessingLevel.AUTO);
         boolean exposureSupported = false;
         int minExposure = 0;
         int maxExposure = 0;
@@ -713,6 +775,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     info -> Preview.getPreviewCapabilities(info).isStabilizationSupported(), false);
             videoStabilizationSupported = query(cameraInfo, "video stabilization",
                     info -> Recorder.getVideoCapabilities(info).isStabilizationSupported(), false);
+            CameraCharacteristics characteristics = cameraCharacteristics(cameraInfo);
+            if (characteristics != null) {
+                opticalStabilizationSupported =
+                        Camera2Module.offersOpticalStabilization(characteristics);
+                noiseReductions = Camera2Module.processingLevels(characteristics.get(
+                        CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES));
+                sharpenings = Camera2Module.processingLevels(
+                        characteristics.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES));
+            }
             exposureSupported = query(cameraInfo, "exposure",
                     info -> info.getExposureState().isExposureCompensationSupported(), false);
             // A camera that cannot compensate reports no range, whatever it publishes, so that a
@@ -748,6 +819,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mSnapshotHdrSupported = hdrSupported;
             mSnapshotPreviewStabilizationSupported = previewStabilizationSupported;
             mSnapshotVideoStabilizationSupported = videoStabilizationSupported;
+            mSnapshotOpticalStabilizationSupported = opticalStabilizationSupported;
+            mSnapshotNoiseReductions = noiseReductions;
+            mSnapshotSharpenings = sharpenings;
             mSnapshotExposureSupported = exposureSupported;
             mSnapshotMinExposure = minExposure;
             mSnapshotMaxExposure = maxExposure;
@@ -929,7 +1003,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         publishSnapshot();
     }
 
-    @Override public void close() { runOnMainThread(this::closeOnMainThread); }
+    @Override public void close() {
+        runOnMainThread(() -> {
+            // The next open settles again, whatever lens it is.
+            mSettledFrontFacing = null;
+            mSettled = false;
+            mMainHandler.removeCallbacks(mSettleRunnable);
+            closeOnMainThread();
+        });
+    }
 
     private void closeOnMainThread() {
         if (mDestroyed) return;
@@ -1307,18 +1389,37 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         int width = getWidth();
         int height = getHeight();
         if (camera == null || preview == null || width <= 0 || height <= 0) return;
+        mFocusedArea = new Rect(metering);
+        mFocusedFocusArea = new Rect(focus);
         SurfaceOrientedMeteringPointFactory factory = new SurfaceOrientedMeteringPointFactory(width, height, preview);
-        MeteringPoint focusPoint = factory.createPoint(
-                CameraXMath.toSurfaceCoordinate(focus.centerX(), width),
-                CameraXMath.toSurfaceCoordinate(focus.centerY(), height),
-                CameraXMath.toMeteringSize(focus));
-        MeteringPoint meteringPoint = factory.createPoint(
-                CameraXMath.toSurfaceCoordinate(metering.centerX(), width),
-                CameraXMath.toSurfaceCoordinate(metering.centerY(), height),
-                CameraXMath.toMeteringSize(metering));
-        FocusMeteringAction action = new FocusMeteringAction.Builder(focusPoint, FocusMeteringAction.FLAG_AF)
-                .addPoint(meteringPoint, FocusMeteringAction.FLAG_AE | FocusMeteringAction.FLAG_AWB)
-                .build();
+        MeteringPoint focusPoint = meteringPoint(factory, focus, width, height);
+        FocusMeteringAction.Builder builder =
+                new FocusMeteringAction.Builder(focusPoint, FocusMeteringAction.FLAG_AF);
+        CameraView.Metering chosen = getMetering();
+        if (chosen == CameraView.Metering.MATRIX) {
+            builder.addPoint(meteringPoint(factory, metering, width, height),
+                    FocusMeteringAction.FLAG_AE | FocusMeteringAction.FLAG_AWB);
+        } else {
+            // The app's metering stands, with a spot moved to the new point.
+            for (MeteringAreas.Area area : MeteringAreas.forMetering(chosen, mFocusedArea, 1)) {
+                builder.addPoint(meteringPoint(factory, area.rect, width, height),
+                        FocusMeteringAction.FLAG_AE);
+            }
+        }
+        boolean hold = holdsFocus();
+        if (hold) {
+            // Focused there and held, rather than let go after CameraX's few seconds.
+            builder.disableAutoCancel();
+        }
+        FocusMeteringAction action = builder.build();
+        mMainHandler.removeCallbacks(mReapplyMetering);
+        mStandingAction = hold;
+        mFocusHoldApplied = hold;
+        mAppliedAreas = null;
+        if (!hold && chosen != CameraView.Metering.MATRIX) {
+            // Cancelling itself takes the app's metering with it, so it stands again after.
+            mMainHandler.postDelayed(mReapplyMetering, TAP_AUTO_CANCEL_MILLIS + 250);
+        }
         if (!camera.getCameraInfo().isFocusMeteringSupported(action)) {
             Log.d(TAG, "Focus/metering action is not supported by this camera");
             return;
@@ -1550,6 +1651,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (dynamicRange == null) throw new NullPointerException("dynamicRange cannot be null");
         // Unchanged, a rebind would only stall the preview.
         if (dynamicRange == getDynamicRange()) return;
+        if (dynamicRange == CameraView.DynamicRange.LOG) {
+            // Log is encoded from HLG frames the library draws itself, and CameraX's effects
+            // hand the library SDR frames.
+            Log.w(TAG, "Ignoring a log request, which CameraX cannot record");
+            return;
+        }
         if (dynamicRange == CameraView.DynamicRange.HDR && mActiveCamera != null
                 && !supportsHdr(mActiveCamera.getCameraInfo())) {
             Log.w(TAG, "Ignoring HDR request because the active camera does not support it");
@@ -1565,6 +1672,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Override public boolean isDynamicRangeSupported(CameraView.DynamicRange dynamicRange) {
         if (dynamicRange == null) return false;
         if (dynamicRange == CameraView.DynamicRange.SDR) return true;
+        if (dynamicRange == CameraView.DynamicRange.LOG) return false;
         synchronized (mSnapshotLock) {
             return mSnapshotHdrSupported;
         }
@@ -1706,14 +1814,158 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     @Override public void setStabilizationEnabled(boolean enabled) {
-        // Unchanged, a rebind would only stall the preview.
-        if (enabled == isStabilizationEnabled()) return;
+        // Unchanged, a rebind would only stall the preview. Dropping a mode picked is a change.
+        if (enabled == isStabilizationEnabled() && getPickedStabilizationMode() == null) return;
         if (enabled && mActiveCamera != null && !isStabilizationSupported()) {
             Log.w(TAG, "Ignoring stabilization because the active camera does not support it");
             return;
         }
         super.setStabilizationEnabled(enabled);
         rebindConfiguration();
+    }
+
+    @Override protected boolean hasActiveCamera() {
+        return mActiveCamera != null;
+    }
+
+    @Override public void setStabilizationMode(@NonNull CameraView.StabilizationMode mode) {
+        // The pick, not the mode reported: OFF picked asks for more than the switch turned off.
+        CameraView.StabilizationMode before = getPickedStabilizationMode();
+        super.setStabilizationMode(mode);
+        // Unchanged, a rebind would only stall the preview.
+        if (getPickedStabilizationMode() != before) rebindConfiguration();
+    }
+
+    @NonNull @Override
+    public Set<CameraView.StabilizationMode> getSupportedStabilizationModes() {
+        Set<CameraView.StabilizationMode> modes = EnumSet.of(CameraView.StabilizationMode.OFF);
+        synchronized (mSnapshotLock) {
+            if (mSnapshotVideoStabilizationSupported) modes.add(CameraView.StabilizationMode.STANDARD);
+            if (mSnapshotPreviewStabilizationSupported) modes.add(CameraView.StabilizationMode.PREVIEW);
+            if (mSnapshotOpticalStabilizationSupported) modes.add(CameraView.StabilizationMode.OPTICAL);
+        }
+        return modes;
+    }
+
+    /** What turning stabilization on applies first, as {@link #createDisplayPreview} does. */
+    @NonNull @Override
+    protected CameraView.StabilizationMode bestStabilizationMode() {
+        synchronized (mSnapshotLock) {
+            if (mSnapshotPreviewStabilizationSupported) return CameraView.StabilizationMode.PREVIEW;
+            if (mSnapshotVideoStabilizationSupported) return CameraView.StabilizationMode.STANDARD;
+        }
+        return CameraView.StabilizationMode.OFF;
+    }
+
+    @Override public void setNoiseReduction(@NonNull CameraView.ProcessingLevel level) {
+        CameraView.ProcessingLevel before = getNoiseReduction();
+        super.setNoiseReduction(level);
+        if (getNoiseReduction() != before) rebindConfiguration();
+    }
+
+    @NonNull @Override public Set<CameraView.ProcessingLevel> getSupportedNoiseReductions() {
+        synchronized (mSnapshotLock) {
+            return EnumSet.copyOf(mSnapshotNoiseReductions);
+        }
+    }
+
+    @Override public void setSharpening(@NonNull CameraView.ProcessingLevel level) {
+        CameraView.ProcessingLevel before = getSharpening();
+        super.setSharpening(level);
+        if (getSharpening() != before) rebindConfiguration();
+    }
+
+    @NonNull @Override public Set<CameraView.ProcessingLevel> getSupportedSharpenings() {
+        synchronized (mSnapshotLock) {
+            return EnumSet.copyOf(mSnapshotSharpenings);
+        }
+    }
+
+    /**
+     * Sets the noise reduction, sharpening and a picked optical or OFF stabilization on a use
+     * case's requests, through the camera2 camera underneath CameraX, which has no API of its own
+     * for them. AUTO, or a level the camera does not list, leaves CameraX's own. Every use case
+     * carries the same values, which CameraX merges into one request.
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private void applyCaptureOptions(@NonNull ExtendableBuilder<?> builder,
+            @Nullable CameraInfo cameraInfo) {
+        CameraCharacteristics characteristics =
+                cameraInfo == null ? null : cameraCharacteristics(cameraInfo);
+        if (characteristics == null) {
+            return;
+        }
+        Camera2Interop.Extender<?> extender = new Camera2Interop.Extender<>(builder);
+        CameraView.ProcessingLevel noiseReduction = getNoiseReduction();
+        Integer noiseReductionMode = Camera2Module.processingMode(noiseReduction);
+        if (noiseReductionMode != null && Camera2Module.processingLevels(characteristics.get(
+                CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES))
+                .contains(noiseReduction)) {
+            extender.setCaptureRequestOption(
+                    CaptureRequest.NOISE_REDUCTION_MODE, noiseReductionMode);
+        }
+        CameraView.ProcessingLevel sharpening = getSharpening();
+        Integer edgeMode = Camera2Module.processingMode(sharpening);
+        if (edgeMode != null && Camera2Module.processingLevels(
+                characteristics.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES))
+                .contains(sharpening)) {
+            extender.setCaptureRequestOption(CaptureRequest.EDGE_MODE, edgeMode);
+        }
+        CameraView.StabilizationMode picked = usableStabilizationMode(cameraInfo);
+        if (picked == CameraView.StabilizationMode.OPTICAL
+                || picked == CameraView.StabilizationMode.OFF) {
+            extender.setCaptureRequestOption(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                    picked == CameraView.StabilizationMode.OPTICAL
+                            ? CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+                            : CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
+        }
+    }
+
+    /**
+     * The mode picked, where this camera has it, or null for the best available, which a lens
+     * without the mode picked applies as stabilization turned on.
+     */
+    @Nullable
+    private CameraView.StabilizationMode usableStabilizationMode(@NonNull CameraInfo cameraInfo) {
+        CameraView.StabilizationMode picked = getPickedStabilizationMode();
+        if (picked == null) {
+            return null;
+        }
+        boolean usable;
+        switch (picked) {
+            case PREVIEW:
+                usable = query(cameraInfo, "preview stabilization",
+                        info -> Preview.getPreviewCapabilities(info).isStabilizationSupported(),
+                        false);
+                break;
+            case STANDARD:
+                usable = query(cameraInfo, "video stabilization",
+                        info -> Recorder.getVideoCapabilities(info).isStabilizationSupported(),
+                        false);
+                break;
+            case OPTICAL:
+                usable = Camera2Module.offersOpticalStabilization(
+                        cameraCharacteristics(cameraInfo));
+                break;
+            default:
+                usable = true;
+                break;
+        }
+        return usable ? picked : null;
+    }
+
+    /** Whether a picked mode, or the switch turned on, asks for preview stabilization. */
+    private boolean wantsPreviewStabilization(@NonNull CameraInfo cameraInfo) {
+        CameraView.StabilizationMode picked = usableStabilizationMode(cameraInfo);
+        return picked != null ? picked == CameraView.StabilizationMode.PREVIEW
+                : isStabilizationEnabled();
+    }
+
+    /** Whether a picked mode, or the switch turned on, asks for video stabilization. */
+    private boolean wantsVideoStabilization(@NonNull CameraInfo cameraInfo) {
+        CameraView.StabilizationMode picked = usableStabilizationMode(cameraInfo);
+        return picked != null ? picked == CameraView.StabilizationMode.STANDARD
+                : isStabilizationEnabled();
     }
 
     /** True when the camera can steady either the preview or a recording. */
@@ -1776,10 +2028,148 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }, mMainExecutor);
     }
 
+    /** Applies the holds to the bound camera, which binds them again after every bind. */
     @MainThread
-    @Override public void setExposureLocked(boolean locked) {
-        super.setExposureLocked(locked);
+    @Override protected void onLocksChanged() {
         applyRequestOptionsOnMainThread();
+        applyStandingActionOnMainThread();
+    }
+
+    @MainThread
+    @Override protected void onMeteringChanged() {
+        applyStandingActionOnMainThread();
+    }
+
+    /** What a camera that publishes no lock is asked for anyway, as for exposure. */
+    @MainThread
+    @Override
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    public boolean canLockWhiteBalance() {
+        Camera camera = mActiveCamera;
+        if (camera == null) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT < 23) {
+            return true;
+        }
+        try {
+            return !Boolean.FALSE.equals(Camera2CameraInfo.from(camera.getCameraInfo())
+                    .getCameraCharacteristic(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE));
+        } catch (IllegalArgumentException | IllegalStateException | LinkageError error) {
+            Log.w(TAG, "Could not tell whether the camera can hold its white balance", error);
+            return false;
+        }
+    }
+
+    /** Every metering but the whole frame needs a camera that takes an exposure point. */
+    @MainThread
+    @NonNull
+    @Override public Set<CameraView.Metering> getSupportedMetering() {
+        Camera camera = mActiveCamera;
+        if (camera == null) {
+            return super.getSupportedMetering();
+        }
+        MeteringPoint middle = new SurfaceOrientedMeteringPointFactory(1f, 1f)
+                .createPoint(0.5f, 0.5f);
+        FocusMeteringAction action = new FocusMeteringAction.Builder(
+                middle, FocusMeteringAction.FLAG_AE).build();
+        try {
+            if (camera.getCameraInfo().isFocusMeteringSupported(action)) {
+                return Collections.unmodifiableSet(EnumSet.allOf(CameraView.Metering.class));
+            }
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Could not tell whether the camera meters a point", error);
+        }
+        return super.getSupportedMetering();
+    }
+
+    /**
+     * Applies the holds to a new bind. A camera newly opened, or a lens newly switched to, holds
+     * neither exposure nor white balance until it has had a moment to settle, so that a hold keeps
+     * a settled exposure rather than its first guess; CameraX says nothing of when they settle. A
+     * rebind of the camera already open, for a recording say, holds at once what it had.
+     */
+    @MainThread
+    private void startSettling() {
+        mMainHandler.removeCallbacks(mReapplyMetering);
+        // A new bind starts without the last one's focus-and-metering action.
+        mStandingAction = false;
+        mFocusHoldApplied = false;
+        if (mSettledFrontFacing == null || mSettledFrontFacing != mFrontFacing) {
+            mSettledFrontFacing = mFrontFacing;
+            mSettled = false;
+            mMainHandler.removeCallbacks(mSettleRunnable);
+            mMainHandler.postDelayed(mSettleRunnable, SETTLE_MILLIS);
+        }
+        if (needsRequestOptions()) {
+            applyRequestOptionsOnMainThread();
+        }
+        applyStandingActionOnMainThread();
+    }
+
+    /**
+     * Applies what stands between taps: the held focus, at the point last focused on or the
+     * middle, and exposure metered as the app chose. CameraX takes both as one focus-and-metering
+     * action that does not cancel itself; with neither, the camera goes back to its own.
+     */
+    @MainThread
+    private void applyStandingActionOnMainThread() {
+        Camera camera = mActiveCamera;
+        Preview preview = mPreview;
+        int width = getWidth();
+        int height = getHeight();
+        if (camera == null || preview == null || width <= 0 || height <= 0) {
+            return;
+        }
+        boolean focus = holdsFocus();
+        CameraView.Metering metering = getMetering();
+        List<MeteringAreas.Area> areas = metering == CameraView.Metering.MATRIX
+                ? Collections.emptyList()
+                : MeteringAreas.forMetering(metering, mFocusedArea, 1);
+        if (focus == mFocusHoldApplied && areas.equals(mAppliedAreas) && mStandingAction) {
+            return;
+        }
+        mFocusHoldApplied = focus;
+        mAppliedAreas = areas;
+        if (!focus && areas.isEmpty()) {
+            if (mStandingAction) {
+                mStandingAction = false;
+                camera.getCameraControl().cancelFocusAndMetering();
+            }
+            return;
+        }
+        SurfaceOrientedMeteringPointFactory factory =
+                new SurfaceOrientedMeteringPointFactory(width, height, preview);
+        FocusMeteringAction.Builder builder = null;
+        if (focus) {
+            Rect at = mFocusedFocusArea != null ? mFocusedFocusArea : new Rect(-50, -50, 50, 50);
+            builder = new FocusMeteringAction.Builder(
+                    meteringPoint(factory, at, width, height), FocusMeteringAction.FLAG_AF);
+        }
+        for (MeteringAreas.Area area : areas) {
+            MeteringPoint point = meteringPoint(factory, area.rect, width, height);
+            if (builder == null) {
+                builder = new FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AE);
+            } else {
+                builder.addPoint(point, FocusMeteringAction.FLAG_AE);
+            }
+        }
+        FocusMeteringAction action = builder.disableAutoCancel().build();
+        if (!camera.getCameraInfo().isFocusMeteringSupported(action)) {
+            Log.d(TAG, "This camera cannot hold its focus or meter a point");
+            return;
+        }
+        mStandingAction = true;
+        camera.getCameraControl().startFocusAndMetering(action);
+    }
+
+    /** A point for an area in {@link CameraView#focus}'s coordinates. */
+    @NonNull
+    private static MeteringPoint meteringPoint(@NonNull SurfaceOrientedMeteringPointFactory factory,
+            @NonNull Rect area, int width, int height) {
+        return factory.createPoint(CameraXMath.toSurfaceCoordinate(area.centerX(), width),
+                CameraXMath.toSurfaceCoordinate(area.centerY(), height),
+                CameraXMath.toMeteringSize(area));
     }
 
     @MainThread
@@ -1827,12 +2217,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     /**
-     * Whether a bind needs request options of the app's: a lock, a white balance, or an
+     * Whether a bind needs request options of the app's: a hold, a white balance, or an
      * exposure.
      */
     @MainThread
     private boolean needsRequestOptions() {
-        return isExposureLocked() || isExposureManual()
+        return holdsAutoExposure() || holdsAutoWhiteBalance() || isExposureManual()
                 || getWhiteBalance() != CameraView.WhiteBalance.AUTO
                 || getColorTemperature() != CameraView.COLOR_TEMPERATURE_AUTO;
     }
@@ -1980,10 +2370,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (camera == null) {
             return null;
         }
-        boolean locked = isExposureLocked();
+        // Each is held only once the bound camera has had its moment to settle.
+        boolean exposureHeld = holdsAutoExposure() && mSettled;
+        boolean whiteBalanceHeld = holdsAutoWhiteBalance() && mSettled;
+        boolean locked = exposureHeld || whiteBalanceHeld;
         CaptureRequestOptions.Builder builder = new CaptureRequestOptions.Builder()
-                .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, locked)
-                .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, locked);
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, exposureHeld)
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, whiteBalanceHeld);
         CameraCharacteristics characteristics = cameraCharacteristics(camera);
         WhiteBalanceRequest whiteBalance = characteristics == null ? null
                 : WhiteBalanceRequest.of(characteristics, getWhiteBalance(),
@@ -2600,7 +2993,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             @NonNull ImageCapture imageCapture, @NonNull FrameEffect effect, @NonNull File file,
             @NonNull ExifCaptureParameters exifParameters) {
         boolean mirrored = mFrontFacing;
-        int quality = getPictureQuality();
+        int quality = stillJpegQuality();
         imageCapture.takePicture(mMainExecutor, new ImageCapture.OnImageCapturedCallback() {
             @Override public void onCaptureStarted() {
                 onBurstShutter();
@@ -2743,7 +3136,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private void takeDrawnPicture(@NonNull ImageCapture imageCapture,
             @NonNull FrameEffect effect, @NonNull File file, long operationId) {
         boolean mirrored = mFrontFacing;
-        int quality = getPictureQuality();
+        int quality = stillJpegQuality();
         ExifCaptureParameters exifParameters = exifCaptureParameters();
         imageCapture.takePicture(mMainExecutor, new ImageCapture.OnImageCapturedCallback() {
             @Override public void onCaptureStarted() {
@@ -3122,6 +3515,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 return;
             }
         }
+        // Before the recorder is built, which leaves out sound recorded apart.
+        boolean ownSound = slowMotion == null && prepareRecordingSound(file);
         long operationId = ++mVideoOperationId;
         mRecordedVideoDurationMillis = 0;
         mRecordingPaused = false;
@@ -3153,12 +3548,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             if (cameraInfo != null) {
                 // A time-lapse is drawn through GL, which draws eight bits a channel.
                 videoBuilder.setDynamicRange(mTimeLapse == null
-                        ? selectedDynamicRange(cameraInfo) : DynamicRange.SDR);
-                if (isStabilizationEnabled()
+                        ? recordingRange(cameraInfo) : DynamicRange.SDR);
+                if (wantsVideoStabilization(cameraInfo)
                         && Recorder.getVideoCapabilities(cameraInfo).isStabilizationSupported()) {
                     videoBuilder.setVideoStabilizationEnabled(true);
                 }
+                applyOisData(videoBuilder, cameraInfo);
             }
+            applyCaptureOptions(videoBuilder, cameraInfo);
             applyFrameTimes(videoBuilder);
             mVideoCapture = videoBuilder.build();
         }
@@ -3193,15 +3590,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
             PendingRecording pending = recorder.prepareRecording(getContext(), output.build());
             // A time-lapse or a slow-motion recording has no sound, since sound sped up or slowed
-            // that far is noise.
-            if (mTimeLapse == null && slowMotion == null && PermissionChecker.hasPermissions(
-                    getContext(), Manifest.permission.RECORD_AUDIO)) {
+            // that far is noise. Nor one whose sound is recorded apart, to be written into the
+            // finished movie.
+            if (mTimeLapse == null && slowMotion == null && !ownSound
+                    && PermissionChecker.hasPermissions(
+                            getContext(), Manifest.permission.RECORD_AUDIO)) {
                 pending = pending.withAudioEnabled();
             }
             mVideoFile = file;
             mVideoStarted = false;
             mState = State.RECORDING;
             onRecordingStarting();
+            // The Recorder starts on its own executor and says so later on this thread, by which
+            // time it can have taken frames, so the camera's motion hears of frames from now.
+            onRecorderStarting();
             mVideoRecording = pending.start(mMainExecutor, event -> handleVideoEvent(operationId, file, event));
             scheduleRecordingStartTimeout(operationId);
             publishSnapshot();
@@ -3226,7 +3628,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mRecordedVideoDurationMillis = Math.max(mRecordedVideoDurationMillis,
                 event.getRecordingStats().getRecordedDurationNanos() / 1_000_000L);
         if (event instanceof VideoRecordEvent.Start) {
-            // The encoder takes the frames captured from when it started, which it says here.
+            // The encoder takes the frames captured from when it started, which it says here,
+            // a moment or more later.
             onRecorderStarted();
             mVideoStarted = true;
             cancelRecordingStartTimeout();
@@ -3371,6 +3774,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                         error));
             }
         }
+    }
+
+    /**
+     * CameraX's recorder neither processes its sound for an app nor records from an input of
+     * the app's choosing, so a recording that asks for either has its sound recorded apart.
+     */
+    @Override
+    protected boolean recordsSoundItself(boolean processing, boolean input) {
+        return !processing && !input;
     }
 
     @Override public boolean isRecording() {
@@ -3755,8 +4167,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     Log.w(TAG, "CameraX could not preflight the requested streaming combination");
                 }
             }
+            // The range the recording was built with, which through an effect can be SDR where
+            // the camera's own would be HDR.
             boolean tenBit = hdrPreviewRange != null || (mVideoCapture != null
-                    && selectedDynamicRange(cameraInfo).getEncoding() != DynamicRange.ENCODING_SDR);
+                    && mVideoCapture.getDynamicRange().getEncoding()
+                            != DynamicRange.ENCODING_SDR);
             CameraView.ColorSpace colorSpace = sessionColorSpace(cameraInfo, tenBit);
             unbindCurrentUseCases();
             CameraXFrameAnalyzer analyzer = mFrameAnalyzer;
@@ -3767,6 +4182,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // After unbinding, so that an effect being let go is not closing outputs CameraX is
             // still drawing into, and before binding, because the group carries the effects.
             List<CameraEffect> effects = reconcileEffects(drawing);
+            if (mFrameEffect != null) {
+                // The camera streams HLG into the effect for an HLG preview or recording, and the
+                // one output the two share is drawn in HLG to match.
+                mFrameEffect.setHlgOutput(drawing && ((hdrPreviewRange != null
+                        && hdrPreviewRange.getEncoding() == DynamicRange.ENCODING_HLG)
+                        || (mVideoCapture != null && mVideoCapture.getDynamicRange().getEncoding()
+                                == DynamicRange.ENCODING_HLG)));
+            }
             Camera camera;
             try {
                 camera = bindAtomically(selector, requested, effects, colorSpace);
@@ -3834,7 +4257,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             if (mRequestedExposureCompensation != 0) {
                 setExposureCompensationOnMainThread(mRequestedExposureCompensation);
             }
-            if (needsRequestOptions()) applyRequestOptionsOnMainThread();
+            startSettling();
             if (isTorchEnabled()) setTorchEnabledOnMainThread(true);
             if (isLowLightBoostEnabled()) setLowLightBoostEnabledOnMainThread(true);
             return true;
@@ -4019,7 +4442,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (mRequestedExposureCompensation != 0) {
             setExposureCompensationOnMainThread(mRequestedExposureCompensation);
         }
-        if (needsRequestOptions()) applyRequestOptionsOnMainThread();
+        startSettling();
         return true;
     }
 
@@ -4158,6 +4581,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         boolean wanted = renderer != null || textureProvider != null;
         if (effect != null && wanted && effect.usesTextureFrom(textureProvider)) {
             effect.setFrameRenderer(renderer);
+            if (effect.isHdrInputAllowed() != effectCouldDrawHdr()) {
+                // While HDR is on, a caller's renderer is drawn from SDR frames and the library's
+                // own from HLG ones, so the bind sets this effect aside for a new one.
+                reconcileUseCases(false);
+            }
             return;
         }
         if (effect == null && !wanted) {
@@ -4181,7 +4609,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         CameraTextureProvider textureProvider = getCameraTextureProvider();
         if (renderer == null && textureProvider == null) return;
         mFrameEffect = FrameEffect.create(FrameEffect.TARGETS, mMainExecutor, renderer,
-                textureProvider, this::onFrameEffectFailed);
+                textureProvider, effectCouldDrawHdr(), this::onFrameEffectFailed);
         if (mFrameEffect == null) {
             // The renderer logged why. The camera goes on being bound without an effect, which is
             // a camera that works and an effect that does not, rather than no camera at all.
@@ -4303,15 +4731,103 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
             return false;
         }
+        retireFrameEffectForHdr();
         ensureFrameEffect();
         return mFrameEffect != null;
     }
 
     /**
+     * Sets the effect aside for a new one where it was made for another HDR setting: whether its
+     * context can draw HLG is fixed as it starts. The old one stops drawing now, since the new one
+     * starts the same renderer, and is let go after the unbind.
+     */
+    @MainThread
+    private void retireFrameEffectForHdr() {
+        FrameEffect effect = mFrameEffect;
+        if (effect == null || mRetiredFrameEffect != null
+                || effect.isHdrInputAllowed() == effectCouldDrawHdr()) {
+            return;
+        }
+        effect.stopDrawing();
+        mRetiredFrameEffect = effect;
+        mFrameEffect = null;
+    }
+
+    /**
+     * Whether an effect made now could draw the camera's HLG stream: HDR is wanted, on Android 14
+     * or later where EGL makes HLG windows, and the frames are drawn by one of the library's own
+     * renderers, which draw HLG as well as SDR. A caller's renderer, or a camera texture of a
+     * caller's, is drawn from SDR frames as it always has been. As on Camera2.
+     */
+    @MainThread
+    private boolean effectCouldDrawHdr() {
+        return Build.VERSION.SDK_INT >= 34
+                && getDynamicRange() == CameraView.DynamicRange.HDR
+                && getFrameRenderer() instanceof HdrFrameRenderer
+                && getCameraTextureProvider() == null
+                && HdrEglSurface.isSupported(HdrEglSurface.HLG);
+    }
+
+    /**
+     * Whether frames drawn through the effect are HLG: HDR is wanted, the effect came up able to
+     * draw HLG into an HLG output, and this camera streams HLG10. Otherwise they're SDR, the
+     * preview and the recording alike, as they always were.
+     */
+    @MainThread
+    private boolean drawsHlgThroughEffect(@NonNull CameraInfo cameraInfo) {
+        FrameEffect effect = mFrameEffect;
+        // A time-lapse is drawn in eight bits a channel, beside a preview that shares its input.
+        // An effect made for the other HDR setting is replaced at the next bind, so what it could
+        // draw decides nothing: a recording built before that bind would take its range.
+        return effect != null && mTimeLapse == null
+                && effect.isHdrInputAllowed() == effectCouldDrawHdr()
+                && drawnRange(getDynamicRange() == CameraView.DynamicRange.HDR,
+                        effect.drawsHlg(), streamsHlg(cameraInfo)) == DynamicRange.HLG_10_BIT;
+    }
+
+    /**
+     * The range frames drawn through an effect are streamed and drawn in: HLG10 where HDR is
+     * wanted, the effect draws HLG and the camera streams it; SDR otherwise. An effect draws HLG
+     * only, so a camera whose HDR is PQ alone draws SDR through it.
+     */
+    @NonNull
+    static DynamicRange drawnRange(boolean hdrWanted, boolean effectDrawsHlg,
+            boolean cameraStreamsHlg) {
+        return hdrWanted && effectDrawsHlg && cameraStreamsHlg
+                ? DynamicRange.HLG_10_BIT : DynamicRange.SDR;
+    }
+
+    /** Whether this camera streams HLG10. */
+    private static boolean streamsHlg(@NonNull CameraInfo cameraInfo) {
+        return cameraInfo.querySupportedDynamicRanges(
+                Collections.singleton(DynamicRange.HLG_10_BIT)).contains(DynamicRange.HLG_10_BIT);
+    }
+
+    /**
+     * The range a recording is made in: through an effect, the range frames are drawn in, so a
+     * recording is HDR through one of the library's renderers only where it can be drawn HLG and
+     * SDR otherwise; without one, the HDR range this camera and the recorder share, as before.
+     */
+    @MainThread
+    @NonNull
+    private DynamicRange recordingRange(@NonNull CameraInfo cameraInfo) {
+        if (!isDrawingFrames()) {
+            return selectedDynamicRange(cameraInfo);
+        }
+        return drawsHlgThroughEffect(cameraInfo) ? DynamicRange.HLG_10_BIT : DynamicRange.SDR;
+    }
+
+    /**
      * The effect to bind with, letting it go when the bind does not draw frames, so that the bind
-     * is the one that would have happened had nobody asked for an effect.
+     * is the one that would have happened had nobody asked for an effect. An effect set aside for
+     * another HDR setting is let go here too, after the unbind.
      */
     @Nullable private CameraEffect reconcileFrameEffect(boolean drawing) {
+        FrameEffect retired = mRetiredFrameEffect;
+        mRetiredFrameEffect = null;
+        if (retired != null) {
+            retired.release();
+        }
         if (drawing) {
             return mFrameEffect;
         }
@@ -4332,6 +4848,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     private void releaseFrameEffect() {
+        FrameEffect retired = mRetiredFrameEffect;
+        mRetiredFrameEffect = null;
+        if (retired != null) {
+            retired.release();
+        }
         FrameEffect effect = mFrameEffect;
         if (effect == null) return;
         mFrameEffect = null;
@@ -4429,9 +4950,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @MainThread
     @Nullable private DynamicRange hdrPreviewRange(@NonNull CameraInfo cameraInfo) {
-        // Frames drawn through GL are 8-bit by the time they reach the view.
-        if (!getHdrStreams().isAvailable()
-                || getFrameRenderer() != null || getCameraTextureProvider() != null) {
+        if (getFrameRenderer() != null || getCameraTextureProvider() != null) {
+            return drawnPreviewRange(cameraInfo);
+        }
+        if (!getHdrStreams().isAvailable()) {
             return null;
         }
         if (getDynamicRange() == CameraView.DynamicRange.HDR) {
@@ -4448,11 +4970,33 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return null;
     }
 
+    /**
+     * The range of a preview drawn through the effect: HLG10 where the effect draws HLG and the
+     * HLG is worth having, on a display that shows HDR or beside an HLG recording, which shares
+     * the effect's one output with the preview; otherwise left unspecified, which is SDR as
+     * frames drawn through GL always were. Brings the effect up to ask it.
+     */
+    @MainThread
+    @Nullable private DynamicRange drawnPreviewRange(@NonNull CameraInfo cameraInfo) {
+        if (!canBindFrameEffect(!mSurfaceProviders.isEmpty())) {
+            return null;
+        }
+        retireFrameEffectForHdr();
+        ensureFrameEffect();
+        if (!drawsHlgThroughEffect(cameraInfo)) {
+            return null;
+        }
+        return getHdrStreams().isAvailable() || mVideoCapture != null
+                ? DynamicRange.HLG_10_BIT : null;
+    }
+
     @Override public boolean isHdrPreviewSupported() {
         Camera camera = mActiveCamera;
-        if (Build.VERSION.SDK_INT < 33 || camera == null || isDrawingFrames()
-                || !getHdrStreams().isAvailable()) {
+        if (Build.VERSION.SDK_INT < 33 || camera == null || !getHdrStreams().isAvailable()) {
             return false;
+        }
+        if (isDrawingFrames()) {
+            return drawsHlgThroughEffect(camera.getCameraInfo());
         }
         for (DynamicRange range : camera.getCameraInfo().querySupportedDynamicRanges(
                 Collections.singleton(DynamicRange.HDR_UNSPECIFIED_10_BIT))) {
@@ -4473,10 +5017,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (hdrRange != null) {
             builder.setDynamicRange(hdrRange);
         }
-        if (allowStabilization && isStabilizationEnabled()
+        if (allowStabilization && wantsPreviewStabilization(cameraInfo)
                 && Preview.getPreviewCapabilities(cameraInfo).isStabilizationSupported()) {
             builder.setPreviewStabilizationEnabled(true);
         }
+        applyCaptureOptions(builder, cameraInfo);
         applyFaceDetection(builder, cameraInfo);
         Preview preview = builder.build();
         preview.setSurfaceProvider(mMainExecutor, request -> provideDisplaySurface(generation, request));
@@ -4784,7 +5329,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 .setTargetRotation(getTargetRotation())
                 .setFlashMode(getFlashMode())
                 .setCaptureMode(captureMode)
-                .setJpegQuality(getPictureQuality());
+                .setJpegQuality(stillJpegQuality());
+        applyCaptureOptions(builder, cameraInfo);
         // Checked against this camera as well as on request, since the lens may have changed.
         if (format == CameraView.PictureFormat.ULTRA_HDR && writesUltraHdr(cameraInfo)) {
             builder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR);
@@ -4827,8 +5373,36 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                         if (skew != null) {
                             onFrameReadout(skew);
                         }
+                        if (Build.VERSION.SDK_INT >= 28) {
+                            LensShifts.report(CameraXModule.this, result);
+                        }
                     }
                 });
+    }
+
+    /**
+     * Asks for how far optical stabilisation moves the picture, with each frame of a recording,
+     * where the camera can say: the recording keeps it beside the gyroscope.
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private void applyOisData(@NonNull VideoCapture.Builder<Recorder> builder,
+            @NonNull CameraInfo cameraInfo) {
+        if (Build.VERSION.SDK_INT < 28) {
+            return;
+        }
+        int[] modes = Camera2CameraInfo.from(cameraInfo).getCameraCharacteristic(
+                CameraCharacteristics.STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES);
+        if (modes == null) {
+            return;
+        }
+        for (int mode : modes) {
+            if (mode == CameraCharacteristics.STATISTICS_OIS_DATA_MODE_ON) {
+                new Camera2Interop.Extender<>(builder).setCaptureRequestOption(
+                        CaptureRequest.STATISTICS_OIS_DATA_MODE,
+                        CaptureRequest.STATISTICS_OIS_DATA_MODE_ON);
+                return;
+            }
+        }
     }
 
     /**
@@ -4846,7 +5420,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 .setTargetRotation(getTargetRotation())
                 .setFlashMode(getFlashMode())
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                .setJpegQuality(getPictureQuality())
+                .setJpegQuality(stillJpegQuality())
                 .build();
     }
 
@@ -4957,7 +5531,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         CameraView.PictureFormat before = getPictureFormat();
         super.setPictureFormat(format);
         if (getPictureFormat() != before) {
-            // The format belongs to the use case, not to a capture.
+            // The format belongs to the use case, not to a capture. So does the JPEG's quality,
+            // which is the highest for a picture that is to be encoded as HEIF.
             rebindConfiguration();
         }
     }

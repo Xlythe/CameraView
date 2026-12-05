@@ -57,6 +57,12 @@ import java.util.List;
  * recorder ends on its own at a limit, the first frame captured once the recorder started
  * stands in.</p>
  *
+ * <p>CameraX's recorder takes the frames captured from its own start, and says it started only
+ * afterwards, on the main thread, which can be busy then: by the time it is heard, the movie's
+ * first frames can have been captured. So its frames are heard of from the moment it is asked to
+ * start, and those captured before it said so are matched against the movie's with the rest,
+ * though the first frame that stands in is still the first captured once it said so.</p>
+ *
  * <p>An encoder that falls behind can drop the last frames as well as the first, which leaves
  * that count short. Where every frame was heard of as the camera captured it, the movie's own
  * frame times are matched against the frames heard of, near the count's answer: a camera that
@@ -125,8 +131,21 @@ final class MotionRecorder implements SensorEventListener {
     /** How many of a movie's last frame intervals give its frame interval near its end. */
     private static final int END_INTERVALS = 15;
 
-    /** How far from the counted start the movie's frames are matched, either way: a second. */
+    /**
+     * How far before the counted start the movie's frames are matched, and after it where the
+     * recorder's stop isn't known: a second.
+     */
     private static final long MATCH_REACH_NS = 1_000_000_000L;
+
+    /**
+     * How many of the movie's frame intervals a start may lie past the one that has its last
+     * frame land on the recorder's stop. The recorder keeps no frame captured after its stop, so
+     * a start any later has the movie outrun it; the frames allow for a frame captured as the
+     * stop was noted. The stop bounds it rather than the last frame heard of, since frames
+     * captured before the stop can go unheard: up to a quarter of a second of them on an API 28
+     * emulator.
+     */
+    private static final int MATCH_LATE_FRAMES = 2;
 
     /** How close a movie frame must land to a frame heard of to match it: 2 ms. */
     private static final long MATCH_TOLERANCE_NS = 2_000_000L;
@@ -205,6 +224,13 @@ final class MotionRecorder implements SensorEventListener {
     private long mRecorderStartNs = -1;
 
     /**
+     * When the frames heard of start being kept, on the elapsed-realtime clock, in nanoseconds:
+     * when the recorder was asked to start, for one that says only later that it has, or else
+     * when it started; -1 until either. Guarded by this recorder.
+     */
+    private long mHeardFromNs = -1;
+
+    /**
      * When the camera captured the video's first frame, the first it captured once the recorder
      * started, on the elapsed-realtime clock, in nanoseconds, or -1 until it has. Guarded by
      * this recorder.
@@ -231,7 +257,7 @@ final class MotionRecorder implements SensorEventListener {
     private long mLastFrameNs = -1;
 
     /**
-     * When each frame heard of since the recorder started was captured, on the elapsed-realtime
+     * When each frame heard of since {@link #mHeardFromNs} was captured, on the elapsed-realtime
      * clock, in nanoseconds, the first {@link #mFrameCount} in use. Guarded by this recorder.
      */
     @NonNull
@@ -318,6 +344,44 @@ final class MotionRecorder implements SensorEventListener {
         }
     }
 
+    /**
+     * The most lens shifts kept: an hour of a camera that measures its lens a thousand times a
+     * second, which is more than any reports.
+     */
+    private static final int MAX_LENS_SHIFTS = 3600 * 1000;
+
+    /** How far optical stabilisation moved the lens's optical centre at one moment. */
+    static final class LensShift {
+        /** When it was measured, on the elapsed-realtime clock, in nanoseconds. */
+        final long timeNs;
+
+        /** How far, in pixels of the sensor's active array, along its rows. */
+        final float x;
+
+        /** How far, in pixels of the sensor's active array, down its columns. */
+        final float y;
+
+        /**
+         * The width of the part of the active array the frame's picture was cut from, in its
+         * pixels, which says how many of them each of the video's pixels spans.
+         */
+        final float regionWidth;
+
+        /** The height of the part of the active array the frame's picture was cut from. */
+        final float regionHeight;
+
+        LensShift(long timeNs, float x, float y, float regionWidth, float regionHeight) {
+            this.timeNs = timeNs;
+            this.x = x;
+            this.y = y;
+            this.regionWidth = regionWidth;
+            this.regionHeight = regionHeight;
+        }
+    }
+
+    /** The lens shifts so far, in the order the camera reported them, guarded by itself. */
+    private final List<LensShift> mLensShifts = new ArrayList<>();
+
     /** Where a recording's motion is timed from, as it stood when the recording ended. */
     static final class Anchors {
         /**
@@ -363,7 +427,8 @@ final class MotionRecorder implements SensorEventListener {
         final boolean mirrored;
 
         /**
-         * When each frame heard of since the recorder started was captured, rising, on the
+         * When each frame heard of since the recorder started, or since it was asked to start
+         * for one that says only later that it has, was captured, rising, on the
          * elapsed-realtime clock.
          */
         @NonNull
@@ -480,6 +545,7 @@ final class MotionRecorder implements SensorEventListener {
             int uprightTurn) {
         stop();
         clearReadings();
+        clearLensShifts();
         mAxes = axes(sensorOrientation, front);
         mTimeScale = timeScale > 0 ? timeScale : 1;
         mUprightTurn = uprightTurn;
@@ -487,6 +553,7 @@ final class MotionRecorder implements SensorEventListener {
         mFramesShown = false;
         mStartNs = now();
         mRecorderStartNs = -1;
+        mHeardFromNs = -1;
         mFirstFrameNs = -1;
         mRecorderStopNs = -1;
         mRecorderStoppedItself = false;
@@ -562,9 +629,13 @@ final class MotionRecorder implements SensorEventListener {
     void discard() {
         stop();
         clearReadings();
+        clearLensShifts();
     }
 
-    /** Forgets the readings, and those held to be merged. */
+    /**
+     * Forgets the readings, and those held to be merged. The lens shifts are handed over apart,
+     * after the readings, so they stay.
+     */
     @AnyThread
     private void clearReadings() {
         synchronized (mReadings) {
@@ -574,6 +645,77 @@ final class MotionRecorder implements SensorEventListener {
             Arrays.fill(mHeldTimes, 0);
             Arrays.fill(mHeldValues, 0);
         }
+    }
+
+    /** Forgets the lens shifts. */
+    @AnyThread
+    private void clearLensShifts() {
+        synchronized (mLensShifts) {
+            mLensShifts.clear();
+        }
+    }
+
+    /**
+     * Notes how far optical stabilisation moved the lens's optical centre during a frame, as
+     * the camera measured it while recording, each shift at its moment on the camera's clock.
+     *
+     * @param regionWidth the width of the part of the active array the frame's picture was cut
+     *     from
+     * @param regionHeight that part's height
+     */
+    @AnyThread
+    void onLensShifts(@NonNull long[] timestampsNs, @NonNull float[] xShifts,
+            @NonNull float[] yShifts, float regionWidth, float regionHeight) {
+        onLensShifts(timestampsNs, xShifts, yShifts, regionWidth, regionHeight, monotonicNow(),
+                now());
+    }
+
+    /** Notes lens shifts, with both clocks read as they arrived. */
+    @VisibleForTesting
+    void onLensShifts(@NonNull long[] timestampsNs, @NonNull float[] xShifts,
+            @NonNull float[] yShifts, float regionWidth, float regionHeight,
+            long monotonicNowNs, long elapsedNowNs) {
+        if (!isRecording() || !(regionWidth > 0) || !(regionHeight > 0)) {
+            return;
+        }
+        int count = Math.min(timestampsNs.length, Math.min(xShifts.length, yShifts.length));
+        synchronized (mLensShifts) {
+            for (int i = 0; i < count && mLensShifts.size() < MAX_LENS_SHIFTS; i++) {
+                mLensShifts.add(new LensShift(toElapsedRealtime(timestampsNs[i], monotonicNowNs,
+                        elapsedNowNs), xShifts[i], yShifts[i], regionWidth, regionHeight));
+            }
+        }
+    }
+
+    /**
+     * Hands over the lens shifts measured, and forgets them: on the recording's own clock, as
+     * {@link #takeReadings} hands over the readings, with those measured while the recorder was
+     * paused left out.
+     */
+    @AnyThread
+    @NonNull
+    List<LensShift> takeLensShifts() {
+        List<Pause> pauses;
+        synchronized (this) {
+            pauses = new ArrayList<>(mPauses);
+        }
+        List<LensShift> shifts;
+        synchronized (mLensShifts) {
+            shifts = new ArrayList<>(mLensShifts);
+            mLensShifts.clear();
+        }
+        if (pauses.isEmpty()) {
+            return shifts;
+        }
+        List<LensShift> recorded = new ArrayList<>(shifts.size());
+        for (LensShift shift : shifts) {
+            long timeNs = recordedNs(pauses, shift.timeNs);
+            if (timeNs != PAUSED) {
+                recorded.add(timeNs == shift.timeNs ? shift : new LensShift(timeNs, shift.x,
+                        shift.y, shift.regionWidth, shift.regionHeight));
+            }
+        }
+        return recorded;
     }
 
     /**
@@ -614,6 +756,24 @@ final class MotionRecorder implements SensorEventListener {
     }
 
     /**
+     * Notes that the recorder is asked to start now, for a recorder that says only later that it
+     * has: the frames the camera captures from now on are kept, to be matched against the
+     * movie's, since the recorder can take some of them before it says it started.
+     */
+    @AnyThread
+    synchronized void onRecorderStarting() {
+        onRecorderStarting(now());
+    }
+
+    /** Notes when the recorder was asked to start, on the elapsed-realtime clock. */
+    @VisibleForTesting
+    synchronized void onRecorderStarting(long elapsedNs) {
+        mHeardFromNs = elapsedNs;
+        mFramesShown = false;
+        mFrameCount = 0;
+    }
+
+    /**
      * Notes that the recorder starts taking frames now: the first frame the camera captures
      * from now on is the video's first.
      */
@@ -624,19 +784,25 @@ final class MotionRecorder implements SensorEventListener {
 
     /**
      * Notes when the recorder started taking frames, on the elapsed-realtime clock. Paused before
-     * then, it starts paused, as a recorder told to pause before it started does.
+     * then, it starts paused, as a recorder told to pause before it started does. The frames
+     * heard of since it was asked to start are kept, unless it starts paused, when it keeps none
+     * of them.
      */
     @VisibleForTesting
     synchronized void onRecorderStarted(long elapsedNs) {
+        boolean paused = isPausedLocked();
+        boolean asked = mHeardFromNs >= 0 && mHeardFromNs <= elapsedNs && mRecorderStartNs < 0;
         mRecorderStartNs = elapsedNs;
-        mFramesShown = false;
         mFirstFrameNs = -1;
         mRecorderStopNs = -1;
         mRecorderStoppedItself = false;
         mLastFrameNs = -1;
-        mFrameCount = 0;
         mReadoutNs = 0;
-        boolean paused = isPausedLocked();
+        if (!asked || paused) {
+            mHeardFromNs = elapsedNs;
+            mFramesShown = false;
+            mFrameCount = 0;
+        }
         mPauses.clear();
         if (paused) {
             mPauses.add(new Pause(elapsedNs, Long.MAX_VALUE, 0));
@@ -768,19 +934,24 @@ final class MotionRecorder implements SensorEventListener {
     @VisibleForTesting
     synchronized void onFrame(long timestampNs, long monotonicNowNs, long elapsedNowNs,
             boolean shown) {
-        if (mRecorderStartNs < 0) {
+        if (mHeardFromNs < 0) {
             return;
         }
         mFramesShown |= shown;
         long elapsedNs = toElapsedRealtime(timestampNs, monotonicNowNs, elapsedNowNs);
-        if (elapsedNs < mRecorderStartNs) {
+        if (elapsedNs < mHeardFromNs) {
             return;
         }
-        if (mFirstFrameNs < 0) {
-            mFirstFrameNs = elapsedNs;
-        }
-        if ((mRecorderStopNs < 0 || elapsedNs <= mRecorderStopNs) && elapsedNs > mLastFrameNs) {
-            mLastFrameNs = elapsedNs;
+        // One captured before the recorder said it started is only matched: the first frame
+        // that stands in is one it certainly took.
+        if (mRecorderStartNs >= 0 && elapsedNs >= mRecorderStartNs) {
+            if (mFirstFrameNs < 0) {
+                mFirstFrameNs = elapsedNs;
+            }
+            if ((mRecorderStopNs < 0 || elapsedNs <= mRecorderStopNs)
+                    && elapsedNs > mLastFrameNs) {
+                mLastFrameNs = elapsedNs;
+            }
         }
         if (mFrameCount < MAX_FRAMES) {
             if (mFrameCount == mFrames.length) {
@@ -814,9 +985,11 @@ final class MotionRecorder implements SensorEventListener {
         if (!mPauses.isEmpty()) {
             long[] recorded = recordedFrames(mPauses, frames);
             // Paused as it started, the recorder's first frame is the first after the pause.
-            firstFrameNs = mFirstFrameNs >= 0 && recordedNs(mPauses, mFirstFrameNs) == PAUSED
-                    && recorded.length > 0
-                    ? recorded[0] : recordedNs(mPauses, firstFrameNs, true);
+            long resumedFrameNs = mFirstFrameNs >= 0
+                    && recordedNs(mPauses, mFirstFrameNs) == PAUSED
+                    ? firstRecordedFrame(mPauses, frames, mRecorderStartNs) : -1;
+            firstFrameNs = resumedFrameNs >= 0 ? recordedNs(mPauses, resumedFrameNs)
+                    : recordedNs(mPauses, firstFrameNs, true);
             if (lastFrameNs >= 0 && recordedNs(mPauses, lastFrameNs) == PAUSED) {
                 // Stopped while paused, or before a frame came after the pause: the recorder's
                 // last frame is the last before it.
@@ -864,6 +1037,22 @@ final class MotionRecorder implements SensorEventListener {
             }
         }
         return Arrays.copyOf(recorded, count);
+    }
+
+    /**
+     * The first frame heard of that the recorder kept from a moment on, on the elapsed-realtime
+     * clock, or -1 if none.
+     *
+     * @param heardNs when each frame heard of was captured, rising, on the elapsed-realtime clock
+     */
+    private static long firstRecordedFrame(@NonNull List<Pause> pauses, @NonNull long[] heardNs,
+            long fromNs) {
+        for (long frameNs : heardNs) {
+            if (frameNs >= fromNs && recordedNs(pauses, frameNs) != PAUSED) {
+                return frameNs;
+            }
+        }
+        return -1;
     }
 
     /**
@@ -942,14 +1131,25 @@ final class MotionRecorder implements SensorEventListener {
     @WorkerThread
     static boolean writeQuietly(@NonNull File video, @NonNull List<Reading> readings,
             @NonNull Anchors anchors) {
+        return writeQuietly(video, readings, Collections.<LensShift>emptyList(), anchors);
+    }
+
+    /**
+     * Writes readings into a recording as its motion track, and the lens shifts measured with it
+     * as its lens-shift track, both timed from its first frame as {@link #firstFrameNs} finds it,
+     * with a failure logged: the recording is still whole without them.
+     *
+     * @return whether a motion track was written
+     */
+    @WorkerThread
+    static boolean writeQuietly(@NonNull File video, @NonNull List<Reading> readings,
+            @NonNull List<LensShift> shifts, @NonNull Anchors anchors) {
         try {
             long[] frameTimesUs = Mp4Container.videoFrameTimesUs(video);
             long spanUs = spanUs(frameTimesUs);
             long frameUs = endFrameIntervalUs(frameTimesUs);
             long countedNs = firstFrameNs(anchors, spanUs, frameUs);
-            long firstFrameNs = anchors.framesShown || frameTimesUs == null ? countedNs
-                    : matchFrames(countedNs, anchors.frames, framesBeforePause(frameTimesUs,
-                            countedNs, anchors.pausedNs, anchors.timeScale), anchors.timeScale);
+            long firstFrameNs = firstFrameNs(anchors, frameTimesUs);
             int fileTurn = MediaTags.open(video).getRotation();
             int pictureTurn = pictureTurn(anchors.uprightTurn, fileTurn, anchors.mirrored);
             Log.d(TAG, "The stored picture is the sensor's turned " + pictureTurn
@@ -962,16 +1162,156 @@ final class MotionRecorder implements SensorEventListener {
                     ? ", frames as shown" : "") + ") less the movie's " + spanUs + " us at "
                     + anchors.timeScale + "x, or the first frame after the recorder started, "
                     + anchors.firstFrameNs + " ns");
-            boolean written = write(video, readings, firstFrameNs, anchors.timeScale,
-                    pictureTurn);
+            boolean written = !readings.isEmpty()
+                    && write(video, readings, firstFrameNs, anchors.timeScale, pictureTurn);
             if (written) {
                 describeReadout(video, anchors.readoutNs, pictureTurn);
+            }
+            if (!shifts.isEmpty() && !writeLensShifts(video, shifts, firstFrameNs,
+                    anchors.timeScale, pictureTurn, anchors.mirrored)) {
+                Log.d(TAG, "Wrote none of the " + shifts.size() + " lens shifts into " + video);
             }
             return written;
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "Unable to write the camera's motion into " + video, e);
             return false;
         }
+    }
+
+    /**
+     * When a finished recording's first frame was captured, on the elapsed-realtime clock: the
+     * frame counted back from the last one before the stop, matched against the frames the
+     * camera was heard to capture, as the motion track is timed. Anything else written into the
+     * movie by the time it was captured, such as sound recorded apart from it, is lined up by
+     * this.
+     */
+    @WorkerThread
+    static long firstFrameNs(@NonNull File video, @NonNull Anchors anchors) throws IOException {
+        return firstFrameNs(anchors, Mp4Container.videoFrameTimesUs(video));
+    }
+
+    /** {@link #firstFrameNs(File, Anchors)}, for the movie's frame times already read. */
+    @VisibleForTesting
+    static long firstFrameNs(@NonNull Anchors anchors, @Nullable long[] frameTimesUs) {
+        long spanUs = spanUs(frameTimesUs);
+        long frameUs = endFrameIntervalUs(frameTimesUs);
+        long countedNs = firstFrameNs(anchors, spanUs, frameUs);
+        // Only the frames before the first pause are matched: the recorder times the rest by its
+        // own clock.
+        return anchors.framesShown || frameTimesUs == null ? countedNs
+                : matchFrames(countedNs, latestStartNs(anchors, countedNs, spanUs, frameUs),
+                        anchors.frames, framesBeforePause(frameTimesUs, countedNs,
+                                anchors.pausedNs, anchors.timeScale), anchors.timeScale);
+    }
+
+    /**
+     * The latest the movie's first frame can have been captured, on the elapsed-realtime clock:
+     * where its last frame lands on the recorder's stop, plus {@link #MATCH_LATE_FRAMES} of its
+     * frame intervals. Where the stop isn't known, the count is the first frame captured once
+     * the recorder started, which the recorder's real first frame can follow by several frames
+     * while its encoder starts, so the bound is {@link #MATCH_REACH_NS} past it.
+     *
+     * @param countedNs where counting put the first frame, on the elapsed-realtime clock
+     * @param spanUs how far apart the movie shows its first and last frames, or -1
+     * @param frameUs the movie's frame interval near its end, or -1
+     */
+    @VisibleForTesting
+    static long latestStartNs(@NonNull Anchors anchors, long countedNs, long spanUs,
+            long frameUs) {
+        if (anchors.stopNs < 0 || spanUs < 0 || frameUs <= 0) {
+            return countedNs + MATCH_REACH_NS;
+        }
+        long latestNs = anchors.stopNs - captureNs(spanUs, anchors.timeScale)
+                + MATCH_LATE_FRAMES * captureNs(frameUs, anchors.timeScale);
+        return Math.max(countedNs, latestNs);
+    }
+
+    /**
+     * Writes lens shifts into a video as its lens-shift track, each at its time on the movie's
+     * clock, as {@link #write} times readings, and in pixels of the picture as the video stores
+     * it, along its x and y.
+     *
+     * @param firstFrameNs when the video's first frame was captured, on the elapsed-realtime
+     *     clock
+     * @param timeScale how much longer the movie shows a moment than it took
+     * @param pictureTurn how far the stored picture, flipped back if it is mirrored, is turned
+     *     clockwise from the sensor's
+     * @param mirrored whether the video stores the picture mirrored
+     */
+    @WorkerThread
+    @VisibleForTesting
+    static boolean writeLensShifts(@NonNull File video, @NonNull List<LensShift> shifts,
+            long firstFrameNs, double timeScale, int pictureTurn, boolean mirrored)
+            throws IOException {
+        MediaTags tags = MediaTags.open(video);
+        int[] upright = tags.getVideoSize();
+        if (upright == null) {
+            return false;
+        }
+        boolean sideways = tags.getRotation() % 180 != 0;
+        int storedWidth = sideways ? upright[1] : upright[0];
+        int storedHeight = sideways ? upright[0] : upright[1];
+        List<LensShift> sorted = new ArrayList<>(shifts);
+        Collections.sort(sorted, new Comparator<LensShift>() {
+            @Override
+            public int compare(LensShift a, LensShift b) {
+                return Long.compare(a.timeNs, b.timeNs);
+            }
+        });
+        long[] timesNs = new long[sorted.size()];
+        for (int i = 0; i < timesNs.length; i++) {
+            timesNs[i] = sorted.get(i).timeNs;
+        }
+        long[] timesUs = timesUs(timesNs, firstFrameNs, Mp4Container.firstVideoFrameUs(video),
+                timeScale);
+        List<byte[]> samples = new ArrayList<>();
+        List<Long> times = new ArrayList<>();
+        for (int i = 0; i < sorted.size(); i++) {
+            if (timesUs[i] >= 0) {
+                double[] stored = storedShift(sorted.get(i), storedWidth, storedHeight,
+                        pictureTurn, mirrored);
+                samples.add(LensShiftTrack.encode((float) stored[0], (float) stored[1]));
+                times.add(timesUs[i]);
+            }
+        }
+        if (samples.isEmpty()) {
+            return false;
+        }
+        long[] kept = new long[times.size()];
+        for (int i = 0; i < kept.length; i++) {
+            kept[i] = times.get(i);
+        }
+        return Mp4Container.addLensShifts(video, samples, kept);
+    }
+
+    /**
+     * A lens shift in pixels of the picture as the video stores it, along its x and y. The
+     * stored picture is taken as the frame's region of the sensor, cropped about its centre to
+     * the picture's shape and scaled to its size, so one of the picture's pixels spans as many
+     * of the sensor's as the dimension that fills it says. Turned with the picture, and for a
+     * mirrored picture, mirrored with it.
+     *
+     * @param storedWidth the width of the picture as the video stores it
+     * @param storedHeight its height
+     * @param pictureTurn how far the stored picture, flipped back if it is mirrored, is turned
+     *     clockwise from the sensor's
+     * @param mirrored whether the video stores the picture mirrored
+     */
+    @VisibleForTesting
+    @NonNull
+    static double[] storedShift(@NonNull LensShift shift, int storedWidth, int storedHeight,
+            int pictureTurn, boolean mirrored) {
+        boolean sideways = (Math.round(pictureTurn / 90f) % 2) != 0;
+        double sensorWidth = sideways ? storedHeight : storedWidth;
+        double sensorHeight = sideways ? storedWidth : storedHeight;
+        double scale = Math.max(sensorWidth / shift.regionWidth,
+                sensorHeight / shift.regionHeight);
+        double[] stored = turned(new double[] {shift.x * scale, shift.y * scale},
+                ((Math.round(pictureTurn / 90f) % 4) + 4) % 4 * 90);
+        if (mirrored) {
+            stored[0] = -stored[0];
+        }
+        return stored;
     }
 
     /**
@@ -1246,17 +1586,20 @@ final class MotionRecorder implements SensorEventListener {
 
     /**
      * When the movie's first frame was captured, by matching its frames against those heard of
-     * near where counting put it: the frame heard of, within {@link #MATCH_REACH_NS}, from which
-     * the most of the movie's frames land on frames heard of, the nearest to the count where
-     * several do. The count stands where no frame heard of is near it.
+     * near where counting put it: the frame heard of, from {@link #MATCH_REACH_NS} before the
+     * count to the latest start, from which the most of the movie's frames land on frames heard
+     * of, the nearest to the count where several do. The count stands where no frame heard of is
+     * near it.
      *
      * @param countedNs where counting put the first frame, on the elapsed-realtime clock
+     * @param latestNs the latest the first frame can have been captured, as
+     *     {@link #latestStartNs} finds it
      * @param heardNs when each frame heard of was captured, rising
      * @param frameTimesUs where the movie shows each frame, rising, from its first
      * @param timeScale how much longer the movie shows a moment than it took
      */
     @VisibleForTesting
-    static long matchFrames(long countedNs, @NonNull long[] heardNs,
+    static long matchFrames(long countedNs, long latestNs, @NonNull long[] heardNs,
             @NonNull long[] frameTimesUs, double timeScale) {
         if (heardNs.length == 0 || frameTimesUs.length == 0) {
             return countedNs;
@@ -1271,7 +1614,8 @@ final class MotionRecorder implements SensorEventListener {
         long best = countedNs;
         int bestScore = -1;
         int from = lowerBound(heardNs, countedNs - MATCH_REACH_NS);
-        for (int j = from; j < heardNs.length && heardNs[j] <= countedNs + MATCH_REACH_NS; j++) {
+        for (int j = from; j < heardNs.length && heardNs[j] <= latestNs + MATCH_TOLERANCE_NS;
+                j++) {
             int score = 0;
             for (long offsetNs : offsetsNs) {
                 if (isHeard(heardNs, heardNs[j] + offsetNs)) {
@@ -1432,10 +1776,26 @@ final class MotionRecorder implements SensorEventListener {
     @NonNull
     static long[] timesUs(@NonNull List<Reading> sorted, long firstFrameNs, long firstFrameUs,
             double timeScale) {
-        long[] times = new long[sorted.size()];
+        long[] timesNs = new long[sorted.size()];
+        for (int i = 0; i < timesNs.length; i++) {
+            timesNs[i] = sorted.get(i).timeNs;
+        }
+        return timesUs(timesNs, firstFrameNs, firstFrameUs, timeScale);
+    }
+
+    /**
+     * Each moment's time on the movie's clock, in microseconds, as {@link #timesUs(List, long,
+     * long, double)} gives a reading's.
+     *
+     * @param sortedNs the moments, rising, on the elapsed-realtime clock
+     */
+    @NonNull
+    static long[] timesUs(@NonNull long[] sortedNs, long firstFrameNs, long firstFrameUs,
+            double timeScale) {
+        long[] times = new long[sortedNs.length];
         long previous = -1;
         for (int i = 0; i < times.length; i++) {
-            long sinceNs = sorted.get(i).timeNs - firstFrameNs;
+            long sinceNs = sortedNs[i] - firstFrameNs;
             if (timeScale != 1) {
                 sinceNs = Math.round(sinceNs * timeScale);
             }
