@@ -38,6 +38,8 @@ import com.xlythe.view.camera.shadow.ShadowConfiguredEgl14;
 import com.xlythe.view.camera.shadow.ShadowFrameSurfaceTexture;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
 import com.xlythe.view.camera.shadow.ShadowRecordingGles20;
+import com.xlythe.view.camera.shadow.ShadowSurfaceInputMediaCodec;
+import com.xlythe.view.camera.shadow.ShadowTimedAudioRecord;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
 import org.junit.After;
@@ -75,7 +77,9 @@ import java.util.List;
         ShadowConfiguredEgl14.class,
         ShadowGeotaggingMediaRecorder.class,
         ShadowFrameSurfaceTexture.class,
-        ShadowRecordingGles20.class},
+        ShadowRecordingGles20.class,
+        ShadowSurfaceInputMediaCodec.class,
+        ShadowTimedAudioRecord.class},
         qualifiers = "w360dp-h800dp-xxxhdpi")
 public class HdrEffectCamera2Test {
     /** A GPU that samples raw Y'CbCr. */
@@ -107,6 +111,7 @@ public class HdrEffectCamera2Test {
         ShadowMediaCodecList.reset();
         Camera2Module.resetMain10Level();
         ShadowGeotaggingMediaRecorder.forgetLocation();
+        ShadowTimedAudioRecord.reset();
         // Encoders that pass what goes in straight out, which is all a recorder's plumbing needs.
         ShadowMediaCodec.addEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC,
                 new ShadowMediaCodec.CodecConfig(4096, 4096, (in, out) -> out.put(in)));
@@ -442,6 +447,42 @@ public class HdrEffectCamera2Test {
         module.stopRecording();
         settle();
         assertNoTenBitOutput(lastSession());
+    }
+
+    /**
+     * An HDR recording drawn through a filter doesn't pause, since the HLG recorder that writes
+     * it has no pause: asking leaves it recording, unpaused, and nothing reaches for a
+     * MediaRecorder it doesn't have.
+     */
+    @Test
+    public void aFilteredHdrRecordingDoesNotPause() {
+        givenTenBitCameras(DynamicRangeProfiles.STANDARD | DynamicRangeProfiles.HLG10);
+        givenHlgWindows();
+        givenMain10Encoder();
+        module.setDynamicRange(CameraView.DynamicRange.HDR);
+        module.setFrameRenderer(new ColorFilter(ColorMatrix.sepia()));
+        module.open();
+        settle();
+        assertFalse("the next recording goes to an HLG recorder",
+                module.isRecordingPauseSupported());
+
+        module.startRecording(output);
+        settle();
+        VideoSession session = (VideoSession) activeSession();
+        assertTrue(session.recordsThroughHlgRecorder());
+        assertFalse(module.isRecordingPauseSupported());
+        module.pauseRecording();
+        session.pauseRecording();
+        session.resumeRecording();
+        settle();
+
+        assertTrue(module.isRecording());
+        assertFalse(module.isRecordingPaused());
+        module.stopRecording();
+        settle();
+        module.setFrameRenderer(null);
+        settle();
+        assertTrue("an HDR recording without a filter pauses", module.isRecordingPauseSupported());
     }
 
     /**
