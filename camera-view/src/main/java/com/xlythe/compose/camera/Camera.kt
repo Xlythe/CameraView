@@ -1416,6 +1416,7 @@ private class CameraControllerImpl(
         view.keyHoldAction = action.toCameraView()
     }
 
+    @RequiresPermission(Manifest.permission.CAMERA)
     override fun enterAr(onTrackingChanged: (CameraView.ArTracking) -> Unit): Boolean {
         val view = getView()
         if (view == null) {
