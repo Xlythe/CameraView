@@ -75,6 +75,7 @@ class CameraSettingsTest {
     }
 
     /** Every setting survives the activity being recreated, and the first values are set once. */
+    @Suppress("DEPRECATION")
     @Test
     fun theSettingsSurviveRecreation() {
         val restoration = StateRestorationTester(compose)
@@ -104,6 +105,7 @@ class CameraSettingsTest {
             pictureFormat = PictureFormat.RAW_JPEG
             dynamicRange = DynamicRange.HDR
             extension = Extension.NIGHT
+            photoMode = PhotoMode.HDR
             pictureQuality = 80
             stabilizationEnabled = true
             lowLightBoostEnabled = true
@@ -164,6 +166,7 @@ class CameraSettingsTest {
         assertEquals(PictureFormat.RAW_JPEG, after.pictureFormat)
         assertEquals(DynamicRange.HDR, after.dynamicRange)
         assertEquals(Extension.NIGHT, after.extension)
+        assertEquals(PhotoMode.HDR, after.photoMode)
         assertEquals(80, after.pictureQuality)
         assertEquals(true, after.stabilizationEnabled)
         assertEquals(true, after.lowLightBoostEnabled)
@@ -529,6 +532,35 @@ class CameraSettingsTest {
         assertEquals(CameraView.VideoCodec.AUTO, requireCameraView().videoCodec)
         assertEquals(CameraView.VIDEO_BIT_RATE_AUTO, requireCameraView().videoBitRate)
         assertFalse(requireCameraView().isTimecodeEnabled)
+    }
+
+    /**
+     * The photo mode in the settings reaches the camera. The deprecated extension asks for its
+     * mode through the camera's own processing, and a photo mode takes its place.
+     */
+    @Suppress("DEPRECATION")
+    @Test
+    fun thePhotoModeReachesTheCamera() {
+        val settings = CameraSettings().apply { photoMode = PhotoMode.NIGHT }
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertEquals(CameraView.PhotoMode.NIGHT, requireCameraView().photoMode)
+
+        settings.photoMode = PhotoMode.NONE
+        settings.extension = Extension.BOKEH
+        compose.waitForIdle()
+        assertEquals(CameraView.PhotoMode.BACKGROUND_BLUR, requireCameraView().photoMode)
+        assertEquals(CameraView.Extension.BOKEH, requireCameraView().extension)
+
+        settings.photoMode = PhotoMode.HDR
+        compose.waitForIdle()
+        assertEquals("a photo mode takes the extension's place",
+                CameraView.PhotoMode.HDR, requireCameraView().photoMode)
+
+        settings.photoMode = PhotoMode.NONE
+        settings.extension = Extension.NONE
+        compose.waitForIdle()
+        assertEquals(CameraView.PhotoMode.NONE, requireCameraView().photoMode)
     }
 
     /** The grid and the level are off unless asked for, and reach the camera when they change. */

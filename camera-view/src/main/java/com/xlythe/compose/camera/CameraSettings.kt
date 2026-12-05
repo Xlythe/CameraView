@@ -116,7 +116,29 @@ class CameraSettings {
     /** The dynamic range videos are recorded in. */
     var dynamicRange by mutableStateOf(DynamicRange.SDR)
 
-    /** An optional vendor photo-processing extension. */
+    /**
+     * A photo mode, such as night, on a camera that lists it in [CameraState.supportedPhotoModes]:
+     * through the phone maker's own processing where the camera has it, and the library's where
+     * it does not, as CameraView.setPhotoMode describes. While one is on, the camera shows a
+     * preview and takes pictures and does nothing else: a recording fails, frame analysis,
+     * barcode scanning, background replacement, face masks and sweeps are refused, a stream
+     * throws, a burst takes nothing, the flash never fires, the torch, low-light boost and
+     * stabilization stay off, [Camera]'s frameRenderer and cameraTextureProvider are kept but not
+     * called, and pictures are JPEGs, but for the camera's own HDR with [PictureFormat.ULTRA_HDR]
+     * where it writes it. A mode set while one of those is running is refused. A mode can take a
+     * second or more to capture.
+     */
+    var photoMode by mutableStateOf(PhotoMode.NONE)
+
+    /**
+     * One of the phone maker's own photo modes, which runs only through the camera's own
+     * processing: a camera without it takes ordinary pictures. A [photoMode] other than
+     * [PhotoMode.NONE] takes its place.
+     */
+    @Deprecated("Use photoMode, where Extension.BOKEH is PhotoMode.BACKGROUND_BLUR and each " +
+        "other value keeps its name, and which runs through the library's processing where the " +
+        "camera has none.")
+    @Suppress("DEPRECATION")
     var extension by mutableStateOf(Extension.NONE)
 
     /** How hard a still is compressed, from 1 to 100. */
@@ -351,6 +373,7 @@ class CameraSettings {
          * Saves every setting, so [rememberCameraSettings] brings them back after a rotation or
          * process death. Enums are saved by name, which outlasts a change in their order.
          */
+        @Suppress("DEPRECATION")
         val Saver: Saver<CameraSettings, *> = listSaver(
             save = {
                 listOf(
@@ -379,6 +402,7 @@ class CameraSettings {
                     it.falseColorEnabled,
                     it.videoFrameRate, it.videoCodec.name, it.videoBitRate, it.timecodeEnabled,
                     it.aspectRatio.name,
+                    it.photoMode.name,
                 )
             },
             restore = { saved ->
@@ -439,6 +463,7 @@ class CameraSettings {
                     videoBitRate = saved[52] as Int
                     timecodeEnabled = saved[53] as Boolean
                     aspectRatio = AspectRatio.valueOf(saved[54] as String)
+                    photoMode = PhotoMode.valueOf(saved[55] as String)
                 }
             },
         )

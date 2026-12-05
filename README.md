@@ -39,7 +39,8 @@ needs API 21 and `com.google.mlkit:barcode-scanning` in your own dependencies, b
 replacement API 21 and `com.google.mlkit:segmentation-selfie`, frame analysis and frame renderers
 API 21, streaming API 18 and recording API 16. Without them, `enterBarcodeScanner`,
 `enterBackgroundReplacement`, `startFrameAnalysis` and `isFrameEffectSupported` return false and
-`startRecording` reports `UnsupportedFeature`.
+`startRecording` reports `UnsupportedFeature`. Background blur, as a photo mode, needs API 21 and
+`com.google.mlkit:segmentation-selfie` too.
 
 Permissions
 -----------------
@@ -86,11 +87,11 @@ view, ratio4_3, ratio16_9], zoomRatio
 shutterSoundEnabled [boolean], shutterSound [raw resource], pictureQuality [1 to 100], colorSpace
 [srgb, displayP3], pictureFormat [jpeg, ultraHdr, raw, rawJpeg, heif], exposureCompensation
 [minExposureCompensation to maxExposureCompensation, in steps of exposureCompensationStep EV],
-torchEnabled [boolean], dynamicRange [sdr, hdr, log], extension [none, bokeh, hdr, night, faceRetouch,
-auto], stabilizationEnabled [boolean], stabilizationMode [off, standard, preview, optical, or null
-for the best available], noiseReduction and sharpening [auto, off, fast, highQuality],
-lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean], timeLapseSpeed [1 or more],
-slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates],
+torchEnabled [boolean], dynamicRange [sdr, hdr, log], photoMode [none, backgroundBlur, hdr, night,
+faceRetouch, auto, see Photo modes below], stabilizationEnabled [boolean], stabilizationMode [off,
+standard, preview, optical, or null for the best available], noiseReduction and sharpening [auto,
+off, fast, highQuality], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
+timeLapseSpeed [1 or more], slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates],
 captureDelayMillis [milliseconds, counted down on screen before each picture and recording;
 cancelCapture() or a tap cancels it], gridEnabled [boolean], levelEnabled [boolean], whiteBalance
 [auto, daylight, cloudy, shade, twilight, tungsten, fluorescent, warmFluorescent], colorTemperature
@@ -129,7 +130,7 @@ if (camera != null && camera.hasFlash) {
 CameraState reports hasFlash, hasFrontFacingCamera, isUsingFrontFacingCamera, isZoomSupported,
 minZoomRatio, maxZoomRatio, zoomPresets, isExposureCompensationSupported,
 minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supportedColorSpaces,
-supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabilizationSupported,
+supportedPictureFormats, supportedDynamicRanges, supportedPhotoModes, isStabilizationSupported,
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
 horizontalFieldOfView, verticalFieldOfView, isRecording, isRecordingPaused, isRecordingPauseSupported,
 isAnalyzingFrames, isFrameEffectSupported, isReplacingBackground, isCapturingPanorama,
@@ -338,7 +339,7 @@ CameraView includes the optional attributes quality [max, high, medium, low],
 flash [auto, on, off], lensFacing [back, front, external], maxVideoDuration [milliseconds],
 maxVideoSize [bytes], confirmImages [boolean], confirmVideos [boolean],
 pinchToZoomEnabled [boolean], matchPreviewAspectRatio [boolean], shutterSoundEnabled [boolean],
-shutterSound [raw resource], dynamicRange [sdr, hdr, log], extension [none, bokeh, hdr, night, faceRetouch, auto],
+shutterSound [raw resource], dynamicRange [sdr, hdr, log], photoMode [none, backgroundBlur, hdr, night, faceRetouch, auto],
 stabilizationEnabled [boolean], exposureCompensation [integer], torchEnabled [boolean],
 lowLightBoostEnabled [boolean] and motionPhotoEnabled [boolean].
 ```xml
@@ -529,7 +530,7 @@ if (mCameraView.isMotionPhotoSupported()) {
 The picture itself is unchanged, and the clip is turned and mirrored as the picture is. A picture
 is reported about a second and a half after its shutter, once its clip is in, and the camera
 keeps a few seconds of video while motion photos are on. Pictures carry no clip while recording
-or streaming, in a picture format other than JPEG, while frames are drawn, or with an extension.
+or streaming, in a picture format other than JPEG, while frames are drawn, or in a photo mode.
 
 Stops recording
 ```java
@@ -802,10 +803,10 @@ camera keeps its focus and exposure on the subject as it or the camera moves, an
 hears where it is in the view's coordinates on each frame, until it leaves the frame or another tap
 picks a new one. A tap on something with nothing to follow, such as a blank wall, focuses there
 once. CameraView draws no box; see SubjectBox in the sample app for one. It reads the camera's
-frames, so it gives way to frame analysis, the barcode scanner, a panorama and a replaced
-background, and a recording, a lens switch or closing the camera ends it. Once the camera is open,
-isSubjectTrackingSupported says whether a tap can follow anything; where it cannot, a tap focuses
-once and the listener is not called.
+frames, so it gives way to frame analysis, the barcode scanner, a panorama, a replaced background
+and a photo mode, and a recording, a lens switch or closing the camera ends it. Once the camera is
+open, isSubjectTrackingSupported says whether a tap can follow anything; where it cannot, a tap
+focuses once and the listener is not called.
 ```java
 mCameraView.setSubjectTrackingListener(new CameraView.SubjectTrackingListener() {
   @Override public void onSubjectTracked(RectF bounds) {
@@ -1035,6 +1036,41 @@ mask.setExpressionTexture(FaceMask.EXPRESSION_SMILE, null); // off again
 
 setCameraTextureProvider has the camera write its frames into a texture you create, for a library
 whose API takes the name of a texture it made. Changing it briefly restarts the camera.
+
+Photo modes
+-----------------
+setPhotoMode takes pictures in a photo mode: background blur, HDR, night, face retouch, or an
+automatic choice among them. A mode runs through the phone maker's own processing where the camera
+has it, and through CameraView's where it does not, so every camera has every mode. Night takes a
+short burst, lines its frames up, averages away the noise and brightens the result. HDR does the
+same with fewer frames and brings the shadows up towards the highlights; where Ultra HDR is chosen
+and the camera writes it, the pictures are Ultra HDR instead. Auto takes the burst and picks night
+or HDR by the scene. Face retouch smooths the skin of the faces it finds. Background blur keeps the
+subject sharp and blurs what is behind them, in the preview too where frames can be drawn, and
+needs `com.google.mlkit:segmentation-selfie`. getSupportedPhotoModes lists the modes the camera can
+take once it opens, and again after a lens switch.
+```java
+for (int photoMode : mCameraView.getSupportedPhotoModes()) {
+    // Offer a button for each, PhotoMode.NONE among them.
+}
+mCameraView.setPhotoMode(CameraView.PhotoMode.NIGHT);
+mCameraView.setPhotoMode(CameraView.PhotoMode.NONE); // back to ordinary pictures
+```
+While a mode is on, the camera shows a preview and takes pictures, and nothing else: startRecording
+fails, startFrameAnalysis, enterBarcodeScanner, enterBackgroundReplacement, applyFaceMask and
+startPanorama return false, a tap focuses rather than following a subject, a burst finishes with no
+pictures, and stream throws. The flash never fires, the torch, low-light boost and stabilization
+stay off until the mode is, a frame renderer is kept but not called, and pictures are JPEGs, but
+for the phone maker's own HDR, which writes Ultra HDR where it is chosen and the camera can. A mode
+set while any of those is running is refused.
+A night mode can take a second or more to capture, so keep the phone still until the picture is
+reported; the shutter is heard once.
+
+CameraFragment sets a photo mode aside while a hold records, and puts it back once the recording
+has ended.
+
+The mode is kept across a lens switch and the camera closing and opening again. In Compose, set
+photoMode in CameraSettings and read supportedPhotoModes from CameraState.
 
 A picture taken while something is drawing is drawn as the preview shows it and written as a
 JPEG, or as a HEIF encoded from it. isPictureFormatSupported reports every other format

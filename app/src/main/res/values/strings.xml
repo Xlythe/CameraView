@@ -179,6 +179,11 @@
     <string name="metering_matrix">Matrix</string>
     <string name="metering_center_weighted">Centre</string>
     <string name="metering_spot">Spot</string>
+    <!-- What each photo mode button turns on, for accessibility services -->
+    <string name="photo_mode_background_blur">Background blur</string>
+    <string name="photo_mode_night">Night</string>
+    <string name="photo_mode_face_retouch">Face retouch</string>
+    <string name="photo_mode_auto">Automatic photo mode</string>
     <string name="white_balance_auto">AWB</string>
     <string name="white_balance_daylight">Daylight</string>
     <string name="white_balance_cloudy">Cloudy</string>
