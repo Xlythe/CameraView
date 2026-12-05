@@ -137,8 +137,8 @@ public class QrCodeFragment extends CameraFragment {
             primary(menu, R.string.qr_action_open, R.drawable.ic_open_in_new,
                     new Intent(Intent.ACTION_VIEW, Uri.parse(url.getUrl())));
         } else if (wifi != null && wifi.getSsid() != null) {
-            // Joining is the app's to do, in onAction.
-            primary(menu, R.string.qr_action_wifi, R.drawable.ic_wifi, null);
+            // The system's own panel saves the network, filled in.
+            primary(menu, R.string.qr_action_wifi, R.drawable.ic_wifi, wifi.createJoinIntent());
         } else if (phone != null && phone.getNumber() != null) {
             primary(menu, R.string.qr_action_call, R.drawable.ic_call,
                     new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + phone.getNumber())));
@@ -173,8 +173,8 @@ public class QrCodeFragment extends CameraFragment {
     }
 
     /**
-     * Takes an action on the chosen code, which then goes back. Copying and joining a network
-     * are handled here; the rest open what their intents name, which the library starts.
+     * Takes an action on the chosen code, which then goes back. Copying is handled here; the rest
+     * open what their intents name, which the library starts.
      */
     private boolean onAction(@NonNull Barcode barcode, @NonNull MenuItem item) {
         closeSuggestion();
@@ -182,11 +182,6 @@ public class QrCodeFragment extends CameraFragment {
             ClipboardManager clipboard = (ClipboardManager) requireContext().getSystemService(Context.CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(ClipData.newPlainText(null, text(barcode)));
             Toast.makeText(requireContext(), R.string.qr_copied, Toast.LENGTH_SHORT).show();
-            return true;
-        }
-        Barcode.WiFi wifi = barcode.getWifi();
-        if (item.getItemId() == ACTION_PRIMARY && item.getIntent() == null && wifi != null) {
-            Toast.makeText(requireContext(), getString(R.string.qr_joining_wifi, wifi.getSsid()), Toast.LENGTH_SHORT).show();
             return true;
         }
         return false;

@@ -143,7 +143,7 @@ private fun text(barcode: Barcode): String? = barcode.displayValue ?: barcode.ra
 /** Offers the action that suits what a code holds, then copying and sharing it. */
 private fun addActions(barcode: Barcode, menu: Menu) {
     val url = barcode.url?.url
-    val wifi = barcode.wifi?.ssid
+    val wifi = barcode.wifi?.takeIf { it.ssid != null }
     val phone = barcode.phone?.number
     val email = barcode.email?.address
     val sms = barcode.sms?.phoneNumber
@@ -155,8 +155,8 @@ private fun addActions(barcode: Barcode, menu: Menu) {
     when {
         url != null -> primary("Open link", R.drawable.ic_open_in_new,
             Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        // Joining is the app's to do, in onAction.
-        wifi != null -> primary("Join Wi-Fi network", R.drawable.ic_wifi, null)
+        // The system's own panel saves the network, filled in.
+        wifi != null -> primary("Join Wi-Fi network", R.drawable.ic_wifi, wifi.createJoinIntent())
         phone != null -> primary("Call", R.drawable.ic_call,
             Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")))
         email != null -> primary("Send email", R.drawable.ic_email,
@@ -179,19 +179,14 @@ private fun addActions(barcode: Barcode, menu: Menu) {
 }
 
 /**
- * Takes an action on a code. Copying and joining a network are handled here; the rest open what
- * their intents name, which the library starts.
+ * Takes an action on a code. Copying is handled here; the rest open what their intents name, which
+ * the library starts.
  */
 private fun onAction(context: Context, barcode: Barcode, item: MenuItem): Boolean {
     if (item.itemId == ACTION_COPY) {
         context.getSystemService(ClipboardManager::class.java)
             ?.setPrimaryClip(ClipData.newPlainText(null, text(barcode)))
         Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-        return true
-    }
-    val wifi = barcode.wifi?.ssid
-    if (item.itemId == ACTION_PRIMARY && item.intent == null && wifi != null) {
-        Toast.makeText(context, "Joining $wifi", Toast.LENGTH_SHORT).show()
         return true
     }
     return false

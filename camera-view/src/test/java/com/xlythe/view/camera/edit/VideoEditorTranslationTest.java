@@ -24,6 +24,7 @@ import androidx.media3.transformer.EditedMediaItemSequence;
 import androidx.media3.transformer.Effects;
 
 import com.google.common.collect.ImmutableList;
+import com.xlythe.view.camera.RecordedMotion;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -34,6 +35,7 @@ import org.robolectric.annotation.Config;
 import java.io.File;
 import java.io.IOException;
 import java.util.Collections;
+import com.xlythe.view.camera.CameraView;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -482,7 +484,7 @@ public class VideoEditorTranslationTest {
     @Test
     public void aVoiceIsAnAudioProcessorOnTheRecording() {
         Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
-                .setVoice(VideoEdits.VOICE_PHONE)
+                .setVoice(CameraView.VOICE_PHONE)
                 .build());
 
         ImmutableList<AudioProcessor> processors = onlyItem(composition, 0).effects.audioProcessors;
@@ -496,7 +498,7 @@ public class VideoEditorTranslationTest {
     public void aPitchIsShiftedBeforeTheVoiceIsChanged() throws Exception {
         Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
                 .setPitch(1.5f)
-                .setVoice(VideoEdits.VOICE_ROBOT)
+                .setVoice(CameraView.VOICE_ROBOT)
                 .build());
 
         ImmutableList<AudioProcessor> processors = onlyItem(composition, 0).effects.audioProcessors;
@@ -512,7 +514,7 @@ public class VideoEditorTranslationTest {
     public void theRecordedVoiceNeedsNoProcessors() {
         Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
                 .setPitch(1f)
-                .setVoice(VideoEdits.VOICE_NONE)
+                .setVoice(CameraView.VOICE_NONE)
                 .build());
 
         assertTrue(onlyItem(composition, 0).effects.audioProcessors.isEmpty());
@@ -524,7 +526,7 @@ public class VideoEditorTranslationTest {
                 .setTimeRangeMs(0, 2_000)
                 .addClip(SECOND, 0, 2_000)
                 .setCrossfadeMs(500)
-                .setVoice(VideoEdits.VOICE_ECHO)
+                .setVoice(CameraView.VOICE_ECHO)
                 .build(), file -> 0);
 
         ImmutableList<AudioProcessor> first =
@@ -559,7 +561,7 @@ public class VideoEditorTranslationTest {
     public void aVoiceLeavesTheMusicAlone() {
         Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
                 .setBackgroundMusic(new File("/music/track.m4a"), 1f)
-                .setVoice(VideoEdits.VOICE_ROBOT)
+                .setVoice(CameraView.VOICE_ROBOT)
                 .build());
 
         assertTrue(onlyItem(composition, 0).effects.audioProcessors.get(0)
@@ -606,6 +608,73 @@ public class VideoEditorTranslationTest {
                 .effects.videoEffects) {
             assertFalse(effect instanceof StabilizeEffect);
         }
+    }
+
+    /**
+     * Each recording's steadying knows where its clip ends, for its frames to be measured up to
+     * where it has no matching track, or that it runs to the end of the recording.
+     */
+    @Test
+    public void steadyingKnowsWhereEachClipEnds() {
+        Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
+                .setTimeRangeMs(1_000, 3_000)
+                .addClip(SECOND, 500, VideoEdits.UNSET_TIME_MS)
+                .setStabilized(true)
+                .build());
+
+        ImmutableList<EditedMediaItem> items = composition.sequences.get(0).editedMediaItems;
+        assertEquals(2, items.size());
+        long[] endsUs = {3_000_000, Long.MAX_VALUE};
+        for (int i = 0; i < items.size(); i++) {
+            StabilizeEffect steadying =
+                    (StabilizeEffect) items.get(i).effects.videoEffects.get(0);
+            assertEquals(endsUs[i], steadying.getEndUs());
+        }
+    }
+
+    /**
+     * setStabilized alone steadies a recording without a motion track, such as one from another
+     * camera app, from its own frames.
+     */
+    @Test
+    public void aRecordingWithoutATrackIsSteadiedFromItsFrames() {
+        assertTrue(onlyItem(VideoEditor.toComposition(INPUT,
+                new VideoEdits.Builder().setStabilized(true).build()), 0)
+                .effects.videoEffects.get(0) instanceof StabilizeEffect);
+
+        assertFalse(StabilizeEffect.steadiesFromTrack(null, -1, null));
+    }
+
+    /** A recording whose motion track matches its frames is steadied from the track. */
+    @Test
+    public void aRecordingWithAMatchingTrackIsSteadiedFromIt() {
+        RecordedMotion motion = recordedMotion();
+        int turn = StabilizeEffect.arrivalTurn(motion, 1920, 1080);
+
+        assertEquals(0, turn);
+        assertTrue(StabilizeEffect.steadiesFromTrack(motion, turn,
+                new MotionSync.Result(2_000, 0.9, 1, true, null)));
+    }
+
+    /**
+     * A recording whose gyroscope doesn't match its frames is steadied from its frames, as one
+     * with no track is, where it used to be left as it was. So is one whose frames arrive in a
+     * shape its track's picture doesn't turn to.
+     */
+    @Test
+    public void aTrackThatDoesNotMatchFallsBackToTheFrames() {
+        RecordedMotion motion = recordedMotion();
+
+        assertFalse(StabilizeEffect.steadiesFromTrack(motion, 0,
+                new MotionSync.Result(0, 0.2, 1, false, "the camera hardly moved")));
+        assertFalse(StabilizeEffect.steadiesFromTrack(motion,
+                StabilizeEffect.arrivalTurn(motion, 640, 480), null));
+    }
+
+    /** A landscape recording's motion track, standing still. */
+    private static RecordedMotion recordedMotion() {
+        return RecordedMotion.of(new long[] {0, 5_000}, new double[][] {{0, 0, 0}, {0, 0, 0}},
+                new long[] {0, 33_333, 66_666}, 1, 1920, 1080, 0, 27, false, false);
     }
 
     private static EditedMediaItem onlyItem(Composition composition, int sequence) {
