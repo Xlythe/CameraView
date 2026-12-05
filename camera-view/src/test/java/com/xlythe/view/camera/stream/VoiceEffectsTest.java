@@ -4,6 +4,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import com.xlythe.view.camera.VideoStream;
 
@@ -11,7 +12,8 @@ import org.junit.Test;
 
 /**
  * The voice effects on 16-bit PCM, as a stream reads it from the microphone: what each does to
- * the sound, and that it carries on across reads and channels.
+ * the sound, and that it carries on across reads and channels. The pitch is measured as a
+ * listener would hear it: where each tone lands, how steady it stays, and how late it comes.
  */
 public class VoiceEffectsTest {
     private static final int SAMPLE_RATE = 16000;
@@ -112,6 +114,170 @@ public class VoiceEffectsTest {
         robot.prepare(SAMPLE_RATE, 2);
         robot.processPcm16(pcm, 0, 3);
         assertArrayEquals(new byte[] {1, 2, 3, 4, 5}, pcm);
+    }
+
+    @Test
+    public void eachPitchHasItsEffect() {
+        assertNull("1 leaves the voice as it is", VoiceEffects.pitch(1f));
+        assertEquals(2f, ((VoiceEffects.Pitch) VoiceEffects.pitch(2f)).getPitch(), 0);
+        assertEquals(0.5f, ((VoiceEffects.Pitch) VoiceEffects.pitch(0.5f)).getPitch(), 0);
+        for (float refused : new float[] {0.49f, 2.01f, Float.NaN}) {
+            try {
+                VoiceEffects.pitch(refused);
+                fail("pitch " + refused + " was taken");
+            } catch (IllegalArgumentException expected) {
+                // Outside an octave either way.
+            }
+        }
+    }
+
+    /** A tone comes out at the pitch's multiple, as loud, with nothing left where it was. */
+    @Test
+    public void aPitchMovesATone() {
+        for (int rate : new int[] {16000, 48000}) {
+            for (float pitch : new float[] {0.5f, 1.5f, 2f}) {
+                byte[] pcm = tone(440, rate, 1, 0.5);
+                double before = level(pcm, 440, rate, 1, rate / 10);
+                pitched(pitch, rate, 1).processPcm16(pcm, 0, pcm.length);
+                String name = "pitch " + pitch + " at " + rate;
+                assertEquals(name, before, level(pcm, 440 * pitch, rate, 1, rate / 10),
+                        before * 0.1);
+                assertTrue(name, level(pcm, 440, rate, 1, rate / 10) < before * 0.05);
+            }
+        }
+    }
+
+    /**
+     * A voice's harmonics all move together: a 150 Hz voice with four overtones raised by half
+     * is a 225 Hz voice, each overtone at its new place.
+     */
+    @Test
+    public void aPitchMovesAVoiceWithItsOvertones() {
+        byte[] pcm = voice(150, SAMPLE_RATE);
+        double[] before = new double[5];
+        for (int harmonic = 1; harmonic <= 5; harmonic++) {
+            before[harmonic - 1] = level(pcm, 150 * harmonic, SAMPLE_RATE, 1, SAMPLE_RATE / 10);
+        }
+        pitched(1.5f, SAMPLE_RATE, 1).processPcm16(pcm, 0, pcm.length);
+        for (int harmonic = 1; harmonic <= 5; harmonic++) {
+            assertEquals("harmonic " + harmonic, before[harmonic - 1],
+                    level(pcm, 225 * harmonic, SAMPLE_RATE, 1, SAMPLE_RATE / 10),
+                    before[harmonic - 1] * 0.2);
+        }
+        assertTrue(level(pcm, 150, SAMPLE_RATE, 1, SAMPLE_RATE / 10) < before[0] * 0.1);
+    }
+
+    /**
+     * The jumps meet the sound in step, so a steady tone stays steady through them: its level
+     * over each 5 ms is within 15% of its mean, with no dips where a fade cancels or bumps where
+     * one doubles.
+     */
+    @Test
+    public void aPitchedToneHoldsItsLevelThroughEachJump() {
+        for (float pitch : new float[] {0.5f, 0.8f, 1.25f, 2f}) {
+            byte[] pcm = tone(311, SAMPLE_RATE, 1, 0.5);
+            pitched(pitch, SAMPLE_RATE, 1).processPcm16(pcm, 0, pcm.length);
+            int window = SAMPLE_RATE / 200;
+            double[] levels = new double[(SAMPLE_RATE - SAMPLE_RATE / 10) / window];
+            double mean = 0;
+            for (int i = 0; i < levels.length; i++) {
+                levels[i] = rms(pcm, SAMPLE_RATE / 10 + i * window, window);
+                mean += levels[i] / levels.length;
+            }
+            for (double windowLevel : levels) {
+                assertEquals("pitch " + pitch, mean, windowLevel, mean * 0.15);
+            }
+        }
+    }
+
+    /**
+     * The shift only ever reads sound already heard, so it delays the voice by no more than a
+     * window and a fade, about 50 ms, at any rate, and the sound is there that soon.
+     */
+    @Test
+    public void aPitchDelaysTheVoiceALittle() {
+        for (int rate : new int[] {16000, 48000}) {
+            for (float pitch : new float[] {0.5f, 1.5f, 2f}) {
+                byte[] pcm = tone(500, rate, 1, 0.5);
+                int start = rate / 5;
+                for (int frame = 0; frame < start; frame++) {
+                    putSample(pcm, frame, 0);
+                }
+                pitched(pitch, rate, 1).processPcm16(pcm, 0, pcm.length);
+                int window = rate / 1000;
+                int onset = -1;
+                for (int frame = 0; frame + window < rate; frame += window) {
+                    if (rms(pcm, frame, window) > 0.2 * 32767) {
+                        onset = frame;
+                        break;
+                    }
+                }
+                String name = "pitch " + pitch + " at " + rate;
+                assertTrue(name + ": sound before it was spoken", onset >= start);
+                assertTrue(name + ": " + (onset - start) * 1000 / rate + " ms late",
+                        onset - start < rate * 55 / 1000);
+            }
+        }
+    }
+
+    /** The pitch carries on across the microphone's reads as if they were one. */
+    @Test
+    public void aPitchCarriesOnAcrossReads() {
+        for (float pitch : new float[] {0.5f, 1.5f}) {
+            byte[] whole = voice(120, SAMPLE_RATE);
+            byte[] chunked = whole.clone();
+            pitched(pitch, SAMPLE_RATE, 1).processPcm16(whole, 0, whole.length);
+            VoiceEffects.Effect inChunks = pitched(pitch, SAMPLE_RATE, 1);
+            for (int offset = 0; offset < chunked.length; offset += 640) {
+                inChunks.processPcm16(chunked, offset, Math.min(640, chunked.length - offset));
+            }
+            assertArrayEquals("pitch " + pitch, whole, chunked);
+        }
+    }
+
+    /** A stereo voice is pitched channel by channel, read at the same points, never mixed. */
+    @Test
+    public void aPitchKeepsTheChannelsApart() {
+        int rate = 48000;
+        byte[] stereo = tone(440, rate, 2, 0.5);
+        for (int frame = 0; frame < stereo.length / 4; frame++) {
+            putSample(stereo, 2 * frame + 1, 0);
+        }
+        pitched(2f, rate, 2).processPcm16(stereo, 0, stereo.length);
+        for (int frame = 0; frame < stereo.length / 4; frame++) {
+            assertEquals(0, sample(stereo, 2 * frame + 1));
+        }
+        assertTrue(level(stereo, 880, rate, 2, rate / 10) > 0.4 * 32767);
+    }
+
+    /** A pitch effect prepared for a rate and channels. */
+    private static VoiceEffects.Effect pitched(float pitch, int rate, int channels) {
+        VoiceEffects.Effect effect = VoiceEffects.pitch(pitch);
+        effect.prepare(rate, channels);
+        return effect;
+    }
+
+    /** A second of a voiced sound: a fundamental and four overtones, each fainter. */
+    private static byte[] voice(double fundamental, int rate) {
+        byte[] pcm = new byte[2 * rate];
+        for (int frame = 0; frame < rate; frame++) {
+            double value = 0;
+            for (int harmonic = 1; harmonic <= 5; harmonic++) {
+                value += Math.sin(2 * Math.PI * fundamental * harmonic * frame / rate
+                        + harmonic * 0.7) / harmonic;
+            }
+            putSample(pcm, frame, (int) Math.round(0.35 * 32767 * value));
+        }
+        return pcm;
+    }
+
+    /** The root mean square of some mono frames, in sample units. */
+    private static double rms(byte[] pcm, int from, int count) {
+        double sum = 0;
+        for (int frame = from; frame < from + count; frame++) {
+            sum += (double) sample(pcm, frame) * sample(pcm, frame);
+        }
+        return Math.sqrt(sum / count);
     }
 
     /** A steady tone's level after an effect, against its level before, after it settles. */

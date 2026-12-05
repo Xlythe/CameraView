@@ -25,7 +25,8 @@ import java.util.concurrent.TimeUnit;
  * A stream's voice through this device's real codecs: a known signal stands in for the
  * microphone, each voice is streamed through the recorder, the wire format and the player, and
  * what would have played is compared with the signal put through the same voice here. It also
- * has to match that better than the signal as it was, or the voice never reached the wire.
+ * has to match that better than the signal as it was, or the voice never reached the wire. A
+ * pitch is checked the same way, alone and ahead of a voice.
  *
  * <p>The played sound is kept in the test app's files, beside the signal, for spectrograms.</p>
  */
@@ -47,14 +48,31 @@ public class StreamVoiceDeviceTest {
 
     @Test
     public void aRobotIsSentUncompressed() throws Exception {
-        assertVoiceArrives(VideoStream.VOICE_ROBOT, AudioCodec.PCM, 0.99);
+        assertVoiceArrives(VideoStream.VOICE_ROBOT, 1f, AudioCodec.PCM, 0.99);
+    }
+
+    @Test
+    public void aPitchIsSentUncompressed() throws Exception {
+        assertVoiceArrives(VideoStream.VOICE_NONE, 1.5f, AudioCodec.PCM, 0.99);
+    }
+
+    @Test
+    public void eachPitchIsSentAsAac() throws Exception {
+        for (float pitch : new float[] {VideoStream.MIN_PITCH, 0.8f, 1.5f, VideoStream.MAX_PITCH}) {
+            assertVoiceArrives(VideoStream.VOICE_NONE, pitch, AudioCodec.AAC, 0.9);
+        }
+    }
+
+    @Test
+    public void aPitchGoesAheadOfAVoiceAsAac() throws Exception {
+        assertVoiceArrives(VideoStream.VOICE_ECHO, 2f, AudioCodec.AAC, 0.9);
     }
 
     @Test
     public void eachVoiceIsSentAsAac() throws Exception {
         for (int voice : new int[] {VideoStream.VOICE_ROBOT, VideoStream.VOICE_ECHO,
                 VideoStream.VOICE_PHONE}) {
-            assertVoiceArrives(voice, AudioCodec.AAC, 0.9);
+            assertVoiceArrives(voice, 1f, AudioCodec.AAC, 0.9);
         }
     }
 
@@ -64,23 +82,24 @@ public class StreamVoiceDeviceTest {
         for (int voice : new int[] {VideoStream.VOICE_ROBOT, VideoStream.VOICE_ECHO,
                 VideoStream.VOICE_PHONE}) {
             // Opus codes each band's energy rather than its waveform: see StreamAudioDeviceTest.
-            assertVoiceArrives(voice, AudioCodec.OPUS, 0.8);
+            assertVoiceArrives(voice, 1f, AudioCodec.OPUS, 0.8);
         }
     }
 
     /**
-     * Streams the signal with a voice, through a pipe, to a player on this device, for a
-     * receiver that only lists one format, and checks what played is the signal through that
-     * voice and not the signal as it was.
+     * Streams the signal with a voice and a pitch, through a pipe, to a player on this device,
+     * for a receiver that only lists one format, and checks what played is the signal through
+     * that pitch and voice and not the signal as it was.
      */
-    private static void assertVoiceArrives(int voice, int codec, double close) throws Exception {
+    private static void assertVoiceArrives(int voice, float pitch, int codec, double close)
+            throws Exception {
         byte[] capabilities = {'X', 'C', 'A', 'P', 1, 1, (byte) codec};
         byte[] signal = TestSignal.generate(SAMPLE_RATE, SECONDS);
         TestSignal.Source source = new TestSignal.Source(signal, SAMPLE_RATE);
         PipedInputStream pipe = new PipedInputStream(128 * 1024);
         OutputStream out = new PipedOutputStream(pipe);
         AudioRecorder recorder = new AudioRecorder(out, SAMPLE_RATE, 1,
-                new AudioRecorder.Options(capabilities, false, false, false, null, voice),
+                new AudioRecorder.Options(capabilities, false, false, false, null, voice, pitch),
                 (rate, channels, options) -> source);
         TestSignal.Capture capture = new TestSignal.Capture();
         AudioPlayer player = new AudioPlayer(pipe, capture);
@@ -100,9 +119,13 @@ public class StreamVoiceDeviceTest {
         assertEquals(codec, player.getCodec());
 
         byte[] voiced = signal.clone();
-        VoiceEffects.Effect effect = VoiceEffects.of(voice);
-        effect.prepare(SAMPLE_RATE, 1);
-        effect.processPcm16(voiced, 0, voiced.length);
+        for (VoiceEffects.Effect effect : new VoiceEffects.Effect[] {
+                VoiceEffects.pitch(pitch), VoiceEffects.of(voice)}) {
+            if (effect != null) {
+                effect.prepare(SAMPLE_RATE, 1);
+                effect.processPcm16(voiced, 0, voiced.length);
+            }
+        }
         byte[] played = capture.bytes();
         assertTrue("nothing was played", played.length > 0 && capture.sampleRate > 0);
         double[] output = TestSignal.samples(played, Math.max(1, capture.channelCount));
@@ -110,11 +133,12 @@ public class StreamVoiceDeviceTest {
                 SAMPLE_RATE, output, capture.sampleRate, MAX_LAG_SAMPLES, WINDOW);
         TestSignal.Match asSaid = TestSignal.compare(TestSignal.samples(signal, 1),
                 SAMPLE_RATE, output, capture.sampleRate, MAX_LAG_SAMPLES, WINDOW);
-        String result = String.format(Locale.US, "sdk=%d voice=%d codec=%d: against the voice %s,"
-                        + " against the signal as said %s", Build.VERSION.SDK_INT, voice, codec,
-                withVoice, asSaid);
+        String result = String.format(Locale.US, "sdk=%d voice=%d pitch=%.2f codec=%d: against"
+                        + " the voice %s, against the signal as said %s", Build.VERSION.SDK_INT,
+                voice, pitch, codec, withVoice, asSaid);
         Log.i(TAG, result);
-        String prefix = "sdk" + Build.VERSION.SDK_INT + "-voice" + voice + "-codec" + codec;
+        String prefix = "sdk" + Build.VERSION.SDK_INT + "-voice" + voice + "-pitch"
+                + Math.round(pitch * 100) + "-codec" + codec;
         TestSignal.save(prefix + "-sent-" + SAMPLE_RATE + "hz.pcm", voiced);
         TestSignal.save(prefix + "-played-" + capture.sampleRate + "hz-" + capture.channelCount
                 + "ch.pcm", played);
