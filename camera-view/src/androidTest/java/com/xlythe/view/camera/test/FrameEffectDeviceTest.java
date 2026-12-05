@@ -126,6 +126,12 @@ public final class FrameEffectDeviceTest {
      * glow adds.
      */
     private static final float MIN_HALATION_WARMTH = 10f;
+    /**
+     * How long the camera runs before each halation picture. Taken as soon as it opens, one of
+     * the two can come out brighter than the other while the exposure settles, which moves the
+     * highlights the glow is measured round.
+     */
+    private static final long HALATION_SETTLE_MILLIS = 1_500;
     /** How far apart two aspect ratios may be and still count as one crop, after rounding. */
     private static final float ASPECT_TOLERANCE = 0.01f;
     private static final String FILTER_TAG = "FrameEffect";
@@ -1073,15 +1079,16 @@ public final class FrameEffectDeviceTest {
      * measured in the band just outside the highlights, where the glow is strongest. Over a
      * highlight the glow adds only green and blue, since its red is already at the top, and far
      * from one it adds little. Each picture's band is its own, since the emulators' scenes move
-     * and relight a little between the two pictures. Two pictures of them with no glow differ
-     * there by up to 7 levels, and the glow adds 20 or more.</p>
+     * and relight a little between the two pictures, and each is taken once the exposure has
+     * settled. Two pictures of them with no glow differ there by up to 7 levels, and the glow
+     * adds 20 or more.</p>
      */
     @Test
     public void aLooksHalationWarmsTheSavedPicture() throws Exception {
         Bitmap plain = captureThrough(new LookFilter(new Look.Builder().build()),
-                temporaryFile(".jpg"));
+                temporaryFile(".jpg"), HALATION_SETTLE_MILLIS);
         Bitmap glowing = captureThrough(new LookFilter(new Look.Builder()
-                .setHalation(1f, 0.05f).build()), temporaryFile(".jpg"));
+                .setHalation(1f, 0.05f).build()), temporaryFile(".jpg"), HALATION_SETTLE_MILLIS);
         try {
             keepForProof(plain, "plain.jpg");
             keepForProof(glowing, "halation.jpg");
@@ -1277,9 +1284,22 @@ public final class FrameEffectDeviceTest {
     @NonNull
     private Bitmap captureThrough(@Nullable FrameRenderer renderer, @NonNull File file)
             throws Exception {
+        return captureThrough(renderer, file, 0);
+    }
+
+    /**
+     * Captures with the given renderer once the camera has been open a while, and decodes the
+     * result.
+     *
+     * @param settleMillis how long the camera runs before the picture, for its exposure to settle
+     */
+    @NonNull
+    private Bitmap captureThrough(@Nullable FrameRenderer renderer, @NonNull File file,
+            long settleMillis) throws Exception {
         CountDownLatch finished = new CountDownLatch(1);
         AtomicReference<File> captured = new AtomicReference<>();
         withOpenCamera(renderer, camera -> {
+            Thread.sleep(settleMillis);
             onMain(() -> {
                 camera.setOnImageCapturedListener(new CameraView.OnImageCapturedListener() {
                     @Override public void onImageConfirmation() {}
