@@ -656,6 +656,35 @@ in the bitmap's pixels. Map them to where the picture is shown with RecognizedTe
 ```java
 TextRecognizer.recognize(bitmap, TextRecognizer.SCRIPT_LATIN, callback);
 ```
+TextEntities finds the phone numbers, email and postal addresses, web addresses, and dates and
+times in the text, and TextIntents turns them into intents for your app to offer: a business card
+as a new contact, filled in, with the card as its photo; a number as a call; a date as an event.
+It needs `com.google.mlkit:entity-extraction` in your own dependencies, and the first extraction
+in a language downloads that language's model.
+```java
+TextEntities.extract(text.getText(), new TextEntities.Callback() {
+  @Override public void onEntitiesFound(List<TextEntity> entities) {
+    Intent contact = TextIntents.newContact(text, entities, bitmap);
+    // Or TextIntents.forEntity(entity) for each, or TextIntents.share(text.getText())
+  }
+
+  @Override public void onFailure() {}
+});
+```
+Without entity-extraction, `TextEntities.extract(context, text, callback)` asks the system's own
+text classifier instead, from API 28, which downloads nothing.
+
+In a TextSelectionView, a tap on a phone number, address, email address, link or date the system
+finds selects all of it, and the system's actions on it, such as calling the number, grow out beside
+it as round buttons with the system's icons. Add your own, or take any away:
+```java
+textSelectionView.setEntityActionCallback((entity, menu) -> {
+  if (menu.size() == 0) {
+    menu.add(Menu.NONE, R.id.open, 0, R.string.open).setIcon(R.drawable.ic_open)
+        .setIntent(TextIntents.forEntity(entity));
+  }
+});
+```
 
 
 Burst

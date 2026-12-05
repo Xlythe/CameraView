@@ -1,8 +1,12 @@
 package com.xlythe.view.camera.text;
 
+import android.app.PendingIntent;
+import android.app.RemoteAction;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -14,6 +18,7 @@ import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.AttributeSet;
+import android.util.Log;
 import android.view.ActionMode;
 import android.view.GestureDetector;
 import android.view.HapticFeedbackConstants;
@@ -21,6 +26,7 @@ import android.view.Menu;
 import android.view.MenuItem;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.accessibility.AccessibilityEvent;
 import android.view.animation.AnimationUtils;
 
 import androidx.annotation.ColorInt;
@@ -34,6 +40,8 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 import androidx.customview.widget.ExploreByTouchHelper;
 
+import com.xlythe.view.camera.ui.ActionButtons;
+import com.xlythe.view.camera.ui.LightLine;
 import com.xlythe.view.camera.ui.LightWash;
 import com.xlythe.view.camera.ui.Motion;
 import com.xlythe.view.camera.ui.Palette;
@@ -42,7 +50,10 @@ import com.xlythe.view.camera.ui.Scrim;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Lets the user select and copy recognised text, laid over whatever it was read from: the camera
@@ -66,6 +77,13 @@ import java.util.List;
  *
  * <p>Touches that land on no word, with nothing selected, go through to the view underneath, so
  * the preview can still be tapped to focus.</p>
+ *
+ * <p>The phone numbers, addresses, email addresses, links and dates in the text, as the system's
+ * text classifier finds them from API 28, can be acted on. Tap one, or select all of it, and it is
+ * selected whole, with the system's actions on it, such as calling a number or mapping an
+ * address, drawn beside it as round buttons with the system's icons, in the barcode highlight's
+ * style; their titles are read out by accessibility services. An
+ * {@link EntityActionCallback} adds its own, or takes any away.</p>
  */
 public class TextSelectionView extends View {
     /** Told what the user has selected. */
@@ -74,6 +92,70 @@ public class TextSelectionView extends View {
         @MainThread
         void onSelectionChanged(@NonNull String selectedText);
     }
+
+    /**
+     * Offers actions on an entity in the text, as a text selection's toolbar offers actions on
+     * what's selected.
+     *
+     * @see #setEntityActionCallback
+     */
+    public interface EntityActionCallback {
+        /**
+         * Called on the main thread as an entity is selected, for the actions to offer on it.
+         * {@code menu} holds the system's own actions, if it has any, as items with the id
+         * {@link android.R.id#textAssist}, each with the system's title and icon, in
+         * {@link Menu#CATEGORY_SECONDARY}; remove any, or add your own, such as one with
+         * {@link TextIntents#forEntity}'s intent where the system has none, which come before the
+         * system's unless ordered after them. Each item, in order, is drawn beside the entity as
+         * a round button with its icon. Nothing is drawn as text: the item's content
+         * description, or else its title, is what accessibility services read out. Items with no
+         * icon, hidden items, and any that don't fit in a row across the view are left out;
+         * disabled ones show dimmed.
+         */
+        @MainThread
+        void onCreateEntityActions(@NonNull TextEntity entity, @NonNull Menu menu);
+
+        /**
+         * Called on the main thread when one of the actions beside an entity is pressed.
+         *
+         * @return whether the press was handled. If not, a system action does what the system
+         *     says, and any other item's intent, if it has one, is started.
+         */
+        @MainThread
+        default boolean onEntityActionClicked(@NonNull TextEntity entity,
+                @NonNull MenuItem item) {
+            return false;
+        }
+    }
+
+    /** One of the entities the system found in the text, and the words it spans. */
+    private static final class Entity {
+        /** What it is, and where in the text. */
+        final TextEntity entity;
+        /** Its first word's index, in reading order. */
+        final int first;
+        /** Its last word's index. */
+        final int last;
+        /** The system's actions on it, the likeliest first. */
+        final List<RemoteAction> actions;
+        /** Each action's icon, in the same order. */
+        final List<Drawable> icons;
+
+        Entity(@NonNull TextEntity entity, int first, int last,
+                @NonNull List<RemoteAction> actions, @NonNull List<Drawable> icons) {
+            this.entity = entity;
+            this.first = first;
+            this.last = last;
+            this.actions = actions;
+            this.icons = icons;
+        }
+    }
+
+    /** The tag this logs under. */
+    private static final String TAG = "TextSelectionView";
+
+    /** The first accessibility id of an action's button; the blocks' ids come before it. */
+    private static final int ACTION_ID_BASE = 1 << 16;
 
     /** How far, in density-independent pixels, a finger may land off a word and still take it. */
     private static final float TOUCH_SLOP_DP = 12f;
@@ -166,6 +248,28 @@ public class TextSelectionView extends View {
     @Nullable private ActionMode mActionMode;
     /** Told what is selected, or null. */
     @Nullable private OnSelectionChangedListener mListener;
+    /** Offers actions on the entities, beside the system's, or null for the system's alone. */
+    @Nullable private EntityActionCallback mEntityCallback;
+    /** The entities the system found in the text, in reading order; none until it has. */
+    private final List<Entity> mEntities = new ArrayList<>();
+    /** Counts the texts given, so that what the system finds in an older one is dropped. */
+    private int mTextGeneration;
+    /** Draws the actions' rings of light. */
+    private final LightLine mLine;
+    /** The actions beside the selected entity. */
+    private final ActionButtons mButtons;
+    /** The entity whose actions are out, or null. */
+    @Nullable private Entity mActionsFor;
+    /** When its actions came out. */
+    private long mActionsAt;
+    /** When its actions started going back into it, or -1 while they stay. */
+    private long mActionsClearAt = -1;
+    /** The system's pending intent for each of its items among the actions. */
+    private final Map<MenuItem, PendingIntent> mSystemIntents = new HashMap<>();
+    /** The action a finger went down on, or -1. */
+    private int mPressing = -1;
+    /** The actions' bounds, for the toolbar to float clear of; reused. */
+    private final RectF mActionsBounds = new RectF();
 
     /** No handle is being dragged. */
     private static final int DRAG_NONE = 0;
@@ -210,7 +314,10 @@ public class TextSelectionView extends View {
         mHighlightAlpha = mHighlightPaint.getAlpha();
         mDensity = context.getResources().getDisplayMetrics().density;
         mScrim = new Scrim(context);
-        mWash = new LightWash(new Palette(context));
+        Palette palette = new Palette(context);
+        mWash = new LightWash(palette);
+        mLine = new LightLine(context, palette);
+        mButtons = new ActionButtons(this);
         mTouchSlop = TOUCH_SLOP_DP * context.getResources().getDisplayMetrics().density;
         mGestures = new GestureDetector(context, new GestureDetector.SimpleOnGestureListener() {
             @Override
@@ -225,7 +332,9 @@ public class TextSelectionView extends View {
 
             @Override
             public boolean onSingleTapUp(@NonNull MotionEvent event) {
-                performClick();
+                if (!selectEntityAt(event.getX(), event.getY())) {
+                    performClick();
+                }
                 return true;
             }
         });
@@ -248,6 +357,14 @@ public class TextSelectionView extends View {
         mRuns.clear();
         mClearAt = -1;
         finishActionMode();
+        putActionsAway();
+        mEntities.clear();
+        int generation = ++mTextGeneration;
+        if (text != null && Build.VERSION.SDK_INT >= 28) {
+            String full = text.getText();
+            SystemTextActions.findAsync(getContext(), full, true /* withActions */,
+                    links -> onEntitiesRead(generation, full, links));
+        }
         mAccessibility.invalidateRoot();
         notifySelectionChanged();
         invalidate();
@@ -317,13 +434,43 @@ public class TextSelectionView extends View {
         mListener = listener;
     }
 
+    /**
+     * Offers actions of the app's own on the entities in the text, beside or in place of the
+     * system's, or null for the system's alone, as by default.
+     */
+    @MainThread
+    public void setEntityActionCallback(@Nullable EntityActionCallback callback) {
+        if (callback == mEntityCallback) {
+            return;
+        }
+        mEntityCallback = callback;
+        // Asked afresh for the entity selected now, if one is.
+        putActionsAway();
+        updateActions();
+    }
+
     @Override
     public boolean onTouchEvent(@NonNull MotionEvent event) {
         TextSelection selection = mSelection;
         if (selection == null || !isEnabled()) {
             return false;
         }
-        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            mPressing = actionAt(event.getX(), event.getY());
+        }
+        if (mPressing >= 0) {
+            // A press on an action is the action's, as a button's is.
+            if (action == MotionEvent.ACTION_UP
+                    && actionAt(event.getX(), event.getY()) == mPressing) {
+                press(mPressing, event.getX(), event.getY());
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                mPressing = -1;
+            }
+            return true;
+        }
+        if (action == MotionEvent.ACTION_DOWN) {
             mDragging = handleAt(event.getX(), event.getY());
             boolean onWord = selection.wordAt(event.getX(), event.getY(), mTouchSlop) >= 0;
             if (mDragging == DRAG_NONE && !onWord && !selection.hasSelection()) {
@@ -353,6 +500,18 @@ public class TextSelectionView extends View {
     }
 
     @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        mLine.attach(this);
+    }
+
+    @Override
+    protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+        super.onSizeChanged(width, height, oldWidth, oldHeight);
+        mButtons.updateSafeArea();
+    }
+
+    @Override
     protected void onDraw(@NonNull Canvas canvas) {
         super.onDraw(canvas);
         long now = now();
@@ -368,6 +527,7 @@ public class TextSelectionView extends View {
         if (letGo >= 1f) {
             mRuns.clear();
             mClearAt = -1;
+            putActionsAway();
             return;
         }
         float t = mRevealAt < 0 ? Motion.ENDED : Motion.elapsed(now, mRevealAt, mScale);
@@ -426,6 +586,7 @@ public class TextSelectionView extends View {
             drawHandle(canvas, mStartHandle, startHandlePoint(selection), true, alpha);
             drawHandle(canvas, mEndHandle, endHandlePoint(selection), false, alpha);
         }
+        animating |= drawActions(canvas, now, letGo);
         if (animating) {
             ViewCompat.postInvalidateOnAnimation(this);
         }
@@ -632,7 +793,9 @@ public class TextSelectionView extends View {
             return;
         }
         boolean appearing = !selection.hasSelection();
-        selection.select(word, word);
+        Entity entity = entityOf(word);
+        // A word of an entity selects all of it, as a text view's smart selection does.
+        selection.select(entity != null ? entity.first : word, entity != null ? entity.last : word);
         if (appearing) {
             reveal(true, x, y);
         }
@@ -640,10 +803,321 @@ public class TextSelectionView extends View {
         onSelectionChanged();
     }
 
+    /**
+     * Selects the entity under a point, as a tap does, and offers its actions.
+     *
+     * @return whether there was one there
+     */
+    @VisibleForTesting
+    boolean selectEntityAt(float x, float y) {
+        TextSelection selection = mSelection;
+        if (selection == null) {
+            return false;
+        }
+        int word = selection.wordAt(x, y, mTouchSlop);
+        Entity entity = word < 0 ? null : entityOf(word);
+        if (entity == null) {
+            return false;
+        }
+        boolean appearing = !selection.hasSelection();
+        selection.select(entity.first, entity.last);
+        if (appearing) {
+            reveal(true, x, y);
+        }
+        onSelectionChanged();
+        return true;
+    }
+
+    /** The entities the system found, as entities of the text. */
+    @VisibleForTesting
+    @NonNull
+    List<TextEntity> getEntities() {
+        List<TextEntity> entities = new ArrayList<>(mEntities.size());
+        for (Entity entity : mEntities) {
+            entities.add(entity.entity);
+        }
+        return entities;
+    }
+
+    /** The actions out beside the selected entity, in order. */
+    @VisibleForTesting
+    @NonNull
+    List<ActionButtons.Action> getActions() {
+        return mActionsClearAt >= 0 ? Collections.<ActionButtons.Action>emptyList()
+                : mButtons.getActions();
+    }
+
+    /**
+     * Lays the actions out for now, and says where each is, x then y, and how far each has grown
+     * out of the entity.
+     */
+    @VisibleForTesting
+    void actionsAt(long now, @NonNull float[] centres, @NonNull float[] growth) {
+        layoutActions(now, 0f);
+        mButtons.getLayout(centres, growth);
+    }
+
+    /**
+     * Takes the entities the system found for this view's text, as its classifier would, in
+     * place of whatever the classifier answers for it.
+     */
+    @VisibleForTesting
+    @RequiresApi(28)
+    void onEntitiesFound(@NonNull List<SystemTextActions.Link> links) {
+        RecognizedText text = mText;
+        if (text != null) {
+            onEntitiesRead(++mTextGeneration, text.getText(), links);
+        }
+    }
+
+    /** Takes what the system found in a text, unless newer text has taken its place. */
+    @RequiresApi(28)
+    private void onEntitiesRead(int generation, @NonNull String full,
+            @NonNull List<SystemTextActions.Link> links) {
+        TextSelection selection = mSelection;
+        if (generation != mTextGeneration || selection == null) {
+            return;
+        }
+        mEntities.clear();
+        mEntities.addAll(entitiesOf(selection, full, links));
+        // What's selected may be one of them, now that they're known, and its toolbar floats
+        // clear of their actions. With nothing selected there is no toolbar to bring out.
+        updateActions();
+        if (selection.hasSelection()) {
+            startActionModeIfNeeded();
+        }
+    }
+
+    /** Whether the platform's toolbar is out. */
+    @VisibleForTesting
+    boolean isToolbarShowing() {
+        return mActionMode != null;
+    }
+
+    /**
+     * The words each entity spans: those whose letters overlap it, each word found in the text
+     * after the last.
+     */
+    @RequiresApi(28)
+    @NonNull
+    private static List<Entity> entitiesOf(@NonNull TextSelection selection,
+            @NonNull String full, @NonNull List<SystemTextActions.Link> links) {
+        int count = selection.size();
+        int[] starts = new int[count];
+        int[] ends = new int[count];
+        int cursor = 0;
+        for (int i = 0; i < count; i++) {
+            String word = selection.slot(i).piece.getText();
+            int at = word.isEmpty() ? -1 : full.indexOf(word, cursor);
+            starts[i] = at;
+            ends[i] = at < 0 ? -1 : at + word.length();
+            if (at >= 0) {
+                cursor = ends[i];
+            }
+        }
+        List<Entity> entities = new ArrayList<>();
+        for (SystemTextActions.Link link : links) {
+            int first = -1;
+            int last = -1;
+            for (int i = 0; i < count; i++) {
+                if (starts[i] >= 0 && starts[i] < link.end && ends[i] > link.start) {
+                    if (first < 0) {
+                        first = i;
+                    }
+                    last = i;
+                }
+            }
+            if (first >= 0) {
+                entities.add(new Entity(link.toEntity(full), first, last, link.actions,
+                        link.icons));
+            }
+        }
+        return entities;
+    }
+
+    /** The entity a word is part of, if any. */
+    @Nullable
+    private Entity entityOf(int word) {
+        for (Entity entity : mEntities) {
+            if (word >= entity.first && word <= entity.last) {
+                return entity;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Brings out the actions of the entity selected now, if what's selected is exactly one, and
+     * puts away those of one no longer selected.
+     */
+    private void updateActions() {
+        TextSelection selection = mSelection;
+        Entity selected = null;
+        if (selection != null && selection.hasSelection()) {
+            for (Entity entity : mEntities) {
+                if (entity.first == selection.getStart() && entity.last == selection.getEnd()) {
+                    selected = entity;
+                    break;
+                }
+            }
+        }
+        if (selected == mActionsFor && (selected == null || mActionsClearAt < 0)) {
+            return;
+        }
+        if (selected == null) {
+            // They go back into the entity, as the selection would.
+            mActionsClearAt = now();
+            mAccessibility.invalidateRoot();
+            invalidate();
+            return;
+        }
+        mActionsFor = selected;
+        mActionsClearAt = -1;
+        mSystemIntents.clear();
+        Menu menu = mButtons.newMenu();
+        if (Build.VERSION.SDK_INT >= 28) {
+            for (int i = 0; i < selected.actions.size(); i++) {
+                SystemTextActions.add(menu, selected.actions.get(i), selected.icons.get(i),
+                        mSystemIntents);
+            }
+        }
+        if (mEntityCallback != null) {
+            mEntityCallback.onCreateEntityActions(selected.entity, menu);
+        }
+        mButtons.set(menu);
+        mScale = Motion.durationScale(getContext());
+        mActionsAt = now();
+        mAccessibility.invalidateRoot();
+        invalidate();
+    }
+
+    /** Puts the actions away at once, as when the text changes. */
+    private void putActionsAway() {
+        mActionsFor = null;
+        mActionsClearAt = -1;
+        mPressing = -1;
+        mSystemIntents.clear();
+        if (!mButtons.isEmpty()) {
+            mButtons.clear();
+            mAccessibility.invalidateRoot();
+        }
+    }
+
+    /**
+     * Lays the actions out for now beside the selected entity: they grow out of it once its
+     * highlight lands, and go back into it with the selection, or on their own when another
+     * selection leaves the entity.
+     *
+     * @param selectionLetGo how far the selection has cleared
+     * @return how far the actions have gone back, from 0 to 1
+     */
+    private float layoutActions(long now, float selectionLetGo) {
+        Entity entity = mActionsFor;
+        TextSelection selection = mSelection;
+        if (entity == null || selection == null || mButtons.isEmpty()) {
+            return 1f;
+        }
+        RectF bounds = selection.slot(entity.first).piece.getBoundingBox();
+        for (int i = entity.first + 1; i <= entity.last; i++) {
+            bounds.union(selection.slot(i).piece.getBoundingBox());
+        }
+        float letGo = mActionsClearAt < 0 ? selectionLetGo
+                : Math.max(selectionLetGo, Math.min(1f,
+                        Motion.elapsed(now, mActionsClearAt, mScale) / Motion.CLEAR_MILLIS));
+        float since = Motion.elapsed(now, mActionsAt, mScale)
+                - Motion.ARRIVAL * Motion.MORPH_MILLIS;
+        mButtons.layout(bounds, since, letGo);
+        return letGo;
+    }
+
+    /**
+     * Draws the actions beside the selected entity.
+     *
+     * @return whether they are still moving
+     */
+    private boolean drawActions(@NonNull Canvas canvas, long now, float selectionLetGo) {
+        if (mActionsFor == null || mButtons.isEmpty()) {
+            return false;
+        }
+        float letGo = layoutActions(now, selectionLetGo);
+        if (letGo >= 1f) {
+            putActionsAway();
+            return false;
+        }
+        float t = Motion.elapsed(now, mActionsAt, mScale);
+        float live = Motion.ARRIVAL * Motion.MORPH_MILLIS;
+        float flow = mScale <= 0f ? 0f : t <= live ? Motion.FLOW_PER_SECOND * t / 1000f
+                : Motion.settlingFlow(Motion.FLOW_PER_SECOND * live / 1000f, t - live);
+        mLine.beginFrame();
+        boolean moving = mButtons.draw(canvas, mLine, mWash, mScrim.dim(), now, mScale, flow,
+                1f);
+        return moving || letGo > 0f || t < live + Motion.MORPH_MILLIS
+                + ActionButtons.MAX_ACTIONS * ActionButtons.STAGGER_MILLIS
+                || (mScale > 0f && t < live + 5 * Motion.SETTLE_MILLIS);
+    }
+
+    /** The action whose button a point lands on, if it is out far enough to take it; else -1. */
+    private int actionAt(float x, float y) {
+        if (mActionsFor == null || mActionsClearAt >= 0 || mButtons.isEmpty()) {
+            return -1;
+        }
+        layoutActions(now(), 0f);
+        return mButtons.actionAt(x, y);
+    }
+
+    /**
+     * Presses an action: light spreads through it from the finger, and the app hears of it; one
+     * it leaves does what the system says, or starts the item's intent.
+     */
+    private void press(int index, float x, float y) {
+        Entity entity = mActionsFor;
+        if (entity == null || index >= mButtons.size()
+                || !mButtons.getActions().get(index).item.isEnabled()) {
+            return;
+        }
+        MenuItem item = mButtons.press(index, x, y, now());
+        mAccessibility.sendEventForVirtualView(ACTION_ID_BASE + index,
+                AccessibilityEvent.TYPE_VIEW_CLICKED);
+        if (mEntityCallback != null && mEntityCallback.onEntityActionClicked(entity.entity, item)) {
+            return;
+        }
+        PendingIntent system = mSystemIntents.get(item);
+        if (system != null && Build.VERSION.SDK_INT >= 28) {
+            SystemTextActions.send(getContext(), system);
+            return;
+        }
+        Intent intent = item.getIntent();
+        if (intent != null) {
+            try {
+                getContext().startActivity(intent);
+            } catch (ActivityNotFoundException | SecurityException e) {
+                Log.w(TAG, "Nothing could open the action " + item.getTitle(), e);
+            }
+        }
+    }
+
+    /** The bounds of the actions once out, where the toolbar should not cover them. */
+    @Nullable
+    private RectF actionsBounds() {
+        if (mActionsFor == null || mActionsClearAt >= 0 || mButtons.isEmpty()) {
+            return null;
+        }
+        layoutActions(now(), 0f);
+        float radius = ActionButtons.SIZE_DP / 2f * getResources().getDisplayMetrics().density;
+        mActionsBounds.setEmpty();
+        for (int i = 0; i < mButtons.size(); i++) {
+            float x = mButtons.targetX(i);
+            float y = mButtons.targetY(i);
+            mActionsBounds.union(x - radius, y - radius, x + radius, y + radius);
+        }
+        return mActionsBounds;
+    }
+
     /** Draws the new selection, says what it is, and shows the toolbar. */
     private void onSelectionChanged() {
         syncRuns();
         notifySelectionChanged();
+        updateActions();
         invalidate();
         startActionModeIfNeeded();
     }
@@ -710,6 +1184,7 @@ public class TextSelectionView extends View {
             if (selection.getStart() != start || selection.getEnd() != end) {
                 syncRuns();
                 notifySelectionChanged();
+                updateActions();
                 invalidate();
             }
         }
@@ -863,6 +1338,11 @@ public class TextSelectionView extends View {
                 super.onGetContentRect(mode, view, outRect);
                 return;
             }
+            // The toolbar floats clear of the entity's actions too, rather than over them.
+            RectF actions = actionsBounds();
+            if (actions != null) {
+                bounds.union(actions);
+            }
             bounds.roundOut(outRect);
         }
     }
@@ -878,6 +1358,10 @@ public class TextSelectionView extends View {
 
         @Override
         protected int getVirtualViewAt(float x, float y) {
+            int action = actionAt(x, y);
+            if (action >= 0) {
+                return ACTION_ID_BASE + action;
+            }
             List<RecognizedText.Block> blocks = blocks();
             for (int i = 0; i < blocks.size(); i++) {
                 if (TextSelection.contains(blocks.get(i).corners(), x, y)) {
@@ -892,11 +1376,22 @@ public class TextSelectionView extends View {
             for (int i = 0; i < blocks().size(); i++) {
                 virtualViewIds.add(i);
             }
+            if (mActionsFor != null && mActionsClearAt < 0) {
+                for (int i = 0; i < mButtons.size(); i++) {
+                    virtualViewIds.add(ACTION_ID_BASE + i);
+                }
+            }
         }
 
         @Override
         protected void onPopulateNodeForVirtualView(int virtualViewId,
                 @NonNull AccessibilityNodeInfoCompat node) {
+            if (virtualViewId >= ACTION_ID_BASE) {
+                // Where it is once out, which is where a screen reader's user will find it.
+                layoutActions(now(), 0f);
+                mButtons.populateNode(virtualViewId - ACTION_ID_BASE, node);
+                return;
+            }
             List<RecognizedText.Block> blocks = blocks();
             if (virtualViewId < 0 || virtualViewId >= blocks.size()) {
                 // Asked about a block that a new text has since replaced.
@@ -915,6 +1410,16 @@ public class TextSelectionView extends View {
         @Override
         protected boolean onPerformActionForVirtualView(int virtualViewId, int action,
                 @Nullable Bundle arguments) {
+            if (virtualViewId >= ACTION_ID_BASE) {
+                int index = virtualViewId - ACTION_ID_BASE;
+                if (action != AccessibilityNodeInfoCompat.ACTION_CLICK || mActionsFor == null
+                        || mActionsClearAt >= 0 || index >= mButtons.size()) {
+                    return false;
+                }
+                layoutActions(now(), 0f);
+                press(index, mButtons.targetX(index), mButtons.targetY(index));
+                return true;
+            }
             List<RecognizedText.Block> blocks = blocks();
             if (action != AccessibilityNodeInfoCompat.ACTION_COPY || virtualViewId < 0
                     || virtualViewId >= blocks.size()) {
@@ -933,7 +1438,7 @@ public class TextSelectionView extends View {
         @NonNull
         private List<RecognizedText.Block> blocks() {
             RecognizedText text = mText;
-            return text == null ? java.util.Collections.<RecognizedText.Block>emptyList()
+            return text == null ? Collections.<RecognizedText.Block>emptyList()
                     : text.getBlocks();
         }
     }
