@@ -64,8 +64,14 @@ public class ChatFragment extends Fragment {
     /** What's been sent, in order, kept while the viewer is on top and saved for a rotation. */
     private final ArrayList<String> mSent = new ArrayList<>();
 
-    /** The keyboard's height, as it last opened, or 0 until it has. */
+    /** The keyboard's height above the navigation bar, as it last opened, or 0 until it has. */
     private int mKeyboardHeight;
+
+    /** How far the keyboard reaches up the window, navigation bar included, or 0 while it's shut. */
+    private int mKeyboardInset;
+
+    /** The navigation bar's height, which the chat keeps clear of itself. */
+    private int mNavigationBar;
 
     /** Whether the keyboard was open at the last insets, so only its opening closes the camera. */
     private boolean mKeyboardOpen;
@@ -129,11 +135,12 @@ public class ChatFragment extends Fragment {
                                 + result.getString(ChatCameraFragment.EXTRA_URI)));
 
         // The keyboard draws over the window, so the chat makes room for it and learns its
-        // height for the camera. The activity has made room for the navigation bar already. A
-        // tap on the box brings the keyboard back, which takes the camera's place.
+        // height for the camera. A tap on the box brings the keyboard back, which takes the
+        // camera's place.
         ViewCompat.setOnApplyWindowInsetsListener(view, (v, insets) -> {
-            int keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-                    - insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom;
+            mKeyboardInset = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom;
+            mNavigationBar = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom;
+            int keyboard = mKeyboardInset - mNavigationBar;
             if (keyboard > 0) {
                 mKeyboardHeight = keyboard;
                 if (!mKeyboardOpen) {
@@ -141,7 +148,7 @@ public class ChatFragment extends Fragment {
                 }
             }
             mKeyboardOpen = keyboard > 0;
-            v.setPadding(0, 0, 0, Math.max(keyboard, 0));
+            fitToInsets();
             return insets;
         });
 
@@ -164,11 +171,6 @@ public class ChatFragment extends Fragment {
         mMessage.clearFocus();
         WindowCompat.getInsetsController(requireActivity().getWindow(), mMessage)
                 .hide(WindowInsetsCompat.Type.ime());
-        // The camera takes the keyboard's room at once, rather than after the keyboard has gone.
-        requireView().setPadding(0, 0, 0, 0);
-        if (mKeyboardHeight > 0) {
-            mPanel.getLayoutParams().height = mKeyboardHeight;
-        }
         showPanel(true);
         if (getChildFragmentManager().findFragmentById(R.id.panel) == null) {
             getChildFragmentManager().beginTransaction()
@@ -193,6 +195,23 @@ public class ChatFragment extends Fragment {
         mPanel.setVisibility(shown ? View.VISIBLE : View.GONE);
         mOpenCamera.setActivated(shown);
         mCloseCamera.setEnabled(shown);
+        fitToInsets();
+    }
+
+    /**
+     * Keeps the box clear of the keyboard, or of the navigation bar while it's shut. The camera
+     * takes the keyboard's room at once, rather than after the keyboard has gone, and reaches
+     * under the navigation bar as the keyboard does.
+     */
+    @MainThread
+    private void fitToInsets() {
+        boolean cameraOpen = mPanel.getVisibility() == View.VISIBLE;
+        requireView().setPadding(0, 0, 0,
+                cameraOpen ? 0 : Math.max(mKeyboardInset, mNavigationBar));
+        int keyboard = mKeyboardHeight > 0 ? mKeyboardHeight
+                : getResources().getDimensionPixelSize(R.dimen.chat_panel_height);
+        mPanel.getLayoutParams().height = keyboard + mNavigationBar;
+        mPanel.requestLayout();
     }
 
     /** Sends a message: text, or a capture's uri marked {@link #PHOTO} or {@link #VIDEO}. */

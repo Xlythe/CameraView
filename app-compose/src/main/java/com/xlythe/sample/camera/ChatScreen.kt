@@ -25,15 +25,16 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.lazy.LazyColumn
@@ -141,8 +142,7 @@ fun ChatScreen(onView: (Uri) -> Unit) {
     val keyboardHeight = rememberKeyboardHeight()
     // A tap on the box brings the keyboard back, which takes the camera's place once it has slid
     // all the way up over it, so the box stays where it is.
-    val keyboardBottom = WindowInsets.ime.exclude(WindowInsets.navigationBars)
-        .getBottom(LocalDensity.current)
+    val keyboardBottom = WindowInsets.ime.getBottom(LocalDensity.current)
     val keyboardUp = keyboardBottom > 0 && keyboardBottom >= with(LocalDensity.current) {
         keyboardHeight.roundToPx()
     }
@@ -207,33 +207,33 @@ fun ChatScreen(onView: (Uri) -> Unit) {
                 modifier = Modifier.fillMaxWidth().height(keyboardHeight),
             )
         } else {
-            // The keyboard draws over the window, so the chat makes room for it. The scaffold
-            // has made room for the navigation bar already.
+            // The keyboard draws over the window, so the chat makes room for it, or for the
+            // navigation bar while it's shut.
             Spacer(Modifier.windowInsetsBottomHeight(
-                WindowInsets.ime.exclude(WindowInsets.navigationBars)))
+                WindowInsets.ime.union(WindowInsets.navigationBars)))
         }
     }
 }
 
 /**
- * How tall the keyboard was when it last opened, less the navigation bar the scaffold clears
- * already; or, until it has opened, a guess.
+ * How tall the keyboard was when it last opened, the navigation bar under it included, since the
+ * camera reaches under the bar as the keyboard does; or, until it has opened, a guess.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun rememberKeyboardHeight(): Dp {
     val density = LocalDensity.current
     // Where an opening keyboard ends, rather than where it is as it slides in.
-    val opening = WindowInsets.imeAnimationTarget.exclude(WindowInsets.navigationBars)
-        .getBottom(density)
+    val opening = WindowInsets.imeAnimationTarget.getBottom(density)
+    val navigationBar = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    var height by remember { mutableStateOf(if (landscape) 180.dp else 280.dp) }
+    var opened by remember { mutableStateOf<Dp?>(null) }
     LaunchedEffect(opening) {
         if (opening > 0) {
-            height = with(density) { opening.toDp() }
+            opened = with(density) { opening.toDp() }
         }
     }
-    return height
+    return opened ?: ((if (landscape) 180.dp else 280.dp) + navigationBar)
 }
 
 /** A message's bubble: received on the start side, sent on the end, a capture as itself. */
@@ -292,7 +292,9 @@ private fun ChatCamera(onSend: (uri: Uri, video: Boolean) -> Unit, modifier: Mod
     var answers by remember { mutableIntStateOf(0) }
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()) { answers++ }
-    Box(modifier.background(Color.Black)) {
+    // The black reaches under the navigation bar, as the keyboard does; the camera and its
+    // controls stay above it.
+    Box(modifier.background(Color.Black).navigationBarsPadding()) {
         key(answers) {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
                     == PackageManager.PERMISSION_GRANTED
