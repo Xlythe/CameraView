@@ -1187,9 +1187,12 @@ class PictureSession extends PreviewSession {
         Size shape = mPictureSurface.pictureShape();
         Rect shaped = shape == null ? null : PictureCrop.centerCrop(width, height,
                 0 /* drawn upright */, shape.getWidth(), shape.getHeight());
+        // The renderer draws the still over the whole of its surface, so a surface of the view's
+        // shape alone would squeeze the whole frame into it. The cut is made where the frame is
+        // read instead: the middle of the upright frame, as CameraX's view port keeps.
+        float[] crop = shaped == null ? GlMath.identity() : GlMath.centerCrop(
+                (float) shaped.width() / width, (float) shaped.height() / height);
         if (shaped != null) {
-            // Drawn at the view's shape: the renderer fills it from the middle of the frame,
-            // which crops the picture to what the view showed.
             width = shaped.width();
             height = shaped.height();
         }
@@ -1197,8 +1200,8 @@ class PictureSession extends PreviewSession {
                 new SafeCloseImageReader(width, height, PixelFormat.RGBA_8888, 2 /* maxImages */);
         boolean armed = effect.drawStillInto(reader.getSurface(), new Size(width, height),
                 GlMath.ScaleType.FILL_CENTER,
-                (surfaceTextureMatrix, into) -> System.arraycopy(
-                        GlMath.uprightMatrix(surfaceTextureMatrix, orientation, mirrored),
+                (surfaceTextureMatrix, into) -> System.arraycopy(GlMath.multiply(
+                        GlMath.uprightMatrix(surfaceTextureMatrix, orientation, mirrored), crop),
                         0, into, 0, into.length),
                 () -> {});
         if (!armed) {
@@ -1571,7 +1574,6 @@ class PictureSession extends PreviewSession {
                 Log.e(TAG, "Failed to get bytes from image");
                 return false;
             }
-            bytes = cropToShape(bytes);
             try (FileOutputStream output = new FileOutputStream(mFile)) {
                 output.write(bytes);
             } catch (IOException | RuntimeException e) {
@@ -1582,6 +1584,8 @@ class PictureSession extends PreviewSession {
                 }
                 return false;
             }
+            // Cut once it is on disk, where the camera's Exif can be copied onto the cut.
+            cropToShape();
 
             try {
                 if (MediaTags.open(mFile).getFormat() == MediaTags.FORMAT_HEIF) {
@@ -1604,22 +1608,20 @@ class PictureSession extends PreviewSession {
         }
 
         /**
-         * The picture cut down to {@link #mShape}, or the whole frame when it cannot be: a
-         * picture that is not cropped is better than no picture.
+         * Cuts the picture down to {@link #mShape}, or leaves the whole frame when it cannot be:
+         * a picture that is not cropped is better than no picture.
          */
         @WorkerThread
-        @NonNull
-        private byte[] cropToShape(@NonNull byte[] bytes) {
+        private void cropToShape() {
             Size shape = mShape;
             if (shape == null) {
-                return bytes;
+                return;
             }
             try {
-                return PictureCrop.cropJpeg(bytes, mOrientation, shape.getWidth(),
-                        shape.getHeight(), mQuality);
+                PictureCrop.cropJpeg(mFile, mOrientation, shape.getWidth(), shape.getHeight(),
+                        mQuality);
             } catch (IOException | RuntimeException | OutOfMemoryError e) {
                 Log.e(TAG, "Failed to crop the picture to the view's shape", e);
-                return bytes;
             }
         }
 
@@ -1965,15 +1967,15 @@ class PictureSession extends PreviewSession {
         }
 
         /**
-         * The upright shape a picture taken now is cut to: the view's, where outputs match the
-         * preview, or null to keep the whole frame.
+         * The upright shape a picture taken now is cut to: the view's, where outputs take its
+         * shape, or null to keep the whole frame. A ratio asked for wins over the view's shape.
          */
         @MainThread
         @Nullable
         private Size pictureShape() {
             int width = mCameraView.getWidth();
             int height = mCameraView.getHeight();
-            return isMatchPreviewAspectRatioEnabled() && width > 0 && height > 0
+            return mCameraView.matchesViewShape() && width > 0 && height > 0
                     ? new Size(width, height) : null;
         }
 

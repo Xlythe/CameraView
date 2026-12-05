@@ -944,7 +944,7 @@ public class LegacyCaptureTest {
     public void aPictureIsCutToTheViewsShape() throws IOException {
         cameraView.layout(0, 0, 1920, 1080);
 
-        File file = savePicture(PictureCropTest.bands(96, 54), 90);
+        File file = savePicture(PictureCropTest.cameraJpeg(96, 54), 90);
 
         BitmapFactory.Options bounds = new BitmapFactory.Options();
         bounds.inJustDecodeBounds = true;
@@ -953,6 +953,25 @@ public class LegacyCaptureTest {
         assertEquals(54, bounds.outHeight);
         assertEquals("and stands upright as landscape", 90,
                 new ExifInterface(file.getPath()).getRotationDegrees());
+        assertEquals("and keeps the exposure only the camera's Exif says", 0.2,
+                new ExifInterface(file.getPath()).getAttributeDouble(
+                        ExifInterface.TAG_EXPOSURE_TIME, 0), 1e-9);
+    }
+
+    /** A ratio asked for wins over the view's shape, so the picture is not cut to the view. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aPictureAtARatioIsNotCutToTheView() throws IOException {
+        cameraView.layout(0, 0, 1920, 1080);
+        module.setAspectRatio(CameraView.AspectRatio.RATIO_4_3);
+
+        File file = savePicture(PictureCropTest.bands(96, 54), 90);
+
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getPath(), bounds);
+        assertEquals(96, bounds.outWidth);
+        assertEquals(54, bounds.outHeight);
     }
 
     /**

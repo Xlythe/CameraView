@@ -105,7 +105,8 @@ class LegacyPictureListener implements Camera.PictureCallback {
         mModule = module;
         mExecutor = executor;
         mCallback = callback;
-        boolean shaped = module.isMatchPreviewAspectRatioEnabled();
+        // A ratio asked for wins over the view's shape, as it does for the size the camera takes.
+        boolean shaped = module.matchesViewShape();
         mShapeWidth = shaped ? module.getWidth() : 0;
         mShapeHeight = shaped ? module.getHeight() : 0;
         mQuality = module.getPictureQuality();
@@ -121,14 +122,15 @@ class LegacyPictureListener implements Camera.PictureCallback {
             @WorkerThread
             @Override
             protected Boolean doInBackground(Void... params) {
-                byte[] picture = cropToShape(data);
                 try (FileOutputStream output = new FileOutputStream(mFile)) {
-                    output.write(picture);
+                    output.write(data);
                 } catch (IOException e) {
                     Log.e(TAG, "Failed to write the file", e);
                     mError = e;
                     return false;
                 }
+                // Cut once it is on disk, where the camera's Exif can be copied onto the cut.
+                cropToShape();
                 try {
                     Exif exif = new Exif(mFile);
                     exif.attachTimestamp();
@@ -179,17 +181,15 @@ class LegacyPictureListener implements Camera.PictureCallback {
     }
 
     /**
-     * The picture cut down to the view's shape, or whole when it cannot be: a picture that is
-     * not cropped is better than no picture.
+     * Cuts the picture down to the view's shape, or leaves it whole when it cannot be: a picture
+     * that is not cropped is better than no picture.
      */
     @WorkerThread
-    @NonNull
-    private byte[] cropToShape(@NonNull byte[] data) {
+    private void cropToShape() {
         try {
-            return PictureCrop.cropJpeg(data, mOrientation, mShapeWidth, mShapeHeight, mQuality);
+            PictureCrop.cropJpeg(mFile, mOrientation, mShapeWidth, mShapeHeight, mQuality);
         } catch (IOException | RuntimeException | OutOfMemoryError e) {
             Log.e(TAG, "Failed to crop the picture to the view's shape", e);
-            return data;
         }
     }
 

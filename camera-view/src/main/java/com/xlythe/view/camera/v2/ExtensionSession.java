@@ -558,10 +558,11 @@ class ExtensionSession extends SessionImpl {
         void initializePicture(@NonNull File file, @NonNull ExifCaptureParameters exifParameters) {
             mFile = file;
             mExifParameters = exifParameters;
-            // Cut to the view's shape where outputs match the preview, as every picture is.
+            // Cut to the view's shape where outputs take it, as every picture is, and not where a
+            // ratio was asked for.
             int width = mCameraView.getWidth();
             int height = mCameraView.getHeight();
-            mShape = isMatchPreviewAspectRatioEnabled() && width > 0 && height > 0
+            mShape = mCameraView.matchesViewShape() && width > 0 && height > 0
                     ? new Size(width, height) : null;
             if (file.exists() && !file.delete()) {
                 Log.w(TAG, "Failed to delete an existing file before a picture");
