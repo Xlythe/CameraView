@@ -48,6 +48,7 @@ import org.junit.Assume;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TestRule;
+import org.junit.rules.Timeout;
 import org.junit.runner.RunWith;
 
 import java.util.ArrayList;
@@ -78,6 +79,8 @@ public final class TextRecognitionDeviceTest {
     private static final long LIVE_SECONDS = 45;
     /** How many words a live report has to read before its places are checked. */
     private static final int MIN_WORDS = 3;
+    /** The longest any test here takes, three backends' worth of live reading included. */
+    private static final long TEST_MINUTES = 5;
 
     @Rule
     public final GrantPermissionRule permissions = GrantPermissionRule.grant(
@@ -88,6 +91,17 @@ public final class TextRecognitionDeviceTest {
     /** Skips, rather than fails, a test that the emulator's camera HAL stalled under. */
     @Rule
     public final TestRule cameraHal = DeviceState.skipWhenTheEmulatorCameraHalStalls();
+
+    /**
+     * Fails a test that runs past {@link #TEST_MINUTES}, with where it was stuck, rather than
+     * holding up every test after it: ActivityScenario waits for the main thread to go idle with
+     * no limit of its own.
+     */
+    @Rule
+    public final Timeout timeout = Timeout.builder()
+            .withTimeout(TEST_MINUTES, TimeUnit.MINUTES)
+            .withLookingForStuckThread(true)
+            .build();
 
     @After
     public void restoreTheDefault() {

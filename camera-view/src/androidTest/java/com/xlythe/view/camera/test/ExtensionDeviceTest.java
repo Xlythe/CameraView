@@ -186,7 +186,7 @@ public final class ExtensionDeviceTest {
                         supported);
                 Set<String> own = new TreeSet<>();
                 own.add(name(CameraView.PhotoMode.NONE));
-                for (int photoMode : PHOTO_MODES) {
+                for (int photoMode : photoModes()) {
                     onMain(() -> camera.setPhotoMode(photoMode));
                     if (PhotoModeTesting.ownPhotoMode(camera) == photoMode) {
                         own.add(name(photoMode));
@@ -225,7 +225,7 @@ public final class ExtensionDeviceTest {
                 File plain = lastPicture;
                 double plainMean = meanLuma(plain);
                 double plainShadows = shadowLuma(plain);
-                for (int photoMode : PHOTO_MODES) {
+                for (int photoMode : photoModes()) {
                     camera.setPhotoMode(photoMode);
                     sleep(SETTLE_MILLIS);
                     assertEquals(photoMode, camera.getPhotoMode());
@@ -743,14 +743,36 @@ public final class ExtensionDeviceTest {
                 : new CameraView.LensFacing[] {CameraView.LensFacing.BACK};
     }
 
-    /** Any photo mode the camera offers, or NONE. */
-    private static int anyPhotoMode(CameraView camera) {
-        for (int photoMode : PHOTO_MODES) {
+    /** Any photo mode the camera offers that {@link #photoModes} tries, or NONE. */
+    private int anyPhotoMode(CameraView camera) {
+        for (int photoMode : photoModes()) {
             if (camera.isPhotoModeSupported(photoMode)) {
                 return photoMode;
             }
         }
         return CameraView.PhotoMode.NONE;
+    }
+
+    /**
+     * The modes to try: {@link #PHOTO_MODES}, but for background blur where the library would
+     * draw it live on an emulator that dies filling the YUV_420_888 frames its segmenter reads.
+     * Such an emulator has no blur of its own, so there the blur is always the library's: live on
+     * the camera2 and CameraX backends, and on each picture with the old camera API, which draws
+     * no frames and so keeps it.
+     */
+    @NonNull
+    private int[] photoModes() {
+        if (DeviceState.canFillYuvBuffers() || backend == CameraView.Backend.LEGACY) {
+            return PHOTO_MODES;
+        }
+        int[] photoModes = new int[PHOTO_MODES.length - 1];
+        int next = 0;
+        for (int photoMode : PHOTO_MODES) {
+            if (photoMode != CameraView.PhotoMode.BACKGROUND_BLUR) {
+                photoModes[next++] = photoMode;
+            }
+        }
+        return photoModes;
     }
 
     /** The camera the camera2 backend opens for a lens: the first the platform lists for it. */

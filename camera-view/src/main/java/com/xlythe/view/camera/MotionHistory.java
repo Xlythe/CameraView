@@ -18,6 +18,7 @@ import androidx.annotation.WorkerThread;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Reads the gyroscope and accelerometer for as long as anything holds it, and keeps the last few
@@ -115,6 +116,9 @@ final class MotionHistory implements SensorEventListener {
     /** How many readings the ring holds. Guarded by this. */
     private int mCount;
 
+    /** When the latest reading kept was read, in nanoseconds. Guarded by this. */
+    private long mLatestNs = Long.MIN_VALUE;
+
     MotionHistory(@NonNull Context context) {
         Context application = context.getApplicationContext();
         mContext = application == null ? context : application;
@@ -171,6 +175,9 @@ final class MotionHistory implements SensorEventListener {
         }
         mNext = 0;
         mCount = 0;
+        mLatestNs = Long.MIN_VALUE;
+        // Nothing more will be read for anyone waiting.
+        notifyAll();
     }
 
     /** Hears each reading from now on, as it arrives, until removed. */
@@ -227,6 +234,31 @@ final class MotionHistory implements SensorEventListener {
     @AnyThread
     synchronized boolean hasReadings() {
         return mCount > 0;
+    }
+
+    /**
+     * Waits until a reading at or after a moment on the elapsed-realtime clock has come in, by
+     * which time the readings up to it have too: sensor events arrive a little after they are
+     * read, and a picture can come back before the end of its exposure has been read.
+     *
+     * @param deadlineNanos when to give up, on {@link System#nanoTime()}'s clock
+     * @return whether such a reading came; false at once while nothing holds the sensors
+     */
+    @WorkerThread
+    synchronized boolean awaitReadingSince(long timeNs, long deadlineNanos) {
+        while (mHolders > 0 && mLatestNs < timeNs) {
+            long left = deadlineNanos - System.nanoTime();
+            if (left <= 0) {
+                return false;
+            }
+            try {
+                TimeUnit.NANOSECONDS.timedWait(this, left);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return mLatestNs >= timeNs;
     }
 
     /**
@@ -287,5 +319,7 @@ final class MotionHistory implements SensorEventListener {
         mValues[mNext * 3 + 2] = values[2];
         mNext = (mNext + 1) % CAPACITY;
         mCount = Math.min(mCount + 1, CAPACITY);
+        mLatestNs = Math.max(mLatestNs, timeNs);
+        notifyAll();
     }
 }
