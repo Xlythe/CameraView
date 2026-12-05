@@ -4143,6 +4143,7 @@ public class CameraView extends FrameLayout {
      * when it matters. A phone can also pass every check and still have a camera AR cannot use,
      * which {@link #enterAr} finds out; from then on this is false.</p>
      */
+    @MainThread
     public boolean isArSupported() {
         return ArSupport.availability(getContext()) == ArSupport.READY;
     }
@@ -4168,6 +4169,7 @@ public class CameraView extends FrameLayout {
      *     recording, analyzing frames, scanning barcodes or replacing the background.
      * @throws IllegalStateException if AR is already running
      */
+    @MainThread
     @RequiresPermission(Manifest.permission.CAMERA)
     public boolean enterAr(@NonNull ArListener listener) {
         if (mModuleOutsideAr != null) {
@@ -4218,6 +4220,7 @@ public class CameraView extends FrameLayout {
     }
 
     /** Ends AR and gives the camera back to the one the app chose, reopening it if it was open. */
+    @MainThread
     public void exitAr() {
         ICameraModule outside = mModuleOutsideAr;
         if (outside == null) {
@@ -4232,11 +4235,13 @@ public class CameraView extends FrameLayout {
     }
 
     /** Whether AR is running the camera. */
+    @MainThread
     public boolean isInAr() {
         return mModuleOutsideAr != null;
     }
 
     /** How AR last said it was tracking, as its listener heard, or null outside AR. */
+    @MainThread
     @Nullable
     public ArTracking getArTracking() {
         return mArTracking;
@@ -4249,6 +4254,7 @@ public class CameraView extends FrameLayout {
      *
      * @see com.xlythe.view.camera.gl.GlFrame#getDepthTextureName()
      */
+    @MainThread
     public boolean isArDepthSupported() {
         return mCameraModule.isArDepthSupported();
     }
@@ -4265,6 +4271,7 @@ public class CameraView extends FrameLayout {
      * @return the anchor, or null outside AR, while it is not {@link ArTracking#TRACKING
      *     tracking}, and where nothing is under the point
      */
+    @MainThread
     @Nullable
     public ArAnchor addArAnchor(float x, float y) {
         return mCameraModule.addArAnchor(x, y);
