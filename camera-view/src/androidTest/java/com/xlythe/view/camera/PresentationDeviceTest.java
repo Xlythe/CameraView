@@ -15,6 +15,7 @@ import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.hardware.display.DisplayManager;
+import android.media.MediaMetadataRetriever;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
@@ -78,8 +79,11 @@ public final class PresentationDeviceTest {
     /** How long a camera is given to open, and a display to appear. */
     private static final long OPEN_SECONDS = 30;
 
-    /** How long a picture is given to be saved. */
+    /** How long a picture or a recording is given to be saved. */
     private static final long PICTURE_SECONDS = 30;
+
+    /** How long a recording runs. */
+    private static final long RECORD_MILLIS = 2_000;
 
     @Rule
     public final GrantPermissionRule permissions = GrantPermissionRule.grant(
@@ -130,17 +134,18 @@ public final class PresentationDeviceTest {
 
     @Test
     public void heldUprightThePreviewOnTheTvTurnsByTheDevice() throws Exception {
-        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, 0, false);
+        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, 0, false, false);
     }
 
     @Test
     public void heldSidewaysThePreviewOnTheTvTurnsByTheDevice() throws Exception {
-        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, 90, false);
+        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, 90, false, false);
     }
 
     @Test
     public void heldTheOtherWayThePreviewOnTheTvTurnsByTheDevice() throws Exception {
-        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE, 270, false);
+        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE, 270, false,
+                false);
     }
 
     /**
@@ -150,18 +155,32 @@ public final class PresentationDeviceTest {
      */
     @Test
     public void heldUprightAPictureOnTheTvIsTheViewsShape() throws Exception {
-        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, 0, true);
+        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, 0, true, false);
+    }
+
+    /**
+     * Matching the preview's shape, a recording through the TV's landscape view while the device
+     * is held upright is that landscape shape too, cut from the middle of the frame as a picture
+     * is. The old camera API feeds the recorder straight from the camera, so there the recording
+     * stays the camera's whole frame, which stands portrait.
+     */
+    @Test
+    public void heldUprightARecordingOnTheTvIsTheViewsShape() throws Exception {
+        DeviceState.assumeTheBackendCanRecord(mBackend);
+        assertUprightOnTheTv(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, 0, true, true);
     }
 
     /**
      * Holds the device at a rotation, shows the camera on the TV, and checks that it turns by the
-     * device: the rotation it uses, frames on the TV, and the shape of a picture taken there.
+     * device: the rotation it uses, frames on the TV, and the shape of a picture or a recording
+     * made there.
      *
-     * @param matchView whether pictures match the view's shape; otherwise they are the whole
-     *     frame, whose shape is the device's way round
+     * @param matchView whether pictures and recordings match the view's shape; otherwise they
+     *     are the whole frame, whose shape is the device's way round
+     * @param record whether to record a video rather than take a picture
      */
-    private void assertUprightOnTheTv(int orientation, int degrees, boolean matchView)
-            throws Exception {
+    private void assertUprightOnTheTv(int orientation, int degrees, boolean matchView,
+            boolean record) throws Exception {
         awaitPresentationDisplay();
         // On the device's own screen: a second display that can host tasks would otherwise be
         // offered the activity, and the device's rotation would never be asked of it.
@@ -202,8 +221,8 @@ public final class PresentationDeviceTest {
             DeviceState.onMain(camera::open);
             assertTrue("the camera opened on the TV", opened.await(OPEN_SECONDS, TimeUnit.SECONDS));
 
-            String label = String.format(Locale.US, "%s-%d%s", mBackend, degrees,
-                    matchView ? "-view" : "");
+            String label = String.format(Locale.US, "%s-%d%s%s", mBackend, degrees,
+                    matchView ? "-view" : "", record ? "-recording" : "");
             int tvRotation = DeviceState.onMain(() -> camera.getDisplay().getRotation());
             int used = DeviceState.onMain(camera::getDisplayRotation);
             int tvId = DeviceState.onMain(() -> camera.getDisplay().getDisplayId());
@@ -217,13 +236,17 @@ public final class PresentationDeviceTest {
             save(label + "-tv-frame.png", frame);
             captureTheTv(tvId, label + "-tv-screen.png");
 
-            int[] upright = takePicture(camera, label);
-            Log.i(TAG, label + ": picture upright " + upright[0] + "x" + upright[1]);
-            if (matchView) {
+            String made = record ? "recording" : "picture";
+            int[] upright = record ? recordVideo(camera, label) : takePicture(camera, label);
+            Log.i(TAG, label + ": " + made + " upright " + upright[0] + "x" + upright[1]);
+            if (matchView && record && mBackend == CameraView.Backend.LEGACY) {
+                assertTrue("the old API's recording is the camera's whole frame, portrait",
+                        upright[1] > upright[0]);
+            } else if (matchView) {
                 int viewWidth = DeviceState.onMain(camera::getWidth);
                 int viewHeight = DeviceState.onMain(camera::getHeight);
                 assertTrue("the TV's view is landscape", viewWidth > viewHeight);
-                assertEquals("the picture is the view's shape",
+                assertEquals("the " + made + " is the view's shape",
                         (double) viewWidth / viewHeight, (double) upright[0] / upright[1],
                         0.02 * viewWidth / viewHeight);
             } else if (degrees == 0) {
@@ -384,6 +407,48 @@ public final class PresentationDeviceTest {
                 || orientation == ExifInterface.ORIENTATION_TRANSVERSE;
         return turned ? new int[] {bounds.outHeight, bounds.outWidth}
                 : new int[] {bounds.outWidth, bounds.outHeight};
+    }
+
+    /**
+     * Records a couple of seconds from the camera on the TV, keeps a frame of it beside the
+     * pictures, and returns its upright width and height: the size it is stored at, turned by
+     * its tag.
+     */
+    @NonNull
+    private static int[] recordVideo(@NonNull CameraView camera, @NonNull String label)
+            throws Exception {
+        File file = new File(proofDirectory(), label + ".mp4");
+        CountDownLatch finished = new CountDownLatch(1);
+        AtomicReference<File> result = new AtomicReference<>();
+        DeviceState.onMain(() -> camera.startRecording(file, captured -> {
+            if (captured instanceof CaptureResult.Success) {
+                result.set(((CaptureResult.Success) captured).getFile());
+            }
+            finished.countDown();
+        }));
+        SystemClock.sleep(RECORD_MILLIS);
+        DeviceState.onMain(camera::stopRecording);
+        assertTrue("the recording finished", finished.await(PICTURE_SECONDS, TimeUnit.SECONDS));
+        assertNotNull("the recording did not fail", result.get());
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(result.get().getPath());
+            int width = Integer.parseInt(retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+            int height = Integer.parseInt(retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+            int rotation = Integer.parseInt(retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION));
+            Log.i(TAG, label + ": recorded " + width + "x" + height + " turned " + rotation);
+            Bitmap frame = retriever.getFrameAtTime(RECORD_MILLIS * 500L,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (frame != null) {
+                save(label + "-frame.png", frame);
+            }
+            return rotation % 180 != 0 ? new int[] {height, width} : new int[] {width, height};
+        } finally {
+            retriever.release();
+        }
     }
 
     /** Saves what the second display shows, as the shell captures it, beside the frames. */
