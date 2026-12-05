@@ -5852,8 +5852,9 @@ public class CameraView extends FrameLayout {
      * Null, the default, leaves the sound as it is.
      *
      * <p>Like a voice, a processor records the sound apart from the picture on every backend, and
-     * joins it to the movie as the recording finishes. See {@link AudioProcessor} for the thread
-     * it is called on and the samples it is handed.</p>
+     * joins it to the movie as the recording finishes; that needs Android 4.1, as a gain does, so
+     * before it recordings are made without the processor. See {@link AudioProcessor} for the
+     * thread it is called on and the samples it is handed.</p>
      */
     @MainThread
     public void setAudioProcessor(@Nullable AudioProcessor processor) {
