@@ -9,11 +9,13 @@ import org.robolectric.annotation.Config;
 
 import java.io.File;
 import java.util.Collections;
+import com.xlythe.view.camera.AudioProcessor;
 import com.xlythe.view.camera.CameraView;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -318,6 +320,31 @@ public class VideoEditsTest {
             } catch (IllegalStateException expected) {
                 // Expected.
             }
+        }
+    }
+
+    @Test
+    public void anAudioProcessorIsKept() {
+        assertNull(new VideoEdits.Builder().build().getAudioProcessor());
+        AudioProcessor app = (samples, offset, count) -> { };
+        assertSame(app, new VideoEdits.Builder().setAudioProcessor(app).build()
+                .getAudioProcessor());
+        assertSame("a replacement is the sound it changes", app, new VideoEdits.Builder()
+                .setAudioSource(new File("music.m4a"))
+                .setAudioProcessor(app)
+                .build().getAudioProcessor());
+    }
+
+    @Test
+    public void anAudioProcessorNeedsASound() {
+        try {
+            new VideoEdits.Builder()
+                    .setAudioRemoved(true)
+                    .setAudioProcessor((samples, offset, count) -> { })
+                    .build();
+            fail("Expected a processor over no sound to be rejected");
+        } catch (IllegalStateException expected) {
+            // Expected.
         }
     }
 

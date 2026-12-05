@@ -302,7 +302,8 @@ public class VideoEditor {
      * music plays under the recorded sound where a replacement plays alone.</p>
      *
      * <p>Items drawn over the video are an effect on the whole composition, after the sequences
-     * are mixed, so they are timed by the output, as an editor's timeline shows it.</p>
+     * are mixed, so they are timed by the output, as an editor's timeline shows it. The app's
+     * audio processor is too, so it hears the mixed sound as one.</p>
      *
      * @param context reads the pictures of the items drawn over the video, if there are any
      * @param durations reads how long a clip lasts, if it is crossfaded and runs to its end
@@ -381,14 +382,23 @@ public class VideoEditor {
         if (timeline != null) {
             composition.setVideoCompositorSettings(timeline);
         }
+        // The app's processor hears the export's sound as one, once every sequence is mixed, as
+        // a recording's hears the microphone: a crossfade's two clips are never handed to it
+        // interleaved.
+        ImmutableList<AudioProcessor> sound = edits.getAudioProcessor() == null
+                ? ImmutableList.of()
+                : ImmutableList.of(new VideoEditAudioProcessor(edits.getAudioProcessor()));
+        ImmutableList<Effect> pictures = ImmutableList.of();
         if (!edits.getOverlays().isEmpty()) {
             if (context == null) {
                 throw new IllegalStateException("Items over a video need a context to read them");
             }
-            composition.setEffects(new Effects(ImmutableList.of(), ImmutableList.of(
-                    new OverlayEffect(ImmutableList.of(new VideoEditOverlay(context,
-                            edits.getOverlays(), edits.getOverlayCanvasWidth(),
-                            edits.getOverlayCanvasHeight()))))));
+            pictures = ImmutableList.of(new OverlayEffect(ImmutableList.of(new VideoEditOverlay(
+                    context, edits.getOverlays(), edits.getOverlayCanvasWidth(),
+                    edits.getOverlayCanvasHeight()))));
+        }
+        if (!sound.isEmpty() || !pictures.isEmpty()) {
+            composition.setEffects(new Effects(sound, pictures));
         }
         return composition.build();
     }

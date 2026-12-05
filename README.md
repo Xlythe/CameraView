@@ -108,8 +108,9 @@ supportedVideoFrameRates], videoCodec [auto, h264, hevc, av1], videoBitRate [bit
 the camera's own] and timecodeEnabled [boolean]. Camera also takes onReadings [CameraReadings: ISO,
 exposure time, focus distance and colour temperature, for a pro readout], frameRenderer
 [FrameRenderer, see Filters and masks below], cameraTextureProvider [CameraTextureProvider],
-onAudioLevel [see Sound below], and onHistogram and onWaveform [see Exposure tools below]. Not every
-camera can do all of these, so CameraState below says which this one supports.
+audioProcessor [AudioProcessor, see Sound below], onAudioLevel [see Sound below], and onHistogram
+and onWaveform [see Exposure tools below]. Not every camera can do all of these, so CameraState
+below says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
@@ -191,7 +192,8 @@ cameraController.stopRecording()
 Pauses a recording and carries it on into the same file, which plays straight through the pause.
 The camera state says whether it is paused, and whether this camera can pause at all. A time-lapse
 doesn't pause, nor, on some cameras, does an HDR recording while frames are drawn, or one whose
-sound takes a gain, a mute, wind reduction, a level listener, a voice or a pitch.
+sound takes a gain, a mute, wind reduction, a level listener, a voice, a pitch or an audio
+processor.
 ```kotlin
 if (cameraController.state?.isRecordingPauseSupported == true) {
     cameraController.pauseRecording()
@@ -560,7 +562,7 @@ mCameraView.stopRecording();
 Pauses a recording and carries it on into the same file, which plays straight through the pause.
 stopRecording() finishes a paused recording as it does any other. A time-lapse doesn't pause, nor,
 on some cameras, does an HDR recording while frames are drawn, or one whose sound takes a gain, a
-mute, wind reduction, a level listener, a voice or a pitch.
+mute, wind reduction, a level listener, a voice, a pitch or an audio processor.
 ```java
 if (mCameraView.isRecordingPauseSupported()) {
   mCameraView.pauseRecording();
@@ -849,6 +851,20 @@ the sound a few tens of milliseconds behind the picture.
 ```java
 mCameraView.setVoice(CameraView.VOICE_ROBOT);
 mCameraView.setPitch(1.5f);
+```
+For a sound of your own, such as a reverb, a noise gate or a voice changer, set an AudioProcessor.
+It changes the microphone's 16-bit samples in place, a buffer at a time on a background thread,
+after the voice and pitch and before the gain and mute, for recordings and streams that start
+afterwards. onAudioStarted gives each one's rate and channel count, so an effect starts afresh, and
+onAudioStopped follows its last buffer.
+```java
+mCameraView.setAudioProcessor(new AudioProcessor() {
+  @Override public void onProcessAudio(short[] samples, int offset, int count) {
+    for (int i = offset; i < offset + count; i++) {
+      if (Math.abs(samples[i]) < 300) samples[i] = 0; // a simple noise gate
+    }
+  }
+});
 ```
 
 Exposure tools
@@ -1272,7 +1288,7 @@ slowdown sooner.
 ```java
 stream.reportVideoReceived(totalBytesReceived);
 ```
-A stream sends the voice and pitch the camera is set to as it starts (see
+A stream sends the voice, pitch and audio processor the camera is set to as it starts (see
 [setVoice](#sound)), as a recording does. It keeps its timing, so it stays in step with
 the picture.
 
@@ -1643,6 +1659,11 @@ new VideoEdits.Builder()
     .setPitch(1.5f)
     .setVoice(CameraView.VOICE_ROBOT)
     .build();
+```
+The same AudioProcessor changes an export's sound, once the clips are joined and any music is
+mixed in.
+```java
+new VideoEdits.Builder().setAudioProcessor(noiseGate).build();
 ```
 Over a playing or scrubbed video, tell the OverlayView the moment the player is at. It shows each
 item where it stands then, and lets the user set keyframes: the chosen item's diamond keys it

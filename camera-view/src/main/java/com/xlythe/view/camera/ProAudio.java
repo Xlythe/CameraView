@@ -18,8 +18,8 @@ import java.util.List;
 
 /**
  * What the app asks of a recording's sound beyond what the camera does on its own: an input, a
- * gain, mute, wind reduction and a level meter, and the processors that do them on a path that
- * reads the microphone itself.
+ * gain, mute, wind reduction, a level meter and a processor of its own, and the processors that
+ * do them on a path that reads the microphone itself.
  *
  * <p>The settings are read as each buffer is processed, so a change reaches a recording at
  * once on such a path. Whether a recording takes such a path at all is settled as it starts, by
@@ -72,7 +72,11 @@ final class ProAudio {
      * as a voice effect. Copied on write.
      */
     @NonNull
-    private volatile List<PcmProcessor> mExtraProcessors = Collections.emptyList();
+    private volatile List<AudioProcessor> mExtraProcessors = Collections.emptyList();
+
+    /** The app's own processor, which runs after the library's, or null for none. */
+    @Nullable
+    private volatile AudioProcessor mAppProcessor;
 
     /** The input asked for, or null for the camera's own choice. */
     @RequiresApi(23)
@@ -139,46 +143,62 @@ final class ProAudio {
 
     /** Puts a processor ahead of this class's own, for recordings that start from now. */
     @AnyThread
-    synchronized void addProcessor(@NonNull PcmProcessor processor) {
-        List<PcmProcessor> processors = new ArrayList<>(mExtraProcessors);
+    synchronized void addProcessor(@NonNull AudioProcessor processor) {
+        List<AudioProcessor> processors = new ArrayList<>(mExtraProcessors);
         processors.add(processor);
         mExtraProcessors = Collections.unmodifiableList(processors);
     }
 
     /** Takes a processor {@link #addProcessor} put in back out. */
     @AnyThread
-    synchronized void removeProcessor(@NonNull PcmProcessor processor) {
-        List<PcmProcessor> processors = new ArrayList<>(mExtraProcessors);
+    synchronized void removeProcessor(@NonNull AudioProcessor processor) {
+        List<AudioProcessor> processors = new ArrayList<>(mExtraProcessors);
         processors.remove(processor);
         mExtraProcessors = Collections.unmodifiableList(processors);
     }
 
+    /** The app's own processor, or null for none. */
+    @AnyThread
+    @Nullable
+    AudioProcessor getAppProcessor() {
+        return mAppProcessor;
+    }
+
+    /** Sets the app's own processor, for recordings that start from now, or none with null. */
+    @AnyThread
+    void setAppProcessor(@Nullable AudioProcessor processor) {
+        mAppProcessor = processor;
+    }
+
     /**
      * Whether a recording starting now needs a path that reads the microphone itself: one the
-     * platform's recorders cannot give, with a gain, mute, wind reduction, a level meter or a
-     * processor of the library's own.
+     * platform's recorders cannot give, with a gain, mute, wind reduction, a level meter, a
+     * processor of the library's own or the app's.
      */
     @AnyThread
     boolean needsProcessing() {
         return mGainDb != 0f || mMuted || mWindReduction || mLevelListener != null
-                || !mExtraProcessors.isEmpty();
+                || !mExtraProcessors.isEmpty() || mAppProcessor != null;
     }
 
     /**
-     * The processors for one recording, in order: the library's own, wind reduction, gain, mute
-     * and the level meter, which so measures what is recorded. Each reads these settings as it
-     * goes. Levels are posted to the main thread.
+     * The processors for one recording, in order: the library's own, such as the voice, then the
+     * app's, wind reduction, gain, mute and the level meter, which so measures what is recorded.
+     * The app's processor is the one set now; the others read these settings as they go. Levels
+     * are posted to the main thread.
      */
     @AnyThread
     @NonNull
-    PcmProcessor newChain() {
+    AudioProcessor newChain() {
         return newChain(new Handler(Looper.getMainLooper()));
     }
 
     @VisibleForTesting
     @NonNull
     Chain newChain(@NonNull Handler main) {
-        return new Chain(this, mExtraProcessors, main);
+        AudioProcessor app = mAppProcessor;
+        return new Chain(this, mExtraProcessors, app == null ? null : new AppAudioProcessor(app),
+                main);
     }
 
     /** A gain in dB as the factor each sample is multiplied by. */
@@ -194,15 +214,22 @@ final class ProAudio {
                 : (float) (20 * Math.log10(level / FULL_SCALE));
     }
 
-    /** The processors one recording runs. */
-    static final class Chain implements PcmProcessor {
+    /**
+     * The processors one recording runs, started on the thread that reads the microphone before
+     * its first buffer and stopped after its last.
+     */
+    static final class Chain implements AudioProcessor {
         /** The settings, read as each buffer is processed. */
         @NonNull
         private final ProAudio mSettings;
 
         /** The library's own processors, which run first. */
         @NonNull
-        private final List<PcmProcessor> mExtra;
+        private final List<AudioProcessor> mExtra;
+
+        /** The app's processor, which runs after the library's, or null for none. */
+        @Nullable
+        private final AppAudioProcessor mApp;
 
         /** Posts each level reading to the main thread. */
         @NonNull
@@ -227,19 +254,32 @@ final class ProAudio {
         /** Whether wind reduction was on for the last buffer, so turning it on starts afresh. */
         private boolean mWindWasOn;
 
-        Chain(@NonNull ProAudio settings, @NonNull List<PcmProcessor> extra,
-                @NonNull Handler main) {
+        Chain(@NonNull ProAudio settings, @NonNull List<AudioProcessor> extra,
+                @Nullable AppAudioProcessor app, @NonNull Handler main) {
             mSettings = settings;
             mExtra = extra;
+            mApp = app;
             mMain = main;
         }
 
+        /** The app's processor this chain runs, or null for none. */
+        @VisibleForTesting
+        @Nullable
+        AudioProcessor getAppProcessor() {
+            return mApp == null ? null : mApp.getProcessor();
+        }
+
+        @WorkerThread
         @Override
-        public void configure(int sampleRate, int channelCount) {
-            for (PcmProcessor processor : mExtra) {
-                processor.configure(sampleRate, channelCount);
+        public void onAudioStarted(int sampleRate, int channelCount) {
+            for (AudioProcessor processor : mExtra) {
+                processor.onAudioStarted(sampleRate, channelCount);
+            }
+            if (mApp != null) {
+                mApp.onAudioStarted(sampleRate, channelCount);
             }
             mWind.configure(sampleRate, channelCount);
+            mWindWasOn = false;
             mLevelWindow = Math.max(channelCount,
                     sampleRate * LEVEL_WINDOW_MILLIS / 1000 * channelCount);
             mPeak = 0;
@@ -247,10 +287,14 @@ final class ProAudio {
             mCounted = 0;
         }
 
+        @WorkerThread
         @Override
-        public void process(@NonNull short[] samples, int offset, int count) {
-            for (PcmProcessor processor : mExtra) {
-                processor.process(samples, offset, count);
+        public void onProcessAudio(@NonNull short[] samples, int offset, int count) {
+            for (AudioProcessor processor : mExtra) {
+                processor.onProcessAudio(samples, offset, count);
+            }
+            if (mApp != null) {
+                mApp.onProcessAudio(samples, offset, count);
             }
             boolean wind = mSettings.mWindReduction;
             if (wind) {
@@ -276,6 +320,20 @@ final class ProAudio {
                 mCounted = 0;
                 mPeak = 0;
                 mSquares = 0;
+            }
+        }
+
+        @WorkerThread
+        @Override
+        public void onAudioStopped() {
+            try {
+                for (AudioProcessor processor : mExtra) {
+                    processor.onAudioStopped();
+                }
+            } finally {
+                if (mApp != null) {
+                    mApp.onAudioStopped();
+                }
             }
         }
 
