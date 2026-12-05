@@ -20,7 +20,9 @@ import org.robolectric.shadows.ShadowLooper;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -210,5 +212,41 @@ public class BurstTest {
             output.write(new byte[] {1, 2, 3});
         }
         return file;
+    }
+
+    /**
+     * In HEIF, each picture is named as one and encoded from the camera's JPEG before it is
+     * reported, and the burst finishes only after the last is.
+     */
+    @Test
+    public void aHeifBurstEncodesEachPictureBeforeReportingIt() throws Exception {
+        HeifPictures.Encoder own = HeifPictures.sEncoder;
+        List<Integer> qualities = new ArrayList<>();
+        HeifPictures.sEncoder = (jpeg, quality, heif) -> {
+            qualities.add(quality);
+            HeifCaptureTest.copySampleHeif(heif);
+        };
+        try {
+            Burst burst = new Burst(directory, "heif", 1, true /* heif */, 80, heard);
+            File file = burst.nextFile();
+            assertEquals(new File(directory, "heif_001.heic"), file);
+            Files.write(file.toPath(), ExifFixtures.exifJpeg(false));
+
+            burst.onPictureTaken(file);
+            assertTrue("not reported until it is encoded", heard.pictures.isEmpty());
+            assertFalse(burst.isFinished());
+            long deadline = System.currentTimeMillis() + 5_000;
+            while (heard.pictures.isEmpty() && System.currentTimeMillis() < deadline) {
+                ShadowLooper.shadowMainLooper().idle();
+                Thread.sleep(5);
+            }
+
+            assertEquals(Collections.singletonList(file), heard.pictures);
+            assertEquals(Collections.singletonList(80), qualities);
+            assertEquals(MediaTags.FORMAT_HEIF, MediaTags.open(file).getFormat());
+            assertEquals(1, heard.finishes);
+        } finally {
+            HeifPictures.sEncoder = own;
+        }
     }
 }
