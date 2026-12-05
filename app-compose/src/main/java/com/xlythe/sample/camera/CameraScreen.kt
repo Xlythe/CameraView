@@ -130,7 +130,9 @@ enum class CameraMode(val label: String, val photoMode: PhotoMode) {
  * Panorama on every lens.
  */
 fun offeredModes(supportedPhotoModes: Set<PhotoMode>): List<CameraMode> =
-    CameraMode.entries.filter { it.photoMode == PhotoMode.NONE || it.photoMode in supportedPhotoModes }
+    CameraMode.entries.filter {
+        it.photoMode == PhotoMode.NONE || it.photoMode in supportedPhotoModes
+    }
 
 /** The self-timer's delays, in the order the timer button steps through them. */
 val TIMER_DELAYS = listOf(0L, 3_000L, 10_000L)
@@ -162,7 +164,8 @@ fun CameraScreen(onView: (Uri) -> Unit) {
     // Counts the user's answers, so the check below runs again after each.
     var answers by remember { mutableIntStateOf(0) }
     val permissions = remember {
-        (Permissions.REQUIRED_PERMISSIONS + Permissions.OPTIONAL_PERMISSIONS).distinct().toTypedArray()
+        (Permissions.REQUIRED_PERMISSIONS + Permissions.OPTIONAL_PERMISSIONS).distinct()
+            .toTypedArray()
     }
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()) { answers++ }
@@ -324,7 +327,8 @@ private fun CameraContent(onView: (Uri) -> Unit) {
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(
                     WindowInsetsSides.Start + WindowInsetsSides.Vertical))
                 .padding(start = 4.dp, end = 24.dp, top = 8.dp, bottom = 8.dp)) {
-                Column(Modifier.fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.fillMaxHeight(),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
                     settingsButton()
                     Spacer(Modifier.weight(1f))
                     topButtons()
@@ -552,7 +556,9 @@ private fun LastCapture(
         if (state.isRecordingPauseSupported) {
             val paused = state.isRecordingPaused
             IconButton(
-                onClick = { if (paused) controller.resumeRecording() else controller.pauseRecording() },
+                onClick = {
+                    if (paused) controller.resumeRecording() else controller.pauseRecording()
+                },
                 modifier = Modifier.size(56.dp),
                 colors = IconButtonDefaults.iconButtonColors(
                     containerColor = ControlFill, contentColor = Color.White),
@@ -645,13 +651,16 @@ private fun RecordingTime(paused: Boolean, modifier: Modifier = Modifier) {
     }
     val seconds = elapsed / 1000
     Text(
-        "${(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}",
+        "${twoDigits(seconds / 60)}:${twoDigits(seconds % 60)}",
         color = Color.White,
         style = MaterialTheme.typography.labelLarge,
         modifier = modifier.clip(RoundedCornerShape(14.dp)).background(RecordRed)
             .padding(horizontal = 12.dp, vertical = 4.dp),
     )
 }
+
+/** A number of minutes or seconds as a clock shows it, as two digits. */
+private fun twoDigits(value: Long): String = value.toString().padStart(2, '0')
 
 private fun toast(context: Context, message: String) {
     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()

@@ -52,7 +52,8 @@ final class Thumbnails {
             decode(context, uri, bounds);
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inSampleSize = 1;
-            while (Math.min(bounds.outWidth, bounds.outHeight) / (options.inSampleSize * 2) >= size) {
+            int shortest = Math.min(bounds.outWidth, bounds.outHeight);
+            while (shortest / (options.inSampleSize * 2) >= size) {
                 options.inSampleSize *= 2;
             }
             Bitmap picture = decode(context, uri, options);
