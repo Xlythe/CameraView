@@ -137,9 +137,9 @@ public class StreamBitRateDeviceTest {
             }
         }
         // The queue may have built partway through a window, which the controller only judges
-        // whole; the next window then has to fill. It acts on a frame, and the cut shows on the
-        // frame after.
-        long allowed = 2 * BitRateController.QUEUE_WINDOW_MILLIS + 2 * longestGap;
+        // whole, so the next window has to fill too. Each window closes on the first frame past
+        // it, and the cut shows on the frame after the one it was made on: a frame's gap each.
+        long allowed = 2 * BitRateController.QUEUE_WINDOW_MILLIS + 3 * longestGap;
         long reaction = cut.time - behind.time;
         report("cut", String.format(Locale.US, "the queue stood at %.0f%% of the drop threshold"
                         + " %dms after the link slowed, and the bit rate was under 300kbps %dms"
