@@ -4113,7 +4113,8 @@ public abstract class ICameraModule {
      * Reports a focus request the camera accepted.
      *
      * <p>Called by a backend once it has handed the request to the camera, rather than when one
-     * arrives, so that a request a camera refused is never reported as made.</p>
+     * arrives, so that nothing is reported for a camera that cannot focus. A request the camera
+     * then fails to carry out is answered as not converged.</p>
      *
      * @param focusArea the area asked for, in the space {@link #focus} takes it in
      */
