@@ -728,6 +728,7 @@ class PictureSession extends PreviewSession {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
         builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
         applyExposureCompensation(builder);
+        applyManualFocus(builder);
         applyWhiteBalance(builder);
         MeteringRectangle metering = mMeteringRectangle;
         Rect cropRegion = mCropRegion;

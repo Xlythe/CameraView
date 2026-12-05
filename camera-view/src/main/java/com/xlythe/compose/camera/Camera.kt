@@ -413,7 +413,19 @@ data class CameraState(
      * The photo modes [CameraSettings.photoMode] can take on this camera, through its own
      * processing or the library's. Always holds [PhotoMode.NONE].
      */
-    val supportedPhotoModes: Set<PhotoMode> = emptySet()
+    val supportedPhotoModes: Set<PhotoMode> = emptySet(),
+    /** Whether this camera's lens can be told a distance to focus at, with autofocus off. */
+    val isManualFocusSupported: Boolean = false,
+    /**
+     * The closest this camera's lens focuses, in diopters (one over the distance in metres), or 0
+     * for a fixed-focus camera.
+     */
+    val minimumFocusDistance: Float = 0f,
+    /**
+     * Whether this camera's focus distances are in diopters. Where it is false they are only
+     * ordered, from 0, the farthest, to [minimumFocusDistance], the closest.
+     */
+    val isFocusDistanceCalibrated: Boolean = false
 )
 
 interface CameraController {
@@ -1400,7 +1412,10 @@ private fun CameraView.readCameraState(): CameraState {
         },
         supportedPhotoModes = supported(PhotoMode.entries) {
             isPhotoModeSupported(it.toCameraView())
-        }
+        },
+        isManualFocusSupported = isManualFocusSupported,
+        minimumFocusDistance = minimumFocusDistance,
+        isFocusDistanceCalibrated = isFocusDistanceCalibrated
     )
 }
 
@@ -1722,6 +1737,9 @@ fun Camera(
         videoCodec = settings.videoCodec,
         videoBitRate = settings.videoBitRate,
         timecodeEnabled = settings.timecodeEnabled,
+        focusDistance = settings.focusDistance,
+        focusPeakingEnabled = settings.focusPeakingEnabled,
+        focusPeakingColor = settings.focusPeakingColor,
         controller = bound,
         state = published,
         onShutter = onShutter,
@@ -2637,6 +2655,9 @@ private fun CameraImpl(
     videoCodec: VideoCodec = VideoCodec.AUTO,
     videoBitRate: Int = CameraView.VIDEO_BIT_RATE_AUTO,
     timecodeEnabled: Boolean = false,
+    focusDistance: Float? = null,
+    focusPeakingEnabled: Boolean = false,
+    focusPeakingColor: Color = Color.Unspecified,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -2980,6 +3001,13 @@ private fun CameraImpl(
         view.videoCodec = videoCodec.toCameraView()
         view.videoBitRate = videoBitRate
         view.isTimecodeEnabled = timecodeEnabled
+        val diopters = focusDistance ?: CameraView.FOCUS_DISTANCE_AUTO
+        if (view.focusDistance != diopters) {
+            view.focusDistance = diopters
+        }
+        view.isFocusPeakingEnabled = focusPeakingEnabled
+        view.applyFocusPeakingColor(
+            if (focusPeakingColor.isSpecified) focusPeakingColor.toArgb() else null)
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, a photo
         // mode and a zoom each change the answers - so the snapshot is taken after the settings

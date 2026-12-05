@@ -97,18 +97,19 @@ cancelCapture() or a tap cancels it], gridEnabled [boolean], levelEnabled [boole
 [auto, daylight, cloudy, shade, twilight, tungsten, fluorescent, warmFluorescent], colorTemperature
 [kelvin from minColorTemperature to maxColorTemperature, or null for the preset], colorTint [-50 to
 50], iso [0 for auto, or minIso to maxIso], exposureTime [a Duration from minExposureTime to
-maxExposureTime, or null for auto], exposureLocked [boolean], whiteBalanceLocked [boolean],
-focusLocked [boolean], metering [matrix, centerWeighted, spot], audioInput [one of audioInputs, or
-null for the camera's microphone], audioGain [-60 to 30 dB], audioMuted [boolean],
-windNoiseReductionEnabled [boolean], zebraEnabled [boolean], zebraThreshold [0 to 1, 0.95 by
-default], zebraColor [Color, or Unspecified for the theme's], falseColorEnabled [boolean],
-videoFrameRate [0, or one of supportedVideoFrameRates], videoCodec [auto, h264, hevc, av1],
-videoBitRate [bits a second, or 0 for the camera's own] and timecodeEnabled [boolean]. Camera also
-takes onReadings [CameraReadings: ISO, exposure time, focus distance and colour temperature, for a
-pro readout], frameRenderer [FrameRenderer, see Filters and masks below], cameraTextureProvider
-[CameraTextureProvider], onAudioLevel [see Sound below], and onHistogram and onWaveform [see
-Exposure tools below]. Not every camera can do all of these, so CameraState below says which this
-one supports.
+maxExposureTime, or null for auto], focusDistance [diopters from 0 to minimumFocusDistance, or null
+for autofocus], focusPeakingEnabled [boolean], focusPeakingColor [a colour, or Color.Unspecified for
+the theme's accent], exposureLocked [boolean], whiteBalanceLocked [boolean], focusLocked [boolean],
+metering [matrix, centerWeighted, spot], audioInput [one of audioInputs, or null for the camera's
+microphone], audioGain [-60 to 30 dB], audioMuted [boolean], windNoiseReductionEnabled [boolean],
+zebraEnabled [boolean], zebraThreshold [0 to 1, 0.95 by default], zebraColor [Color, or Unspecified
+for the theme's], falseColorEnabled [boolean], videoFrameRate [0, or one of
+supportedVideoFrameRates], videoCodec [auto, h264, hevc, av1], videoBitRate [bits a second, or 0 for
+the camera's own] and timecodeEnabled [boolean]. Camera also takes onReadings [CameraReadings: ISO,
+exposure time, focus distance and colour temperature, for a pro readout], frameRenderer
+[FrameRenderer, see Filters and masks below], cameraTextureProvider [CameraTextureProvider],
+onAudioLevel [see Sound below], and onHistogram and onWaveform [see Exposure tools below]. Not every
+camera can do all of these, so CameraState below says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
@@ -136,9 +137,9 @@ horizontalFieldOfView, verticalFieldOfView, isRecording, isRecordingPaused, isRe
 isAnalyzingFrames, isFrameEffectSupported, isReplacingBackground, isCapturingPanorama,
 supportedSlowMotionFrameRates, supportedWhiteBalances, isColorTemperatureSupported,
 minColorTemperature, maxColorTemperature, isManualExposureSupported, minIso, maxIso,
-minExposureTime, maxExposureTime, audioInputs, isWindNoiseReductionSupported,
-supportedStabilizationModes, supportedNoiseReductions, supportedSharpenings, supportedVideoFrameRates
-and supportedVideoCodecs.
+minExposureTime, maxExposureTime, isManualFocusSupported, minimumFocusDistance,
+isFocusDistanceCalibrated, audioInputs, isWindNoiseReductionSupported, supportedStabilizationModes,
+supportedNoiseReductions, supportedSharpenings, supportedVideoFrameRates and supportedVideoCodecs.
 
 A pinch writes the zoom it reaches into settings.zoomRatio, so buttons for zoomPresets follow it,
 and animateZoom eases over to each new ratio rather than jumping to it. toggleCamera() switches
@@ -426,6 +427,20 @@ Reports what the camera exposes at as it frames, at most four times a second, fo
 ```java
 mCameraView.setOnCameraReadingsListener(readings ->
     show(readings.getIso(), readings.getExposureTime(TimeUnit.MICROSECONDS)));
+```
+
+Focuses by hand at a distance in diopters (one over the distance in metres), from 0, infinity, to
+getMinimumFocusDistance(), the closest the lens focuses, as a pro camera's focus ring does. Focus
+peaking marks the edges in focus over the preview, in the theme's colorAccent or the
+focusPeakingColor attribute, on every camera and with autofocus too. In Compose,
+CameraSettings.focusPeakingColor names the colour.
+```java
+if (mCameraView.isManualFocusSupported()) {
+  mCameraView.setFocusDistance(mCameraView.getMinimumFocusDistance() / 2);
+}
+mCameraView.setFocusPeakingEnabled(true);
+// Back to autofocus
+mCameraView.setFocusDistance(CameraView.FOCUS_DISTANCE_AUTO);
 ```
 
 While the camera frames HDR, with dynamicRange set to HDR or the picture format set to
