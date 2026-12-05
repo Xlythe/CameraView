@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Random;
 
 /**
  * The camera's motion, recorded with a video as Google's Camera Motion Metadata track: each
@@ -640,6 +641,33 @@ public class CameraMotionTest {
             slowUs[i] = movieUs[i] * 8;
         }
         assertEquals(heard[5], MotionRecorder.matchFrames(counted, heard, slowUs, 8));
+    }
+
+    /**
+     * Camera2's frames on an emulator come evenly to within a fraction of a millisecond, so
+     * within 2 ms a start a whole frame off lands every frame too. A movie keeps each frame's
+     * capture time to the microsecond, so its real first frame still stands out, as here, where
+     * the recorder kept a frame captured after it was told to stop and counting back from the
+     * last frame before the stop put the start a frame early, as Camera2's did on an API 37
+     * emulator.
+     */
+    @Test
+    public void framesThatComeAlmostEvenlyStillPlaceTheFirst() {
+        Random random = new Random(408);
+        long[] heard = new long[130];
+        heard[0] = 10 * SECOND_NS;
+        for (int i = 1; i < heard.length; i++) {
+            heard[i] = heard[i - 1] + 33_600_000L + random.nextInt(400_000) - 200_000;
+        }
+        // The movie holds frames 3 to 120, and the stop came between frames 119 and 120.
+        long[] movieUs = new long[118];
+        for (int i = 0; i < movieUs.length; i++) {
+            movieUs[i] = (heard[3 + i] - heard[3]) / 1000;
+        }
+        long counted = heard[119] - movieUs[movieUs.length - 1] * 1000;
+        assertEquals("counted a frame early", heard[2], counted, 1_000_000);
+
+        assertEquals(heard[3], MotionRecorder.matchFrames(counted, heard, movieUs, 1));
     }
 
     /** A dropped frame or two near the end leaves the movie's frame interval as it is. */
