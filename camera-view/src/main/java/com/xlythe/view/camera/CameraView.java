@@ -3413,8 +3413,9 @@ public class CameraView extends FrameLayout {
      * camera closing and opening again. They share the camera's frames with nothing: while
      * {@link #startFrameAnalysis frame analysis}, the barcode scanner, a panorama, a replaced
      * background, a {@link #applyFaceMask face mask} or a
-     * {@link #setSubjectTrackingListener subject tracking listener} reads them, detections wait,
-     * and carry on after.</p>
+     * {@link #setSubjectTrackingListener subject tracking listener} reads them, or while a
+     * {@link #setPhotoMode photo mode} is on, whose camera hands out none, detections wait, and
+     * carry on after. A photo mode is never refused because detections run.</p>
      *
      * @param detections what to notice: {@link Suggestion#BARCODE}, {@link Suggestion#DOCUMENT},
      *     both, or 0 for nothing
@@ -3484,15 +3485,15 @@ public class CameraView extends FrameLayout {
     }
 
     /**
-     * Starts framing analysis if detections are asked for, the camera is open and nothing else
-     * reads its frames, or stops it if not.
+     * Starts framing analysis if detections are asked for, the camera is open, no photo mode is
+     * on and nothing else reads its frames, or stops it if not.
      */
     @MainThread
     void updateDetections() {
         int detections = supportedDetections(mDetections);
         boolean wanted = detections != 0 && isOpen() && !isReadingFrames()
                 && mPanoramaFrames == null && !mReplacingBackground && mFaceMask == null
-                && !mSubjectTracking.isReadingFrames();
+                && !mSubjectTracking.isReadingFrames() && !mCameraModule.isPhotoModeOn();
         if (!wanted) {
             stopDetections();
             return;
@@ -4867,6 +4868,8 @@ public class CameraView extends FrameLayout {
             return;
         }
         mCameraModule.setPictureFormat(format);
+        // Whether a photo mode is on can turn on the format, which detections wait for.
+        updateDetections();
     }
 
     @MainThread
@@ -6250,8 +6253,11 @@ public class CameraView extends FrameLayout {
             }
             // Tracking reads frames, which a photo mode's camera does not hand out.
             mSubjectTracking.release();
+            // Nor detections, which let the frames go before the camera takes up the mode.
+            suspendDetections();
         }
         mCameraModule.setExtension(extension);
+        updateDetections();
     }
 
     /**
@@ -6353,8 +6359,12 @@ public class CameraView extends FrameLayout {
             }
             // Tracking reads frames, which a photo mode's camera does not hand out.
             mSubjectTracking.release();
+            // Nor detections, which let the frames go before the camera takes up the mode.
+            suspendDetections();
         }
         mCameraModule.setPhotoMode(photoMode);
+        // Detections wait while a mode is on, and carry on once it is off.
+        updateDetections();
     }
 
     /**
