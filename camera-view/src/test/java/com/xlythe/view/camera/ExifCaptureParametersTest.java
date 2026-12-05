@@ -273,17 +273,40 @@ public class ExifCaptureParametersTest {
                 .get(ExifInterface.TAG_FLASH));
     }
 
-    /** A night extension is a night scene, and a bokeh one a portrait. */
+    /**
+     * A night mode is a night scene, background blur a portrait, and every other mode, Exif having
+     * no name for it, a standard scene.
+     */
     @Test
-    public void anExtensionCanBeAScene() {
+    public void aPhotoModeCanBeAScene() {
         ExifCaptureParameters parameters = new ExifCaptureParameters();
 
-        assertEquals("3", parameters.setExtension(CameraView.Extension.NIGHT).values()
+        assertEquals("3", parameters.setPhotoMode(CameraView.PhotoMode.NIGHT).values()
                 .get(ExifInterface.TAG_SCENE_CAPTURE_TYPE));
-        assertEquals("2", parameters.setExtension(CameraView.Extension.BOKEH).values()
+        assertEquals("2", parameters.setPhotoMode(CameraView.PhotoMode.BACKGROUND_BLUR).values()
                 .get(ExifInterface.TAG_SCENE_CAPTURE_TYPE));
-        assertEquals("0", parameters.setExtension(CameraView.Extension.HDR).values()
+        assertEquals("0", parameters.setPhotoMode(CameraView.PhotoMode.HDR).values()
                 .get(ExifInterface.TAG_SCENE_CAPTURE_TYPE));
+        assertEquals("0", parameters.setPhotoMode(CameraView.PhotoMode.NONE).values()
+                .get(ExifInterface.TAG_SCENE_CAPTURE_TYPE));
+    }
+
+    /**
+     * A photo mode's scene stands over the one the frame reports, since a picture drawn through
+     * the library's blur comes from a frame the camera took as an ordinary one.
+     */
+    @Test
+    public void aPhotoModesSceneStandsOverTheFramesOwn() {
+        CaptureResult ordinary = Mockito.mock(CaptureResult.class);
+        Mockito.when(ordinary.get(CaptureResult.CONTROL_MODE))
+                .thenReturn(CameraMetadata.CONTROL_MODE_AUTO);
+
+        assertEquals("2", new ExifCaptureParameters()
+                .setPhotoMode(CameraView.PhotoMode.BACKGROUND_BLUR)
+                .setCaptureResult(ordinary).values().get(ExifInterface.TAG_SCENE_CAPTURE_TYPE));
+        assertEquals("0", new ExifCaptureParameters()
+                .setPhotoMode(CameraView.PhotoMode.NONE)
+                .setCaptureResult(ordinary).values().get(ExifInterface.TAG_SCENE_CAPTURE_TYPE));
     }
 
     /** What a frame reports about its exposure goes in, for a picture the library encoded. */

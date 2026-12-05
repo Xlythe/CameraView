@@ -157,8 +157,8 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
-import java.util.LinkedHashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -172,6 +172,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import kotlin.Unit;
 
@@ -299,6 +300,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable private ListenableFuture<ExtensionsManager> mExtensionsManagerFuture;
     /** CameraX vendor extension manager after initialization. */
     @Nullable private ExtensionsManager mExtensionsManager;
+    /** Whether the selector last chosen runs the camera's own photo mode. Main thread. */
+    private boolean mBindsOwnPhotoMode;
     /** Camera returned by the latest successful atomic bind. */
     @Nullable private Camera mActiveCamera;
     /** Display Preview in the latest successful bind. */
@@ -695,8 +698,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private boolean mSnapshotLowLightBoostSupported;
     /** Snapshot of whether the bound camera writes Display P3 pictures guarded by mSnapshotLock. */
     private boolean mSnapshotDisplayP3Supported;
-    /** Snapshot of supported vendor extensions guarded by mSnapshotLock. */
-    private Set<CameraView.Extension> mSnapshotExtensions = Collections.singleton(CameraView.Extension.NONE);
+    /**
+     * Snapshot of the photo modes the active lens runs through the phone maker's processing,
+     * guarded by mSnapshotLock.
+     */
+    private Set<Integer> mSnapshotPhotoModes = Collections.emptySet();
+    /**
+     * Snapshot of whether the active lens's own HDR writes Ultra HDR pictures, guarded by
+     * mSnapshotLock.
+     */
+    private boolean mSnapshotOwnHdrWritesUltraHdr;
 
     public CameraXModule(CameraView cameraView) {
         super(cameraView);
@@ -718,7 +729,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     private void publishSnapshot() {
         boolean hasFrontCamera = false;
-        Set<CameraView.Extension> supportedExtensions = EnumSet.of(CameraView.Extension.NONE);
+        Set<Integer> photoModes = new HashSet<>();
+        boolean ownHdrWritesUltraHdr = false;
         ProcessCameraProvider provider = mCameraProvider;
         if (provider != null) {
             try {
@@ -726,11 +738,17 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 ExtensionsManager extensionsManager = mExtensionsManager;
                 if (extensionsManager != null) {
                     CameraSelector selector = selectorFor(mLensFacing);
-                    for (CameraView.Extension extension : CameraView.Extension.values()) {
-                        if (extension != CameraView.Extension.NONE
-                                && extensionsManager.isExtensionAvailable(selector, toExtensionMode(extension))) {
-                            supportedExtensions.add(extension);
+                    for (int photoMode : OWN_PHOTO_MODES) {
+                        if (extensionsManager.isExtensionAvailable(
+                                selector, toExtensionMode(photoMode))) {
+                            photoModes.add(photoMode);
                         }
+                    }
+                    if (Build.VERSION.SDK_INT >= 34
+                            && photoModes.contains(CameraView.PhotoMode.HDR)) {
+                        ownHdrWritesUltraHdr = writesUltraHdr(provider.getCameraInfo(
+                                extensionsManager.getExtensionEnabledCameraSelector(
+                                        selector, ExtensionMode.HDR)));
                     }
                 }
             } catch (CameraInfoUnavailableException | RuntimeException error) {
@@ -830,7 +848,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mSnapshotExposureStep = exposureStep;
             mSnapshotLowLightBoostSupported = lowLightBoostSupported;
             mSnapshotDisplayP3Supported = displayP3Supported;
-            mSnapshotExtensions = Collections.unmodifiableSet(EnumSet.copyOf(supportedExtensions));
+            mSnapshotPhotoModes = Collections.unmodifiableSet(photoModes);
+            mSnapshotOwnHdrWritesUltraHdr = ownHdrWritesUltraHdr;
         }
     }
 
@@ -1073,24 +1092,23 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mExtensionsManagerFuture.addListener(() -> {
             try {
                 mExtensionsManager = mExtensionsManagerFuture.get();
-                if (!isExtensionAvailableInternal(getExtension())) {
-                    super.setExtension(CameraView.Extension.NONE);
-                }
                 publishSnapshot();
-                // Only an extension the camera can now be bound with changes the bind. Binding
+                // The camera may turn out to blur on its own, which takes over from the
+                // library's blur, or to have the mode it was asked for, which a bind applies.
+                applyFrameEffectForPhotoMode();
+                // Only a photo mode the camera can now be bound with changes the bind. Binding
                 // again for nothing would hand the camera back, for a moment, to a view beside
                 // this one that it took the camera from.
-                if (getExtension() != CameraView.Extension.NONE && mOpenRequested
+                if (getPhotoMode() != CameraView.PhotoMode.NONE && mOpenRequested
                         && mVideoRecording == null && !mPaused && isHostActive()) {
                     reconcileUseCases(true);
                 }
+                applyBlurFallback();
             } catch (ExecutionException error) {
-                Log.w(TAG, "CameraX extensions are unavailable", error.getCause());
-                super.setExtension(CameraView.Extension.NONE);
+                Log.w(TAG, "The phone maker's photo modes are unavailable", error.getCause());
             } catch (InterruptedException error) {
                 Thread.currentThread().interrupt();
-                Log.w(TAG, "CameraX extension initialization was interrupted", error);
-                super.setExtension(CameraView.Extension.NONE);
+                Log.w(TAG, "Asking for the phone maker's photo modes was interrupted", error);
             }
         }, mMainExecutor);
     }
@@ -1754,59 +1772,85 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             Log.w(TAG, "An HDR stream is BT.2020, so this session leaves its colour space alone");
             return null;
         }
-        if (getExtension() != CameraView.Extension.NONE) {
-            // A vendor extension builds its own session, which says nothing of colour spaces.
-            Log.w(TAG, "An extension's session leaves its colour space alone");
+        if (mBindsOwnPhotoMode) {
+            // The camera's own photo mode builds its own session, which says nothing of colour
+            // spaces.
+            Log.w(TAG, "A photo mode's session leaves its colour space alone");
             return null;
         }
         return colorSpace;
     }
 
-    @Override public void setExtension(CameraView.Extension extension) {
-        if (extension == null) throw new NullPointerException("extension cannot be null");
-        runOnMainThread(() -> {
-            // Unchanged, a rebind would only stall the preview.
-            if (extension == getExtension()) return;
-            if (extension != CameraView.Extension.NONE && mExtensionsManager != null
-                    && !isExtensionAvailableInternal(extension)) {
-                Log.w(TAG, "Ignoring unsupported CameraX extension " + extension);
-                return;
-            }
-            super.setExtension(extension);
-            if (mOpenRequested && mVideoRecording == null && !mPaused && isHostActive()) {
-                reconcileUseCases(true);
-            }
-        });
-    }
+    /** The photo modes a phone maker's processing can run, in the order they are asked about. */
+    private static final int[] OWN_PHOTO_MODES = {
+            CameraView.PhotoMode.BACKGROUND_BLUR,
+            CameraView.PhotoMode.HDR,
+            CameraView.PhotoMode.NIGHT,
+            CameraView.PhotoMode.FACE_RETOUCH,
+            CameraView.PhotoMode.AUTO,
+    };
 
-    @Override public boolean isExtensionSupported(CameraView.Extension extension) {
-        if (extension == null) return false;
+    @AnyThread
+    @Override protected boolean offersOwnPhotoMode(@CameraView.PhotoMode int photoMode) {
         synchronized (mSnapshotLock) {
-            return mSnapshotExtensions.contains(extension);
+            return mSnapshotPhotoModes.contains(photoMode);
         }
     }
 
-    private boolean isExtensionAvailableInternal(@NonNull CameraView.Extension extension) {
-        if (extension == CameraView.Extension.NONE) return true;
-        ExtensionsManager manager = mExtensionsManager;
-        if (manager == null || mCameraProvider == null) return false;
-        CameraSelector selector = selectorFor(mLensFacing);
-        try {
-            return manager.isExtensionAvailable(selector, toExtensionMode(extension));
-        } catch (IllegalArgumentException | IllegalStateException error) {
-            Log.w(TAG, "Unable to query CameraX extension " + extension, error);
-            return false;
+    @AnyThread
+    @Override protected boolean ownPhotoModeWritesUltraHdr() {
+        if (getOwnPhotoMode() != CameraView.PhotoMode.HDR) return false;
+        synchronized (mSnapshotLock) {
+            return mSnapshotOwnHdrWritesUltraHdr;
         }
     }
 
-    private static int toExtensionMode(@NonNull CameraView.Extension extension) {
-        switch (extension) {
-            case BOKEH: return ExtensionMode.BOKEH;
-            case HDR: return ExtensionMode.HDR;
-            case NIGHT: return ExtensionMode.NIGHT;
-            case FACE_RETOUCH: return ExtensionMode.FACE_RETOUCH;
-            case AUTO: return ExtensionMode.AUTO;
-            case NONE:
+    /**
+     * Binds again around the new mode: through the camera's own processing, or an ordinary bind,
+     * with the frames drawn or not to match.
+     */
+    @MainThread
+    @Override protected void onPhotoModeChanged() {
+        if (mDestroyed) return;
+        applyFrameEffectForPhotoMode();
+        if (mOpenRequested && mVideoRecording == null && !mPaused && isHostActive()) {
+            reconcileUseCases(true);
+        }
+    }
+
+    @MainThread
+    @Override protected void onFrameDrawingChanged() {
+        runOnMainThread(this::applyFrameEffect);
+    }
+
+    /**
+     * Lets the effect go if what is to be drawn no longer matches it, for a caller that binds
+     * again anyway, which brings up the one wanted.
+     */
+    @MainThread
+    private void applyFrameEffectForPhotoMode() {
+        FrameEffect effect = mFrameEffect;
+        if (effect == null) return;
+        FrameRenderer renderer = getDrawingRenderer();
+        CameraTextureProvider textureProvider = getDrawingTextureProvider();
+        if ((renderer != null || textureProvider != null)
+                && effect.usesTextureFrom(textureProvider)) {
+            effect.setFrameRenderer(renderer);
+        } else {
+            releaseFrameEffect();
+        }
+    }
+
+    /** CameraX's name for a photo mode. */
+    @VisibleForTesting
+    static int toExtensionMode(@CameraView.PhotoMode int photoMode) {
+        switch (photoMode) {
+            case CameraView.PhotoMode.BACKGROUND_BLUR: return ExtensionMode.BOKEH;
+            case CameraView.PhotoMode.HDR: return ExtensionMode.HDR;
+            case CameraView.PhotoMode.NIGHT: return ExtensionMode.NIGHT;
+            case CameraView.PhotoMode.FACE_RETOUCH: return ExtensionMode.FACE_RETOUCH;
+            case CameraView.PhotoMode.AUTO: return ExtensionMode.AUTO;
+            case CameraView.PhotoMode.NONE:
             default: return ExtensionMode.NONE;
         }
     }
@@ -2518,7 +2562,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
         }
         super.setTorchEnabled(enabled);
-        if (camera == null) return;
+        if (camera == null || (enabled && isPhotoModeOn())) return;
         ListenableFuture<Void> result = camera.getCameraControl().enableTorch(enabled);
         reportControlFailure("Torch", result);
     }
@@ -2542,7 +2586,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             if (camera != null) camera.getCameraControl().enableTorch(false);
         }
         super.setLowLightBoostEnabled(enabled);
-        if (camera == null || !camera.getCameraInfo().isLowLightBoostSupported()) return;
+        if (camera == null || !camera.getCameraInfo().isLowLightBoostSupported()
+                || (enabled && isPhotoModeOn())) {
+            return;
+        }
         ListenableFuture<Void> result = camera.getCameraControl().enableLowLightBoostAsync(enabled);
         reportControlFailure("Low-light boost", result);
     }
@@ -2711,6 +2758,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (mOpenRequested && mVideoRecording == null && !mPaused && isHostActive()) {
             reconcileUseCases(true);
         }
+    }
+
+    @RequiresPermission(Manifest.permission.CAMERA)
+    @Override protected boolean startBlurSegmentation(
+            @NonNull CameraView.SegmentationListener listener) {
+        return startSegmentation(listener);
     }
 
     @RequiresPermission(Manifest.permission.CAMERA)
@@ -3374,7 +3427,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     /**
      * The Exif a picture taken now should carry about how it was taken: the camera's optics,
      * read through the camera2 characteristics underneath, and the zoom, exposure compensation,
-     * flash and extension CameraX was asked for.
+     * flash and photo mode CameraX was asked for.
      */
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
     @NonNull
@@ -3399,8 +3452,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         return parameters
                 .setExposureCompensation(info.getExposureState().getExposureCompensationIndex())
-                .setFlash(getFlash(), info.hasFlashUnit())
-                .setExtension(getExtension());
+                .setFlash(getEffectiveFlash(), info.hasFlashUnit())
+                .setPhotoMode(getPhotoModeInUse());
     }
 
     private void scheduleImageTimeout(long operationId, long delayMillis) {
@@ -4024,6 +4077,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         long generation = ++mGeneration;
         mState = State.BINDING;
         CameraSelector selector = getCameraSelector();
+        boolean throughPhotoMode = mBindsOwnPhotoMode;
         try {
             if (!provider.hasCamera(selector)) throw new IllegalStateException("No camera matches the requested lens facing");
             CameraInfo cameraInfo = provider.getCameraInfo(selector);
@@ -4059,7 +4113,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // analysis, which joins it only where the camera holds both (below).
             boolean streamAnalyzing = analyzedStream != null && mVideoCapture == null;
             ImageCapture imageCapture = createImageCapture(cameraInfo, drawing,
-                    analyzing || streamAnalyzing, mVideoCapture != null);
+                    analyzing || streamAnalyzing, mVideoCapture != null, throughPhotoMode);
             ImageAnalysis imageAnalysis = analyzing ? createImageAnalysis() : null;
             StreamAnalysis streamAnalysis = analyzedStream == null
                     ? null : createStreamAnalysis(analyzedStream, cameraInfo);
@@ -4259,8 +4313,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 setExposureCompensationOnMainThread(mRequestedExposureCompensation);
             }
             startSettling();
-            if (isTorchEnabled()) setTorchEnabledOnMainThread(true);
-            if (isLowLightBoostEnabled()) setLowLightBoostEnabledOnMainThread(true);
+            if (isTorchEnabled() && !isPhotoModeOn()) setTorchEnabledOnMainThread(true);
+            if (isLowLightBoostEnabled() && !isPhotoModeOn()) {
+                setLowLightBoostEnabledOnMainThread(true);
+            }
             return true;
         } catch (CameraInfoUnavailableException | IllegalArgumentException | IllegalStateException
                 | UnsupportedOperationException error) {
@@ -4591,8 +4647,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     private void applyFrameEffect() {
         if (mDestroyed) return;
-        FrameRenderer renderer = getFrameRenderer();
-        CameraTextureProvider textureProvider = getCameraTextureProvider();
+        FrameRenderer renderer = getDrawingRenderer();
+        CameraTextureProvider textureProvider = getDrawingTextureProvider();
         FrameEffect effect = mFrameEffect;
         boolean wanted = renderer != null || textureProvider != null;
         if (effect != null && wanted && effect.usesTextureFrom(textureProvider)) {
@@ -4621,11 +4677,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     private void ensureFrameEffect() {
         if (mFrameEffect != null || mGlUnavailable) return;
-        FrameRenderer renderer = getFrameRenderer();
-        CameraTextureProvider textureProvider = getCameraTextureProvider();
+        FrameRenderer renderer = getDrawingRenderer();
+        CameraTextureProvider textureProvider = getDrawingTextureProvider();
         if (renderer == null && textureProvider == null) return;
+        AtomicReference<FrameEffect> created = new AtomicReference<>();
         mFrameEffect = FrameEffect.create(FrameEffect.TARGETS, mMainExecutor, renderer,
-                textureProvider, effectCouldDrawHdr(), this::onFrameEffectFailed);
+                textureProvider, effectCouldDrawHdr(),
+                error -> onFrameEffectFailed(created.get(), error));
+        created.set(mFrameEffect);
         if (mFrameEffect == null) {
             // The renderer logged why. The camera goes on being bound without an effect, which is
             // a camera that works and an effect that does not, rather than no camera at all.
@@ -4686,9 +4745,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @Nullable private FrameEffect ensureTimeLapseHost() {
         if (mTimeLapseHost == null && !mGlUnavailable) {
-            // Never bound itself: only the time-lapse effect made from it is.
+            // Never bound itself: only the time-lapse effect made from it is. Its failure is
+            // never a late one of an effect let go, so it is reported as from no effect.
             mTimeLapseHost = FrameEffect.create(FrameEffect.TARGETS, mMainExecutor, null,
-                    null, this::onFrameEffectFailed);
+                    null, error -> onFrameEffectFailed(null, error));
             if (mTimeLapseHost == null) {
                 mGlUnavailable = true;
             }
@@ -4741,8 +4801,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     private boolean prepareFrameEffect(boolean hasCustomStream) {
         if (!canBindFrameEffect(hasCustomStream)) {
-            if (mFrameEffect != null || getFrameRenderer() != null
-                    || getCameraTextureProvider() != null) {
+            if (mFrameEffect != null || getDrawingRenderer() != null
+                    || getDrawingTextureProvider() != null) {
                 Log.w(TAG, "Camera frames bypass GL: a custom stream is attached");
             }
             return false;
@@ -4881,11 +4941,22 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * <p>Reaching here means CameraX accepted the effect and then could not run it, which leaves a
      * camera that is bound but showing nothing. Letting the effect go and binding again without
      * one puts the preview back; latching stops the next bind walking into the same wall.</p>
+     *
+     * <p>An effect already let go is the exception. A bind made a moment before its release can
+     * still hand it a surface, which it refuses because it has stopped; that says nothing about
+     * GL, and latching on it would turn effects off for good after a renderer was merely swapped.
+     * </p>
+     *
+     * @param failed the effect that failed, or null if it failed before it was returned
      */
-    private void onFrameEffectFailed(@NonNull Throwable error) {
-        Log.e(TAG, "Showing the camera without effects; CameraX could not run one", error);
+    private void onFrameEffectFailed(@Nullable FrameEffect failed, @NonNull Throwable error) {
         runOnMainThread(() -> {
             if (mDestroyed) return;
+            if (failed != null && failed != mFrameEffect) {
+                Log.w(TAG, "An effect already let go refused a late surface", error);
+                return;
+            }
+            Log.e(TAG, "Showing the camera without effects; CameraX could not run one", error);
             mGlUnavailable = true;
             releaseFrameEffect();
             reconcileUseCases(false);
@@ -4948,7 +5019,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         recording.add(VideoCapture.withOutput(
                 newRecorderBuilder().setQualitySelector(createQualitySelector()).build()));
         recording.add(createImageCapture(cameraInfo, drawing, false /* analyzing */,
-                true /* beside a recording */));
+                true /* beside a recording */, false /* throughPhotoMode */));
         recording.addAll(streamPreviews);
         try {
             return cameraInfo.isSessionConfigSupported(createSessionConfig(recording));
@@ -5075,7 +5146,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (hdrRange != null) {
             builder.setDynamicRange(hdrRange);
         }
-        if (allowStabilization && wantsPreviewStabilization(cameraInfo)
+        if (allowStabilization && !isPhotoModeOn() && wantsPreviewStabilization(cameraInfo)
                 && Preview.getPreviewCapabilities(cameraInfo).isStabilizationSupported()) {
             builder.setPreviewStabilizationEnabled(true);
         }
@@ -5370,16 +5441,21 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      *     for, as it is beside a Camera2 stream, at the size it would be apart from the analysis.
      * @param besideRecording whether the still is bound beside a recording, which makes it a JPEG
      *     too: Camera2 takes neither a RAW nor an Ultra HDR still while recording
+     * @param throughPhotoMode whether the bind runs the camera's own photo mode, whose session
+     *     keeps no frames and writes a JPEG
      */
     @OptIn(markerClass = ExperimentalZeroShutterLag.class)
     @NonNull private ImageCapture createImageCapture(@NonNull CameraInfo cameraInfo,
-            boolean drawing, boolean analyzing, boolean besideRecording) {
+            boolean drawing, boolean analyzing, boolean besideRecording,
+            boolean throughPhotoMode) {
         if (mBesideOthers) {
             return createConcurrentImageCapture();
         }
-        CameraView.PictureFormat format =
-                boundPictureFormat(getPictureFormat(), drawing || analyzing, besideRecording);
-        int captureMode = getCaptureMode(cameraInfo, format, analyzing);
+        // A photo mode writes a JPEG, but for the camera's own HDR where it writes Ultra HDR.
+        boolean photoModeJpeg = isPhotoModeOn() && !ownPhotoModeWritesUltraHdr();
+        CameraView.PictureFormat format = boundPictureFormat(getPictureFormat(),
+                drawing || analyzing || photoModeJpeg, besideRecording);
+        int captureMode = getCaptureMode(cameraInfo, format, analyzing, throughPhotoMode);
         boolean keepsFrames = captureMode == ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG;
         ImageCapture.Builder builder = new ImageCapture.Builder()
                 .setResolutionSelector(createImageResolutionSelector(analyzing && !keepsFrames
@@ -5564,7 +5640,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
-    @Override public boolean isPictureFormatSupported(CameraView.PictureFormat format) {
+    @AnyThread
+    @Override protected boolean writesPictureFormat(CameraView.PictureFormat format) {
         Camera camera = mActiveCamera;
         if (writesRaw(format)) {
             // A drawn picture is a JPEG, so there is no sensor frame to write a DNG from.
@@ -5572,7 +5649,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     && writesRaw(camera.getCameraInfo(), format);
         }
         if (format != CameraView.PictureFormat.ULTRA_HDR) {
-            return super.isPictureFormatSupported(format);
+            return super.writesPictureFormat(format);
         }
         // In the colour space asked for, as on the camera2 backend: the gain map is the camera's
         // own, so one that lists no Display P3 for JPEG_R cannot write a wide-gamut Ultra HDR.
@@ -5926,8 +6003,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @OptIn(markerClass = ExperimentalZeroShutterLag.class)
     @NonNull private List<Size> sizesBesideAnalysis(
             @NonNull CameraInfo cameraInfo, @NonNull CameraView.PictureFormat format) {
-        if (getCaptureMode(cameraInfo, format, false)
-                != ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG) {
+        if (getCaptureMode(cameraInfo, format, false /* analyzing */,
+                false /* throughPhotoMode */) != ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG) {
             return Collections.emptyList();
         }
         return keptFrameSizes(cameraInfo);
@@ -6220,24 +6297,28 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY;
     }
 
+    /**
+     * The lens, through the camera's own photo mode while one is on. Only a bind of a preview and
+     * a still runs one: a recording, a stream or analysis already bound keeps the ordinary
+     * camera, as a photo mode refuses to start beside them.
+     */
     @NonNull private CameraSelector getCameraSelector() {
         CameraSelector selector = selectorFor(mLensFacing);
-        CameraView.Extension extension = getExtension();
+        mBindsOwnPhotoMode = false;
+        int photoMode = getOwnPhotoMode();
         ExtensionsManager manager = mExtensionsManager;
-        if (mVideoCapture == null && extension != CameraView.Extension.NONE && manager != null) {
+        if (photoMode != CameraView.PhotoMode.NONE && manager != null && mVideoCapture == null
+                && mFrameAnalyzer == null && mSurfaceProviders.isEmpty()) {
             try {
-                int extensionMode = toExtensionMode(extension);
-                // Analysis wins over an extension that cannot run beside it, and frame analysis
-                // takes the analysis slot whenever the module's own analysis leaves it free.
-                boolean analyzing = mFrameAnalyzer != null
-                        || streamToAnalyze(mSurfaceProviders) != null;
-                boolean analysisCompatible = !analyzing
-                        || manager.isImageAnalysisSupported(selector, extensionMode);
-                if (analysisCompatible && manager.isExtensionAvailable(selector, extensionMode)) {
-                    return manager.getExtensionEnabledCameraSelector(selector, extensionMode);
+                int extensionMode = toExtensionMode(photoMode);
+                if (manager.isExtensionAvailable(selector, extensionMode)) {
+                    CameraSelector extension =
+                            manager.getExtensionEnabledCameraSelector(selector, extensionMode);
+                    mBindsOwnPhotoMode = true;
+                    return extension;
                 }
             } catch (IllegalArgumentException | IllegalStateException error) {
-                Log.w(TAG, "Unable to enable CameraX extension " + extension, error);
+                Log.w(TAG, "Unable to run the camera's photo mode " + photoMode, error);
             }
         }
         return selector;
@@ -6247,8 +6328,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return new CameraSelector.Builder().requireLensFacing(lensFacing).build();
     }
 
+    /** The flash strategy a still is taken with: OFF while a photo mode is on. */
+    @NonNull private CameraView.Flash getEffectiveFlash() {
+        return isPhotoModeOn() ? CameraView.Flash.OFF : getFlash();
+    }
+
     private int getFlashMode() {
-        switch (getFlash()) {
+        switch (getEffectiveFlash()) {
             case ON: return ImageCapture.FLASH_MODE_ON;
             case OFF: return ImageCapture.FLASH_MODE_OFF;
             case AUTO:
@@ -6273,14 +6359,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * above. Below that it keeps no frames, and is held to the sizes kept frames would hold it to
      * instead (see {@link #sizesBesideAnalysis}), so it is no smaller for it.</p>
      *
+     * <p>A still through the camera's own photo mode keeps no frames either, since CameraX
+     * refuses to build that session with them.</p>
+     *
      * @param analyzing whether analysis is bound beside the still
+     * @param throughPhotoMode whether the bind runs the camera's own photo mode
      */
     @OptIn(markerClass = ExperimentalZeroShutterLag.class)
     private int getCaptureMode(@NonNull CameraInfo cameraInfo,
-            @NonNull CameraView.PictureFormat format, boolean analyzing) {
+            @NonNull CameraView.PictureFormat format, boolean analyzing,
+            boolean throughPhotoMode) {
         // Kept frames are the preview's, held to its exposure time, so a manual exposure's
         // picture is taken anew.
-        boolean keepsFrames = cameraInfo.isZslSupported() && !isExposureManual()
+        boolean keepsFrames = !throughPhotoMode && cameraInfo.isZslSupported()
+                && !isExposureManual()
                 && (!analyzing || keepsFramesBesideAnalysis(hardwareLevel(cameraInfo)))
                 && keptFramesFit(getQuality(), keptFrameSizes(cameraInfo))
                 && (format != CameraView.PictureFormat.ULTRA_HDR || !writesUltraHdr(cameraInfo)

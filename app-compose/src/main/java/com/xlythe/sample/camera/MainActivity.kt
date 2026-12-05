@@ -37,6 +37,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.BurstMode
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
@@ -44,12 +46,14 @@ import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Exposure
+import androidx.compose.material.icons.filled.FaceRetouchingNatural
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MotionPhotosOff
 import androidx.compose.material.icons.filled.MotionPhotosOn
+import androidx.compose.material.icons.filled.Nightlight
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Panorama
@@ -102,6 +106,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -121,6 +126,7 @@ import com.xlythe.compose.camera.rememberCameraSettings
 import com.xlythe.compose.camera.DynamicRange
 import com.xlythe.compose.camera.Gesture
 import com.xlythe.compose.camera.PanoramaMode
+import com.xlythe.compose.camera.PhotoMode
 import com.xlythe.compose.camera.PictureFormat
 import com.xlythe.compose.camera.ProcessingLevel
 import com.xlythe.compose.camera.StabilizationMode
@@ -361,11 +367,30 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     LaunchedEffect(zebraColor) { settings.zebraColor = zebraColor }
     val cameraController = rememberCameraController()
     val cameraState = cameraController.state
+    // The mode picked in the row; while none is, the HDR switch's mode applies.
+    var pickedPhotoMode by rememberSaveable { mutableStateOf(PhotoMode.NONE) }
     // A DNG beside each JPEG, where the camera can write one.
     val rawSupported = cameraState?.supportedPictureFormats?.contains(PictureFormat.RAW_JPEG) == true
     // HDR, as in the Java sample: captures in HDR, which on this screen, which records no video,
-    // means Ultra HDR pictures. The preview follows on its own where the display shows HDR.
-    val hdrSupported = cameraState?.supportedPictureFormats?.contains(PictureFormat.ULTRA_HDR) == true
+    // means Ultra HDR pictures, through the HDR photo mode, which runs through the phone maker's
+    // HDR where it has one. The preview follows on its own where the display shows HDR.
+    var hdr by rememberSaveable { mutableStateOf(false) }
+    val ultraHdrSupported =
+        cameraState?.supportedPictureFormats?.contains(PictureFormat.ULTRA_HDR) == true
+    val supportedPhotoModes = cameraState?.supportedPhotoModes.orEmpty()
+    val hdrSupported = ultraHdrSupported || PhotoMode.HDR in supportedPhotoModes
+    val photoMode = when {
+        pickedPhotoMode in supportedPhotoModes -> pickedPhotoMode
+        hdr && PhotoMode.HDR in supportedPhotoModes -> PhotoMode.HDR
+        else -> PhotoMode.NONE
+    }
+    // The settings take the mode once a camera is open and can say which it has, so a mode
+    // brought back after a rotation is not dropped before then.
+    LaunchedEffect(cameraState?.supportedPhotoModes, photoMode) {
+        if (cameraState?.supportedPhotoModes != null) {
+            settings.photoMode = photoMode
+        }
+    }
     // HEIF pictures, about half a JPEG's size, where the device can encode them.
     val heifSupported = cameraState?.supportedPictureFormats?.contains(PictureFormat.HEIF) == true
     // Pictures with the moments around the shutter, where the camera can take them.
@@ -532,6 +557,13 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     ScopeMode.WAVEFORM -> WaveformScope(waveform, scopeModifier)
                     else -> {}
                 }
+
+                PhotoModeToggles(
+                    supported = supportedPhotoModes,
+                    selected = pickedPhotoMode,
+                    onSelected = { pickedPhotoMode = it },
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
+                )
             }
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -631,6 +663,8 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                                 onCheckedChange = {
                                     settings.pictureFormat =
                                         if (it) PictureFormat.RAW_JPEG else PictureFormat.JPEG
+                                    // A DNG and an HDR picture are two different files.
+                                    if (it) hdr = false
                                 })
                             Text("RAW", color = Color.White)
                         }
@@ -638,10 +672,14 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     if (hdrSupported) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(
-                                checked = settings.pictureFormat == PictureFormat.ULTRA_HDR,
+                                checked = hdr,
                                 onCheckedChange = {
-                                    settings.pictureFormat =
-                                        if (it) PictureFormat.ULTRA_HDR else PictureFormat.JPEG
+                                    hdr = it
+                                    settings.pictureFormat = if (it && ultraHdrSupported) {
+                                        PictureFormat.ULTRA_HDR
+                                    } else {
+                                        PictureFormat.JPEG
+                                    }
                                 })
                             Text("HDR", color = Color.White)
                         }
@@ -653,6 +691,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                                 onCheckedChange = {
                                     settings.pictureFormat =
                                         if (it) PictureFormat.HEIF else PictureFormat.JPEG
+                                    if (it) hdr = false
                                 })
                             Text("HEIF", color = Color.White)
                         }
@@ -878,6 +917,44 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
             }
         }
     }
+}
+
+/**
+ * An icon for each photo mode the camera has, but HDR, which is part of the HDR switch. Tapping
+ * one turns its mode on, and tapping it again turns it off; the one that is on takes the theme's
+ * primary colour.
+ */
+@Composable
+fun PhotoModeToggles(
+    supported: Set<PhotoMode>,
+    selected: PhotoMode,
+    onSelected: (PhotoMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(modifier = modifier) {
+        PhotoMode.entries.filter {
+            it != PhotoMode.NONE && it != PhotoMode.HDR && it in supported
+        }.forEach { mode ->
+            IconToggleButton(
+                checked = mode == selected,
+                onCheckedChange = { checked -> onSelected(if (checked) mode else PhotoMode.NONE) }
+            ) {
+                Icon(
+                    imageVector = mode.icon(),
+                    contentDescription = mode.name,
+                    tint = if (mode == selected) MaterialTheme.colorScheme.primary else Color.White
+                )
+            }
+        }
+    }
+}
+
+/** The icon for a photo mode's button. */
+private fun PhotoMode.icon(): ImageVector = when (this) {
+    PhotoMode.BACKGROUND_BLUR -> Icons.Default.BlurOn
+    PhotoMode.NIGHT -> Icons.Default.Nightlight
+    PhotoMode.FACE_RETOUCH -> Icons.Default.FaceRetouchingNatural
+    PhotoMode.AUTO, PhotoMode.HDR, PhotoMode.NONE -> Icons.Default.AutoAwesome
 }
 
 @RequiresPermission(allOf = [Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO])

@@ -2,6 +2,7 @@ package com.xlythe.view.camera;
 
 import android.Manifest;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.graphics.RectF;
@@ -28,7 +29,9 @@ import androidx.annotation.RestrictTo;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
+import androidx.core.content.ContextCompat;
 
+import com.xlythe.view.camera.gl.BackgroundBlur;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.stream.MotionPhotoRecorder;
@@ -37,10 +40,12 @@ import com.xlythe.view.camera.text.TextRecognizer;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.text.SimpleDateFormat;
 import java.util.Collections;
 import java.util.Date;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -50,8 +55,11 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -84,8 +92,62 @@ public abstract class ICameraModule {
     private CameraView.Flash mFlash = CameraView.Flash.AUTO;
     /** Requested capture dynamic range. */
     private CameraView.DynamicRange mDynamicRange = CameraView.DynamicRange.SDR;
-    /** Requested CameraX photo extension. */
-    private CameraView.Extension mExtension = CameraView.Extension.NONE;
+    /** The photo mode asked for. See {@link CameraView#setPhotoMode}. */
+    @CameraView.PhotoMode
+    private int mPhotoMode = CameraView.PhotoMode.NONE;
+    /**
+     * Whether the mode was asked for through the deprecated extension calls, which run it only
+     * through the camera's own processing, as they always have: a camera without it takes
+     * ordinary pictures rather than the library's.
+     */
+    private boolean mPhotoModeOwnOnly;
+    /** Reconfigures the camera for the mode now asked for. Main thread. */
+    private final Runnable mApplyPhotoMode = () -> {
+        onPhotoModeChanged();
+        applyBlurFallback();
+    };
+    /**
+     * The pictures being taken in a photo mode the library processes one picture at a time,
+     * with the mode each was asked for in, until each is saved. Guarded by itself.
+     */
+    private final Map<File, Integer> mPicturesToProcess = new HashMap<>();
+    /** The burst a photo mode the library merges is taking, or null. Main thread. */
+    @Nullable
+    private Burst mMergeBurst;
+    /** Whether the merge burst's first picture has yet to be exposed, which clicks once. */
+    private boolean mMergeShutterPending;
+    /** The library's own processing for the photo modes a camera has none of its own for. */
+    private final PhotoModeProcessor mPhotoModeProcessor =
+            new PhotoModeProcessor(FaceFinder.PLATFORM);
+    /** Processing a test has in the library's place, or null for the library's own. */
+    @Nullable
+    private static volatile PhotoModeProcessor sPhotoModeProcessorForTesting;
+    /** Numbers the folders merge bursts write into, so no two share one. */
+    private static final AtomicInteger MERGE_FOLDERS = new AtomicInteger();
+    /** Runs the library's photo mode processing, one picture at a time, off the main thread. */
+    private static final ExecutorService PHOTO_MODE_EXECUTOR =
+            Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "CameraView-PhotoMode");
+                thread.setDaemon(true);
+                return thread;
+            });
+    /**
+     * Blurs the background through the segmenter, in place of the caller's renderer, while
+     * background blur is on a camera without a blur of its own; null otherwise. Main thread.
+     */
+    @Nullable
+    private BackgroundBlur mBlurFallback;
+    /**
+     * Whether background blur goes through the segmenter even on a camera with a blur of its
+     * own, so a device test can compare the two on one phone.
+     */
+    private static volatile boolean sBlurFallbackForced;
+    /**
+     * The streams attached through {@link #getCanvas()} and not yet detached: frames for analysis
+     * or an encoder for a live stream. A photo mode refuses to start while any is.
+     */
+    private final Set<VideoRecorder.SurfaceProvider> mCallerStreams =
+            Collections.synchronizedSet(new HashSet<VideoRecorder.SurfaceProvider>());
     /** Whether a steadied picture is requested, of the preview and of a recording alike. */
     private boolean mStabilizationEnabled;
     /**
@@ -427,7 +489,7 @@ public abstract class ICameraModule {
      * now. A backend asks each time it builds its outputs.
      *
      * <p>A motion photo is a JPEG, a picture first and a clip second, so the clip gives way: in
-     * another picture format, while frames are drawn, and with a vendor extension, there is none,
+     * another picture format, while frames are drawn, and in a photo mode, there is none,
      * and the encoder stops until there is one again.</p>
      */
     @RequiresApi(21)
@@ -447,7 +509,7 @@ public abstract class ICameraModule {
     /** Whether the settings other than the switch itself leave room for a clip. */
     private boolean takesMotionPhotos() {
         return getPictureFormat() == CameraView.PictureFormat.JPEG && !isDrawingFrames()
-                && getExtension() == CameraView.Extension.NONE;
+                && !isPhotoModeOn();
     }
 
     /**
@@ -594,6 +656,17 @@ public abstract class ICameraModule {
         return false;
     }
 
+    /**
+     * Starts the segmenter for the library's own background blur, on a camera that is open, which
+     * took the camera permission, as {@link #open()} does: a backend that segments takes it here
+     * through {@link #startSegmentation}.
+     *
+     * @return whether it started
+     */
+    protected boolean startBlurSegmentation(@NonNull CameraView.SegmentationListener listener) {
+        return false;
+    }
+
     /** Stops handing frames to a segmenter and releases the model. */
     protected void stopSegmentation() {}
 
@@ -612,6 +685,31 @@ public abstract class ICameraModule {
     protected void stopFaceTracking() {}
     @RequiresApi(18)
     public VideoRecorder.Canvas getCanvas() {
+        return canvas(true /* counted */);
+    }
+
+    /**
+     * {@link #getCanvas()} for the library's own frames, such as the segmenter's, which a photo
+     * mode does not wait on because the library stops them itself.
+     */
+    @RequiresApi(18)
+    protected final VideoRecorder.Canvas getLibraryCanvas() {
+        return canvas(false /* counted */);
+    }
+
+    /** Whether a caller has a stream attached, which a photo mode may not start beside. */
+    @AnyThread
+    final boolean hasCallerStreams() {
+        return !mCallerStreams.isEmpty();
+    }
+
+    /**
+     * @param counted whether the streams attached through it are the caller's, which
+     *     {@link #hasCallerStreams()} reports. Counted as they are attached rather than once the
+     *     main thread gets to them, so a mode set on the next line already sees the stream.
+     */
+    @RequiresApi(18)
+    private VideoRecorder.Canvas canvas(boolean counted) {
         return new VideoRecorder.Canvas() {
             /**
              * Surfaces whose attach is waiting on the main thread. One detached before its attach
@@ -623,6 +721,9 @@ public abstract class ICameraModule {
 
             @Override
             public void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+                if (counted) {
+                    mCallerStreams.add(surfaceProvider);
+                }
                 synchronized (mPendingAttaches) {
                     mPendingAttaches.add(surfaceProvider);
                 }
@@ -638,6 +739,9 @@ public abstract class ICameraModule {
 
             @Override
             public void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+                if (counted) {
+                    mCallerStreams.remove(surfaceProvider);
+                }
                 synchronized (mPendingAttaches) {
                     if (mPendingAttaches.remove(surfaceProvider)) {
                         return;
@@ -824,6 +928,113 @@ public abstract class ICameraModule {
     public abstract void takePicture(File file);
 
     /**
+     * Takes a picture in the photo mode that is on: through {@link #takePicture} where the camera
+     * runs the mode itself or none is on; as a burst the library merges for its own night, HDR
+     * and auto; and as one picture the library processes as it is saved for its own face retouch
+     * and background blur.
+     */
+    @MainThread
+    final void capturePicture(@NonNull File file) {
+        int photoMode = getProcessedPhotoMode();
+        if (photoMode != CameraView.PhotoMode.NONE && PhotoModeProcessor.takesBurst(photoMode)) {
+            takeMergedPicture(file, photoMode);
+            return;
+        }
+        synchronized (mPicturesToProcess) {
+            // Also forgets a file an earlier picture in a mode failed to be written to.
+            if (photoMode != CameraView.PhotoMode.NONE) {
+                mPicturesToProcess.put(file, photoMode);
+            } else {
+                mPicturesToProcess.remove(file);
+            }
+        }
+        takePicture(file);
+    }
+
+    /**
+     * Takes a burst for a photo mode the library merges, and merges it into the picture, which is
+     * reported as one taken by {@link #takePicture} is. It clicks once, as its first frame is
+     * exposed, and the frames go once merged.
+     */
+    @MainThread
+    private void takeMergedPicture(@NonNull File file, @CameraView.PhotoMode int photoMode) {
+        if (mMergeBurst != null) {
+            Log.w(TAG, "Cannot take a picture while the last one's frames are being taken");
+            onImageFailed(new CameraError.Cancelled(
+                    "The last picture's frames are still being taken"));
+            return;
+        }
+        File directory = new File(getContext().getCacheDir(),
+                "photo-mode-" + SystemClock.elapsedRealtime() + "-"
+                        + MERGE_FOLDERS.incrementAndGet());
+        if (!directory.isDirectory() && !directory.mkdirs()) {
+            Log.w(TAG, "Could not make a folder for the photo mode's frames");
+            onImageFailed(CameraErrors.writeFailed(
+                    "Could not make a folder for the photo mode's frames", directory, null));
+            return;
+        }
+        List<File> frames = new ArrayList<>();
+        int quality = getPictureQuality();
+        Burst burst = new Burst(directory, "frame", PhotoModeProcessor.frameCount(photoMode),
+                new Burst.Callback() {
+                    @Override
+                    public void onPictureTaken(@NonNull File frame) {
+                        frames.add(frame);
+                    }
+
+                    @Override
+                    public void onBurstFinished() {
+                        mMergeBurst = null;
+                        mMergeShutterPending = false;
+                        if (frames.isEmpty()) {
+                            deleteFrames(directory);
+                            onImageFailed(new CameraError.Unknown(
+                                    "The photo mode's frames could not be taken"));
+                            return;
+                        }
+                        // Made here, on the main thread, where each of them runs.
+                        Runnable delivered = () -> showImageConfirmation(file);
+                        Runnable failed = () -> onImageFailed(new CameraError.Unknown(
+                                "The photo mode's frames could not be merged"));
+                        PHOTO_MODE_EXECUTOR.execute(() -> {
+                            boolean merged = photoModeProcessor().merge(frames, file, photoMode,
+                                    quality);
+                            deleteFrames(directory);
+                            onMainThread(merged ? delivered : failed);
+                        });
+                    }
+                });
+        mMergeBurst = burst;
+        mMergeShutterPending = true;
+        startBurst(burst);
+    }
+
+    /** Deletes a merge burst's folder and the frames in it. */
+    @AnyThread
+    private static void deleteFrames(@NonNull File directory) {
+        File[] files = directory.listFiles();
+        if (files != null) {
+            for (File frame : files) {
+                if (!frame.delete()) {
+                    Log.w(TAG, "Failed to clean up " + frame);
+                }
+            }
+        }
+        if (!directory.delete()) {
+            Log.w(TAG, "Failed to clean up " + directory);
+        }
+    }
+
+    /**
+     * Whether {@link #capturePicture} takes a burst for the photo mode that is on, which the
+     * camera has to be running for, rather than one picture.
+     */
+    @AnyThread
+    final boolean capturesBurst() {
+        return PhotoModeProcessor.takesBurst(getProcessedPhotoMode());
+    }
+
+    /**
      * Informs the CameraView to pause and show the taken photo
      */
     public void showImageConfirmation(File file) {
@@ -838,6 +1049,35 @@ public abstract class ICameraModule {
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public void showImageConfirmation(@NonNull File file, @NonNull List<File> files) {
+        Integer photoMode = removePictureToProcess(file);
+        if (photoMode != null && files.size() == 1) {
+            // The library's own processing for the mode, before anything else is written in.
+            int quality = getPictureQuality();
+            // Made here, on the main thread, where it runs.
+            Runnable delivered = () -> deliverPicture(file, files);
+            PHOTO_MODE_EXECUTOR.execute(() -> {
+                if (!photoModeProcessor().process(file, photoMode, quality)) {
+                    Log.w(TAG, "The picture is kept as it was taken, without its photo mode");
+                }
+                onMainThread(delivered);
+            });
+            return;
+        }
+        deliverPicture(file, files);
+    }
+
+    /** The mode a picture was asked for in, if the library is to process it, which it forgets. */
+    @AnyThread
+    @Nullable
+    private Integer removePictureToProcess(@NonNull File file) {
+        synchronized (mPicturesToProcess) {
+            return mPicturesToProcess.remove(file);
+        }
+    }
+
+    /** Writes in the ambient conditions and a motion photo's clip, and shows the picture. */
+    @MainThread
+    private void deliverPicture(@NonNull File file, @NonNull List<File> files) {
         File heif = mHeifPictures.remove(file.getPath()) ? file : null;
         // Before a motion photo's clip goes on the end, so the picture is rewritten without it.
         attachAmbientConditions(file, files, heif, () -> {
@@ -863,6 +1103,10 @@ public abstract class ICameraModule {
     /** Reports a picture that failed, and why, which the app is told as a {@link CameraError}. */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public void onImageFailed(@NonNull CameraError error) {
+        // A picture that failed is not processed; a later one may have its name.
+        synchronized (mPicturesToProcess) {
+            mPicturesToProcess.clear();
+        }
         MotionPhotos motionPhotos = mMotionPhotos;
         if (motionPhotos != null) {
             motionPhotos.fail();
@@ -895,6 +1139,19 @@ public abstract class ICameraModule {
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
     public void onBurstShutter() {
+        if (mMergeBurst != null) {
+            // A photo mode's frames are one picture, which clicks once, where the platform
+            // does not click each frame itself.
+            if (mMergeShutterPending) {
+                mMergeShutterPending = false;
+                if (!platformClicksBurstPictures()) {
+                    mSounds.play(getContext(), MediaActionSound.SHUTTER_CLICK,
+                            mShutterSoundEnabled);
+                }
+                mView.onShutter();
+            }
+            return;
+        }
         BurstSound sound = mBurstSound;
         if (sound != null) {
             sound.onPictureExposed();
@@ -1957,17 +2214,324 @@ public abstract class ICameraModule {
         return false;
     }
 
-    public synchronized void setExtension(CameraView.Extension extension) {
+    /**
+     * @deprecated Use {@link #setPhotoMode}. This asks for the extension's mode, run only
+     *     through the camera's own processing.
+     */
+    @Deprecated
+    public void setExtension(CameraView.Extension extension) {
         if (extension == null) throw new NullPointerException("extension cannot be null");
-        mExtension = extension;
+        setPhotoMode(extension.photoMode, true /* ownOnly */);
     }
 
-    public synchronized CameraView.Extension getExtension() {
-        return mExtension;
+    /**
+     * @deprecated Use {@link #getPhotoMode}. This returns the extension named for it.
+     */
+    @Deprecated
+    public CameraView.Extension getExtension() {
+        return CameraView.Extension.fromPhotoMode(getPhotoMode());
     }
 
-    public synchronized boolean isExtensionSupported(CameraView.Extension extension) {
-        return extension == CameraView.Extension.NONE;
+    /**
+     * @deprecated Use {@link #isPhotoModeSupported}. This says whether the camera runs the
+     *     extension's mode through its own processing.
+     */
+    @Deprecated
+    public boolean isExtensionSupported(CameraView.Extension extension) {
+        return extension != null && (extension == CameraView.Extension.NONE
+                || usesOwnPhotoMode(extension.photoMode));
+    }
+
+    /**
+     * Asks for a photo mode. See {@link CameraView#setPhotoMode}, which refuses one while
+     * something it cannot run beside is going; this keeps whatever it is given.
+     *
+     * @throws IllegalArgumentException for a number that is not a {@link CameraView.PhotoMode}
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public void setPhotoMode(@CameraView.PhotoMode int photoMode) {
+        setPhotoMode(photoMode, false /* ownOnly */);
+    }
+
+    /**
+     * Keeps the mode, and reconfigures the camera for it on the main thread, from any thread.
+     *
+     * @param ownOnly whether the mode runs only through the camera's own processing, as one
+     *     asked for through the deprecated extension calls does
+     */
+    private void setPhotoMode(@CameraView.PhotoMode int photoMode, boolean ownOnly) {
+        CameraView.checkPhotoMode(photoMode);
+        // With no mode, how it was asked for changes nothing, so it is not kept either.
+        ownOnly &= photoMode != CameraView.PhotoMode.NONE;
+        synchronized (this) {
+            if (mPhotoMode == photoMode && mPhotoModeOwnOnly == ownOnly) {
+                return;
+            }
+            mPhotoMode = photoMode;
+            mPhotoModeOwnOnly = ownOnly;
+        }
+        onMainThread(mApplyPhotoMode);
+    }
+
+    /**
+     * Whether the photo mode was asked for through the deprecated extension calls, which run it
+     * only through the camera's own processing.
+     */
+    @AnyThread
+    final synchronized boolean isPhotoModeOwnOnly() {
+        return mPhotoModeOwnOnly;
+    }
+
+    /** The photo mode asked for, which the active camera may not have. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @CameraView.PhotoMode
+    public synchronized int getPhotoMode() {
+        return mPhotoMode;
+    }
+
+    /**
+     * Whether the active camera can take pictures in a photo mode: through its own processing,
+     * or through the library's where it has none. NONE always.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public boolean isPhotoModeSupported(@CameraView.PhotoMode int photoMode) {
+        if (photoMode == CameraView.PhotoMode.NONE) {
+            return true;
+        }
+        return usesOwnPhotoMode(photoMode) || canProcessPhotoMode(photoMode);
+    }
+
+    /**
+     * Whether a photo mode the active camera supports is asked for, while which the camera takes
+     * pictures and nothing else. See {@link CameraView#setPhotoMode}.
+     *
+     * <p>Not while the library's HDR gives way to Ultra HDR: an Ultra HDR picture keeps the
+     * scene's whole range of light already, which is what the library's HDR evens out into an
+     * ordinary JPEG, so with Ultra HDR asked for and written, the pictures are Ultra HDR.</p>
+     */
+    @AnyThread
+    protected final boolean isPhotoModeOn() {
+        int photoMode;
+        boolean ownOnly;
+        synchronized (this) {
+            photoMode = mPhotoMode;
+            ownOnly = mPhotoModeOwnOnly;
+        }
+        if (photoMode == CameraView.PhotoMode.NONE) {
+            return false;
+        }
+        if (usesOwnPhotoMode(photoMode)) {
+            return true;
+        }
+        return !ownOnly && canProcessPhotoMode(photoMode) && !yieldsToUltraHdr(photoMode);
+    }
+
+    /**
+     * The mode the library processes pictures in itself, after taking them, or NONE: with no
+     * mode on, one the camera runs itself, and background blur drawn live through the frames.
+     * Background blur where the frames could be drawn but are not, as when the segmenter would
+     * not start on them, is done to each picture instead.
+     */
+    @AnyThread
+    @CameraView.PhotoMode
+    final int getProcessedPhotoMode() {
+        if (!isPhotoModeOn()) {
+            return CameraView.PhotoMode.NONE;
+        }
+        int photoMode = getPhotoMode();
+        if (usesOwnPhotoMode(photoMode)) {
+            return CameraView.PhotoMode.NONE;
+        }
+        if (photoMode == CameraView.PhotoMode.BACKGROUND_BLUR
+                && (mBlurFallback != null || !canBlurPictures())) {
+            // Drawn live, which blurs the picture as it is drawn; or not to be had at all.
+            return CameraView.PhotoMode.NONE;
+        }
+        return photoMode;
+    }
+
+    /**
+     * Whether the library can take pictures in a photo mode itself, on any camera: night, HDR and
+     * auto by merging a burst, face retouch with the platform's face detector, and background
+     * blur through ML Kit's segmenter, drawn live where the frames can be and on each picture
+     * where they cannot.
+     */
+    @AnyThread
+    private boolean canProcessPhotoMode(@CameraView.PhotoMode int photoMode) {
+        switch (photoMode) {
+            case CameraView.PhotoMode.BACKGROUND_BLUR:
+                return canBlurBackground() || canBlurPictures();
+            case CameraView.PhotoMode.HDR:
+            case CameraView.PhotoMode.NIGHT:
+            case CameraView.PhotoMode.FACE_RETOUCH:
+            case CameraView.PhotoMode.AUTO:
+                return true;
+            case CameraView.PhotoMode.NONE:
+            default:
+                return false;
+        }
+    }
+
+    /** Whether the library can blur the background of a picture after taking it. */
+    @AnyThread
+    private static boolean canBlurPictures() {
+        return Build.VERSION.SDK_INT >= 21 && SegmentationAnalyzer.isAvailable();
+    }
+
+    /**
+     * Whether the library's HDR gives way to Ultra HDR, which is asked for and written by the
+     * active camera. See {@link #isPhotoModeOn}.
+     */
+    @AnyThread
+    private boolean yieldsToUltraHdr(@CameraView.PhotoMode int photoMode) {
+        return photoMode == CameraView.PhotoMode.HDR
+                && getPictureFormat() == CameraView.PictureFormat.ULTRA_HDR
+                && writesPictureFormat(CameraView.PictureFormat.ULTRA_HDR);
+    }
+
+    /**
+     * The mode the camera's own processing is to run, or NONE: with no mode asked for, on a
+     * camera without the one asked for, and while the library blurs the background in its place.
+     */
+    @AnyThread
+    @CameraView.PhotoMode
+    protected final int getOwnPhotoMode() {
+        int photoMode = getPhotoMode();
+        return photoMode != CameraView.PhotoMode.NONE && usesOwnPhotoMode(photoMode)
+                ? photoMode : CameraView.PhotoMode.NONE;
+    }
+
+    /**
+     * The mode a picture is taken in, for its Exif: the one asked for while it is on, and
+     * otherwise NONE.
+     */
+    @AnyThread
+    @CameraView.PhotoMode
+    protected final int getPhotoModeInUse() {
+        return isPhotoModeOn() ? getPhotoMode() : CameraView.PhotoMode.NONE;
+    }
+
+    /**
+     * Whether the active camera runs a photo mode through its own processing. A backend whose
+     * camera can override this; NONE never reaches it.
+     */
+    @AnyThread
+    protected boolean offersOwnPhotoMode(@CameraView.PhotoMode int photoMode) {
+        return false;
+    }
+
+    /** {@link #offersOwnPhotoMode}, unless a test has the library blur in the camera's place. */
+    @AnyThread
+    private boolean usesOwnPhotoMode(@CameraView.PhotoMode int photoMode) {
+        if (photoMode == CameraView.PhotoMode.BACKGROUND_BLUR && sBlurFallbackForced) {
+            return false;
+        }
+        return offersOwnPhotoMode(photoMode);
+    }
+
+    /** Has the library's photo mode processing done by a test's, or by its own again for null. */
+    @VisibleForTesting
+    static void setPhotoModeProcessorForTesting(@Nullable PhotoModeProcessor processor) {
+        sPhotoModeProcessorForTesting = processor;
+    }
+
+    /** Waits for the photo mode processing already asked for, for a test. */
+    @VisibleForTesting
+    static void awaitPhotoModeProcessing() throws Exception {
+        PHOTO_MODE_EXECUTOR.submit(() -> {}).get(30, TimeUnit.SECONDS);
+    }
+
+    /** The library's photo mode processing, or a test's in its place. */
+    @NonNull
+    private PhotoModeProcessor photoModeProcessor() {
+        PhotoModeProcessor forTesting = sPhotoModeProcessorForTesting;
+        return forTesting != null ? forTesting : mPhotoModeProcessor;
+    }
+
+    /**
+     * Whether the library can blur the background itself: it segments each frame and draws the
+     * blur through GL, so it needs frames to read, frames it can draw, and ML Kit's segmenter.
+     */
+    @AnyThread
+    private boolean canBlurBackground() {
+        return Build.VERSION.SDK_INT >= 21 && isFrameEffectSupported()
+                && isFrameAnalysisSupported() && SegmentationAnalyzer.isAvailable();
+    }
+
+    /**
+     * Has background blur go through the segmenter on every camera, the ones with a blur of their
+     * own included.
+     */
+    @VisibleForTesting
+    static void setBlurFallbackForced(boolean forced) {
+        sBlurFallbackForced = forced;
+    }
+
+    /**
+     * Called on the main thread once the photo mode asked for has changed, for a backend to
+     * reconfigure the camera around it.
+     */
+    @MainThread
+    protected void onPhotoModeChanged() {}
+
+    /**
+     * Starts the library's background blur, or stops it, to match the mode asked for and the
+     * active camera. Called as the mode changes, as the camera opens, and whenever a session is
+     * configured: a camera can turn out to have a blur of its own once it is up, and a lens
+     * switch trades one camera for another. The camera permission is checked again, since one
+     * revoked since the camera opened leaves nothing to segment.
+     */
+    @MainThread
+    protected final void applyBlurFallback() {
+        if (Build.VERSION.SDK_INT < 21) {
+            // Below it there is no segmenter to blur with, and no blur running to stop.
+            return;
+        }
+        boolean wanted = isPhotoModeOn()
+                && getPhotoMode() == CameraView.PhotoMode.BACKGROUND_BLUR
+                && !usesOwnPhotoMode(CameraView.PhotoMode.BACKGROUND_BLUR)
+                && canBlurBackground() && getView().isCameraActive();
+        if (wanted == (mBlurFallback != null)) {
+            return;
+        }
+        if (!wanted) {
+            stopBlurFallback();
+            return;
+        }
+        BackgroundBlur blur = new BackgroundBlur();
+        // Drawn in place of the caller's renderer from the first frame the segmenter sees.
+        mBlurFallback = blur;
+        onFrameDrawingChanged();
+        boolean started = false;
+        if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED) {
+            started = startBlurSegmentation(blur::setMask);
+        }
+        if (!started) {
+            Log.w(TAG, "The background cannot be blurred on this device");
+            mBlurFallback = null;
+            onFrameDrawingChanged();
+        }
+    }
+
+    /** Stops the library's background blur, if it is running, and lets the segmenter go. */
+    @MainThread
+    final void stopBlurFallback() {
+        if (mBlurFallback == null) {
+            return;
+        }
+        mBlurFallback = null;
+        stopSegmentation();
+        onFrameDrawingChanged();
+    }
+
+    /** Whether the library is blurring the background itself. */
+    @MainThread
+    protected final boolean isBlurringBackground() {
+        return mBlurFallback != null;
     }
 
     /**
@@ -2591,11 +3155,33 @@ public abstract class ICameraModule {
     }
 
     /**
-     * Whether this camera can write pictures in a given format. JPEG it always can, and HEIF
-     * wherever the device has an HEVC encoder to rewrite the JPEG with, in sRGB: the encoder
-     * takes the JPEG's colours as sRGB, so a wide-gamut picture stays a JPEG.
+     * Whether pictures can be written in a format now. While a photo mode is on, its pictures
+     * are JPEGs: the camera's processing makes one, and so does the library's. The one exception
+     * is the camera's own HDR, which can write Ultra HDR where the camera says so.
      */
-    public boolean isPictureFormatSupported(CameraView.PictureFormat format) {
+    public final boolean isPictureFormatSupported(CameraView.PictureFormat format) {
+        if (format != CameraView.PictureFormat.JPEG && isPhotoModeOn()) {
+            return format == CameraView.PictureFormat.ULTRA_HDR && ownPhotoModeWritesUltraHdr();
+        }
+        return writesPictureFormat(format);
+    }
+
+    /**
+     * Whether the camera's own photo mode, now on, writes Ultra HDR pictures: its HDR, on a
+     * camera that lists a gain map beside it.
+     */
+    @AnyThread
+    protected boolean ownPhotoModeWritesUltraHdr() {
+        return false;
+    }
+
+    /**
+     * Whether the active camera writes pictures in a format, photo modes aside. JPEG it always
+     * can, and HEIF wherever the device has an HEVC encoder to rewrite the JPEG with, in sRGB:
+     * the encoder takes the JPEG's colours as sRGB, so a wide-gamut picture stays a JPEG.
+     */
+    @AnyThread
+    protected boolean writesPictureFormat(CameraView.PictureFormat format) {
         if (format == CameraView.PictureFormat.HEIF) {
             return getColorSpace() == CameraView.ColorSpace.SRGB && HeifPictures.isSupported();
         }
@@ -2776,9 +3362,13 @@ public abstract class ICameraModule {
         return true;
     }
 
-    /** Tells the view the camera can be used, which promotes it to open. */
+    /**
+     * Tells the view the camera can be used, which promotes it to open. Called whenever a session
+     * is configured, so the library's background blur is checked against the camera it now has.
+     */
     protected final void onCameraReady() {
         getView().onCameraReady();
+        onMainThread(this::applyBlurFallback);
     }
 
     /**
@@ -2862,6 +3452,33 @@ public abstract class ICameraModule {
     public final FrameRenderer getFrameRenderer() {
         return mFrameRenderer;
     }
+
+    /**
+     * What draws the frames now: the library's background blur while it runs, nothing while the
+     * camera's own photo mode is on, and otherwise the caller's renderer, which is kept either
+     * way.
+     */
+    @Nullable
+    protected final FrameRenderer getDrawingRenderer() {
+        BackgroundBlur blur = mBlurFallback;
+        if (blur != null) {
+            return blur;
+        }
+        return isPhotoModeOn() ? null : mFrameRenderer;
+    }
+
+    /** The caller's texture provider, except while a photo mode is on, which keeps it unused. */
+    @Nullable
+    protected final CameraTextureProvider getDrawingTextureProvider() {
+        return isPhotoModeOn() ? null : mCameraTextureProvider;
+    }
+
+    /**
+     * Called on the main thread when {@link #getDrawingRenderer} or
+     * {@link #getDrawingTextureProvider} may have changed without the caller setting either.
+     */
+    @MainThread
+    protected void onFrameDrawingChanged() {}
 
     /** Sets who creates the texture the camera renders into. See {@link CameraTextureProvider}. */
     public void setCameraTextureProvider(@Nullable CameraTextureProvider provider) {
