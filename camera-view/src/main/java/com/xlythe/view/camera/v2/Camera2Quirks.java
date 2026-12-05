@@ -2,6 +2,7 @@ package com.xlythe.view.camera.v2;
 
 import android.hardware.camera2.CameraCharacteristics;
 import android.os.Build;
+import android.util.Range;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
@@ -309,6 +310,67 @@ enum Camera2Quirks {
         boolean matches(@Nullable CameraCharacteristics characteristics) {
             return modelStartsWith("sm-s921") && isBack(characteristics);
         }
+    },
+
+    /**
+     * A still sent the moment the preview starts fails, or breaks the preview's request.
+     *
+     * <p>CameraX's QuickSuccessiveImageCaptureFailsRepeatingRequestQuirk (b/356792665): every
+     * Samsung camera at the LEGACY hardware level. A picture there waits for the preview's first
+     * frame.</p>
+     */
+    STILL_FAILS_BEFORE_THE_FIRST_FRAME {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return isFrom("Samsung") && isLegacy(characteristics);
+        }
+    },
+
+    /**
+     * A still sent too soon after the preview starts fails early.
+     *
+     * <p>camera2-pipe's Camera2Quirks.getRepeatingRequestFrameCountForCapture (b/287020251,
+     * b/289284907): the Pixel 6, 6 Pro, 6a, 7, 7 Pro and 7a, before API 34. A picture there waits
+     * for the preview's first ten frames, as CameraX makes it wait.</p>
+     */
+    STILL_FAILS_BEFORE_TEN_FRAMES {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return "Google".equalsIgnoreCase(Build.MANUFACTURER)
+                    && Build.VERSION.SDK_INT < 34
+                    && (deviceIs("oriole") || deviceIs("raven") || deviceIs("bluejay")
+                            || deviceIs("panther") || deviceIs("cheetah") || deviceIs("lynx"));
+        }
+    },
+
+    /**
+     * The camera's own frame rate range holds it at 30 frames a second, which underexposes in
+     * low light.
+     *
+     * <p>CameraX's AeFpsRangeLegacyQuirk (b/167425305): every camera at the LEGACY hardware level.
+     * Its repeating requests ask for the range that tops out at 30 and reaches lowest, so that
+     * exposure can lengthen in the dark, where nothing else asks for one.</p>
+     */
+    FRAME_RATE_UNDEREXPOSES {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return isLegacy(characteristics);
+        }
+    },
+
+    /**
+     * The front camera mirrors the region autofocus is asked to focus on, so it focuses on the
+     * opposite side of the picture.
+     *
+     * <p>CameraX's AfRegionFlipHorizontallyQuirk (b/210548792): every Samsung front camera before
+     * API 33, where Samsung fixed it. The focus region is mirrored there before it is asked for;
+     * the exposure region, which isn't flipped, is left alone.</p>
+     */
+    FRONT_FOCUS_REGION_MIRRORED {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return isFrom("Samsung") && Build.VERSION.SDK_INT < 33 && isFront(characteristics);
+        }
     };
 
     /**
@@ -333,6 +395,47 @@ enum Camera2Quirks {
                 || PREVIEW_LAGS_WHILE_RECORDING.matches(characteristics)
                 || PREVIEW_STRETCHES_WHILE_RECORDING.matches(characteristics)
                 || FRONT_RECORDING_IS_NOISY.matches(characteristics);
+    }
+
+    /**
+     * How many of the preview's frames a picture waits for on this phone and camera, since a
+     * still sent sooner fails there; 0 where it waits for none.
+     */
+    @AnyThread
+    static int repeatingFramesBeforeStill(@Nullable CameraCharacteristics characteristics) {
+        if (STILL_FAILS_BEFORE_TEN_FRAMES.matches(characteristics)) {
+            return 10;
+        }
+        return STILL_FAILS_BEFORE_THE_FIRST_FRAME.matches(characteristics) ? 1 : 0;
+    }
+
+    /**
+     * The frame rate range a repeating request asks for on this camera, where nothing else asks
+     * for one, or null to leave it to the camera.
+     *
+     * <p>On a LEGACY camera, the range that tops out at 30 and reaches lowest, as CameraX picks
+     * it. Android 5.0 and 5.1 publish these ranges multiplied by 1000, which this undoes.</p>
+     */
+    @AnyThread
+    @Nullable
+    static Range<Integer> aeTargetFpsRange(@Nullable CameraCharacteristics characteristics) {
+        if (characteristics == null || !FRAME_RATE_UNDEREXPOSES.matches(characteristics)) {
+            return null;
+        }
+        Range<Integer>[] ranges =
+                characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+        if (ranges == null) {
+            return null;
+        }
+        Range<Integer> picked = null;
+        for (Range<Integer> range : ranges) {
+            int lower = range.getLower() >= 1000 ? range.getLower() / 1000 : range.getLower();
+            int upper = range.getUpper() >= 1000 ? range.getUpper() / 1000 : range.getUpper();
+            if (upper == 30 && (picked == null || lower < picked.getLower())) {
+                picked = new Range<>(lower, upper);
+            }
+        }
+        return picked;
     }
 
     /**
@@ -442,6 +545,16 @@ enum Camera2Quirks {
     private static boolean hardwareStartsWith(@NonNull String prefix) {
         String hardware = Build.HARDWARE;
         return hardware != null && hardware.regionMatches(true, 0, prefix, 0, prefix.length());
+    }
+
+    /** Whether these characteristics describe a camera at the LEGACY hardware level. */
+    @AnyThread
+    private static boolean isLegacy(@Nullable CameraCharacteristics characteristics) {
+        if (characteristics == null) {
+            return false;
+        }
+        Integer level = characteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+        return level != null && level == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY;
     }
 
     /** Whether these characteristics describe a back camera. */

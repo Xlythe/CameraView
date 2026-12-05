@@ -360,6 +360,8 @@ class VideoSession extends PictureSession {
             // Held steady, rather than slowed in the dark, to the rate the file is written at.
             builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
                     new Range<>(frameRate, frameRate));
+        } else {
+            applyAeTargetFpsRange(builder);
         }
         builder.addTarget(getPreviewSurface().getSurface());
         Surface recording = cameraRecordingTarget();
