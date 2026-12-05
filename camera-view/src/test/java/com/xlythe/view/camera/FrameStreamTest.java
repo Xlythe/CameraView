@@ -654,6 +654,36 @@ public class FrameStreamTest {
     }
 
     /**
+     * Once the stream stops, a frame handed over goes straight back, even while the backend is
+     * still letting go of the surface, which can take a while.
+     */
+    @Test
+    public void aFrameHandedOverWhileTheBackendLetsGoGoesStraightBack() throws Exception {
+        HandingCanvas canvas = new HandingCanvas();
+        CountDownLatch letGo = new CountDownLatch(1);
+        canvas.holdDetach = letGo;
+        FrameCollector frames = new FrameCollector();
+        FrameStream stream = start(canvas, frames, new FrameStream.Params());
+        FrameStream.FrameSurfaceProvider provider = canvas.awaitProvider();
+        Release first = new Release();
+        provider.offerFrame(FakeImage.yuv(320, 240), 0, false, first);
+        frames.await(1);
+        assertTrue(first.await(1));
+
+        stream.close();
+        assertTrue("the backend is told the stream is going",
+                canvas.detached.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        Release during = new Release();
+        provider.offerFrame(FakeImage.yuv(320, 240), 0, false, during);
+        int released = during.count();
+        letGo.countDown();
+
+        assertEquals("a frame handed over while the backend lets go goes straight back",
+                1, released);
+        assertEquals("and is not analyzed", 1, frames.count());
+    }
+
+    /**
      * A backend that moves between the surface and reading frames itself, as CameraX does when
      * analysis takes over the stream for a recording and gives it back after, keeps the frames
      * coming from both, each labelled as its source said. The reader stays open while frames are
@@ -696,6 +726,8 @@ public class FrameStreamTest {
         private final CountDownLatch mAttached = new CountDownLatch(1);
         /** Counted down once the stream detaches. */
         final CountDownLatch detached = new CountDownLatch(1);
+        /** Holds the detach until counted down, as a backend slow to let go does, or null. */
+        volatile CountDownLatch holdDetach;
 
         @Override
         public void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
@@ -706,6 +738,10 @@ public class FrameStreamTest {
         @Override
         public void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
             detached.countDown();
+            CountDownLatch hold = holdDetach;
+            if (hold != null) {
+                awaitQuietly(hold);
+            }
         }
 
         /** The provider the stream attached, which a frame stream's always is. */
