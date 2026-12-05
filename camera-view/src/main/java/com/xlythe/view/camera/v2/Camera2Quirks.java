@@ -502,7 +502,44 @@ enum Camera2Quirks {
         boolean matches(@Nullable CameraCharacteristics characteristics) {
             return deviceIs("op56dbl1") || modelIs("cph2525");
         }
+    },
+
+    /**
+     * The camera's JPEG carries stray bytes before the image proper, so that its segments don't
+     * lead to its image data and nothing can read it, or rewrite its Exif.
+     *
+     * <p>CameraX's IncorrectJpegMetadataQuirk (b/309005680, b/356428987): the Galaxy A24, S10e and
+     * S10+. Where a JPEG's segments don't lead to its image data, everything before its second
+     * start-of-image marker is dropped.</p>
+     */
+    JPEG_HAS_STRAY_BYTES {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return brandIs("Samsung")
+                    && (deviceIs("A24") || deviceIs("BEYOND0") || deviceIs("BEYOND2"));
+        }
+    },
+
+    /**
+     * The camera pads its JPEG with zeros after the image, to some 32 MB.
+     *
+     * <p>CameraX's LargeJpegImageQuirk (b/288828159, b/299069235): every Samsung, and the Vivo
+     * S16, X60 and X60 Pro. Whatever follows a JPEG's end-of-image marker is dropped: always on
+     * the models CameraX found padding, which are listed in {@link #alwaysTrimsJpeg}, and on any
+     * other Samsung once the JPEG is past 10 MB.</p>
+     */
+    JPEG_IS_PADDED {
+        @Override
+        boolean matches(@Nullable CameraCharacteristics characteristics) {
+            return brandIs("Samsung") || alwaysTrimsJpeg();
+        }
     };
+
+    /**
+     * The size past which a JPEG from a Samsung that CameraX hasn't caught padding is checked for
+     * it anyway, since no JPEG from a phone is that large.
+     */
+    private static final int LARGE_JPEG_BYTES = 10_000_000;
 
     /** The kinds of output CameraX's size quirks tell apart. */
     enum Output {
@@ -639,6 +676,77 @@ enum Camera2Quirks {
             default:
                 return new Size(3264, 1836);
         }
+    }
+
+    /**
+     * The JPEG to save from the bytes the camera wrote, with stray bytes before its start and
+     * padding after its end dropped on the phones that write them; on every other phone, the
+     * bytes given. For a plain JPEG only: an Ultra HDR JPEG's gain map follows its end marker.
+     */
+    @AnyThread
+    @NonNull
+    static byte[] repairJpeg(@NonNull byte[] jpeg) {
+        byte[] repaired = jpeg;
+        if (JPEG_HAS_STRAY_BYTES.matches(null) && startOfScan(repaired) < 0) {
+            int start = indexOf(repaired, (byte) 0xD8, 2);
+            if (start > 0) {
+                repaired = Arrays.copyOfRange(repaired, start, repaired.length);
+            }
+        }
+        if (JPEG_IS_PADDED.matches(null)
+                && (alwaysTrimsJpeg() || repaired.length > LARGE_JPEG_BYTES)) {
+            int scan = startOfScan(repaired);
+            int end = scan < 0 ? -1 : indexOf(repaired, (byte) 0xD9, scan + 2);
+            if (end > 0 && end + 2 < repaired.length) {
+                repaired = Arrays.copyOf(repaired, end + 2);
+            }
+        }
+        return repaired;
+    }
+
+    /**
+     * Where a JPEG's start-of-scan marker is, found by walking its segments from just past its
+     * start-of-image marker, as CameraX walks them; -1 where they don't lead there.
+     */
+    @AnyThread
+    private static int startOfScan(@NonNull byte[] jpeg) {
+        int position = 2;
+        while (position + 4 <= jpeg.length && jpeg[position] == (byte) 0xFF) {
+            if (jpeg[position + 1] == (byte) 0xDA) {
+                return position;
+            }
+            int length = ((jpeg[position + 2] & 0xFF) << 8) | (jpeg[position + 3] & 0xFF);
+            position += length + 2;
+        }
+        return -1;
+    }
+
+    /** Where the first 0xFF followed by this marker byte is, from an offset on; -1 for none. */
+    @AnyThread
+    private static int indexOf(@NonNull byte[] jpeg, byte marker, int from) {
+        for (int i = from; i + 1 < jpeg.length; i++) {
+            if (jpeg[i] == (byte) 0xFF && jpeg[i + 1] == marker) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Whether this phone is one whose JPEGs CameraX always trims after their end, rather than
+     * only once they are past 10 MB.
+     */
+    @AnyThread
+    private static boolean alwaysTrimsJpeg() {
+        return (brandIs("Samsung") && modelIsAnyOf(
+                // The Galaxy A5 (2017), A52, A70, A71, A72, M51, S7 (T, V), S22 and S22+.
+                "SM-A520F", "SM-A520L", "SM-A520K", "SM-A520S", "SM-A520X", "SM-A520W",
+                "SM-A525F", "SM-A525M", "SM-A705F", "SM-A705FN", "SM-A705GM", "SM-A705MN",
+                "SM-A7050", "SM-A705W", "SM-A705YN", "SM-A705U", "SM-A715F", "SM-A715F/DS",
+                "SM-A715F/DSM", "SM-A715F/DSN", "SM-A715W", "SM-A715X", "SM-A725F", "SM-A725M",
+                "SM-M515F", "SM-M515F/DSN", "SM-G930T", "SM-G930V", "SM-S901B", "SM-S901B/DS",
+                "SM-S906B"))
+                || (brandIs("Vivo") && modelIsAnyOf("V2244A", "V2045", "V2046"));
     }
 
     /**

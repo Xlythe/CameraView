@@ -1967,7 +1967,10 @@ class PictureSession extends PreviewSession {
                 ByteBuffer buffer = planes[0].getBuffer();
                 data = new byte[buffer.capacity()];
                 buffer.get(data);
-                return data;
+                // A few phones write stray bytes before a JPEG, or pad it to tens of megabytes.
+                // Only a plain JPEG: an Ultra HDR one carries its gain map past its end marker.
+                return image.getFormat() == ImageFormat.JPEG
+                        ? Camera2Quirks.repairJpeg(data) : data;
             } else if (image.getFormat() == ImageFormat.YUV_420_888) {
                 data = NV21toJPEG(
                         YUV_420_888toNV21(image),
