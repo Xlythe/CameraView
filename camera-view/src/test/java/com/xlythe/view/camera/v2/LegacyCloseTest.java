@@ -1,5 +1,7 @@
 package com.xlythe.view.camera.v2;
 
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.robolectric.Shadows.shadowOf;
@@ -26,9 +28,11 @@ import org.mockito.Mockito;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowBuild;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Closing a LEGACY camera, and opening one straight after a close before API 23 (#456).
@@ -151,6 +155,21 @@ public class LegacyCloseTest {
         Mockito.verify(session).close();
     }
 
+    /**
+     * A LEGACY camera on a phone whose camera crashes when captures are aborted closes as it did,
+     * as it swaps sessions without aborting.
+     */
+    @Test
+    public void aLegacyCameraOnAPhoneWhereAbortingCrashesClosesWithoutAborting() throws Exception {
+        ShadowBuild.setManufacturer("Tecno");
+        openWithSession();
+
+        module.close();
+
+        Mockito.verify(captureSession, Mockito.never()).abortCaptures();
+        Mockito.verify(captureSession).close();
+    }
+
     /** A camera that cannot say its level is closed as any other camera is. */
     @Test
     public void aCameraWithNoLevelIsClosedWithoutAborting() throws Exception {
@@ -161,6 +180,54 @@ public class LegacyCloseTest {
 
         Mockito.verify(captureSession, Mockito.never()).abortCaptures();
         Mockito.verify(captureSession).close();
+    }
+
+    /**
+     * The view a LEGACY camera showed in keeps its texture until the camera reports onClosed,
+     * since the shim may be drawing a last frame into it.
+     */
+    @Test
+    public void aLegacyCameraLetsItsViewGoOnceClosed() throws Exception {
+        CameraDevice.StateCallback callback = openWithSession();
+        module.close();
+        AtomicBoolean letGo = new AtomicBoolean();
+
+        module.runOnceClosed(() -> letGo.set(true));
+        idle();
+        assertFalse(letGo.get());
+
+        callback.onClosed(device);
+        assertTrue(letGo.get());
+    }
+
+    /** A LEGACY camera that never reports closing lets its view go after a while anyway. */
+    @Test
+    public void aLegacyCameraThatNeverClosesLetsItsViewGoAnyway() throws Exception {
+        openWithSession();
+        module.close();
+        AtomicBoolean letGo = new AtomicBoolean();
+        long timeout = ReflectionHelpers.getStaticField(Camera2Module.class,
+                "CLOSE_WAIT_TIMEOUT_MILLIS");
+
+        module.runOnceClosed(() -> letGo.set(true));
+        idleFor(timeout - 1);
+        assertFalse(letGo.get());
+
+        idleFor(1);
+        assertTrue(letGo.get());
+    }
+
+    /** Any other camera lets its view go as it closes, as it always has. */
+    @Test
+    public void aFullCameraLetsItsViewGoAtOnce() throws Exception {
+        setLevel(back, CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL);
+        openWithSession();
+        module.close();
+        AtomicBoolean letGo = new AtomicBoolean();
+
+        module.runOnceClosed(() -> letGo.set(true));
+
+        assertTrue(letGo.get());
     }
 
     /** Before API 23, an open straight after a close waits for the device to close. */

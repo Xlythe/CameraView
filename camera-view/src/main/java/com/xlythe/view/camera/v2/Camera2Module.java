@@ -1070,6 +1070,9 @@ public class Camera2Module extends ICameraModule {
     @Nullable
     private CameraDevice mClosingDevice;
 
+    /** What waits for {@link #mClosingDevice} to report onClosed: see {@link #runOnceClosed}. */
+    private final List<Runnable> mOnceClosed = new ArrayList<>();
+
     /**
      * How long an open before API 23 waits for the device before it to close. A little over the
      * 4 s a LEGACY camera's close spends waiting for requests that never finish, the longest a
@@ -1163,6 +1166,7 @@ public class Camera2Module extends ICameraModule {
             public void onClosed(@NonNull CameraDevice cameraDevice) {
                 if (cameraDevice == mClosingDevice) {
                     mClosingDevice = null;
+                    runWhatWaitedForTheClose();
                 }
                 int pendingGeneration = mPendingOpenGeneration;
                 if (pendingGeneration == 0 || cameraDevice != mPendingCloseDevice) {
@@ -2097,7 +2101,7 @@ public class Camera2Module extends ICameraModule {
         mCameraDevice = null;
 
         if (captureSession != null) {
-            if (cameraDevice != null && isLegacy(cameraDevice)) {
+            if (cameraDevice != null && abortsBeforeClosing(cameraDevice)) {
                 abortCapturesBeforeClosing(captureSession);
             }
             try {
@@ -2121,19 +2125,72 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
+     * Whether a closing session is aborted first: on a LEGACY camera, except on a phone whose
+     * camera crashes on an abort, which closes as before, as it swaps sessions without one.
+     */
+    @AnyThread
+    private boolean abortsBeforeClosing(@NonNull CameraDevice device) {
+        CameraCharacteristics characteristics = characteristicsOf(device);
+        return isLegacy(characteristics)
+                && !Camera2Quirks.ABORT_CAPTURES_CRASHES.matches(characteristics);
+    }
+
+    /** A device's characteristics, or null when they cannot be read. */
+    @AnyThread
+    @Nullable
+    private CameraCharacteristics characteristicsOf(@NonNull CameraDevice device) {
+        try {
+            return mCameraManager.getCameraCharacteristics(device.getId());
+        } catch (CameraAccessException | RuntimeException e) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its characteristics", e);
+            return null;
+        }
+    }
+
+    /**
      * Whether a camera is LEGACY: the old camera HAL behind the framework's shim, which draws each
      * frame into the session's surfaces itself, on a GL thread of its own.
      */
     @AnyThread
-    private boolean isLegacy(@NonNull CameraDevice device) {
-        try {
-            Integer level = mCameraManager.getCameraCharacteristics(device.getId())
-                    .get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
-            return level != null
-                    && level == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY;
-        } catch (CameraAccessException | RuntimeException e) {
-            if (DEBUG) Log.d(TAG, "Camera cannot report its hardware level", e);
-            return false;
+    private static boolean isLegacy(@Nullable CameraCharacteristics characteristics) {
+        Integer level = characteristics == null
+                ? null : characteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+        return level != null && level == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY;
+    }
+
+    /**
+     * Runs once a LEGACY camera that is closing reports onClosed, and at once otherwise.
+     *
+     * <p>The shim may be drawing one last frame as the camera closes, and the view's texture
+     * going from under it puts the device in error. Its close no longer waits on that, but the
+     * error is still logged and reported to a device being let go. If onClosed never comes, as
+     * from a stalled HAL, it runs after {@link #CLOSE_WAIT_TIMEOUT_MILLIS} anyway.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    @Override
+    protected void runOnceClosed(@NonNull Runnable closed) {
+        CameraDevice closing = mClosingDevice;
+        if (closing == null || !isLegacy(characteristicsOf(closing))) {
+            closed.run();
+            return;
+        }
+        mOnceClosed.add(closed);
+        mHandler.postDelayed(() -> {
+            if (mOnceClosed.remove(closed)) {
+                Log.w(TAG, "The camera never reported closing; letting its surfaces go anyway");
+                closed.run();
+            }
+        }, CLOSE_WAIT_TIMEOUT_MILLIS);
+    }
+
+    /** Runs what waited for the closing device to report onClosed. */
+    @MainThread
+    private void runWhatWaitedForTheClose() {
+        List<Runnable> waiting = new ArrayList<>(mOnceClosed);
+        mOnceClosed.clear();
+        for (Runnable closed : waiting) {
+            closed.run();
         }
     }
 
@@ -2144,8 +2201,7 @@ public class Camera2Module extends ICameraModule {
      * <p>A closed session still finishes the requests it has queued, and the shim draws each into
      * surfaces released straight after. The shim then puts the device in error, and its close
      * waits 4 s for those requests. Aborted, they are neither drawn nor waited for. The shim's
-     * abort is the framework's own code rather than the HAL's flush, so it is safe on every
-     * LEGACY camera.</p>
+     * abort is the framework's own code rather than the HAL's flush.</p>
      */
     @MainThread
     private static void abortCapturesBeforeClosing(@NonNull CameraCaptureSession session) {
