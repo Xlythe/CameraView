@@ -1636,6 +1636,16 @@ is taken out and the intended movement kept, with each frame cropped by 5% on ev
 ```java
 new VideoEdits.Builder().setStabilized(true).build();
 ```
+The edited video keeps the recording's codec where it can. Ask for another, one of
+getSupportedVideoCodecs, or a bit rate, and it is re-encoded: into HEVC, say, or smaller to share.
+Where this device has no encoder for the codec asked, it writes one it has, and the listener's
+onVideoEdited(File, VideoCodec) says which.
+```java
+new VideoEdits.Builder()
+    .setVideoCodec(CameraView.VideoCodec.HEVC)
+    .setVideoBitRate(4_000_000)
+    .build();
+```
 The recorded voice can be pitched up or down, and turned into a robot, an echo or a phone call,
 keeping its pace.
 ```java

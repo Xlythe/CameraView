@@ -14,6 +14,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The changes to make to a video that has already been recorded. {@link VideoEditor} applies one.
@@ -61,6 +62,10 @@ public final class VideoEdits {
     @CameraView.Voice private final int mVoice;
     /** How much higher the recorded sound is pitched, where 1 leaves it alone. */
     private final float mPitch;
+    /** The codec the video is written in, or AUTO for the editor's own choice. */
+    @NonNull private final CameraView.VideoCodec mVideoCodec;
+    /** The bit rate the video is written at, in bits a second, or 0 for the encoder's own. */
+    private final int mVideoBitRate;
 
     private VideoEdits(@NonNull Builder builder) {
         this.mStartMs = builder.mStartMs;
@@ -83,6 +88,8 @@ public final class VideoEdits {
         this.mStabilized = builder.mStabilized;
         this.mVoice = builder.mVoice;
         this.mPitch = builder.mPitch;
+        this.mVideoCodec = builder.mVideoCodec;
+        this.mVideoBitRate = builder.mVideoBitRate;
     }
 
     /** Where the clip starts, in milliseconds from the start of the recording. */
@@ -191,6 +198,25 @@ public final class VideoEdits {
         return mPitch;
     }
 
+    /**
+     * The codec the video is written in: {@link CameraView.VideoCodec#AUTO} for the editor's own
+     * choice. See {@link Builder#setVideoCodec}.
+     */
+    @NonNull
+    public CameraView.VideoCodec getVideoCodec() {
+        return mVideoCodec;
+    }
+
+    /**
+     * The bit rate the video is written at, in bits a second, or
+     * {@link CameraView#VIDEO_BIT_RATE_AUTO} for the encoder's own. See
+     * {@link Builder#setVideoBitRate}.
+     */
+    @IntRange(from = 0)
+    public int getVideoBitRate() {
+        return mVideoBitRate;
+    }
+
     /** A recording joined after the first, and the part of it to keep. Clips are immutable. */
     /** Whether each recording is steadied; see {@link Builder#setStabilized}. */
     public boolean isStabilized() {
@@ -250,6 +276,10 @@ public final class VideoEdits {
         private boolean mStabilized;
         @CameraView.Voice private int mVoice = CameraView.VOICE_NONE;
         private float mPitch = 1f;
+        /** The codec the video is written in, or AUTO for the editor's own choice. */
+        @NonNull private CameraView.VideoCodec mVideoCodec = CameraView.VideoCodec.AUTO;
+        /** The bit rate the video is written at, in bits a second, or 0 for the encoder's own. */
+        private int mVideoBitRate = CameraView.VIDEO_BIT_RATE_AUTO;
 
         /**
          * Keeps only the part of the recording between two timestamps.
@@ -399,6 +429,30 @@ public final class VideoEdits {
             return this;
         }
 
+        /**
+         * Writes the video in a codec, so a recording can be re-encoded into another after it was
+         * made: one of {@link CameraView#getSupportedVideoCodecs()}, the codecs this device has an
+         * encoder for. A codec it has none for is written in one it has, and
+         * {@link VideoEditor.OnVideoEditedListener#onVideoEdited(File, CameraView.VideoCodec)}
+         * says which. {@link CameraView.VideoCodec#AUTO}, the default, leaves the choice to the
+         * editor, which keeps the recording's own codec where it can.
+         */
+        public Builder setVideoCodec(@NonNull CameraView.VideoCodec codec) {
+            mVideoCodec = Objects.requireNonNull(codec, "The codec cannot be null");
+            return this;
+        }
+
+        /**
+         * Writes the video at a bit rate, in bits a second, such as 2_000_000 for a smaller file
+         * to share, or {@link CameraView#VIDEO_BIT_RATE_AUTO}, the default, for the encoder's own
+         * rate for the size. A rate re-encodes the video even where no other edit would, and one
+         * outside what the encoder takes is held to its range. The sound keeps its own rate.
+         */
+        public Builder setVideoBitRate(@IntRange(from = 0) int bitsPerSecond) {
+            mVideoBitRate = bitsPerSecond;
+            return this;
+        }
+
         public VideoEdits build() {
             if (mAudioRemoved && mAudioSource != null) {
                 throw new IllegalStateException("Cannot both remove the audio track and replace it");
@@ -418,6 +472,10 @@ public final class VideoEdits {
             if (!(mPitch >= CameraView.MIN_PITCH && mPitch <= CameraView.MAX_PITCH)) {
                 throw new IllegalArgumentException("Pitch must be " + CameraView.MIN_PITCH
                         + " to " + CameraView.MAX_PITCH + ": " + mPitch);
+            }
+            if (mVideoBitRate < 0) {
+                throw new IllegalArgumentException(
+                        "Video bit rate cannot be negative: " + mVideoBitRate);
             }
             checkTimeRange(mStartMs, mEndMs);
             for (Clip clip : mClips) {
