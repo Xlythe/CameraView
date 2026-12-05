@@ -1187,9 +1187,12 @@ class PictureSession extends PreviewSession {
         Size shape = mPictureSurface.pictureShape();
         Rect shaped = shape == null ? null : PictureCrop.centerCrop(width, height,
                 0 /* drawn upright */, shape.getWidth(), shape.getHeight());
+        // The renderer draws the still over the whole of its surface, so a surface of the view's
+        // shape alone would squeeze the whole frame into it. The cut is made where the frame is
+        // read instead: the middle of the upright frame, as CameraX's view port keeps.
+        float[] crop = shaped == null ? GlMath.identity() : GlMath.centerCrop(
+                (float) shaped.width() / width, (float) shaped.height() / height);
         if (shaped != null) {
-            // Drawn at the view's shape: the renderer fills it from the middle of the frame,
-            // which crops the picture to what the view showed.
             width = shaped.width();
             height = shaped.height();
         }
@@ -1197,8 +1200,8 @@ class PictureSession extends PreviewSession {
                 new SafeCloseImageReader(width, height, PixelFormat.RGBA_8888, 2 /* maxImages */);
         boolean armed = effect.drawStillInto(reader.getSurface(), new Size(width, height),
                 GlMath.ScaleType.FILL_CENTER,
-                (surfaceTextureMatrix, into) -> System.arraycopy(
-                        GlMath.uprightMatrix(surfaceTextureMatrix, orientation, mirrored),
+                (surfaceTextureMatrix, into) -> System.arraycopy(GlMath.multiply(
+                        GlMath.uprightMatrix(surfaceTextureMatrix, orientation, mirrored), crop),
                         0, into, 0, into.length),
                 () -> {});
         if (!armed) {
