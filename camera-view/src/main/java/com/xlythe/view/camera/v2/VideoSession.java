@@ -19,6 +19,7 @@ import android.media.CamcorderProfile;
 import android.media.MediaCodecInfo;
 import android.media.MediaRecorder;
 import android.os.Build;
+import android.os.SystemClock;
 import android.util.Log;
 import android.util.Range;
 import android.util.Size;
@@ -27,6 +28,7 @@ import android.view.Surface;
 import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraErrors;
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensShifts;
 import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.gl.FrameRenderThread;
@@ -1206,7 +1208,9 @@ class VideoSession extends PictureSession {
                 // refuses one for a recording it writes.
                 if (Build.VERSION.SDK_INT >= 24 && mCameraView.isRecordingPaused()
                         && mMediaRecorder != null) {
+                    long pausedNs = SystemClock.elapsedRealtimeNanos();
                     mMediaRecorder.pause();
+                    mCameraView.onRecorderPaused(pausedNs);
                 }
             } catch (IllegalStateException e) {
                 Log.e(TAG, "Unable to start recording", e);
@@ -1225,7 +1229,9 @@ class VideoSession extends PictureSession {
                 return;
             }
             try {
+                long pausedNs = SystemClock.elapsedRealtimeNanos();
                 mMediaRecorder.pause();
+                mCameraView.onRecorderPaused(pausedNs);
             } catch (IllegalStateException e) {
                 Log.e(TAG, "Unable to pause the recording", e);
             }
@@ -1238,7 +1244,10 @@ class VideoSession extends PictureSession {
                 return;
             }
             try {
+                long resumedNs = SystemClock.elapsedRealtimeNanos();
                 mMediaRecorder.resume();
+                mCameraView.onRecorderResumed(resumedNs,
+                        ICameraModule.MEDIA_RECORDER_PAUSE_KEPT_NS);
             } catch (IllegalStateException e) {
                 Log.e(TAG, "Unable to resume the recording", e);
             }

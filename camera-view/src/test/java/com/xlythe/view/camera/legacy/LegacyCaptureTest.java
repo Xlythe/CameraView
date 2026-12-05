@@ -18,6 +18,7 @@ import android.location.LocationManager;
 import android.media.CamcorderProfile;
 import android.media.MediaActionSound;
 import android.media.MediaRecorder;
+import android.os.SystemClock;
 
 import androidx.exifinterface.media.ExifInterface;
 
@@ -28,7 +29,9 @@ import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifFixtures;
 import com.xlythe.view.camera.FakeLocation;
+import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.MlKitForTests;
+import com.xlythe.view.camera.MotionRecorderAccess;
 import com.xlythe.view.camera.PreviewBarcodeScanner;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
@@ -50,10 +53,12 @@ import org.robolectric.shadows.ShadowCamera;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowMediaActionSound;
 import org.robolectric.shadows.ShadowPausedAsyncTask;
+import org.robolectric.shadows.ShadowSystemClock;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.io.File;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -417,6 +422,40 @@ public class LegacyCaptureTest {
         assertEquals("resuming twice resumes once", 1, recorder.getResumeCount());
         assertEquals("the same recorder carries on",
                 recorder, Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder()));
+        cameraView.stopRecording();
+        idle();
+    }
+
+    /**
+     * The camera's motion leaves a pause out as MediaRecorder leaves out its frames: nothing read
+     * while paused is kept, and what is read after it is moved back by the pause, less the part
+     * MediaRecorder keeps.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void theMotionLeavesThePauseOutAsTheRecorderDoes() throws IOException {
+        cameraView.open();
+        idle();
+        File file = File.createTempFile("legacy", ".mp4");
+        file.deleteOnExit();
+        cameraView.startRecording(file);
+        idle();
+        ICameraModule recording = ReflectionHelpers.getField(cameraView, "mCameraModule");
+        long before = SystemClock.elapsedRealtimeNanos();
+        MotionRecorderAccess.read(recording, before);
+        ShadowSystemClock.advanceBy(Duration.ofMillis(100));
+
+        long paused = SystemClock.elapsedRealtimeNanos();
+        cameraView.pauseRecording();
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(2));
+        MotionRecorderAccess.read(recording, paused + 1_000_000_000L);
+        long resumed = SystemClock.elapsedRealtimeNanos();
+        cameraView.resumeRecording();
+        MotionRecorderAccess.read(recording, resumed + 500_000_000L);
+
+        long leftOut = resumed - paused - ICameraModule.MEDIA_RECORDER_PAUSE_KEPT_NS;
+        assertArrayEquals(new long[] {before, resumed + 500_000_000L - leftOut},
+                MotionRecorderAccess.takeReadingTimes(recording));
         cameraView.stopRecording();
         idle();
     }
