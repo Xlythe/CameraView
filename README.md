@@ -76,7 +76,7 @@ gestures [swipeVertical, doubleTap, see Gestures below], imageConfirmationEnable
 videoConfirmationEnabled [boolean], matchPreviewAspectRatioEnabled [boolean], zoomRatio
 [minZoomRatio to maxZoomRatio, or null to leave the zoom to pinchToZoom], animateZoom [boolean],
 shutterSoundEnabled [boolean], shutterSound [raw resource], pictureQuality [1 to 100], colorSpace
-[srgb, displayP3], pictureFormat [jpeg, ultraHdr, raw, rawJpeg], exposureCompensation
+[srgb, displayP3], pictureFormat [jpeg, ultraHdr, raw, rawJpeg, heif], exposureCompensation
 [minExposureCompensation to maxExposureCompensation, in steps of exposureCompensationStep EV],
 torchEnabled [boolean], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch,
 auto], stabilizationEnabled [boolean], stabilizationMode [off, standard, preview, optical, or null
@@ -87,11 +87,13 @@ captureDelayMillis [milliseconds, counted down on screen before each picture and
 cancelCapture() or a tap cancels it], gridEnabled [boolean], levelEnabled [boolean], whiteBalance
 [auto, daylight, cloudy, shade, twilight, tungsten, fluorescent, warmFluorescent], colorTemperature
 [kelvin from minColorTemperature to maxColorTemperature, or null for the preset], colorTint [-50 to
-50], iso [0 for auto, or minIso to maxIso] and exposureTime [a Duration from minExposureTime to
-maxExposureTime, or null for auto]. Camera also takes onReadings [CameraReadings: ISO, exposure
-time, focus distance and colour temperature, for a pro readout], frameRenderer [FrameRenderer, see
-Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not every camera can do
-all of these, so CameraState below says which this one supports.
+50], iso [0 for auto, or minIso to maxIso], exposureTime [a Duration from minExposureTime to
+maxExposureTime, or null for auto], audioInput [one of audioInputs, or null for the camera's
+microphone], audioGain [-60 to 30 dB], audioMuted [boolean] and windNoiseReductionEnabled
+[boolean]. Camera also takes onReadings [CameraReadings: ISO, exposure time, focus distance and
+colour temperature, for a pro readout], frameRenderer [FrameRenderer, see Filters and masks below],
+cameraTextureProvider [CameraTextureProvider] and onAudioLevel [see Sound below]. Not every camera
+can do all of these, so CameraState below says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
@@ -119,8 +121,8 @@ horizontalFieldOfView, verticalFieldOfView, isRecording, isRecordingPaused, isRe
 isAnalyzingFrames, isFrameEffectSupported, isReplacingBackground, isCapturingPanorama,
 supportedSlowMotionFrameRates, supportedWhiteBalances, isColorTemperatureSupported,
 minColorTemperature, maxColorTemperature, isManualExposureSupported, minIso, maxIso,
-minExposureTime, maxExposureTime, supportedStabilizationModes, supportedNoiseReductions and
-supportedSharpenings.
+minExposureTime, maxExposureTime, audioInputs, isWindNoiseReductionSupported,
+supportedStabilizationModes, supportedNoiseReductions and supportedSharpenings.
 
 A pinch writes the zoom it reaches into settings.zoomRatio, so buttons for zoomPresets follow it,
 and animateZoom eases over to each new ratio rather than jumping to it. toggleCamera() switches
@@ -171,7 +173,8 @@ cameraController.stopRecording()
 ```
 Pauses a recording and carries it on into the same file, which plays straight through the pause.
 The camera state says whether it is paused, and whether this camera can pause at all. A time-lapse
-doesn't pause, nor, on some cameras, does an HDR recording while frames are drawn.
+doesn't pause, nor, on some cameras, does an HDR recording while frames are drawn, or one whose
+sound takes a gain, a mute, wind reduction or a level listener.
 ```kotlin
 if (cameraController.state?.isRecordingPauseSupported == true) {
     cameraController.pauseRecording()
@@ -430,7 +433,12 @@ mCameraView.takePicture(result -> {
 Only these overloads without a file put anything in the gallery. Given a file,
 takePicture(file, listener) and startRecording(file, listener) write there instead, and the
 Success has the file. A RAW picture is filed as a DNG. A RAW_JPEG picture files both, under the
-same name, and the Success lists both uris: the JPEG, then the DNG. From Kotlin,
+same name, and the Success lists both uris: the JPEG, then the DNG. A HEIF picture is filed as a
+.heic, about half a JPEG's size at the same quality, in sRGB. On the camera2 backend it's the
+camera's own HEIC, from Android 10 on a camera that writes one. Elsewhere it's transcoded: the
+camera's JPEG is taken at the highest quality and encoded at the picture quality, from Android 9
+on a device with an HEVC encoder, with the same pixels, Exif and XMP. A picture that can't be
+encoded, such as one too large for memory, stays the JPEG and is filed as one. From Kotlin,
 capturePicture() and recordVideo() suspend for the same result.
 
 OnImageCapturedListener hears when a picture is waiting for confirmation, and the shutter.
@@ -480,7 +488,8 @@ mCameraView.stopRecording();
 ```
 Pauses a recording and carries it on into the same file, which plays straight through the pause.
 stopRecording() finishes a paused recording as it does any other. A time-lapse doesn't pause, nor,
-on some cameras, does an HDR recording while frames are drawn.
+on some cameras, does an HDR recording while frames are drawn, or one whose sound takes a gain, a
+mute, wind reduction or a level listener.
 ```java
 if (mCameraView.isRecordingPauseSupported()) {
   mCameraView.pauseRecording();
@@ -580,7 +589,8 @@ it into a directory you pass first. The listener hears each one as it lands, the
 were. Each picture is the one takePicture would take, except that the flash stays off and no
 picture clicks: where the shutter sound is on or required, the burst plays a click looped at its
 rate while it runs, and a tone when it ends. Confirmation does not apply, and a burst does not
-start while the picture format is RAW or RAW_JPEG.
+start while the picture format is RAW or RAW_JPEG. In HEIF, where each picture is encoded from
+the camera's JPEG, they're reported as they're encoded, so more slowly than they're taken.
 ```java
 mCameraView.startBurst(50, new CameraView.OnBurstListener() {
   @Override public void onBurstImageSaved(Uri uri) { ... }
@@ -654,6 +664,24 @@ mCameraView.setFocusListener(new CameraView.FocusListener() {
 });
 ```
 See FocusReticleView in the sample app for one of these drawn.
+
+Sound
+-----------------
+Recordings take their sound from the microphone facing the camera unless you pick another input:
+getAudioInputs lists the built-in microphones and whatever is plugged in or paired, such as a USB
+microphone or a Bluetooth headset. setAudioGain raises or lowers the level from -60 to 30 dB,
+setAudioMuted silences a recording but keeps its sound track, and setWindNoiseReductionEnabled cuts
+the rumble wind makes, below about 100 Hz. setOnAudioLevelListener reports the peak and RMS level in
+dBFS twenty times a second while a recording runs, for a meter you draw.
+```java
+mCameraView.setAudioInput(mCameraView.getAudioInputs().get(1));
+mCameraView.setAudioGain(-6f);
+mCameraView.setOnAudioLevelListener((peakDbfs, rmsDbfs) -> meter.show(peakDbfs, rmsDbfs));
+mCameraView.startRecording();
+mCameraView.setAudioMuted(true);
+```
+Set the gain, mute, wind reduction or the listener before a recording starts. While one of them is
+in use, changes to the others reach the recording at once.
 
 Following a subject
 -----------------
@@ -884,7 +912,8 @@ setCameraTextureProvider has the camera write its frames into a texture you crea
 whose API takes the name of a texture it made. Changing it briefly restarts the camera.
 
 A picture taken while something is drawing is drawn as the preview shows it and written as a
-JPEG. isPictureFormatSupported reports every other format unsupported until nothing is drawing:
+JPEG, or as a HEIF encoded from it. isPictureFormatSupported reports every other format
+unsupported until nothing is drawing:
 Ultra HDR chosen beforehand falls back to JPEG, and a picture taken in RAW or RAW_JPEG chosen
 beforehand fails.
 

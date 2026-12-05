@@ -7,6 +7,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.location.Location;
+import android.media.AudioDeviceInfo;
 import android.media.MediaActionSound;
 import android.os.Build;
 import android.os.Handler;
@@ -186,6 +187,21 @@ public abstract class ICameraModule {
 
     /** Hands captures on once their conditions are written. */
     private final Handler mAmbientHandOff = new Handler(Looper.getMainLooper());
+
+    /**
+     * The files of the pictures being taken as HEIF, by path. Each is written as the camera's
+     * JPEG, then rewritten as it is handed over. Marked as the picture is taken, so changing the
+     * format meanwhile doesn't change it. Touched on the main thread only.
+     */
+    private final Set<String> mHeifPictures = new HashSet<>();
+
+    /**
+     * The sound of the recording under way, recorded apart from its picture because the
+     * backend's recorder can't give it what the app asked, or null for a recording whose
+     * recorder records its own sound.
+     */
+    @Nullable
+    private volatile ProAudioRecorder mOwnSound;
 
     /** How many captures' attitudes are kept at most: more than are ever in flight at once. */
     private static final int MAX_CAPTURE_ATTITUDES = 16;
@@ -436,6 +452,21 @@ public abstract class ICameraModule {
                     + " picture has no clip");
         }
         return begun;
+    }
+
+    /**
+     * Notes the format of a picture about to be taken into a file: one taken as HEIF is
+     * rewritten from the camera's JPEG once it is written.
+     */
+    @MainThread
+    void beginPicture(@NonNull File file) {
+        if (getPictureFormat() == CameraView.PictureFormat.HEIF
+                && isPictureFormatSupported(CameraView.PictureFormat.HEIF)) {
+            mHeifPictures.add(file.getPath());
+        } else {
+            // A file named again, as takePicture(File) may be, is a new picture.
+            mHeifPictures.remove(file.getPath());
+        }
     }
 
     @NonNull
@@ -774,8 +805,9 @@ public abstract class ICameraModule {
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public void showImageConfirmation(@NonNull File file, @NonNull List<File> files) {
+        File heif = mHeifPictures.remove(file.getPath()) ? file : null;
         // Before a motion photo's clip goes on the end, so the picture is rewritten without it.
-        attachAmbientConditions(file, files, () -> {
+        attachAmbientConditions(file, files, heif, () -> {
             MotionPhotos motionPhotos = mMotionPhotos;
             if (motionPhotos != null
                     && motionPhotos.finish(file, () -> mView.showImageConfirmation(file, files))) {
@@ -1007,25 +1039,180 @@ public abstract class ICameraModule {
      */
     public void showVideoConfirmation(File file) {
         attachVideoMetadata(file);
+        ProAudioRecorder sound = Build.VERSION.SDK_INT >= 16 ? mOwnSound : null;
+        mOwnSound = null;
+        if (sound != null && Build.VERSION.SDK_INT >= 16) {
+            sound.stop();
+        }
         List<MotionRecorder.Reading> motion = mMotion == null || file == null
                 ? null : mMotion.takeReadings();
-        if (motion == null || motion.isEmpty()) {
+        boolean hasMotion = motion != null && !motion.isEmpty();
+        MotionRecorder recorder = mMotion;
+        if ((!hasMotion && sound == null) || recorder == null || file == null) {
+            if (sound != null && Build.VERSION.SDK_INT >= 16) {
+                sound.discard();
+            }
             videoConfirmation(file).run();
             return;
         }
-        // The motion track is written off the thread the recording ended on, before the ambient
-        // conditions, and the view hears of the video once its file is finished. Where the track
-        // is timed from is read on the main thread's next turn: frames captured before the stop
-        // can still be queued there behind it, and the last of them is the video's last.
-        MotionRecorder recorder = mMotion;
+        // The sound recorded apart from the picture and the motion track are written off the
+        // thread the recording ended on, before the ambient conditions, and the view hears of
+        // the video once its file is finished. Where both are timed from is read on the main
+        // thread's next turn: frames captured before the stop can still be queued there behind
+        // it, and the last of them is the video's last.
         Runnable confirmation = videoConfirmation(file);
         new Handler(Looper.getMainLooper()).post(() -> {
             MotionRecorder.Anchors anchors = recorder.getAnchors(isFrontVideoMirrored());
             MOTION_WRITER.execute(() -> {
-                MotionRecorder.writeQuietly(file, motion, anchors);
+                if (sound != null && Build.VERSION.SDK_INT >= 16) {
+                    writeSound(sound, file, anchors);
+                }
+                if (hasMotion) {
+                    MotionRecorder.writeQuietly(file, motion, anchors);
+                }
                 onMainThread(confirmation);
             });
         });
+    }
+
+    /** Writes the sound recorded apart from a finished movie into it, at its first frame. */
+    @RequiresApi(16)
+    @WorkerThread
+    private static void writeSound(@NonNull ProAudioRecorder sound, @NonNull File file,
+            @NonNull MotionRecorder.Anchors anchors) {
+        long firstFrameNs;
+        try {
+            firstFrameNs = MotionRecorder.firstFrameNs(file, anchors);
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Unable to find when " + file + " started; its sound is left out", e);
+            sound.discard();
+            return;
+        }
+        sound.writeInto(firstFrameNs);
+    }
+
+    /** What the app asks of recordings' sound beyond what the camera does on its own. */
+    @NonNull
+    ProAudio getProAudio() {
+        return mView.getProAudio();
+    }
+
+    /**
+     * Whether this backend's recorder gives the next recording the sound the app asked for by
+     * itself: processed, when {@code processing}, and from the chosen input, when {@code input}.
+     * Where it can't, the recording's sound is recorded apart from its picture. The platform's
+     * MediaRecorder processes nothing, and takes an input from API 28.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected boolean recordsSoundItself(boolean processing, boolean input) {
+        return !processing && (!input || Build.VERSION.SDK_INT >= 28);
+    }
+
+    /**
+     * Opens the microphone for the recording starting now, apart from the recorder, if the
+     * backend's recorder can't give it the sound the app asked for; see
+     * {@link #recordsOwnSound()}. Each backend calls it before it sets its recorder up, and
+     * then leaves the sound out of that recorder if it returns true.
+     *
+     * @param file the movie being recorded, which the sound is written into once finished
+     * @return whether the sound is being recorded apart from the picture
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    @MainThread
+    protected final boolean prepareRecordingSound(@NonNull File file) {
+        discardOwnSound();
+        if (Build.VERSION.SDK_INT < 16 || !wantsSoundApart()) {
+            return false;
+        }
+        ProAudio audio = getProAudio();
+        File frames;
+        try {
+            frames = File.createTempFile("sound", ".aac", getContext().getCacheDir());
+        } catch (IOException e) {
+            Log.w(TAG, "Unable to make room for the recording's sound", e);
+            return false;
+        }
+        ProAudioRecorder sound = new ProAudioRecorder(audio, frames, file,
+                getMaxVideoSize(), () -> onMainThread(() -> {
+                    if (isRecording()) {
+                        mView.stopRecording();
+                    }
+                }));
+        if (!sound.start()) {
+            // The recorder records its own sound, as it would have without the options.
+            sound.discard();
+            return false;
+        }
+        mOwnSound = sound;
+        return true;
+    }
+
+    /**
+     * Whether a recording started now would have its sound recorded apart from its picture: the
+     * app asked for sound the backend's recorder can't give it. A slow-motion or a time-lapse
+     * recording has no sound to record.
+     */
+    @MainThread
+    private boolean wantsSoundApart() {
+        ProAudio audio = getProAudio();
+        boolean processing = audio.needsProcessing();
+        boolean input = audio.hasInput();
+        return (processing || input) && getSlowMotionFrameRate() == 0 && getTimeLapseSpeed() == 1
+                && Build.VERSION.SDK_INT >= 16 && !recordsSoundItself(processing, input);
+    }
+
+    /**
+     * Whether the recording under way, or else one started now, has its sound recorded apart
+     * from its picture, which has no pause to keep the two in step.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final boolean recordsSoundApart() {
+        return isRecording() ? recordsOwnSound() : wantsSoundApart();
+    }
+
+    /**
+     * Whether the recording under way has its sound recorded apart from its picture, so the
+     * backend's recorder records the picture alone.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final boolean recordsOwnSound() {
+        return mOwnSound != null;
+    }
+
+    /**
+     * The processors for a recording whose backend reads the microphone itself, or null when the
+     * app asked for nothing a processor does.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @Nullable
+    public final PcmProcessor newSoundProcessor() {
+        ProAudio audio = getProAudio();
+        return audio.needsProcessing() ? audio.newChain() : null;
+    }
+
+    /** The audio input the app chose for recordings, or null for the camera's own choice. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @RequiresApi(23)
+    @AnyThread
+    @Nullable
+    public final AudioDeviceInfo getAudioInput() {
+        return getProAudio().getInput();
+    }
+
+    /** Lets go of sound recorded apart from a recording that didn't finish. */
+    @AnyThread
+    private void discardOwnSound() {
+        ProAudioRecorder sound = mOwnSound;
+        mOwnSound = null;
+        if (sound != null && Build.VERSION.SDK_INT >= 16) {
+            sound.stop();
+            sound.discard();
+        }
     }
 
     /**
@@ -1035,7 +1222,7 @@ public abstract class ICameraModule {
      */
     @NonNull
     private Runnable videoConfirmation(@Nullable File file) {
-        return () -> attachAmbientConditions(file, Collections.singletonList(file),
+        return () -> attachAmbientConditions(file, Collections.singletonList(file), null,
                 () -> mView.showVideoConfirmation(file));
     }
 
@@ -1323,15 +1510,15 @@ public abstract class ICameraModule {
     }
 
     /**
-     * Records the conditions a capture was taken in, from the ambient sensors, and the way its
-     * lens pointed as it started, in each of its files that can keep them, then hands the capture
-     * on, on the main thread.
+     * Rewrites a picture taken as HEIF from the camera's JPEG, and records the conditions a
+     * capture was taken in, from the ambient sensors, and the way its lens pointed as it started,
+     * in each of its files that can keep them, then hands the capture on, on the main thread.
      *
-     * <p>A picture gains an XMP segment, which rewrites the file, so the writing is done on a
-     * thread of its own rather than the main one, one capture at a time and in the order they
-     * arrived. A device with none of the sensors leaves the files as they are and hands the
-     * capture on at once, unless one before it is still being written, which it waits behind
-     * to keep the order.</p>
+     * <p>A HEIF is encoded, and a picture gains an XMP segment, which rewrites the file, so the
+     * writing is done on a thread of its own rather than the main one, one capture at a time
+     * and in the order they arrived. A JPEG on a device with none of the sensors is left as it
+     * is and handed on at once, unless one before it is still being written, which it waits
+     * behind to keep the order.</p>
      *
      * <p>It runs on the thread the capture is handed over on, which is the main one, and has no
      * thread annotation of its own. A video is handed over from inside the recorder's
@@ -1340,20 +1527,27 @@ public abstract class ICameraModule {
      * thread by the view's own {@code showImageConfirmation}.</p>
      *
      * @param capture the file the capture is reported as, which its attitude is noted under
+     * @param heif the picture to rewrite as HEIF, or null
      */
     private void attachAmbientConditions(@Nullable File capture, @NonNull List<File> files,
-            @NonNull Runnable then) {
+            @Nullable File heif, @NonNull Runnable then) {
         CameraAttitude.Reading attitude = attitudeOf(capture);
         AmbientConditions conditions = withElevation(getAmbientConditions(),
                 attitude == null ? Double.NaN : attitude.elevation);
         float heading = attitude == null ? Float.NaN : attitude.heading;
         boolean magnetic = attitude != null && attitude.magnetic;
-        if (conditions == null && Float.isNaN(heading) && mPendingAmbientWrites.get() == 0) {
+        if (conditions == null && Float.isNaN(heading) && heif == null
+                && mPendingAmbientWrites.get() == 0) {
             then.run();
             return;
         }
+        int quality = getPictureQuality();
         mPendingAmbientWrites.incrementAndGet();
         mAmbientWriter.execute(() -> {
+            // Only a device that can encode one marks a picture as HEIF.
+            if (heif != null && Build.VERSION.SDK_INT >= 28) {
+                HeifPictures.rewrite(heif, quality);
+            }
             writeAmbientConditions(files, conditions, heading, magnetic);
             mAmbientHandOff.post(() -> {
                 mPendingAmbientWrites.decrementAndGet();
@@ -1456,6 +1650,7 @@ public abstract class ICameraModule {
         if (mMotion != null) {
             mMotion.discard();
         }
+        discardOwnSound();
         mView.onVideoFailed(error);
     }
 
@@ -1609,6 +1804,9 @@ public abstract class ICameraModule {
 
     /** The JPEG quality every backend is asked for unless the app says otherwise. */
     public static final int DEFAULT_PICTURE_QUALITY = 95;
+
+    /** The quality of a JPEG that is to be encoded as HEIF: the highest. */
+    private static final int HEIF_SOURCE_QUALITY = 100;
 
     /**
      * How hard a still capture is compressed, from 1 to 100.
@@ -2149,8 +2347,15 @@ public abstract class ICameraModule {
         return mColorSpace;
     }
 
-    /** Whether this camera can write pictures in a given format. JPEG it always can. */
+    /**
+     * Whether this camera can write pictures in a given format. JPEG it always can, and HEIF
+     * wherever the device has an HEVC encoder to rewrite the JPEG with, in sRGB: the encoder
+     * takes the JPEG's colours as sRGB, so a wide-gamut picture stays a JPEG.
+     */
     public boolean isPictureFormatSupported(CameraView.PictureFormat format) {
+        if (format == CameraView.PictureFormat.HEIF) {
+            return getColorSpace() == CameraView.ColorSpace.SRGB && HeifPictures.isSupported();
+        }
         return format == CameraView.PictureFormat.JPEG;
     }
 
@@ -2164,6 +2369,29 @@ public abstract class ICameraModule {
 
     public CameraView.PictureFormat getPictureFormat() {
         return mPictureFormat;
+    }
+
+    /**
+     * The quality the camera's JPEG is written at: the highest where it is to be encoded as
+     * HEIF, so the picture is compressed at the picture quality once, and otherwise the picture
+     * quality.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public int stillJpegQuality() {
+        return getPictureFormat() == CameraView.PictureFormat.HEIF
+                && isPictureFormatSupported(CameraView.PictureFormat.HEIF)
+                ? HEIF_SOURCE_QUALITY : getPictureQuality();
+    }
+
+    /**
+     * The format the camera itself writes a picture in: HEIF is the camera's JPEG, rewritten
+     * once written, so switching between the two needs no new session.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @NonNull
+    protected static CameraView.PictureFormat capturedFormat(
+            @NonNull CameraView.PictureFormat format) {
+        return format == CameraView.PictureFormat.HEIF ? CameraView.PictureFormat.JPEG : format;
     }
 
     /**

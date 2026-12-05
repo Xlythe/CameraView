@@ -64,6 +64,8 @@
     <!-- Takes Ultra HDR pictures and records HDR video, framed in HDR where the display can
          show it -->
     <string name="hdr">HDR</string>
+    <!-- Saves pictures as HEIF, about half a JPEG's size -->
+    <string name="heif">HEIF</string>
     <string name="motion_photo">Motion photo</string>
     <!-- Starts the self-timer when a palm is raised -->
     <string name="palm_timer">Palm timer</string>
@@ -183,6 +185,13 @@
     <string name="speed_slow">1/%1$dx</string>
     <!-- What the speed button is, for accessibility services -->
     <string name="speed_description">Recording speed</string>
+    <!-- The sound input button, naming the input recordings are made from -->
+    <string name="audio_input_default">Mic: camera\'s</string>
+    <string name="audio_input">Mic: %1$s</string>
+    <!-- The gain button, with the gain in dB -->
+    <string name="audio_gain">Gain %1$+d dB</string>
+    <string name="audio_muted">Mute</string>
+    <string name="wind_noise_reduction">Wind cut</string>
     <!-- The stabilization mode button, naming the mode in force -->
     <string name="stabilization_off">Steady: off</string>
     <string name="stabilization_standard">Steady: standard</string>

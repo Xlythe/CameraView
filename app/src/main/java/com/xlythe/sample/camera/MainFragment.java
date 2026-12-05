@@ -4,6 +4,7 @@ import static com.xlythe.sample.camera.MainActivity.TAG;
 
 import android.content.Context;
 import android.graphics.RectF;
+import android.media.AudioDeviceInfo;
 import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
@@ -62,6 +63,9 @@ public class MainFragment extends CameraFragment {
     /** The colour temperatures the white balance button offers after the presets: tungsten, sun. */
     private static final int[] TEMPERATURES = {3200, 5600};
 
+    /** The gains the gain button steps through, in dB. */
+    private static final int[] GAINS = {0, 6, 12, -12, -6};
+
     /** The CameraView the zoom presets drive, held while the view exists. */
     @Nullable
     private CameraView mCameraView;
@@ -104,6 +108,10 @@ public class MainFragment extends CameraFragment {
     @Nullable
     private CheckBox mHdr;
 
+    /** Saves pictures as HEIF, shown only where the device can encode them. */
+    @Nullable
+    private CheckBox mHeif;
+
     /** Makes pictures motion photos, shown only where the camera can take them. */
     @Nullable
     private CheckBox mMotionPhoto;
@@ -135,6 +143,18 @@ public class MainFragment extends CameraFragment {
     /** The last picture filed, or null before one is. */
     @Nullable
     private Uri mLastPicture;
+
+    /** Steps through the sound inputs, naming the one recordings are made from. */
+    @Nullable
+    private Button mAudioInput;
+
+    /** Steps through {@link #GAINS}, showing the one recordings are made at. */
+    @Nullable
+    private Button mAudioGain;
+
+    /** Shows the level of the sound being recorded. */
+    @Nullable
+    private LevelMeterView mAudioLevel;
 
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
@@ -197,27 +217,43 @@ public class MainFragment extends CameraFragment {
         mWhiteBalance = view.findViewById(R.id.white_balance);
         mRaw = view.findViewById(R.id.raw);
         mHdr = view.findViewById(R.id.hdr);
+        mHeif = view.findViewById(R.id.heif);
         mMotionPhoto = view.findViewById(R.id.motion_photo);
         mPalmTimerToggle = view.findViewById(R.id.palm_timer);
         mSpeed = view.findViewById(R.id.speed);
         mStabilization = view.findViewById(R.id.stabilization);
         mNatural = view.findViewById(R.id.natural);
         mViewLast = view.findViewById(R.id.view_last);
-        // HDR and RAW are each a picture format, so turning one on turns the other off.
+        mAudioInput = view.findViewById(R.id.audio_input);
+        mAudioGain = view.findViewById(R.id.audio_gain);
+        mAudioLevel = view.findViewById(R.id.audio_level);
+        setUpAudioControls(view);
+        // HDR, RAW and HEIF are each a picture format, so turning one on turns the others off.
         if (mHdr != null) {
             mHdr.setOnCheckedChangeListener((button, checked) -> {
-                if (checked && mRaw != null) {
-                    mRaw.setChecked(false);
+                if (checked) {
+                    uncheck(mRaw);
+                    uncheck(mHeif);
                 }
                 applyCaptureFormat();
             });
         }
         mRaw.setOnCheckedChangeListener((button, checked) -> {
-            if (checked && mHdr != null) {
-                mHdr.setChecked(false);
+            if (checked) {
+                uncheck(mHdr);
+                uncheck(mHeif);
             }
             applyCaptureFormat();
         });
+        if (mHeif != null) {
+            mHeif.setOnCheckedChangeListener((button, checked) -> {
+                if (checked) {
+                    uncheck(mHdr);
+                    uncheck(mRaw);
+                }
+                applyCaptureFormat();
+            });
+        }
         mMotionPhoto.setOnCheckedChangeListener((button, checked) -> {
             CameraView cameraView = mCameraView;
             if (cameraView != null) {
@@ -381,8 +417,80 @@ public class MainFragment extends CameraFragment {
         }
     }
 
+    /**
+     * Wires up the recording's sound: an input picker, a gain, mute and wind reduction, and a
+     * meter the camera's levels are drawn on while it records.
+     */
+    @MainThread
+    private void setUpAudioControls(@NonNull View view) {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mAudioInput == null || mAudioGain == null) {
+            return;
+        }
+        mAudioInput.setOnClickListener(v -> {
+            List<AudioDeviceInfo> inputs = cameraView.getAudioInputs();
+            int next = inputs.indexOf(cameraView.getAudioInput()) + 1;
+            cameraView.setAudioInput(next < inputs.size() ? inputs.get(next) : null);
+            showAudioInput();
+        });
+        mAudioGain.setOnClickListener(v -> {
+            int gain = Math.round(cameraView.getAudioGain());
+            int next = 0;
+            for (int i = 0; i < GAINS.length; i++) {
+                if (GAINS[i] == gain) {
+                    next = (i + 1) % GAINS.length;
+                }
+            }
+            cameraView.setAudioGain(GAINS[next]);
+            showAudioGain();
+        });
+        CheckBox muted = view.findViewById(R.id.audio_muted);
+        muted.setChecked(cameraView.isAudioMuted());
+        muted.setOnCheckedChangeListener((button, checked) -> cameraView.setAudioMuted(checked));
+        CheckBox wind = view.findViewById(R.id.wind_noise_reduction);
+        wind.setVisibility(cameraView.isWindNoiseReductionSupported() ? View.VISIBLE : View.GONE);
+        wind.setChecked(cameraView.isWindNoiseReductionEnabled());
+        wind.setOnCheckedChangeListener(
+                (button, checked) -> cameraView.setWindNoiseReductionEnabled(checked));
+        if (mAudioLevel != null) {
+            cameraView.setOnAudioLevelListener(mAudioLevel::show);
+        }
+        showAudioInput();
+        showAudioGain();
+    }
+
+    /** Names the input recordings are made from, offered where there is a choice. */
+    @MainThread
+    private void showAudioInput() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mAudioInput == null) {
+            return;
+        }
+        AudioDeviceInfo input = cameraView.getAudioInput();
+        mAudioInput.setText(input == null ? getString(R.string.audio_input_default)
+                : getString(R.string.audio_input, input.getProductName()));
+        mAudioInput.setVisibility(
+                cameraView.getAudioInputs().size() > 1 ? View.VISIBLE : View.GONE);
+    }
+
+    /** Shows the gain recordings are made at. */
+    @MainThread
+    private void showAudioGain() {
+        CameraView cameraView = mCameraView;
+        if (cameraView != null && mAudioGain != null) {
+            mAudioGain.setText(getString(R.string.audio_gain,
+                    Math.round(cameraView.getAudioGain())));
+        }
+    }
+
     @Override
     public void onDestroyView() {
+        if (mCameraView != null) {
+            mCameraView.setOnAudioLevelListener(null);
+        }
+        mAudioInput = null;
+        mAudioGain = null;
+        mAudioLevel = null;
         mCameraView = null;
         mZoomPresets = null;
         mExposureControl = null;
@@ -393,6 +501,7 @@ public class MainFragment extends CameraFragment {
         mWhiteBalance = null;
         mRaw = null;
         mHdr = null;
+        mHeif = null;
         mMotionPhoto = null;
         if (mPalmTimer != null) {
             mPalmTimer.release();
@@ -417,8 +526,11 @@ public class MainFragment extends CameraFragment {
         showWhiteBalance();
         showRaw();
         showHdr();
+        showHeif();
         showMotionPhoto();
         showSpeed();
+        // A microphone may have been plugged in or paired since.
+        showAudioInput();
         showStabilization();
         showNatural();
     }
@@ -433,6 +545,7 @@ public class MainFragment extends CameraFragment {
         showWhiteBalance();
         showRaw();
         showHdr();
+        showHeif();
         showMotionPhoto();
         showSpeed();
         showStabilization();
@@ -583,7 +696,8 @@ public class MainFragment extends CameraFragment {
 
     /**
      * Captures as the toggles say, with what this lens can do: with HDR on, Ultra HDR pictures and
-     * HDR video; with RAW on, a DNG beside each JPEG; otherwise JPEG and SDR video.
+     * HDR video; with RAW on, a DNG beside each JPEG; with HEIF on, HEIF pictures; otherwise JPEG
+     * and SDR video.
      */
     @MainThread
     private void applyCaptureFormat() {
@@ -593,6 +707,7 @@ public class MainFragment extends CameraFragment {
         }
         boolean hdr = mHdr != null && mHdr.isChecked();
         boolean raw = mRaw != null && mRaw.isChecked();
+        boolean heif = mHeif != null && mHeif.isChecked();
         cameraView.setDynamicRange(hdr
                 && cameraView.isDynamicRangeSupported(CameraView.DynamicRange.HDR)
                 ? CameraView.DynamicRange.HDR : CameraView.DynamicRange.SDR);
@@ -601,6 +716,8 @@ public class MainFragment extends CameraFragment {
             format = CameraView.PictureFormat.ULTRA_HDR;
         } else if (raw) {
             format = CameraView.PictureFormat.RAW_JPEG;
+        } else if (heif) {
+            format = CameraView.PictureFormat.HEIF;
         }
         if (cameraView.getPictureFormat() != format) {
             cameraView.setPictureFormat(format);
@@ -617,6 +734,27 @@ public class MainFragment extends CameraFragment {
         mMotionPhoto.setChecked(cameraView.isMotionPhotoEnabled());
         mMotionPhoto.setVisibility(
                 cameraView.isMotionPhotoSupported() ? View.VISIBLE : View.GONE);
+    }
+
+    /** Offers HEIF where the device can encode it, and turns it off where it cannot. */
+    @MainThread
+    private void showHeif() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mHeif == null) {
+            return;
+        }
+        boolean supported = cameraView.isPictureFormatSupported(CameraView.PictureFormat.HEIF);
+        if (!supported) {
+            mHeif.setChecked(false);
+        }
+        mHeif.setVisibility(supported ? View.VISIBLE : View.GONE);
+    }
+
+    /** Turns a toggle off, if there is one. */
+    private static void uncheck(@Nullable CheckBox toggle) {
+        if (toggle != null) {
+            toggle.setChecked(false);
+        }
     }
 
     /** Offers RAW where this lens can write it, and turns it off where it cannot. */
@@ -891,6 +1029,9 @@ public class MainFragment extends CameraFragment {
     @Override
     public void onVideoSaved(@NonNull Uri uri) {
         report("Video saved to " + uri);
+        if (mAudioLevel != null) {
+            mAudioLevel.clear();
+        }
     }
 
     /**

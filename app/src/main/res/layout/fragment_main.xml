@@ -119,13 +119,27 @@
             android:textColor="#FFFFFF"
             android:visibility="gone" />
 
-        <!-- The palm timer, shown by MainFragment where it can run, below RAW and HDR or in their
-             place where they are hidden -->
+        <!-- HEIF, shown by MainFragment where the device can encode HEIF pictures -->
+        <CheckBox
+            android:id="@+id/heif"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_below="@+id/hdr"
+            android:layout_alignParentEnd="true"
+            android:layout_alignWithParentIfMissing="true"
+            android:layout_marginEnd="16dp"
+            android:buttonTint="#FFFFFF"
+            android:text="@string/heif"
+            android:textColor="#FFFFFF"
+            android:visibility="gone" />
+
+        <!-- The palm timer, shown by MainFragment where it can run, below RAW, HDR and HEIF or in
+             their place where they are hidden -->
         <CheckBox
             android:id="@+id/palm_timer"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_below="@+id/hdr"
+            android:layout_below="@+id/heif"
             android:layout_alignParentEnd="true"
             android:layout_alignWithParentIfMissing="true"
             android:layout_marginTop="8dp"
@@ -133,6 +147,24 @@
             android:button="@drawable/palm_timer_toggle"
             android:contentDescription="@string/palm_timer"
             android:visibility="gone" />
+
+        <!-- The recording's sound: its input, gain, mute and wind reduction, and its level while
+             recording -->
+        <LinearLayout
+            android:id="@+id/audio_controls"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_below="@+id/palm_timer"
+            android:layout_alignParentEnd="true"
+            android:layout_alignWithParentIfMissing="true"
+            android:layout_marginTop="8dp"
+            android:layout_marginEnd="16dp"
+            android:gravity="end"
+            android:orientation="vertical">
+
+            <include layout="@layout/audio_controls" />
+
+        </LinearLayout>
 
         <!-- Exposure compensation, shown by MainFragment where the camera can compensate -->
         <LinearLayout

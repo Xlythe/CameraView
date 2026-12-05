@@ -44,6 +44,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.milliseconds
@@ -118,6 +119,9 @@ class CameraSettingsTest {
             colorTint = -12
             iso = 800
             exposureTime = 8.milliseconds
+            audioGain = -6f
+            audioMuted = true
+            windNoiseReductionEnabled = true
             stabilizationMode = StabilizationMode.OPTICAL
             noiseReduction = ProcessingLevel.OFF
             sharpening = ProcessingLevel.FAST
@@ -156,6 +160,9 @@ class CameraSettingsTest {
         assertEquals(true, after.levelEnabled)
         assertEquals(setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP), after.gestures)
         assertEquals(10_000L, after.captureDelayMillis)
+        assertEquals(-6f, after.audioGain)
+        assertEquals(true, after.audioMuted)
+        assertEquals(true, after.windNoiseReductionEnabled)
         assertEquals(30, after.timeLapseSpeed)
         assertEquals(true, after.barcodeHighlightEnabled)
         assertEquals(StabilizationMode.OPTICAL, after.stabilizationMode)
@@ -213,6 +220,55 @@ class CameraSettingsTest {
         assertEquals(camera.isColorTemperatureSupported, state.isColorTemperatureSupported)
         assertEquals(camera.minColorTemperature, state.minColorTemperature)
         assertEquals(camera.maxColorTemperature, state.maxColorTemperature)
+    }
+
+    /** HEIF, added after the other formats, is saved by name and comes back as HEIF. */
+    @Test
+    fun aHeifPictureFormatSurvivesRestoration() {
+        val restoration = StateRestorationTester(compose)
+        var settings: CameraSettings? = null
+        restoration.setContent { settings = rememberCameraSettings() }
+        settings!!.pictureFormat = PictureFormat.HEIF
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        assertEquals(PictureFormat.HEIF, settings!!.pictureFormat)
+    }
+
+    /**
+     * The sound settings reach the camera when they change, and an onAudioLevel callback
+     * installs the view's level listener, which a null one takes away again.
+     */
+    @Test
+    fun theSoundSettingsReachTheCamera() {
+        val settings = CameraSettings()
+        val metering = mutableStateOf(false)
+        compose.setContent {
+            Camera(settings = settings,
+                onAudioLevel = if (metering.value) ({ _: Float, _: Float -> }) else null)
+        }
+        compose.waitForIdle()
+        val camera = requireCameraView()
+        assertEquals(0f, camera.audioGain)
+        assertFalse(camera.isAudioMuted)
+        assertFalse(camera.isWindNoiseReductionEnabled)
+
+        settings.audioGain = 12f
+        settings.audioMuted = true
+        settings.windNoiseReductionEnabled = true
+        metering.value = true
+        compose.waitForIdle()
+
+        assertEquals(12f, camera.audioGain)
+        assertTrue(camera.isAudioMuted)
+        assertTrue(camera.isWindNoiseReductionEnabled)
+        assertNotNull(ReflectionHelpers.getField<Any?>(
+            ReflectionHelpers.getField<Any>(camera, "mProAudio"), "mLevelListener"))
+
+        metering.value = false
+        compose.waitForIdle()
+        assertNull(ReflectionHelpers.getField<Any?>(
+            ReflectionHelpers.getField<Any>(camera, "mProAudio"), "mLevelListener"))
     }
 
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
