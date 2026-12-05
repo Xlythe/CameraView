@@ -3209,6 +3209,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mVideoStarted = false;
             mState = State.RECORDING;
             onRecordingStarting();
+            // The Recorder starts on its own executor and says so later on this thread, by which
+            // time it can have taken frames, so the camera's motion hears of frames from now.
+            onRecorderStarting();
             mVideoRecording = pending.start(mMainExecutor, event -> handleVideoEvent(operationId, file, event));
             scheduleRecordingStartTimeout(operationId);
             publishSnapshot();
@@ -3233,7 +3236,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mRecordedVideoDurationMillis = Math.max(mRecordedVideoDurationMillis,
                 event.getRecordingStats().getRecordedDurationNanos() / 1_000_000L);
         if (event instanceof VideoRecordEvent.Start) {
-            // The encoder takes the frames captured from when it started, which it says here.
+            // The encoder takes the frames captured from when it started, which it says here,
+            // a moment or more later.
             onRecorderStarted();
             mVideoStarted = true;
             cancelRecordingStartTimeout();
