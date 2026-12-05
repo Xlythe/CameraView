@@ -1125,6 +1125,21 @@ public abstract class ICameraModule {
     }
 
     /**
+     * Notes that the recorder is asked to start now, for a backend whose recorder starts on its
+     * own and says so only afterwards: it can take frames captured before it says it started,
+     * so the frames heard of from now on are matched against the movie's too. The backend still
+     * calls {@link #onRecorderStarted} once the recorder says it has started.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onRecorderStarting() {
+        MotionRecorder motion = mMotion;
+        if (motion != null) {
+            motion.onRecorderStarting();
+        }
+    }
+
+    /**
      * Notes that the recorder starts taking frames now, so the camera's motion is timed from the
      * first frame it takes. Each backend calls it just before its recorder starts, or, where the
      * recorder starts on its own, as soon as it says it has.
