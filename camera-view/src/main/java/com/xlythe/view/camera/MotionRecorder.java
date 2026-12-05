@@ -674,15 +674,35 @@ final class MotionRecorder implements SensorEventListener {
         }
     }
 
-    /** Hands over the lens shifts measured, and forgets them. */
+    /**
+     * Hands over the lens shifts measured, and forgets them: on the recording's own clock, as
+     * {@link #takeReadings} hands over the readings, with those measured while the recorder was
+     * paused left out.
+     */
     @AnyThread
     @NonNull
     List<LensShift> takeLensShifts() {
+        List<Pause> pauses;
+        synchronized (this) {
+            pauses = new ArrayList<>(mPauses);
+        }
+        List<LensShift> shifts;
         synchronized (mLensShifts) {
-            List<LensShift> shifts = new ArrayList<>(mLensShifts);
+            shifts = new ArrayList<>(mLensShifts);
             mLensShifts.clear();
+        }
+        if (pauses.isEmpty()) {
             return shifts;
         }
+        List<LensShift> recorded = new ArrayList<>(shifts.size());
+        for (LensShift shift : shifts) {
+            long timeNs = recordedNs(pauses, shift.timeNs);
+            if (timeNs != PAUSED) {
+                recorded.add(timeNs == shift.timeNs ? shift : new LensShift(timeNs, shift.x,
+                        shift.y, shift.regionWidth, shift.regionHeight));
+            }
+        }
+        return recorded;
     }
 
     /**

@@ -112,6 +112,29 @@ public class LensShiftTest {
         assertTrue("handed over once", recorder.takeLensShifts().isEmpty());
     }
 
+    /**
+     * Shifts measured while the recorder was paused are left out, and those after the pause move
+     * back by what the recording leaves out of it, as the readings do.
+     */
+    @Test
+    public void shiftsFromAPauseAreLeftOutAndThoseAfterItMovedBack() {
+        long second = 1_000_000_000L;
+        recorder.start(90, false, 1, 90);
+        recorder.onRecorderStarted(10 * second);
+        recorder.onRecorderPaused(12 * second);
+        recorder.onRecorderResumed(14 * second, 30_000_000L);
+        recorder.onLensShifts(new long[] {11 * second, 13 * second, 15 * second},
+                new float[] {1, 2, 3}, new float[] {1, 2, 3}, REGION_WIDTH, REGION_HEIGHT, 0, 0);
+
+        List<MotionRecorder.LensShift> shifts = recorder.takeLensShifts();
+
+        assertEquals(2, shifts.size());
+        assertEquals("before the pause, as measured", 11 * second, shifts.get(0).timeNs);
+        assertEquals("after it, less the pause the recording left out",
+                15 * second - (2 * second - 30_000_000L), shifts.get(1).timeNs);
+        assertEquals(3, shifts.get(1).x, 0);
+    }
+
     @Test
     public void theReadingsAreHandedOverWithoutTheShifts() {
         recorder.start(90, false, 1, 90);
