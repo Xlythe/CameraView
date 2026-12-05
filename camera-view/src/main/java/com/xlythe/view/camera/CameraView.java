@@ -744,12 +744,18 @@ public class CameraView extends FrameLayout {
      * {@link #VIEW} takes the view's shape, as matching the preview's aspect ratio does, whatever
      * that is set to. {@link #RATIO_4_3} and {@link #RATIO_16_9} take the largest size of that
      * shape the quality allows, on every backend.</p>
+     *
+     * <p>{@link #RATIO_1_1} takes a picture at 4:3 and crops it to its centre square, on every
+     * backend. A recording is taken at 4:3: no backend can crop one without drawing every frame.
+     * An Ultra HDR picture or a motion photo also keeps 4:3, since a crop would lose its gain map
+     * or its clip, and so does the DNG of a RAW picture.</p>
      */
     public enum AspectRatio {
         AUTO,
         VIEW,
         RATIO_4_3,
-        RATIO_16_9
+        RATIO_16_9,
+        RATIO_1_1
     }
 
     /**
@@ -2105,6 +2111,19 @@ public class CameraView extends FrameLayout {
      */
     @MainThread
     void showImageConfirmation(File file, List<File> files) {
+        if (getAspectRatio() == AspectRatio.RATIO_1_1
+                && SquareCrop.applies(file, getPictureFormat(), isMotionPhotoEnabled())) {
+            // Cropped off the main thread, and handed over once it is square.
+            SquareCrop.cropThen(file, getPictureQuality(), mHandler,
+                    () -> showFinishedImage(file, files));
+            return;
+        }
+        showFinishedImage(file, files);
+    }
+
+    /** Shows or hands over a picture in its final shape. See {@link #showImageConfirmation}. */
+    @MainThread
+    private void showFinishedImage(File file, List<File> files) {
         Log.d(TAG, "Saved the picture to " + file);
         if (mBracketRun != null && mBracketRun.isTaking()) {
             // A bracket's pictures go to its callback, unconfirmed, as a burst's do.
@@ -3230,6 +3249,23 @@ public class CameraView extends FrameLayout {
 
         @Override
         public void onPictureTaken(@NonNull File file) {
+            if (getAspectRatio() == AspectRatio.RATIO_1_1
+                    && SquareCrop.applies(file, getPictureFormat(), isMotionPhotoEnabled())) {
+                // Counted as filing, so the end waits for it, and handed over once square.
+                mFiling++;
+                SquareCrop.cropThen(file, getPictureQuality(), mHandler, () -> {
+                    mFiling--;
+                    deliverBurstPicture(file);
+                    reportIfDone();
+                });
+                return;
+            }
+            deliverBurstPicture(file);
+        }
+
+        /** Hands a burst's picture over in its final shape, filing it first where asked to. */
+        @MainThread
+        private void deliverBurstPicture(@NonNull File file) {
             if (!mFileInGallery) {
                 mDelivered++;
                 mListener.onBurstImageCaptured(file);

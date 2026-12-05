@@ -1041,6 +1041,9 @@ public class MainFragment extends CameraFragment {
             case RATIO_16_9:
                 mAspectRatio.setText(R.string.aspect_ratio_16_9);
                 break;
+            case RATIO_1_1:
+                mAspectRatio.setText(R.string.aspect_ratio_1_1);
+                break;
             default:
                 mAspectRatio.setText(R.string.aspect_ratio_auto);
                 break;

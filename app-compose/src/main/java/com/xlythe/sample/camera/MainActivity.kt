@@ -978,6 +978,7 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                             AspectRatio.VIEW -> "View"
                             AspectRatio.RATIO_4_3 -> "4:3"
                             AspectRatio.RATIO_16_9 -> "16:9"
+                            AspectRatio.RATIO_1_1 -> "1:1"
                         },
                         fontWeight = FontWeight.SemiBold
                     )
