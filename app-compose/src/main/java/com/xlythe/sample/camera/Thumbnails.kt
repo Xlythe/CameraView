@@ -34,7 +34,8 @@ fun loadThumbnail(context: Context, uri: Uri, size: Int): Bitmap? = try {
             }
         else -> {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            context.contentResolver.openInputStream(uri)
+                ?.use { BitmapFactory.decodeStream(it, null, bounds) }
             var sample = 1
             while (minOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= size) {
                 sample *= 2

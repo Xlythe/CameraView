@@ -75,7 +75,8 @@ fun CameraSettingsSheet(settings: CameraSettings, state: CameraState, onDismiss:
                         || settings.dynamicRange == DynamicRange.HDR) { on ->
                     settings.pictureFormat = if (on && ultraHdr) PictureFormat.ULTRA_HDR
                         else PictureFormat.JPEG
-                    settings.dynamicRange = if (on && hdrVideo) DynamicRange.HDR else DynamicRange.SDR
+                    settings.dynamicRange =
+                        if (on && hdrVideo) DynamicRange.HDR else DynamicRange.SDR
                 }
             }
             if (PictureFormat.RAW_JPEG in state.supportedPictureFormats) {
@@ -95,9 +96,11 @@ fun CameraSettingsSheet(settings: CameraSettings, state: CameraState, onDismiss:
             val rates = offeredFrameRates(state.supportedVideoFrameRates)
             if (rates.size > 1) {
                 TitleRow(Icons.Default.VideoSettings, "Video frame rate")
-                Choices(rates.map { it to if (it == CameraView.VIDEO_FRAME_RATE_AUTO) "Auto" else "$it" },
-                    chosen = settings.videoFrameRate.takeIf { it in rates }
-                        ?: CameraView.VIDEO_FRAME_RATE_AUTO) { settings.videoFrameRate = it }
+                val labels = rates.map {
+                    it to if (it == CameraView.VIDEO_FRAME_RATE_AUTO) "Auto" else "$it"
+                }
+                Choices(labels, chosen = settings.videoFrameRate.takeIf { it in rates }
+                    ?: CameraView.VIDEO_FRAME_RATE_AUTO) { settings.videoFrameRate = it }
             }
             if (state.isStabilizationSupported) {
                 SwitchRow(Icons.Default.VideoStable, "Stabilization",
