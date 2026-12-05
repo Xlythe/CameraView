@@ -277,7 +277,7 @@ public class LegacyCameraModule extends ICameraModule {
             mPreviewSize = chooseOptimalPreviewSize(mCamera.getParameters().getSupportedPreviewSizes(), getWidth(), getHeight());
             parameters.setPreviewSize(getPreviewWidth(), getPreviewHeight());
             parameters.setPictureFormat(ImageFormat.JPEG);
-            parameters.setJpegQuality(getPictureQuality());
+            parameters.setJpegQuality(stillJpegQuality());
             applyPictureSize(parameters);
             applyFlash(parameters);
             float zoomRatio = applyZoom(parameters, mZoomRatio);
@@ -352,6 +352,24 @@ public class LegacyCameraModule extends ICameraModule {
     @Override
     public boolean isCameraReady() {
         return mCamera != null;
+    }
+
+    /** A picture to be encoded as HEIF is taken at the highest JPEG quality, so it is set anew. */
+    @Override
+    public void setPictureFormat(CameraView.PictureFormat format) {
+        super.setPictureFormat(format);
+        if (mCamera == null) {
+            return;
+        }
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            if (parameters.getJpegQuality() != stillJpegQuality()) {
+                parameters.setJpegQuality(stillJpegQuality());
+                mCamera.setParameters(parameters);
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not change its JPEG quality", e);
+        }
     }
 
     @Override

@@ -209,6 +209,19 @@ class CameraSettingsTest {
         assertEquals(camera.maxColorTemperature, state.maxColorTemperature)
     }
 
+    /** HEIF, added after the other formats, is saved by name and comes back as HEIF. */
+    @Test
+    fun aHeifPictureFormatSurvivesRestoration() {
+        val restoration = StateRestorationTester(compose)
+        var settings: CameraSettings? = null
+        restoration.setContent { settings = rememberCameraSettings() }
+        settings!!.pictureFormat = PictureFormat.HEIF
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        assertEquals(PictureFormat.HEIF, settings!!.pictureFormat)
+    }
+
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
     @Test
     fun unsetSettingsStayUnset() {

@@ -102,6 +102,10 @@ public class MainFragment extends CameraFragment {
     @Nullable
     private CheckBox mHdr;
 
+    /** Saves pictures as HEIF, shown only where the device can encode them. */
+    @Nullable
+    private CheckBox mHeif;
+
     /** Makes pictures motion photos, shown only where the camera can take them. */
     @Nullable
     private CheckBox mMotionPhoto;
@@ -187,25 +191,37 @@ public class MainFragment extends CameraFragment {
         mWhiteBalance = view.findViewById(R.id.white_balance);
         mRaw = view.findViewById(R.id.raw);
         mHdr = view.findViewById(R.id.hdr);
+        mHeif = view.findViewById(R.id.heif);
         mMotionPhoto = view.findViewById(R.id.motion_photo);
         mPalmTimerToggle = view.findViewById(R.id.palm_timer);
         mSpeed = view.findViewById(R.id.speed);
         mViewLast = view.findViewById(R.id.view_last);
-        // HDR and RAW are each a picture format, so turning one on turns the other off.
+        // HDR, RAW and HEIF are each a picture format, so turning one on turns the others off.
         if (mHdr != null) {
             mHdr.setOnCheckedChangeListener((button, checked) -> {
-                if (checked && mRaw != null) {
-                    mRaw.setChecked(false);
+                if (checked) {
+                    uncheck(mRaw);
+                    uncheck(mHeif);
                 }
                 applyCaptureFormat();
             });
         }
         mRaw.setOnCheckedChangeListener((button, checked) -> {
-            if (checked && mHdr != null) {
-                mHdr.setChecked(false);
+            if (checked) {
+                uncheck(mHdr);
+                uncheck(mHeif);
             }
             applyCaptureFormat();
         });
+        if (mHeif != null) {
+            mHeif.setOnCheckedChangeListener((button, checked) -> {
+                if (checked) {
+                    uncheck(mHdr);
+                    uncheck(mRaw);
+                }
+                applyCaptureFormat();
+            });
+        }
         mMotionPhoto.setOnCheckedChangeListener((button, checked) -> {
             CameraView cameraView = mCameraView;
             if (cameraView != null) {
@@ -371,6 +387,7 @@ public class MainFragment extends CameraFragment {
         mWhiteBalance = null;
         mRaw = null;
         mHdr = null;
+        mHeif = null;
         mMotionPhoto = null;
         if (mPalmTimer != null) {
             mPalmTimer.release();
@@ -393,6 +410,7 @@ public class MainFragment extends CameraFragment {
         showWhiteBalance();
         showRaw();
         showHdr();
+        showHeif();
         showMotionPhoto();
         showSpeed();
     }
@@ -407,6 +425,7 @@ public class MainFragment extends CameraFragment {
         showWhiteBalance();
         showRaw();
         showHdr();
+        showHeif();
         showMotionPhoto();
         showSpeed();
     }
@@ -484,7 +503,8 @@ public class MainFragment extends CameraFragment {
 
     /**
      * Captures as the toggles say, with what this lens can do: with HDR on, Ultra HDR pictures and
-     * HDR video; with RAW on, a DNG beside each JPEG; otherwise JPEG and SDR video.
+     * HDR video; with RAW on, a DNG beside each JPEG; with HEIF on, HEIF pictures; otherwise JPEG
+     * and SDR video.
      */
     @MainThread
     private void applyCaptureFormat() {
@@ -494,6 +514,7 @@ public class MainFragment extends CameraFragment {
         }
         boolean hdr = mHdr != null && mHdr.isChecked();
         boolean raw = mRaw != null && mRaw.isChecked();
+        boolean heif = mHeif != null && mHeif.isChecked();
         cameraView.setDynamicRange(hdr
                 && cameraView.isDynamicRangeSupported(CameraView.DynamicRange.HDR)
                 ? CameraView.DynamicRange.HDR : CameraView.DynamicRange.SDR);
@@ -502,6 +523,8 @@ public class MainFragment extends CameraFragment {
             format = CameraView.PictureFormat.ULTRA_HDR;
         } else if (raw) {
             format = CameraView.PictureFormat.RAW_JPEG;
+        } else if (heif) {
+            format = CameraView.PictureFormat.HEIF;
         }
         if (cameraView.getPictureFormat() != format) {
             cameraView.setPictureFormat(format);
@@ -518,6 +541,27 @@ public class MainFragment extends CameraFragment {
         mMotionPhoto.setChecked(cameraView.isMotionPhotoEnabled());
         mMotionPhoto.setVisibility(
                 cameraView.isMotionPhotoSupported() ? View.VISIBLE : View.GONE);
+    }
+
+    /** Offers HEIF where the device can encode it, and turns it off where it cannot. */
+    @MainThread
+    private void showHeif() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mHeif == null) {
+            return;
+        }
+        boolean supported = cameraView.isPictureFormatSupported(CameraView.PictureFormat.HEIF);
+        if (!supported) {
+            mHeif.setChecked(false);
+        }
+        mHeif.setVisibility(supported ? View.VISIBLE : View.GONE);
+    }
+
+    /** Turns a toggle off, if there is one. */
+    private static void uncheck(@Nullable CheckBox toggle) {
+        if (toggle != null) {
+            toggle.setChecked(false);
+        }
     }
 
     /** Offers RAW where this lens can write it, and turns it off where it cannot. */
