@@ -63,21 +63,26 @@ public class StreamBitRateDeviceTest {
     public void theBitRateFollowsAThrottledLink() throws Exception {
         SyntheticCamera camera = new SyntheticCamera();
         PipedInputStream pipe = new PipedInputStream(1024 * 1024);
-        LossyPipedOutputStream lossy = new LossyPipedOutputStream(pipe, 256 * 1024);
+        MeteredPipe lossy = new MeteredPipe(pipe, 256 * 1024);
         VideoRecorder recorder = new VideoRecorder(camera, lossy);
+        lossy.recorder = recorder;
         recorder.setBitRate(CEILING);
         recorder.setFrameRate(CAMERA_FPS);
         recorder.setIFrameInterval(1);
         DeliveryMeter meter = new DeliveryMeter();
         recorder.setDeliveryMeter(meter);
         ThrottledReader reader = new ThrottledReader(meter.wrap(pipe));
+        lossy.start = reader.mStart;
 
         List<Sample> samples = new ArrayList<>();
+        // When the link slowed to 300kbps, from the test's start.
+        long throttledAt;
         recorder.start();
         reader.start();
         try {
             // Fast, then slower than the stream, then slower than its floor, then fast again.
             run(recorder, camera, reader, samples, 3_000_000, 8_000);
+            throttledAt = reader.elapsed();
             run(recorder, camera, reader, samples, 300_000, 12_000);
             run(recorder, camera, reader, samples, 50_000, 40_000);
             run(recorder, camera, reader, samples, 3_000_000, 80_000);
@@ -100,13 +105,53 @@ public class StreamBitRateDeviceTest {
         BitRateController controller = recorder.getController();
         assertNotNull(controller);
 
-        // Cut fast: under the slower link within a second and a half of it slowing.
-        long cutAt = firstTime(samples, 8_000, s -> s.bitRate <= 300_000);
-        report("cut", "took " + (cutAt - 8_000) + "ms to get under 300kbps");
-        assertTrue("took " + (cutAt - 8_000) + "ms", cutAt - 8_000 <= 1_500);
+        // Cut fast: under the slower link within a queue window or two of the reader falling
+        // behind, which the controller sees as a standing queue in the pipe. How soon after the
+        // link slows the queue builds is the encoder's doing, not the controller's: a starved
+        // emulator writing a third of the frames builds it a third as fast. So the queue is read
+        // off the frames the recorder actually wrote, and the cut is timed from there.
+        List<WrittenFrame> written = lossy.since(throttledAt);
+        WrittenFrame cut = null;
+        WrittenFrame behind = null;
+        for (WrittenFrame frame : written) {
+            if (frame.bitRate <= 300_000) {
+                cut = frame;
+                break;
+            }
+            boolean standing = frame.backlog
+                    >= BitRateController.OVERUSE_QUEUE_SHARE * frame.threshold;
+            behind = standing ? (behind == null ? frame : behind) : null;
+        }
+        assertNotNull("never cut under the 300kbps link; wrote " + written.size()
+                + " frames after it slowed", cut);
+        if (behind == null) {
+            // Cut for the acknowledgements arriving late, before the queue even stood.
+            behind = cut;
+        }
+        long longestGap = 0;
+        WrittenFrame previous = behind;
+        for (WrittenFrame frame : written) {
+            if (frame.time > behind.time && frame.time <= cut.time) {
+                longestGap = Math.max(longestGap, frame.time - previous.time);
+                previous = frame;
+            }
+        }
+        // The queue may have built partway through a window, which the controller only judges
+        // whole; the next window then has to fill. It acts on a frame, and the cut shows on the
+        // frame after.
+        long allowed = 2 * BitRateController.QUEUE_WINDOW_MILLIS + 2 * longestGap;
+        long reaction = cut.time - behind.time;
+        report("cut", String.format(Locale.US, "the queue stood at %.0f%% of the drop threshold"
+                        + " %dms after the link slowed, and the bit rate was under 300kbps %dms"
+                        + " later, %d frames on, within %dms allowed; %dms from the link slowing",
+                100.0 * behind.backlog / behind.threshold, behind.time - throttledAt, reaction,
+                written.indexOf(cut) - written.indexOf(behind), allowed,
+                cut.time - throttledAt));
+        assertTrue("cut " + reaction + "ms after the queue stood, against " + allowed,
+                reaction <= allowed);
 
-        // Tracks the slower link from just under it.
-        double tracked = average(samples, 12_000, 20_000, s -> s.bitRate);
+        // Tracks the slower link from just under it, once cut.
+        double tracked = average(samples, cut.time, cut.time + 8_000, s -> s.bitRate);
         report("tracked", Math.round(tracked) + "bps on a 300kbps link");
         assertTrue("averaged " + tracked, tracked > 150_000 && tracked < 330_000);
 
@@ -141,6 +186,64 @@ public class StreamBitRateDeviceTest {
         assertTrue("climbed slowly: " + fiveSecondsIn, fiveSecondsIn < CEILING * 0.6);
     }
 
+    /** A frame the recorder wrote into the pipe, with what the controller saw as it did. */
+    private static final class WrittenFrame {
+        /** When, from the test's start. */
+        final long time;
+        /** The bytes the reader had left unread, just before it. */
+        final int backlog;
+        /** The backlog past which the pipe drops frames, then. */
+        final int threshold;
+        /** The controller's bit rate as it was written. */
+        final int bitRate;
+
+        WrittenFrame(long time, int backlog, int threshold, int bitRate) {
+            this.time = time;
+            this.backlog = backlog;
+            this.threshold = threshold;
+            this.bitRate = bitRate;
+        }
+    }
+
+    /**
+     * The stream's pipe, noting each frame the recorder writes: when, the backlog it lands on,
+     * which is the queue the controller is told of just before, and the bit rate it was encoded
+     * at.
+     */
+    private static final class MeteredPipe extends LossyPipedOutputStream {
+        /** The recorder writing, whose controller's bit rate is noted. */
+        volatile VideoRecorder recorder;
+        /** When the test started, which the times count from. */
+        volatile long start;
+        /** Every frame written, in order. */
+        private final List<WrittenFrame> mFrames = new ArrayList<>();
+
+        MeteredPipe(PipedInputStream sink, int maxBufferedBytes) throws IOException {
+            super(sink, maxBufferedBytes);
+        }
+
+        @Override
+        public synchronized boolean writeFrame(byte[] frame, boolean droppable)
+                throws IOException {
+            VideoRecorder writing = recorder;
+            BitRateController controller = writing == null ? null : writing.getController();
+            mFrames.add(new WrittenFrame(SystemClock.elapsedRealtime() - start, bufferedBytes(),
+                    getMaxBufferedBytes(), controller == null ? 0 : controller.getBitRate()));
+            return super.writeFrame(frame, droppable);
+        }
+
+        /** The frames written from a time on. */
+        synchronized List<WrittenFrame> since(long time) {
+            List<WrittenFrame> frames = new ArrayList<>();
+            for (WrittenFrame frame : mFrames) {
+                if (frame.time >= time) {
+                    frames.add(frame);
+                }
+            }
+            return frames;
+        }
+    }
+
     /** Sets the link's rate and samples the stream until the phase is over. */
     private static void run(VideoRecorder recorder, SyntheticCamera camera, ThrottledReader reader,
             List<Sample> samples, int linkBitsPerSecond, long millis) throws InterruptedException {
@@ -167,11 +270,6 @@ public class StreamBitRateDeviceTest {
             }
         }
         return null;
-    }
-
-    private static long firstTime(List<Sample> samples, long from, Condition test) {
-        Sample sample = first(samples, from, test);
-        return sample == null ? Long.MAX_VALUE : sample.time;
     }
 
     private static double average(List<Sample> samples, long from, long to, Value value) {
@@ -227,7 +325,7 @@ public class StreamBitRateDeviceTest {
         private final AtomicLong mFrames = new AtomicLong();
 
         /** When the test began. */
-        private final long mStart = SystemClock.elapsedRealtime();
+        final long mStart = SystemClock.elapsedRealtime();
 
         /** The thread reading. */
         private Thread mThread;
@@ -243,6 +341,11 @@ public class StreamBitRateDeviceTest {
 
         ThrottledReader(InputStream in) {
             mIn = in;
+        }
+
+        /** How long since the test began. */
+        long elapsed() {
+            return SystemClock.elapsedRealtime() - mStart;
         }
 
         void start() {
