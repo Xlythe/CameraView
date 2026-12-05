@@ -80,16 +80,22 @@ public class VideoStream implements Closeable {
   @CameraView.Voice private final int mVoice;
   /** The pitch of the voice the stream sends, likewise: 1 as spoken. */
   private final float mPitch;
+  /**
+   * What the app asks of its camera's microphone beyond the voice, which the stream reads as it
+   * goes; null for a stream from elsewhere.
+   */
+  @Nullable private final ProAudio mProAudio;
 
   @RequiresPermission(allOf = {
           Manifest.permission.CAMERA,
           Manifest.permission.RECORD_AUDIO
   })
   private VideoStream(ICameraModule cameraModule, Params params, @CameraView.Voice int voice,
-          float pitch) {
+          float pitch, @Nullable ProAudio audio) {
     mInputType = InputType.CAMERA_MODULE;
     mVoice = voice;
     mPitch = pitch;
+    mProAudio = audio;
 
     AudioRecorder audioRecorder = null;
     PipedInputStream audioInputStream = null;
@@ -113,7 +119,11 @@ public class VideoStream implements Closeable {
                         params.isAutomaticGainControlEnabled(),
                         audioMeter,
                         voice,
-                        pitch));
+                        pitch,
+                        inputOf(audio),
+                        audio == null || !audio.hasDirection()
+                                ? CameraView.MICROPHONE_DIRECTION_CAMERA : audio.getDirection(),
+                        audio == null ? null : audio.newStreamChain()));
         audioRecorder.start();
       }
 
@@ -164,6 +174,7 @@ public class VideoStream implements Closeable {
     // Another device's stream arrives with whatever voice it was sent with.
     mVoice = CameraView.VOICE_NONE;
     mPitch = 1f;
+    mProAudio = null;
 
     mAudioRecorder = null;
     mVideoRecorder = null;
@@ -229,6 +240,12 @@ public class VideoStream implements Closeable {
     Log.d(TAG, "VideoStream closed");
   }
 
+  /** The input the app chose for the microphone, an AudioDeviceInfo, or null for its own. */
+  @Nullable
+  private static Object inputOf(@Nullable ProAudio audio) {
+    return audio != null && Build.VERSION.SDK_INT >= 23 ? audio.getInput() : null;
+  }
+
   private static void closeQuietly(@Nullable InputStream inputStream) {
     if (inputStream == null) {
       return;
@@ -251,6 +268,13 @@ public class VideoStream implements Closeable {
   @VisibleForTesting
   float getPitch() {
     return mPitch;
+  }
+
+  /** What the app asks of its camera's microphone beyond the voice, which the stream reads. */
+  @VisibleForTesting
+  @Nullable
+  ProAudio getProAudio() {
+    return mProAudio;
   }
 
   public boolean hasAudio() {
@@ -299,6 +323,11 @@ public class VideoStream implements Closeable {
     @CameraView.Voice private int mVoice = CameraView.VOICE_NONE;
     /** The pitch the camera's microphone is set to, likewise. */
     private float mPitch = 1f;
+    /**
+     * What the app asks of the camera's microphone beyond its voice, which a stream from it
+     * reads: its input, direction, gain, mute, wind reduction and level meter. Null for none.
+     */
+    @Nullable private ProAudio mProAudio;
 
     Builder setParams(Params params) {
       mParams = Objects.requireNonNull(params, "Stream params cannot be null");
@@ -309,6 +338,12 @@ public class VideoStream implements Closeable {
     Builder setVoice(@CameraView.Voice int voice, float pitch) {
       mVoice = voice;
       mPitch = pitch;
+      return this;
+    }
+
+    /** What the app asks of the camera's microphone beyond its voice, which the stream reads. */
+    Builder setProAudio(@NonNull ProAudio audio) {
+      mProAudio = audio;
       return this;
     }
 
@@ -347,7 +382,7 @@ public class VideoStream implements Closeable {
     public VideoStream build() {
       switch (mInputType) {
         case CAMERA_MODULE:
-          return new VideoStream(mCameraModule, mParams, mVoice, mPitch);
+          return new VideoStream(mCameraModule, mParams, mVoice, mPitch, mProAudio);
         case INPUT_STREAM:
           return new VideoStream(mAudioStream, mVideoStream);
         case UNKNOWN:

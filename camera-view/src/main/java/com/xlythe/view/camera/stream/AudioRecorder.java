@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.stream;
 
 import android.Manifest;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
@@ -21,6 +22,8 @@ import androidx.annotation.RestrictTo;
 import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.MicrophoneDirections;
+import com.xlythe.view.camera.PcmProcessor;
 import com.xlythe.view.camera.VideoStream;
 
 import java.io.IOException;
@@ -178,7 +181,7 @@ public class AudioRecorder {
 
                 PcmSource source = VoicedSource.of(mSourceFactory.open(
                         mPreferredSampleRate, mPreferredChannelCount, mOptions),
-                        mOptions.getVoice(), mOptions.getPitch());
+                        mOptions.getVoice(), mOptions.getPitch(), mOptions.getProcessor());
                 if (source == null) {
                   Log.w(TAG, "Failed to start recording audio");
                   mIsAlive = false;
@@ -506,6 +509,18 @@ public class AudioRecorder {
     /** The pitch of the voice as a ratio, 1 as spoken, applied ahead of {@link #mVoice}. */
     private final float mPitch;
 
+    /** The input to record from, an AudioDeviceInfo, or null for the microphone's own. */
+    @Nullable private final Object mInput;
+
+    /** Which way the microphone listens, one of CameraView's {@code MICROPHONE_DIRECTION_}s. */
+    @CameraView.MicrophoneDirection private final int mDirection;
+
+    /**
+     * What the sound goes through after the voice, such as a gain, mute, wind reduction and a
+     * level meter, which read the app's settings as they go; or null for nothing.
+     */
+    @Nullable private final PcmProcessor mProcessor;
+
     public Options(@Nullable byte[] playbackCapabilities, boolean noiseSuppression,
         boolean echoCancellation, boolean automaticGainControl,
         @Nullable DeliveryMeter deliveryMeter) {
@@ -521,6 +536,24 @@ public class AudioRecorder {
     public Options(@Nullable byte[] playbackCapabilities, boolean noiseSuppression,
         boolean echoCancellation, boolean automaticGainControl,
         @Nullable DeliveryMeter deliveryMeter, @CameraView.Voice int voice, float pitch) {
+      this(playbackCapabilities, noiseSuppression, echoCancellation, automaticGainControl,
+          deliveryMeter, voice, pitch, null, CameraView.MICROPHONE_DIRECTION_CAMERA, null);
+    }
+
+    /**
+     * The options, with the sound the camera's microphone is set to give: its voice and pitch,
+     * its input ({@link CameraView#setAudioInput}), its direction
+     * ({@link CameraView#setMicrophoneDirection}), and what the sound goes through after the
+     * voice ({@link CameraView#setAudioGain} and the rest).
+     *
+     * @param input an AudioDeviceInfo, or null for the microphone's own
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public Options(@Nullable byte[] playbackCapabilities, boolean noiseSuppression,
+        boolean echoCancellation, boolean automaticGainControl,
+        @Nullable DeliveryMeter deliveryMeter, @CameraView.Voice int voice, float pitch,
+        @Nullable Object input, @CameraView.MicrophoneDirection int direction,
+        @Nullable PcmProcessor processor) {
       mPlaybackCapabilities = playbackCapabilities == null ? null : playbackCapabilities.clone();
       mNoiseSuppression = noiseSuppression;
       mEchoCancellation = echoCancellation;
@@ -528,6 +561,9 @@ public class AudioRecorder {
       mDeliveryMeter = deliveryMeter;
       mVoice = voice;
       mPitch = pitch;
+      mInput = input;
+      mDirection = direction;
+      mProcessor = processor;
     }
 
     @Nullable
@@ -560,11 +596,28 @@ public class AudioRecorder {
     float getPitch() {
       return mPitch;
     }
+
+    /** The input to record from, an AudioDeviceInfo, or null for the microphone's own. */
+    @Nullable
+    Object getInput() {
+      return mInput;
+    }
+
+    @CameraView.MicrophoneDirection
+    int getMicrophoneDirection() {
+      return mDirection;
+    }
+
+    @Nullable
+    PcmProcessor getProcessor() {
+      return mProcessor;
+    }
   }
 
   /**
-   * A source whose PCM goes through voice effects as it is read, so whatever the stream does
-   * with it next, sending it as it is or encoding it, carries the changed voice.
+   * A source whose PCM goes through voice effects as it is read, then whatever else the stream
+   * was given, such as the app's gain and mute, so whatever the stream does with it next,
+   * sending it as it is or encoding it, carries the changed sound.
    */
   static final class VoicedSource implements PcmSource {
     /** Where the PCM comes from. */
@@ -576,11 +629,25 @@ public class AudioRecorder {
      */
     @NonNull private final VoiceEffects.Effect[] mEffects;
 
-    private VoicedSource(@NonNull PcmSource source, @NonNull VoiceEffects.Effect... effects) {
+    /**
+     * What it goes through after the effects, configured for the source's rate and channels,
+     * or null for nothing.
+     */
+    @Nullable private final PcmProcessor mProcessor;
+
+    /** The PCM read, as samples for {@link #mProcessor}, reused. Only the reading thread. */
+    @NonNull private short[] mSamples = new short[0];
+
+    private VoicedSource(@NonNull PcmSource source, @Nullable PcmProcessor processor,
+        @NonNull VoiceEffects.Effect... effects) {
       mSource = source;
       mEffects = effects;
+      mProcessor = processor;
       for (VoiceEffects.Effect effect : effects) {
         effect.prepare(source.getSampleRate(), source.getChannelCount());
+      }
+      if (processor != null) {
+        processor.configure(source.getSampleRate(), source.getChannelCount());
       }
     }
 
@@ -590,25 +657,41 @@ public class AudioRecorder {
      */
     @Nullable
     static PcmSource of(@Nullable PcmSource source, @CameraView.Voice int voice, float pitch) {
+      return of(source, voice, pitch, null);
+    }
+
+    /**
+     * A source changed by a pitch and a voice, then a processor, or the source as it is for
+     * none of them, or null for null.
+     */
+    @Nullable
+    static PcmSource of(@Nullable PcmSource source, @CameraView.Voice int voice, float pitch,
+        @Nullable PcmProcessor processor) {
       if (source == null) {
         return null;
       }
       VoiceEffects.Effect pitched = VoiceEffects.pitch(pitch);
       VoiceEffects.Effect voiced = VoiceEffects.of(voice);
       if (pitched != null && voiced != null) {
-        return new VoicedSource(source, pitched, voiced);
+        return new VoicedSource(source, processor, pitched, voiced);
       } else if (pitched != null) {
-        return new VoicedSource(source, pitched);
+        return new VoicedSource(source, processor, pitched);
       } else if (voiced != null) {
-        return new VoicedSource(source, voiced);
+        return new VoicedSource(source, processor, voiced);
       }
-      return source;
+      return processor == null ? source : new VoicedSource(source, processor);
     }
 
     /** The effects, in the order the PCM goes through them. */
     @NonNull
     VoiceEffects.Effect[] getEffects() {
       return mEffects.clone();
+    }
+
+    /** What the PCM goes through after the effects, or null for nothing. */
+    @Nullable
+    PcmProcessor getProcessor() {
+      return mProcessor;
     }
 
     @Override
@@ -634,8 +717,36 @@ public class AudioRecorder {
         for (VoiceEffects.Effect effect : mEffects) {
           effect.processPcm16(buffer, offset, read);
         }
+        if (mProcessor != null) {
+          process(buffer, offset, read);
+        }
       }
       return read;
+    }
+
+    /**
+     * Runs {@link #mProcessor} over 16-bit little-endian PCM in place. Whole frames only: bytes
+     * that end partway through one are left as they are.
+     */
+    @WorkerThread
+    private void process(@NonNull byte[] buffer, int offset, int length) {
+      int channels = Math.max(1, mSource.getChannelCount());
+      int count = length / BYTES_PER_SAMPLE;
+      count -= count % channels;
+      if (count == 0) {
+        return;
+      }
+      if (mSamples.length < count) {
+        mSamples = new short[count];
+      }
+      for (int i = 0, at = offset; i < count; i++, at += BYTES_PER_SAMPLE) {
+        mSamples[i] = (short) ((buffer[at] & 0xFF) | (buffer[at + 1] << 8));
+      }
+      mProcessor.process(mSamples, 0, count);
+      for (int i = 0, at = offset; i < count; i++, at += BYTES_PER_SAMPLE) {
+        buffer[at] = (byte) mSamples[i];
+        buffer[at + 1] = (byte) (mSamples[i] >> 8);
+      }
     }
 
     @WorkerThread
@@ -720,6 +831,12 @@ public class AudioRecorder {
       if (record.getState() != AudioRecord.STATE_INITIALIZED) {
         record.release();
         return null;
+      }
+      if (Build.VERSION.SDK_INT >= 23 && options.getInput() != null) {
+        Inputs.choose(record, options.getInput());
+      }
+      if (Build.VERSION.SDK_INT >= 29) {
+        MicrophoneDirections.choose(record, options.getMicrophoneDirection());
       }
 
       List<AudioEffect> effects = new ArrayList<>();
@@ -814,6 +931,23 @@ public class AudioRecorder {
         effect.release();
       }
       effects.clear();
+    }
+  }
+
+  /**
+   * Chooses a stream's sound input, apart from the microphone source so that it names no class
+   * Android before 6.0 lacks.
+   */
+  @RequiresApi(23)
+  private static final class Inputs {
+    private Inputs() {}
+
+    /** Records from the input the app chose, an AudioDeviceInfo. */
+    static void choose(@NonNull AudioRecord record, @NonNull Object input) {
+      AudioDeviceInfo device = (AudioDeviceInfo) input;
+      if (!record.setPreferredDevice(device)) {
+        Log.w(TAG, "The audio input " + device.getProductName() + " was refused");
+      }
     }
   }
 
