@@ -342,6 +342,11 @@ dependencies {
     compileOnly 'com.google.mlkit:text-recognition-japanese:[16.0.1,)'
     compileOnly 'com.google.mlkit:text-recognition-korean:[16.0.1,)'
     testImplementation 'com.google.mlkit:text-recognition:16.0.1'
+    // Entity extraction is the app's to add, like the text models. It downloads its models at
+    // run time and has only ever shipped betas, so it is left out of rangedModules, as
+    // segmentation-selfie is.
+    compileOnly 'com.google.mlkit:entity-extraction:[16.0.0-beta6,)'
+    testImplementation 'com.google.mlkit:entity-extraction:16.0.0-beta6'
     // The test dependencies stay exact. They reach no consumer, and a suite that silently
     // changed runner underneath a failure is a worse trade than one that needs bumping.
     testImplementation 'org.robolectric:robolectric:4.18.1'
@@ -357,6 +362,8 @@ dependencies {
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.7.0'
     // The Latin model, bundled, so the device tests read text with no download.
     androidTestImplementation 'com.google.mlkit:text-recognition:16.0.1'
+    // Entity extraction, whose model the device tests download on first use.
+    androidTestImplementation 'com.google.mlkit:entity-extraction:16.0.0-beta6'
     constraints {
         implementation("org.jetbrains.kotlin:kotlin-stdlib-jdk7:2.3.21") {
             because("kotlin-stdlib-jdk7 is now a part of kotlin-stdlib")
