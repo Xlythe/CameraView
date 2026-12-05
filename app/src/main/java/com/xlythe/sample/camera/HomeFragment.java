@@ -16,7 +16,7 @@ public class HomeFragment extends Fragment {
     /** Each row's id, and the screen it opens, in pairs. */
     private static final int[][] ROWS = {
             {R.id.home_camera, R.id.main_fragment},
-            {R.id.home_stream, R.id.stream_fragment},
+            {R.id.home_call, R.id.call_fragment},
             {R.id.home_scan, R.id.qr_code_fragment},
             {R.id.home_wear, R.id.wear_fragment},
     };

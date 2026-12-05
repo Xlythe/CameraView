@@ -2,10 +2,6 @@
 
     <string name="app_name">Camera</string>
     <!-- Turns live captions of what the microphone hears on and off -->
-    <string name="stream_captions">CC</string>
-    <string name="stream_robot_voice">Robot</string>
-    <!-- Raises the pitch of the voice the stream sends -->
-    <string name="stream_chipmunk_voice">Chipmunk</string>
     <string name="qr_action_open">Open link</string>
     <string name="qr_action_wifi">Join Wi-Fi network</string>
     <string name="qr_action_call">Call</string>
@@ -126,8 +122,8 @@
     <string name="app_name_home">CameraView</string>
     <string name="home_camera">Camera</string>
     <string name="home_camera_summary">Full-screen photo and video</string>
-    <string name="home_stream">Stream</string>
-    <string name="home_stream_summary">Play the camera\'s live stream</string>
+    <string name="home_call">Video call</string>
+    <string name="home_call_summary">Stream the front camera</string>
     <string name="home_scan">Scan</string>
     <string name="home_scan_summary">Read QR codes and barcodes</string>
     <string name="home_wear">Watch remote</string>
@@ -194,4 +190,12 @@
     <!-- A lens by its zoom ratio, where its focal length is unknown -->
     <string name="settings_lens_ratio">%1$.1fx</string>
     <string name="settings_grid">Grid</string>
+
+    <!-- The video call -->
+    <string name="call_mute">Mute</string>
+    <string name="call_unmute">Unmute</string>
+    <string name="call_captions_on">Turn captions on</string>
+    <string name="call_captions_off">Turn captions off</string>
+    <string name="call_captions_failed">Captions stopped</string>
+    <string name="call_hang_up">Hang up</string>
 </resources>

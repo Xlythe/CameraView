@@ -314,4 +314,42 @@
         <item name="tint">@color/editor_tool_tint</item>
     </style>
 
+    <!-- The call's controls, in a pill along the bottom -->
+    <style name="CallBar">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:background">@drawable/call_bar_background</item>
+        <item name="android:gravity">center_vertical</item>
+        <item name="android:orientation">horizontal</item>
+        <item name="android:padding">8dp</item>
+    </style>
+
+    <!-- A round call control: white on the dark fill, lit while what it shows is on -->
+    <style name="CallButton">
+        <item name="android:layout_width">56dp</item>
+        <item name="android:layout_height">56dp</item>
+        <item name="android:layout_marginStart">8dp</item>
+        <item name="android:layout_marginEnd">8dp</item>
+        <item name="android:background">@drawable/call_button_background</item>
+        <item name="android:scaleType">center</item>
+        <item name="tint">@color/call_button_icon</item>
+    </style>
+
+    <!-- Hang up, in red -->
+    <style name="CallButton.HangUp">
+        <item name="android:layout_width">72dp</item>
+        <item name="android:background">@drawable/call_hang_up_background</item>
+        <item name="tint">@android:color/white</item>
+    </style>
+
+    <!-- What's being said, over the far side -->
+    <style name="CallCaptions">
+        <item name="android:layout_width">match_parent</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:background">@drawable/pro_panel_background</item>
+        <item name="android:padding">12dp</item>
+        <item name="android:textAppearance">?attr/textAppearanceBodyLarge</item>
+        <item name="android:textColor">@android:color/white</item>
+        <item name="android:visibility">gone</item>
+    </style>
 </resources>
