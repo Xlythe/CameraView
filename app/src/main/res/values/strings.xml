@@ -5,6 +5,7 @@
     <string name="app_name_stream">Stream Demo</string>
     <!-- Turns live captions of what the microphone hears on and off -->
     <string name="stream_captions">CC</string>
+    <string name="stream_robot_voice">Robot</string>
     <string name="app_name_resizing">Resizing Demo</string>
     <string name="app_name_qr_code">QR Code Demo</string>
     <string name="qr_action_open">Open link</string>
