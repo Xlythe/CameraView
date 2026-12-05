@@ -148,6 +148,24 @@ public final class GlMath {
     }
 
     /**
+     * The matrix that reads the centred part of a frame into the whole of an output, keeping a
+     * fraction of its width and of its height. Applied before the matrix that reads the camera
+     * texture, so the fractions are of the output's own sides, however the frame is turned.
+     *
+     * @param keptWidth the fraction of the width kept, from 0 to 1
+     * @param keptHeight the fraction of the height kept, from 0 to 1
+     */
+    @NonNull
+    public static float[] centerCrop(float keptWidth, float keptHeight) {
+        float[] matrix = identity();
+        matrix[0] = keptWidth;
+        matrix[MATRIX_SIDE + 1] = keptHeight;
+        matrix[3 * MATRIX_SIDE] = 0.5f - 0.5f * keptWidth;
+        matrix[3 * MATRIX_SIDE + 1] = 0.5f - 0.5f * keptHeight;
+        return matrix;
+    }
+
+    /**
      * The matrix to draw a frame with so that it comes out the right way up as it is shown, with
      * nothing left for a tag to do.
      *

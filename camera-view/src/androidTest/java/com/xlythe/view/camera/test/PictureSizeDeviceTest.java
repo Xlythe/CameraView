@@ -55,7 +55,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * actually configure, are the phone's. Each picture is compared with the largest size the camera
  * lists at the picture's own shape, so a backend that settled for a smaller one is caught however
  * it chose the shape. On a sensor that also offers an unbinned mode, the picture has to be the
- * unbinned one.</p>
+ * unbinned one, cut to the picture's shape: matching the preview, as the view does by default,
+ * cuts a picture to the view's shape on every backend.</p>
  *
  * <p>Every size is logged under {@value #TAG}, since what a phone gives is worth knowing even
  * when the test passes.</p>
@@ -142,12 +143,14 @@ public final class PictureSizeDeviceTest {
 
         Size size = picture.size;
         Size largestListed = largestAtShapeOf(listed, size);
-        Size largestUnbinned = largest(unbinned);
+        Size unbinnedFrame = largest(unbinned);
+        Size largestUnbinned = cutToShapeOf(unbinnedFrame, size);
         Log.i(TAG, String.format(Locale.US,
-                "%s %s %s: %dx%d (%.1f MP) %s; largest listed at that shape %s, unbinned %s",
+                "%s %s %s: %dx%d (%.1f MP) %s; largest listed at that shape %s, unbinned %s,"
+                        + " cut to that shape %s",
                 backend, facing, shape, size.getWidth(), size.getHeight(),
                 size.getWidth() * (double) size.getHeight() / 1_000_000, picture.colorSpace,
-                largestListed, largestUnbinned));
+                largestListed, unbinnedFrame, largestUnbinned));
         if (largestListed != null) {
             assertTrue(size + " is smaller than " + largestListed + " on " + backend,
                     area(size) >= area(largestListed));
@@ -463,6 +466,25 @@ public final class PictureSizeDeviceTest {
             }
         }
         return largest(matching);
+    }
+
+    /**
+     * The largest part of a frame that has a picture's shape, its sides rounded down, as a
+     * picture cut from the frame to the view's shape is; or null for no frame.
+     */
+    @Nullable
+    private static Size cutToShapeOf(@Nullable Size frame, Size shape) {
+        if (frame == null) {
+            return null;
+        }
+        long width = frame.getWidth();
+        long height = frame.getHeight();
+        if (width * shape.getHeight() > height * shape.getWidth()) {
+            width = height * shape.getWidth() / shape.getHeight();
+        } else {
+            height = width * shape.getHeight() / shape.getWidth();
+        }
+        return new Size((int) width, (int) height);
     }
 
     @Nullable
