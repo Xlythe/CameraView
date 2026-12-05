@@ -4470,7 +4470,8 @@ public class Camera2Module extends ICameraModule {
      * together from LIMITED hardware upwards - that combination is what a camera app's
      * video-snapshot button uses - with the still no larger than the recording. LEGACY hardware
      * guarantees nothing of the sort, and a session it cannot configure costs the recording as
-     * well as the picture, so there it records without one.</p>
+     * well as the picture, so there it records without one. So does a phone known to lose a
+     * picture taken beside a recording.</p>
      */
     @Override
     public boolean isSnapshotWhileRecordingSupported() {
@@ -4557,10 +4558,14 @@ public class Camera2Module extends ICameraModule {
 
     boolean isRecordingSnapshotSupported() {
         try {
-            Integer level = mCameraManager.getCameraCharacteristics(getActiveCamera())
-                    .get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+            CameraCharacteristics characteristics =
+                    mCameraManager.getCameraCharacteristics(getActiveCamera());
+            Integer level =
+                    characteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
             return level != null
-                    && level != CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY;
+                    && level != CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
+                    && !Camera2Quirks.STILL_FAILS_BESIDE_RECORDING.matches(characteristics)
+                    && !Camera2Quirks.STILL_FAILS_BESIDE_FRONT_RECORDING.matches(characteristics);
         } catch (CameraAccessException | RuntimeException error) {
             if (DEBUG) Log.d(TAG, "Camera cannot report its hardware level", error);
             return false;
