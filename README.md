@@ -31,6 +31,8 @@ editing. See the [3.0.0 release notes](https://github.com/Xlythe/CameraView/rele
 
 Getting started
 -----------------
+Add the dependency, declare the permissions, and put a CameraView, or a CameraFragment, in your
+layout. That's all it takes to show a preview and take a picture.
 
 ### Where to Download
 ```groovy
