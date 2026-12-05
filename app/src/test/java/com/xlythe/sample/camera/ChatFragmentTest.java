@@ -87,7 +87,7 @@ public class ChatFragmentTest {
     }
 
     @Test
-    public void aSentPhotoAndVideoBecomeBubblesThatOpenTheViewer() {
+    public void aSentPhotoAndVideoBecomeBubblesThatOpenTheViewerAndStay() {
         view(R.id.open_camera).performClick();
         ShadowLooper.idleMainLooper();
         send("content://media/external/images/media/1", false);
@@ -103,6 +103,12 @@ public class ChatFragmentTest {
         video.performClick();
         ShadowLooper.idleMainLooper();
         assertEquals(R.id.viewer_fragment, currentDestination());
+
+        // Back from the viewer, the conversation and the open camera are as they were.
+        navController().popBackStack();
+        ShadowLooper.idleMainLooper();
+        assertEquals(SEEDED + 2, ((ViewGroup) view(R.id.messages)).getChildCount());
+        assertCameraOpen(true);
     }
 
     @Test

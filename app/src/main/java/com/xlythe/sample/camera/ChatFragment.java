@@ -61,7 +61,7 @@ public class ChatFragment extends Fragment {
         }
     };
 
-    /** What's been sent, in order, so it survives a rotation. */
+    /** What's been sent, in order, kept while the viewer is on top and saved for a rotation. */
     private final ArrayList<String> mSent = new ArrayList<>();
 
     /** The keyboard's height, as it last opened, or 0 until it has. */
@@ -81,6 +81,17 @@ public class ChatFragment extends Fragment {
 
     /** Where the camera opens, in place of the keyboard. */
     private View mPanel;
+
+    @Override
+    public void onCreate(@Nullable Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        if (savedInstanceState != null) {
+            ArrayList<String> sent = savedInstanceState.getStringArrayList(EXTRA_SENT);
+            if (sent != null) {
+                mSent.addAll(sent);
+            }
+        }
+    }
 
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container,
@@ -133,16 +144,10 @@ public class ChatFragment extends Fragment {
             return insets;
         });
 
-        // The camera comes back by itself after a rotation; the panel shows it.
+        // The camera comes back by itself, after a rotation or the viewer; the panel shows it.
         showPanel(getChildFragmentManager().findFragmentById(R.id.panel) != null);
-
-        if (savedInstanceState != null) {
-            ArrayList<String> sent = savedInstanceState.getStringArrayList(EXTRA_SENT);
-            if (sent != null) {
-                for (String each : sent) {
-                    send(each);
-                }
-            }
+        for (String message : mSent) {
+            addBubble(message);
         }
     }
 
@@ -187,10 +192,16 @@ public class ChatFragment extends Fragment {
         mCloseCamera.setEnabled(shown);
     }
 
-    /** Adds a sent message to the conversation: text, or a capture to open in the viewer. */
+    /** Sends a message: text, or a capture's uri marked {@link #PHOTO} or {@link #VIDEO}. */
     @MainThread
     private void send(@NonNull String message) {
         mSent.add(message);
+        addBubble(message);
+    }
+
+    /** Adds a sent message's bubble to the conversation; a capture's opens in the viewer. */
+    @MainThread
+    private void addBubble(@NonNull String message) {
         LayoutInflater inflater = getLayoutInflater();
         if (message.startsWith(PHOTO) || message.startsWith(VIDEO)) {
             boolean video = message.startsWith(VIDEO);
@@ -202,7 +213,8 @@ public class ChatFragment extends Fragment {
                     .navigate(R.id.viewer_fragment, ViewerFragment.arguments(uri)));
             mMessages.addView(bubble);
             Context context = requireContext().getApplicationContext();
-            int size = getResources().getDimensionPixelSize(R.dimen.chat_picture_width);
+            // The longer side, so the thumbnail fills the bubble without being stretched.
+            int size = getResources().getDimensionPixelSize(R.dimen.chat_picture_height);
             THUMBNAILS.execute(() -> {
                 Bitmap picture = Thumbnails.load(context, uri, size);
                 mHandler.post(() -> thumbnail.setImageBitmap(picture));

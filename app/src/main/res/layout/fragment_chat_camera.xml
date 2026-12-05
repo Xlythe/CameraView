@@ -52,7 +52,8 @@
                 android:id="@id/capture"
                 style="@style/CameraShutter"
                 android:background="@drawable/shutter_photo"
-                android:contentDescription="@string/chat_camera_capture" />
+                android:contentDescription="@string/chat_camera_capture"
+                android:foreground="@null" />
 
         </FrameLayout>
 
