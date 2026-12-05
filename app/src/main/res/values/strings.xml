@@ -20,7 +20,6 @@
     <string name="qr_action_copy">Copy</string>
     <string name="qr_action_share">Share</string>
     <string name="qr_copied">Copied</string>
-    <string name="qr_joining_wifi">Joining %1$s</string>
     <string name="app_name_wear">Wear Companion</string>
     <string name="app_name_panorama">Panorama Demo</string>
     <string name="panorama_mode_flat">Panorama</string>
