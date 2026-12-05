@@ -1737,6 +1737,12 @@ private fun Extension.toCameraView() = when (this) {
  *  of what it shows, how many pixels sit at each level of luma. Null, the default, counts none.
  * @param onSuggestions Called with everything in view that [CameraSettings.detections] notices,
  *  each time it changes, as [CameraView.SuggestionListener] hears it.
+ * @param onCreateSuggestionActions Called as a suggestion comes into view, to add an item to the
+ *  menu for each action to offer on it. The camera draws them beside it as round buttons with the
+ *  items' icons, as [CameraView.setSuggestionActionCallback] describes. Null, as by default, to
+ *  draw nothing.
+ * @param onSuggestionActionClicked Called as one of those actions is pressed, returning whether
+ *  it was handled; if not, the item's intent, if it has one, is started.
  */
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
@@ -1765,6 +1771,9 @@ fun Camera(
     onHistogram: ((histogram: Histogram) -> Unit)? = null,
     onWaveform: ((waveform: Waveform) -> Unit)? = null,
     onSuggestions: (suggestions: List<Suggestion>) -> Unit = {},
+    onCreateSuggestionActions: ((suggestion: Suggestion, menu: Menu) -> Unit)? = null,
+    onSuggestionActionClicked: (suggestion: Suggestion, item: MenuItem) -> Boolean =
+        { _, _ -> false },
 ) {
     val zoomSync = remember { ZoomSync() }
     val context = LocalContext.current
@@ -1830,6 +1839,8 @@ fun Camera(
         onCountdownCancelled = onCountdownCancelled,
         detections = settings.detections,
         onSuggestions = onSuggestions,
+        onCreateSuggestionActions = onCreateSuggestionActions,
+        onSuggestionActionClicked = onSuggestionActionClicked,
         gridEnabled = settings.gridEnabled,
         levelEnabled = settings.levelEnabled,
         barcodeHighlightEnabled = settings.barcodeHighlightEnabled,
@@ -2090,6 +2101,8 @@ fun Camera(
         onCountdownCancelled = {},
         detections = 0,
         onSuggestions = {},
+        onCreateSuggestionActions = null,
+        onSuggestionActionClicked = { _, _ -> false },
         gridEnabled = gridEnabled,
         levelEnabled = levelEnabled,
         barcodeHighlightEnabled = barcodeHighlightEnabled,
@@ -2599,6 +2612,8 @@ fun Camera(
         onCountdownCancelled = {},
         detections = 0,
         onSuggestions = {},
+        onCreateSuggestionActions = null,
+        onSuggestionActionClicked = { _, _ -> false },
         gridEnabled = false,
         levelEnabled = false,
         barcodeHighlightEnabled = false,
@@ -2759,6 +2774,8 @@ private fun CameraImpl(
     onCountdownCancelled: () -> Unit,
     @Suggestion.Kind detections: Int,
     onSuggestions: (suggestions: List<Suggestion>) -> Unit,
+    onCreateSuggestionActions: ((suggestion: Suggestion, menu: Menu) -> Unit)?,
+    onSuggestionActionClicked: (suggestion: Suggestion, item: MenuItem) -> Boolean,
     gridEnabled: Boolean,
     levelEnabled: Boolean,
     barcodeHighlightEnabled: Boolean,
@@ -2840,6 +2857,8 @@ private fun CameraImpl(
     }
     val currentOnAudioLevel by rememberUpdatedState(onAudioLevel)
     val currentOnSuggestions by rememberUpdatedState(onSuggestions)
+    val currentOnCreateSuggestionActions by rememberUpdatedState(onCreateSuggestionActions)
+    val currentOnSuggestionActionClicked by rememberUpdatedState(onSuggestionActionClicked)
     val currentState by rememberUpdatedState(state)
     // Installed only while a callback is given, since a level listener is what makes a recording
     // measure its sound.
@@ -2960,6 +2979,22 @@ private fun CameraImpl(
     // What detections notice goes to the latest onSuggestions, for as long as the view is shown.
     LaunchedEffect(cameraView) {
         cameraView.suggestionFlow().collect { suggestions -> currentOnSuggestions(suggestions) }
+    }
+
+    // The view draws actions for suggestions while there's a callback to offer them, which reads
+    // the latest lambdas as each suggestion comes.
+    val offersSuggestionActions = onCreateSuggestionActions != null
+    DisposableEffect(cameraView, offersSuggestionActions) {
+        cameraView.setSuggestionActionCallback(if (!offersSuggestionActions) null else
+            object : CameraView.SuggestionActionCallback {
+                override fun onCreateSuggestionActions(suggestion: Suggestion, menu: Menu) {
+                    currentOnCreateSuggestionActions?.invoke(suggestion, menu)
+                }
+
+                override fun onSuggestionActionClicked(suggestion: Suggestion, item: MenuItem) =
+                    currentOnSuggestionActionClicked(suggestion, item)
+            })
+        onDispose { cameraView.setSuggestionActionCallback(null) }
     }
 
     // Cache our camera controller.

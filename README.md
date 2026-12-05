@@ -656,6 +656,29 @@ val barcodes by controller.barcodes(Barcode.Format.QR_CODE)
     .collectAsStateWithLifecycle(initialValue = emptyList())
 ```
 
+
+setDetections notices codes and documents while a shot is framed, and the listener hears what's in
+view, each thing once, with its corners on the view. Give it actions and the camera draws them
+beside the thing, as the barcode highlight does: brackets of light on its corners and round buttons
+with your icons. One thing's actions are out at a time, with those of anything it lies on; they
+follow it, subtle, while the camera moves, settle once it holds still, and go back into it when it
+leaves view. Titles are read out by accessibility services; an item's intent opens when the press
+isn't handled.
+```java
+mCameraView.setDetections(Suggestion.BARCODE | Suggestion.DOCUMENT);
+mCameraView.addSuggestionListener(suggestions -> { ... });
+mCameraView.setSuggestionActionCallback(new CameraView.SuggestionActionCallback() {
+  @Override public void onCreateSuggestionActions(Suggestion suggestion, Menu menu) {
+    if (suggestion.getKind() == Suggestion.DOCUMENT) {
+      menu.add(Menu.NONE, R.id.scan, 0, R.string.scan).setIcon(R.drawable.ic_scan);
+    }
+  }
+  @Override public boolean onSuggestionActionClicked(Suggestion suggestion, MenuItem item) { ... }
+});
+```
+In Compose, set CameraSettings.detections and pass onSuggestions, onCreateSuggestionActions and
+onSuggestionActionClicked to Camera.
+
 Recognises the text the camera can see, on the device, and lets the user select and copy it.
 Add the model for each script you read to your own dependencies:
 `com.google.mlkit:text-recognition` for Latin script, or `text-recognition-chinese`,
