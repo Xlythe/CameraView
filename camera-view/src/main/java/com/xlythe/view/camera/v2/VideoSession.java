@@ -1030,12 +1030,13 @@ class VideoSession extends PictureSession {
         /**
          * The centred part of a camera frame that has the view's shape once the file is turned
          * upright, as CameraX's view port keeps; null where the whole frame is kept. That is
-         * where matching the preview's aspect ratio is off, where the frame is the view's shape
-         * already, and in slow motion, which the camera writes itself.
+         * where outputs do not take the view's shape (matching the preview's aspect ratio is off,
+         * or a ratio was asked for, which wins over the view's), where the frame is the view's
+         * shape already, and in slow motion, which the camera writes itself.
          */
         @Nullable
         Rect viewShapedCrop(@NonNull Size frame) {
-            if (mHighSpeed != null || !isMatchPreviewAspectRatioEnabled()) {
+            if (mHighSpeed != null || !mCameraView.matchesViewShape()) {
                 return null;
             }
             return PictureCrop.centerCrop(frame.getWidth(), frame.getHeight(),

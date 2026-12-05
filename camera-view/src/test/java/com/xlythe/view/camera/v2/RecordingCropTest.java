@@ -138,6 +138,21 @@ public class RecordingCropTest {
         assertEquals(cameraSize(), recorderSize());
     }
 
+    /**
+     * A ratio asked for wins over the view's shape, matching on or not, so the recording is the
+     * camera's whole frame at that ratio.
+     */
+    @Test
+    public void aRatioAskedForKeepsTheRecordingWhole() throws Exception {
+        cameraView = FakeCamera2.laidOutCameraView(RuntimeEnvironment.getApplication(), 1080, 2400);
+        module = new Camera2Module(cameraView);
+        module.setAspectRatio(CameraView.AspectRatio.RATIO_16_9);
+        startRecording();
+
+        assertEquals(RecordingPath.CAMERA, session().getRecordingPath());
+        assertEquals(cameraSize(), recorderSize());
+    }
+
     /** Where GL will not run, the recording goes ahead on the camera, whole. */
     @Test
     @Config(shadows = {ShadowUnavailableEgl.class})
