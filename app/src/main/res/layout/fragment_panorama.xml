@@ -43,7 +43,8 @@
             android:layout_gravity="bottom"
             android:background="#99000000"
             android:orientation="vertical"
-            android:padding="16dp">
+            android:padding="16dp"
+            android:theme="@style/ThemeOverlay.App.OverPreview">
 
             <TextView
                 android:id="@+id/panorama_status"
@@ -51,7 +52,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="12dp"
                 android:gravity="center"
-                android:textColor="#FFFFFF"
+                android:textColor="?android:attr/textColorPrimary"
                 android:textSize="16sp" />
 
             <com.google.android.material.button.MaterialButtonToggleGroup
@@ -120,6 +121,7 @@
         android:gravity="center"
         android:orientation="vertical"
         android:padding="16dp"
+        android:theme="@style/ThemeOverlay.App.OverPreview"
         android:visibility="gone">
 
         <ImageView
@@ -136,7 +138,7 @@
             android:layout_height="wrap_content"
             android:layout_marginVertical="12dp"
             android:gravity="center"
-            android:textColor="#FFFFFF"
+            android:textColor="?android:attr/textColorPrimary"
             android:textSize="16sp" />
 
         <com.google.android.material.button.MaterialButton

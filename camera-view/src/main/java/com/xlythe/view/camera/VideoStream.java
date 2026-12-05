@@ -13,6 +13,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RequiresPermission;
+import androidx.annotation.VisibleForTesting;
 
 import com.xlythe.view.camera.stream.AudioBuffer;
 import com.xlythe.view.camera.stream.AudioRecorder;
@@ -75,12 +76,20 @@ public class VideoStream implements Closeable {
    */
   @Nullable private final DeliveryMeter mVideoDeliveryMeter;
 
+  /** The voice the stream sends, as its camera was set to when it started. */
+  @CameraView.Voice private final int mVoice;
+  /** The pitch of the voice the stream sends, likewise: 1 as spoken. */
+  private final float mPitch;
+
   @RequiresPermission(allOf = {
           Manifest.permission.CAMERA,
           Manifest.permission.RECORD_AUDIO
   })
-  private VideoStream(ICameraModule cameraModule, Params params) {
+  private VideoStream(ICameraModule cameraModule, Params params, @CameraView.Voice int voice,
+          float pitch) {
     mInputType = InputType.CAMERA_MODULE;
+    mVoice = voice;
+    mPitch = pitch;
 
     AudioRecorder audioRecorder = null;
     PipedInputStream audioInputStream = null;
@@ -102,7 +111,9 @@ public class VideoStream implements Closeable {
                         params.isNoiseSuppressionEnabled(),
                         params.isEchoCancellationEnabled(),
                         params.isAutomaticGainControlEnabled(),
-                        audioMeter));
+                        audioMeter,
+                        voice,
+                        pitch));
         audioRecorder.start();
       }
 
@@ -150,6 +161,9 @@ public class VideoStream implements Closeable {
   private VideoStream(@Nullable InputStream audioStream,
                       @Nullable InputStream videoStream) {
     mInputType = InputType.INPUT_STREAM;
+    // Another device's stream arrives with whatever voice it was sent with.
+    mVoice = CameraView.VOICE_NONE;
+    mPitch = 1f;
 
     mAudioRecorder = null;
     mVideoRecorder = null;
@@ -226,6 +240,19 @@ public class VideoStream implements Closeable {
     }
   }
 
+  /** The voice the stream sends, as its camera was set to when it started. */
+  @VisibleForTesting
+  @CameraView.Voice
+  int getVoice() {
+    return mVoice;
+  }
+
+  /** The pitch of the voice the stream sends, as its camera was set to when it started. */
+  @VisibleForTesting
+  float getPitch() {
+    return mPitch;
+  }
+
   public boolean hasAudio() {
     return mAudioInputStream != null;
   }
@@ -268,9 +295,20 @@ public class VideoStream implements Closeable {
     @Nullable private ICameraModule mCameraModule;
     @Nullable private InputStream mAudioStream;
     @Nullable private InputStream mVideoStream;
+    /** The voice the camera's microphone is set to, which a stream from it sends. */
+    @CameraView.Voice private int mVoice = CameraView.VOICE_NONE;
+    /** The pitch the camera's microphone is set to, likewise. */
+    private float mPitch = 1f;
 
     Builder setParams(Params params) {
       mParams = Objects.requireNonNull(params, "Stream params cannot be null");
+      return this;
+    }
+
+    /** The voice and pitch the camera's microphone is set to, which the stream sends. */
+    Builder setVoice(@CameraView.Voice int voice, float pitch) {
+      mVoice = voice;
+      mPitch = pitch;
       return this;
     }
 
@@ -309,7 +347,7 @@ public class VideoStream implements Closeable {
     public VideoStream build() {
       switch (mInputType) {
         case CAMERA_MODULE:
-          return new VideoStream(mCameraModule, mParams);
+          return new VideoStream(mCameraModule, mParams, mVoice, mPitch);
         case INPUT_STREAM:
           return new VideoStream(mAudioStream, mVideoStream);
         case UNKNOWN:

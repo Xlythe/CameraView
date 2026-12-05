@@ -50,17 +50,44 @@ public final class FaceTracker implements FrameStream.Analyzer, Closeable {
     /** Runs a model over an upright picture. MediaPipe's, outside tests. */
     interface Landmarker extends Closeable {
         /**
-         * Each face's landmarks, as x, y and z in turn: x and y fractions of the picture.
+         * The faces in a picture.
          *
          * @param timestampMillis when the frame was taken, increasing from frame to frame in
          *     video mode, and ignored otherwise
          */
         @WorkerThread
         @NonNull
-        List<float[]> detect(@NonNull Bitmap upright, long timestampMillis);
+        Found detect(@NonNull Bitmap upright, long timestampMillis);
 
         @Override
         void close();
+    }
+
+    /** What a landmarker found in one picture. */
+    static final class Found {
+        /** Each face's landmarks, as x, y and z in turn: x and y fractions of the picture. */
+        @NonNull final List<float[]> landmarks;
+        /**
+         * How far each face makes each of {@link FaceMask}'s expressions, in the order of
+         * {@link #landmarks}, or null where the landmarker doesn't say.
+         */
+        @Nullable final List<float[]> expressions;
+        /**
+         * Each face's head pose, a 4x4 column-major matrix, in the order of {@link #landmarks},
+         * or null where the landmarker doesn't say.
+         */
+        @Nullable final List<float[]> transforms;
+
+        Found(@NonNull List<float[]> landmarks, @Nullable List<float[]> expressions) {
+            this(landmarks, expressions, null);
+        }
+
+        Found(@NonNull List<float[]> landmarks, @Nullable List<float[]> expressions,
+                @Nullable List<float[]> transforms) {
+            this.landmarks = landmarks;
+            this.expressions = expressions;
+            this.transforms = transforms;
+        }
     }
 
     /** Hears the faces in each frame, including frames with none. */
@@ -167,17 +194,17 @@ public final class FaceTracker implements FrameStream.Analyzer, Closeable {
         // could otherwise hand the model the same millisecond twice.
         long timestampMillis = Math.max(timestampNanos / 1_000_000L, mLastTimestampMillis + 1);
         mLastTimestampMillis = timestampMillis;
-        List<float[]> faces = detect(upright, timestampMillis);
+        Found found = detect(upright, timestampMillis);
         int width = upright.getWidth();
         int height = upright.getHeight();
         upright.recycle();
-        if (faces == null || mClosed.get()) {
+        if (found == null || mClosed.get()) {
             return;
         }
         Listener listener = mListener;
         if (listener != null) {
-            listener.onFaces(new TrackedFaces(mTopology, faces, width, height, mirrored,
-                    timestampNanos));
+            listener.onFaces(new TrackedFaces(mTopology, found.landmarks, found.expressions,
+                    found.transforms, width, height, mirrored, timestampNanos));
         }
     }
 
@@ -190,9 +217,11 @@ public final class FaceTracker implements FrameStream.Analyzer, Closeable {
     @WorkerThread
     @NonNull
     public TrackedFaces findFaces(@NonNull Bitmap upright) {
-        List<float[]> faces = mClosed.get() ? null : detect(upright, 0);
+        Found found = mClosed.get() ? null : detect(upright, 0);
         return new TrackedFaces(mTopology,
-                faces == null ? Collections.<float[]>emptyList() : faces, upright.getWidth(),
+                found == null ? Collections.<float[]>emptyList() : found.landmarks,
+                found == null ? null : found.expressions,
+                found == null ? null : found.transforms, upright.getWidth(),
                 upright.getHeight(), false /* mirrored */, 0);
     }
 
@@ -206,7 +235,7 @@ public final class FaceTracker implements FrameStream.Analyzer, Closeable {
 
     /** The model's answer, or null, logged, when it failed. */
     @Nullable
-    private List<float[]> detect(@NonNull Bitmap upright, long timestampMillis) {
+    private Found detect(@NonNull Bitmap upright, long timestampMillis) {
         try {
             return mLandmarker.detect(upright, timestampMillis);
         } catch (RuntimeException error) {

@@ -326,6 +326,94 @@ public class VideoStabilizerTest {
         assertArrayEquals(new float[] {0, -1, 1}, VideoStabilizer.readoutAxis(0, true, 0), 0);
     }
 
+    // ---------- Optical stabilisation ----------
+
+    @Test
+    public void aMovedOpticalCentreMovesTheRealPicture() {
+        double[] h = VideoStabilizer.homography(IDENTITY, IDENTITY, FOCAL, 1, 1920, 1080,
+                new double[] {12, -7});
+        assertArrayEquals(new double[] {972, 533}, VideoStabilizer.apply(h, 960, 540), 1e-9);
+        assertArrayEquals(new double[] {12, -7}, VideoStabilizer.apply(h, 0, 0), 1e-9);
+        // No shift is the homography as it was.
+        assertArrayEquals(VideoStabilizer.homography(IDENTITY, IDENTITY, FOCAL, ZOOM, 1920, 1080),
+                VideoStabilizer.homography(IDENTITY, IDENTITY, FOCAL, ZOOM, 1920, 1080,
+                        new double[] {0, 0}), 0);
+    }
+
+    @Test
+    public void theLensShiftsAreInterpolatedTurnedAndScaledToThePictureAsItArrives() {
+        RecordedMotion motion = RecordedMotion.of(new long[] {0, 1_000_000},
+                new double[][] {{0, 0, 0}, {0, 0, 0}}, new long[] {1_000, 1_100},
+                new double[][] {{4, 2}, {8, 6}}, new long[] {0, 33_333}, 1, 1920, 1080, 90, 27,
+                false, false, 0, 0);
+        // As stored: held before the first and after the last, and between them a blend.
+        double[][] stored = VideoStabilizer.lensShiftsAt(motion,
+                new long[] {0, 1_000, 1_050, 1_100, 5_000}, 0, 1920, 1080);
+        assertArrayEquals(new double[] {4, 2}, stored[0], 1e-9);
+        assertArrayEquals(new double[] {4, 2}, stored[1], 1e-9);
+        assertArrayEquals(new double[] {6, 4}, stored[2], 1e-9);
+        assertArrayEquals(new double[] {8, 6}, stored[3], 1e-9);
+        assertArrayEquals(new double[] {8, 6}, stored[4], 1e-9);
+        // Stood upright on the way in, a quarter turn clockwise, at half the size: what was to
+        // the right is down, and what was down is to the left.
+        double[][] arriving = VideoStabilizer.lensShiftsAt(motion, new long[] {1_050}, 90, 540,
+                960);
+        assertArrayEquals(new double[] {-2, 3}, arriving[0], 1e-9);
+        // A recording that says nothing of its lens is not moved.
+        RecordedMotion none = RecordedMotion.of(new long[] {0, 1_000_000},
+                new double[][] {{0, 0, 0}, {0, 0, 0}}, new long[] {0, 33_333}, 1, 1920, 1080, 0,
+                27, false, false);
+        assertArrayEquals(new double[] {0, 0},
+                VideoStabilizer.lensShiftsAt(none, new long[] {1_050}, 0, 1920, 1080)[0], 0);
+    }
+
+    @Test
+    public void eachRowTakesOffWhatTheLensSteadied() {
+        // A still camera whose lens moved its optical centre 10 pixels right, then 30.
+        long[] gyroTimes = new long[400];
+        double[][] gyro = new double[400][];
+        for (int i = 0; i < gyroTimes.length; i++) {
+            gyroTimes[i] = i * 5_000L;
+            gyro[i] = new double[] {0, 0, 0};
+        }
+        long[] frameTimes = new long[30];
+        for (int i = 0; i < frameTimes.length; i++) {
+            frameTimes[i] = 500_000L + i * 33_333L;
+        }
+        long[] shiftTimes = {0, 2_000_000};
+        double[][] shifts = {{10, 0}, {30, 0}};
+        RecordedMotion motion = RecordedMotion.of(gyroTimes, gyro, shiftTimes, shifts,
+                frameTimes, 1, 1920, 1080, 0, 27, false, false, 30_000, 0);
+        // The gyroscope's offset from the frames leaves the lens, stamped on the frames' clock,
+        // where it was.
+        double[][][] rows = VideoStabilizer.rowHomographies(motion, 0, 1920, 1080, 20_000, 1);
+        for (int i = 0; i < rows.length; i++) {
+            // Each row's exposure, as the stabiliser takes it: half a frame interval in, less
+            // and plus half the readout.
+            long exposure = VideoStabilizer.exposureTimesUs(frameTimes)[i];
+            double first = 10 + 20 * (exposure - 15_000) / 2e6;
+            double last = 10 + 20 * (exposure + 15_000) / 2e6;
+            assertEquals(960 + first, VideoStabilizer.apply(rows[i][0], 960, 540)[0], 1e-6);
+            assertEquals(960 + last, VideoStabilizer.apply(rows[i][1], 960, 540)[0], 1e-6);
+            assertEquals(540, VideoStabilizer.apply(rows[i][0], 960, 540)[1], 1e-6);
+            assertTrue(VideoStabilizer.covers(rows[i][0], 1920, 1080));
+            assertTrue(VideoStabilizer.covers(rows[i][1], 1920, 1080));
+        }
+        // Without the lens's shifts, a still camera is left where it is.
+        RecordedMotion still = RecordedMotion.of(gyroTimes, gyro, frameTimes, 1, 1920, 1080, 0,
+                27, false, false, 30_000, 0);
+        for (double[][] frame : VideoStabilizer.rowHomographies(still, 0, 1920, 1080, 20_000,
+                1)) {
+            assertArrayEquals(new double[] {960, 540}, VideoStabilizer.apply(frame[0], 960, 540),
+                    1e-6);
+        }
+        // The whole-frame warp moves the same way.
+        double[][] whole = VideoStabilizer.homographies(motion, 0, 1920, 1080, 0, 1);
+        long exposure = VideoStabilizer.exposureTimesUs(frameTimes)[0];
+        assertEquals(960 + 10 + 20 * exposure / 2e6, VideoStabilizer.apply(whole[0], 960, 540)[0],
+                1e-6);
+    }
+
     /** The mean turn from each orientation to the next, in radians. */
     private static double meanStep(double[][] path, int from, int to) {
         double sum = 0;
