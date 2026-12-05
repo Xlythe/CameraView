@@ -122,6 +122,7 @@ class PreviewSession extends SessionImpl {
         }
         applyZoom(builder);
         applyStabilization(builder);
+        applyProcessing(builder);
         applyFaceDetection(builder);
         builder.addTarget(mPreviewSurface.getSurface());
         addRepeatingTargets(builder);

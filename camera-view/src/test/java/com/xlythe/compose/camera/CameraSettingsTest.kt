@@ -122,6 +122,9 @@ class CameraSettingsTest {
             audioGain = -6f
             audioMuted = true
             windNoiseReductionEnabled = true
+            stabilizationMode = StabilizationMode.OPTICAL
+            noiseReduction = ProcessingLevel.OFF
+            sharpening = ProcessingLevel.FAST
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -162,6 +165,9 @@ class CameraSettingsTest {
         assertEquals(true, after.windNoiseReductionEnabled)
         assertEquals(30, after.timeLapseSpeed)
         assertEquals(true, after.barcodeHighlightEnabled)
+        assertEquals(StabilizationMode.OPTICAL, after.stabilizationMode)
+        assertEquals(ProcessingLevel.OFF, after.noiseReduction)
+        assertEquals(ProcessingLevel.FAST, after.sharpening)
         assertEquals(WhiteBalance.TUNGSTEN, after.whiteBalance)
         assertEquals(5600, after.colorTemperature)
         assertEquals(-12, after.colorTint)
@@ -279,6 +285,9 @@ class CameraSettingsTest {
         assertNull(settings!!.maxVideoSize)
         assertEquals("no gesture is on unless asked for", emptySet<Gesture>(), settings!!.gestures)
         assertEquals("captures are taken at once unless delayed", 0L, settings!!.captureDelayMillis)
+        assertNull("stabilization follows its switch", settings!!.stabilizationMode)
+        assertEquals(ProcessingLevel.AUTO, settings!!.noiseReduction)
+        assertEquals(ProcessingLevel.AUTO, settings!!.sharpening)
         assertNull(settings!!.colorTemperature)
         assertEquals(CameraView.ISO_AUTO, settings!!.iso)
         assertNull(settings!!.exposureTime)
@@ -431,6 +440,43 @@ class CameraSettingsTest {
         settings.captureDelayMillis = 0L
         compose.waitForIdle()
         assertEquals(0L, requireCameraView().captureDelay)
+    }
+
+    /**
+     * The stabilization mode and the processing levels reach the camera, and a mode set back to
+     * null hands stabilization back to its switch, even where the switch itself is unchanged.
+     */
+    @Test
+    fun stabilizationModeAndProcessingReachTheCamera() {
+        val application = RuntimeEnvironment.getApplication()
+        FakeCamera2.addExposureAndStabilization(application, FakeCamera2.BACK_ID)
+        val every = intArrayOf(CameraMetadata.NOISE_REDUCTION_MODE_OFF,
+            CameraMetadata.NOISE_REDUCTION_MODE_FAST, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+            CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES, every)
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+            CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES, every)
+        val settings = CameraSettings().apply { stabilizationEnabled = true }
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertEquals(CameraView.StabilizationMode.PREVIEW, requireCameraView().stabilizationMode)
+        assertEquals(CameraView.ProcessingLevel.AUTO, requireCameraView().noiseReduction)
+
+        settings.stabilizationMode = StabilizationMode.OPTICAL
+        settings.noiseReduction = ProcessingLevel.OFF
+        settings.sharpening = ProcessingLevel.HIGH_QUALITY
+        compose.waitForIdle()
+
+        assertEquals(CameraView.StabilizationMode.OPTICAL, requireCameraView().stabilizationMode)
+        assertEquals(CameraView.ProcessingLevel.OFF, requireCameraView().noiseReduction)
+        assertEquals(CameraView.ProcessingLevel.HIGH_QUALITY, requireCameraView().sharpening)
+
+        settings.stabilizationMode = null
+        compose.waitForIdle()
+
+        assertTrue(requireCameraView().isStabilizationEnabled)
+        assertEquals("back to the best available", CameraView.StabilizationMode.PREVIEW,
+            requireCameraView().stabilizationMode)
     }
 
     /** A setting changed after the camera shows reaches the camera. */

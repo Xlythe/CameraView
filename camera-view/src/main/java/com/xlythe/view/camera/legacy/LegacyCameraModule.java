@@ -1672,6 +1672,11 @@ public class LegacyCameraModule extends ICameraModule {
         super.setStabilizationEnabled(enabled);
     }
 
+    @Override
+    protected boolean hasActiveCamera() {
+        return mCamera != null;
+    }
+
     /** Refused while a camera without low-light boost is open, as on the other backends. */
     @MainThread
     @Override
