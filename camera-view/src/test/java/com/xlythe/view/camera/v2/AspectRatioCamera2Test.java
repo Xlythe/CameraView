@@ -67,6 +67,15 @@ public class AspectRatioCamera2Test {
         assertEquals(FakeCamera2.SIZE_480P, stillSize());
     }
 
+    /** A square is cropped from a 4:3 picture, so the camera is asked for one. */
+    @Test
+    public void aSquareIsTakenFromTheLargestFourByThreeSize() {
+        module.setAspectRatio(CameraView.AspectRatio.RATIO_1_1);
+        open();
+
+        assertEquals(FakeCamera2.SIZE_480P, stillSize());
+    }
+
     @Test
     public void sixteenByNineTakesTheLargestSixteenByNineSize() {
         module.setAspectRatio(CameraView.AspectRatio.RATIO_16_9);

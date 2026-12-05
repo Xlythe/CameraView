@@ -1,6 +1,5 @@
 package com.xlythe.view.camera;
 
-import android.graphics.Matrix;
 import android.media.Image;
 import android.util.Log;
 
@@ -11,8 +10,6 @@ import androidx.annotation.RequiresApi;
 import androidx.annotation.WorkerThread;
 
 import com.google.android.gms.tasks.Task;
-import com.google.mlkit.vision.common.InputImage;
-import com.google.mlkit.vision.text.Text;
 import com.xlythe.view.camera.text.RecognizedText;
 import com.xlythe.view.camera.text.TextRecognizer;
 
@@ -35,8 +32,11 @@ final class FramingText implements FramingAnalysis.TextReader {
     /** How long a read may take before it is logged as slow. It is waited for regardless. */
     private static final long SLOW_READ_MILLIS = 10_000;
 
-    /** Reads the text. */
+    /** The model, which {@link #mReader} reads with and {@link #close} closes. */
     private final com.google.mlkit.vision.text.TextRecognizer mClient;
+
+    /** Reads frames turned so that the model boxes their text right. */
+    private final TextReader mReader;
 
     /** Ensures the model is closed exactly once. */
     private final AtomicBoolean mClosed = new AtomicBoolean();
@@ -48,6 +48,7 @@ final class FramingText implements FramingAnalysis.TextReader {
      */
     FramingText(@TextRecognizer.Script int script) {
         mClient = MlKitText.client(script);
+        mReader = new TextReader(mClient);
     }
 
     @Override
@@ -57,8 +58,7 @@ final class FramingText implements FramingAnalysis.TextReader {
         if (mClosed.get()) {
             return null;
         }
-        return await(mClient.process(InputImage.fromMediaImage(image, rotationDegrees)),
-                rotationDegrees, image.getWidth(), image.getHeight());
+        return await(mReader.read(image, rotationDegrees));
     }
 
     @Override
@@ -69,39 +69,40 @@ final class FramingText implements FramingAnalysis.TextReader {
         if (mClosed.get()) {
             return null;
         }
-        InputImage image;
+        Task<TextReader.Read> task;
         try {
-            image = InputImage.fromByteArray(nv21, width, height, rotationDegrees,
-                    InputImage.IMAGE_FORMAT_NV21);
-        } catch (IllegalArgumentException error) {
+            task = mReader.read(nv21, width, height, rotationDegrees);
+        } catch (RuntimeException error) {
             Log.w(TAG, "A preview frame's text could not be read", error);
             return null;
         }
-        return await(mClient.process(image), rotationDegrees, width, height);
+        return await(task);
     }
 
     /**
      * The text a read found, in the frame turned upright, waiting for it: the frame it reads
      * stays the caller's until it is done. Null where it failed.
-     *
-     * @param width the frame's width as the camera wrote it
-     * @param height the frame's height as the camera wrote it
      */
     @WorkerThread
     @Nullable
-    private RecognizedText await(@NonNull Task<Text> task, int rotationDegrees, int width,
-            int height) {
+    private RecognizedText await(@NonNull Task<TextReader.Read> task) {
         if (mClosed.get()) {
             return null;
         }
-        Text text;
+        TextReader.Read read;
         try {
-            text = MlKitTasks.awaitFrameRead(task, SLOW_READ_MILLIS, "Text recognition");
+            read = MlKitTasks.awaitFrameRead(task, SLOW_READ_MILLIS, "Text recognition");
         } catch (ExecutionException | CancellationException error) {
             Log.w(TAG, "Text recognition failed", error);
             return null;
         }
-        return MlKitText.map(text, rotationDegrees, width, height, new Matrix());
+        // The reader may have turned the upright frame further for its text, so that turn is
+        // undone: the frame upright fills its own size exactly.
+        boolean sideways = read.turn % 180 != 0;
+        int uprightWidth = sideways ? read.height : read.width;
+        int uprightHeight = sideways ? read.width : read.height;
+        return MlKitText.map(read.text, TextRecognizer.uprightToView(read.width, read.height,
+                read.turn, false /* mirrored */, uprightWidth, uprightHeight));
     }
 
     @Override

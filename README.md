@@ -105,11 +105,12 @@ microphone], audioGain [-60 to 30 dB], audioMuted [boolean], windNoiseReductionE
 zebraEnabled [boolean], zebraThreshold [0 to 1, 0.95 by default], zebraColor [Color, or Unspecified
 for the theme's], falseColorEnabled [boolean], videoFrameRate [0, or one of
 supportedVideoFrameRates], videoCodec [auto, h264, hevc, av1], videoBitRate [bits a second, or 0 for
-the camera's own] and timecodeEnabled [boolean]. Camera also takes onReadings [CameraReadings: ISO,
-exposure time, focus distance and colour temperature, for a pro readout], frameRenderer
-[FrameRenderer, see Filters and masks below], cameraTextureProvider [CameraTextureProvider],
-onAudioLevel [see Sound below], and onHistogram and onWaveform [see Exposure tools below]. Not every
-camera can do all of these, so CameraState below says which this one supports.
+the camera's own], timecodeEnabled [boolean] and lens [one of lenses, or null to switch lenses with
+the zoom]. Camera also takes onReadings [CameraReadings: ISO, exposure time, focus distance and
+colour temperature, for a pro readout], frameRenderer [FrameRenderer, see Filters and masks below],
+cameraTextureProvider [CameraTextureProvider], onAudioLevel [see Sound below], and onHistogram and
+onWaveform [see Exposure tools below]. Not every camera can do all of these, so CameraState below
+says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
@@ -139,7 +140,8 @@ supportedSlowMotionFrameRates, supportedWhiteBalances, isColorTemperatureSupport
 minColorTemperature, maxColorTemperature, isManualExposureSupported, minIso, maxIso,
 minExposureTime, maxExposureTime, isManualFocusSupported, minimumFocusDistance,
 isFocusDistanceCalibrated, audioInputs, isWindNoiseReductionSupported, supportedStabilizationModes,
-supportedNoiseReductions, supportedSharpenings, supportedVideoFrameRates and supportedVideoCodecs.
+supportedNoiseReductions, supportedSharpenings, supportedVideoFrameRates, supportedVideoCodecs and
+lenses.
 
 A pinch writes the zoom it reaches into settings.zoomRatio, so buttons for zoomPresets follow it,
 and animateZoom eases over to each new ratio rather than jumping to it. toggleCamera() switches
@@ -190,8 +192,8 @@ cameraController.stopRecording()
 ```
 Pauses a recording and carries it on into the same file, which plays straight through the pause.
 The camera state says whether it is paused, and whether this camera can pause at all. A time-lapse
-doesn't pause, nor, on some cameras, does an HDR recording while frames are drawn, or one whose
-sound takes a gain, a mute, wind reduction, a level listener, a voice or a pitch.
+pauses too, and plays straight through. On some cameras, a recording whose sound takes a gain, a
+mute, wind reduction, a level listener, a voice or a pitch doesn't pause.
 ```kotlin
 if (cameraController.state?.isRecordingPauseSupported == true) {
     cameraController.pauseRecording()
@@ -386,7 +388,9 @@ if (cameraView.getSupportedNoiseReductions().contains(CameraView.ProcessingLevel
 setAspectRatio(AspectRatio) sets the shape of pictures and recordings, apart from the preview,
 which keeps filling the view. AUTO, the default, leaves it to matchPreviewAspectRatio as before;
 VIEW takes the view's shape; RATIO_4_3 and RATIO_16_9 take the largest size of that shape the
-quality allows, on every backend.
+quality allows, on every backend. RATIO_1_1 takes a picture at 4:3 and crops it to its centre
+square, on every backend; a recording stays 4:3, and so does an Ultra HDR picture or a motion
+photo, whose gain map or clip a crop would lose.
 
 exposureCompensation is an index rather than a number of stops, from
 getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth
@@ -447,6 +451,21 @@ if (mCameraView.isManualFocusSupported()) {
 mCameraView.setFocusPeakingEnabled(true);
 // Back to autofocus
 mCameraView.setFocusDistance(CameraView.FOCUS_DISTANCE_AUTO);
+```
+
+takeBracket takes one picture per step of a Bracket: an exposure bracket, a number of stops
+from what the camera meters, for an HDR merge, or a focus bracket, in diopters, for a focus stack.
+Each step is set and settles before its picture, and each picture is reported with what it was
+taken at, which can differ from the step where the camera's range runs out. The exposure is
+stepped through the ISO and exposure time where the camera exposes by hand, and otherwise
+through exposure compensation. A focus bracket needs isManualFocusSupported(). The settings the
+bracket stepped are put back once it ends. Like startBurst, it files into the gallery, or into a
+directory given as the first argument.
+```java
+mCameraView.takeBracket(Bracket.exposure(-2, 0, 2), new Bracket.Callback() {
+  @Override public void onBracketImageSaved(Uri uri, float ev) { merge.add(uri, ev); }
+  @Override public void onBracketFinished(int count) { merge.run(); }
+});
 ```
 
 While the camera frames HDR, with dynamicRange set to HDR or the picture format set to
@@ -558,9 +577,9 @@ Stops recording
 mCameraView.stopRecording();
 ```
 Pauses a recording and carries it on into the same file, which plays straight through the pause.
-stopRecording() finishes a paused recording as it does any other. A time-lapse doesn't pause, nor,
-on some cameras, does an HDR recording while frames are drawn, or one whose sound takes a gain, a
-mute, wind reduction, a level listener, a voice or a pitch.
+stopRecording() finishes a paused recording as it does any other. A time-lapse pauses too, and
+plays straight through. On some cameras, a recording whose sound takes a gain, a mute, wind
+reduction, a level listener, a voice or a pitch doesn't pause.
 ```java
 if (mCameraView.isRecordingPauseSupported()) {
   mCameraView.pauseRecording();
@@ -1053,6 +1072,20 @@ wherever it has got to.
 setZoomLevel and getZoomLevel cover the same range as a position from 0 to getMaxZoomLevel, on a
 log scale, for a slider.
 
+getLenses lists the physical lenses behind the camera in use, widest first, from Android 9: its
+ultra-wide, main lens and telephoto, each with its zoom ratio, its focal length and its 35
+mm-equivalent focal length. It is empty where there is no choice. setLens draws the preview,
+pictures and recordings from that lens alone, and the zoom stays at the lens's own ratio until
+setLens(null) lets the camera switch lenses as it zooms again.
+```java
+for (CameraLens lens : mCameraView.getLenses()) {
+  Button button = new Button(context);
+  button.setText(lens.getEquivalentFocalLength() + " mm");
+  button.setOnClickListener(v -> mCameraView.setLens(lens));
+  lensBar.addView(button);
+}
+```
+
 Field of view
 -----------------
 getHorizontalFieldOfView and getVerticalFieldOfView report the angle, in degrees, that the camera
@@ -1087,12 +1120,14 @@ tint), concat combines them, and ColorFilter takes any 4x4 matrix of your own. A
 returns false from onDrawFrame passes the frame through, so one renderer can filter some frames
 and leave others alone.
 
-A Look is a finished filter: a colour grade from a matrix, tone curves and a .cube lookup table,
-then a vignette and film grain. LookFilter draws one live, and the grain moves as film's does.
-setIntensity takes it from none to full.
+A Look is a finished filter: halation, the warm glow film shows around bright lights, then a
+colour grade from a matrix, tone curves and a .cube lookup table, then a vignette and film grain.
+LookFilter draws one live, and the grain moves as film's does. setIntensity takes it from none to
+full.
 ```java
 ColorLut lut = ColorLut.fromCube(getAssets().open("film.cube"));
 Look look = new Look.Builder()
+    .setHalation(0.6f, 0.02f)
     .setToneCurve(ToneCurve.fade(0.3f))
     .setLut(lut)
     .setVignette(0.4f, 0.5f)
@@ -1665,11 +1700,17 @@ new VideoEdits.Builder()
     .setOverlays(Collections.singletonList(caption), width, height)
     .build();
 ```
-A recording from CameraView can be steadied from the camera's motion recorded with it: the shake
-is taken out and the intended movement kept, with each frame cropped by 5% on every side.
+A video can be steadied: the shake is taken out and the intended movement kept, with each frame
+cropped by 5% on every side.
 ```java
 new VideoEdits.Builder().setStabilized(true).build();
 ```
+A recording from CameraView is steadied from the camera's motion recorded with it. A video
+without that motion, such as one from another camera app, is steadied from its own frames
+instead. The motion between frames is measured in the picture, which is less exact: a subject
+moving across most of the frame is taken for the camera. The clip is read through once before
+the export starts, so the export takes a few times as long.
+
 The recorded voice can be pitched up or down, and turned into a robot, an echo or a phone call,
 keeping its pace.
 ```java
