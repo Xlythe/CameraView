@@ -36,8 +36,10 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.camera.core.ImageAnalysis;
+import androidx.camera.core.ImageCapture;
 import androidx.camera.core.ImageProxy;
 import androidx.camera.core.resolutionselector.ResolutionSelector;
+import androidx.camera.extensions.ExtensionMode;
 import androidx.camera.video.Recording;
 
 import com.xlythe.view.camera.Barcode;
@@ -69,6 +71,7 @@ import org.junit.Before;
 import org.junit.Test;
 
 import java.io.File;
+import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -217,8 +220,9 @@ public class CameraXHarnessTest {
             // throwing, which publishSnapshot used to do from inside a callback.
             assertTrue(module.isDynamicRangeSupported(CameraView.DynamicRange.SDR));
             assertFalse(module.isDynamicRangeSupported(CameraView.DynamicRange.HDR));
-            assertTrue(module.isExtensionSupported(CameraView.Extension.NONE));
-            assertFalse(module.isExtensionSupported(CameraView.Extension.BOKEH));
+            assertTrue(module.isPhotoModeSupported(CameraView.PhotoMode.NONE));
+            assertTrue("the library blurs the background itself where the camera cannot",
+                    module.isPhotoModeSupported(CameraView.PhotoMode.BACKGROUND_BLUR));
             exerciseSlowMotionRefusal(module, host);
 
             // Pausing is a flag on this backend, for the reason recorded on pause().
@@ -239,6 +243,7 @@ public class CameraXHarnessTest {
             exerciseControls(module);
             exerciseQueries(module);
             exerciseFrameEffectFallback(module);
+            exercisePhotoMode(module);
             exerciseAnalysis(module);
             exerciseStillBesideAnalysis(module);
             exerciseFrameStreamThroughAnalysis(module);
@@ -1000,6 +1005,56 @@ public class CameraXHarnessTest {
         assertNull("nor a texture provider", module.getCameraTextureProvider());
     }
 
+    /**
+     * While a photo mode is on the still is a JPEG with the flash off, and the camera's own mode
+     * is named to CameraX as its extension. The view is not open, so the library's blur does not
+     * start, and nothing here needs GL. The library's night is on as the camera's would be.
+     */
+    private static void exercisePhotoMode(CameraXModule module) throws Exception {
+        assertEquals(ExtensionMode.BOKEH,
+                CameraXModule.toExtensionMode(CameraView.PhotoMode.BACKGROUND_BLUR));
+        assertEquals(ExtensionMode.HDR, CameraXModule.toExtensionMode(CameraView.PhotoMode.HDR));
+        assertEquals(ExtensionMode.NIGHT,
+                CameraXModule.toExtensionMode(CameraView.PhotoMode.NIGHT));
+        assertEquals(ExtensionMode.FACE_RETOUCH,
+                CameraXModule.toExtensionMode(CameraView.PhotoMode.FACE_RETOUCH));
+        assertEquals(ExtensionMode.AUTO, CameraXModule.toExtensionMode(CameraView.PhotoMode.AUTO));
+        assertEquals(ExtensionMode.NONE, CameraXModule.toExtensionMode(CameraView.PhotoMode.NONE));
+
+        module.setFlash(CameraView.Flash.ON);
+        module.setPhotoMode(CameraView.PhotoMode.BACKGROUND_BLUR);
+        assertTrue("a new mode rebinds", FakeCameraXHost.awaitBind(module));
+        assertEquals(ImageCapture.FLASH_MODE_OFF, boundImageCapture(module).getFlashMode());
+        assertFalse(module.isPictureFormatSupported(CameraView.PictureFormat.RAW));
+        assertTrue(module.isPictureFormatSupported(CameraView.PictureFormat.JPEG));
+
+        // The fake camera has no modes of its own, so each is the library's, on any lens.
+        for (int photoMode = CameraView.PhotoMode.NONE; photoMode <= CameraView.PhotoMode.AUTO;
+                photoMode++) {
+            assertTrue("mode " + photoMode, module.isPhotoModeSupported(photoMode));
+        }
+        module.setPhotoMode(CameraView.PhotoMode.NIGHT);
+        assertTrue("the library's night rebinds too", FakeCameraXHost.awaitBind(module));
+        assertEquals(ImageCapture.FLASH_MODE_OFF, boundImageCapture(module).getFlashMode());
+        assertFalse(module.isPictureFormatSupported(CameraView.PictureFormat.RAW));
+
+        module.setPhotoMode(CameraView.PhotoMode.NONE);
+        assertTrue(FakeCameraXHost.awaitBind(module));
+        assertEquals("the flash is back once the mode is off",
+                ImageCapture.FLASH_MODE_ON, boundImageCapture(module).getFlashMode());
+        module.setFlash(CameraView.Flash.AUTO);
+        FakeCameraXHost.idle();
+    }
+
+    /** The still use case the module last bound, which it keeps private. */
+    private static ImageCapture boundImageCapture(CameraXModule module) throws Exception {
+        Field field = CameraXModule.class.getDeclaredField("mImageCapture");
+        field.setAccessible(true);
+        ImageCapture imageCapture = (ImageCapture) field.get(module);
+        assertNotNull("expected a still use case", imageCapture);
+        return imageCapture;
+    }
+
     /** Toggling is the shorthand an app's flip button calls, and it has to rebind. */
     private static void exerciseLensToggle(CameraXModule module) {
         boolean wasFront = module.isUsingFrontFacingCamera();
@@ -1431,8 +1486,13 @@ public class CameraXHarnessTest {
                 module.isMatchPreviewAspectRatioEnabled()), rebound);
         reboundBy(module, "dynamic range",
                 () -> module.setDynamicRange(module.getDynamicRange()), rebound);
+        // No mode is no mode, whether it was last asked for as a photo mode or an extension.
+        reboundBy(module, "photo mode", () -> module.setPhotoMode(module.getPhotoMode()),
+                rebound);
         reboundBy(module, "extension", () -> module.setExtension(module.getExtension()),
                 rebound);
+        reboundBy(module, "photo mode after an extension",
+                () -> module.setPhotoMode(module.getPhotoMode()), rebound);
         reboundBy(module, "stabilization",
                 () -> module.setStabilizationEnabled(module.isStabilizationEnabled()), rebound);
         assertEquals("settings given their own value rebound the camera",

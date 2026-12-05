@@ -2,18 +2,12 @@ package com.xlythe.compose.camera
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.Context
 import android.graphics.Matrix
-import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.RectF
-import android.hardware.display.DisplayManager
-import android.hardware.display.DisplayManager.DisplayListener
 import android.media.AudioDeviceInfo
 import android.net.Uri
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.Parcelable
 import android.util.Log
 import android.util.SparseArray
@@ -33,11 +27,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.xlythe.view.camera.Barcode
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraLens
@@ -46,8 +43,11 @@ import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.Face
 import com.xlythe.view.camera.FrameStream
+import com.xlythe.view.camera.Histogram
+import com.xlythe.view.camera.MotionStream
 import com.xlythe.view.camera.ICameraModule
 import com.xlythe.view.camera.VideoStream
+import com.xlythe.view.camera.Waveform
 import com.xlythe.view.camera.ZoomPreset
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
@@ -144,6 +144,14 @@ enum class StabilizationMode {
     OPTICAL
 }
 
+/** The shape pictures and recordings are taken in. See [CameraView.AspectRatio]. */
+enum class AspectRatio {
+    AUTO,
+    VIEW,
+    RATIO_4_3,
+    RATIO_16_9
+}
+
 /**
  * The file a picture is written as. See [CameraState.supportedPictureFormats], and
  * [CameraView.PictureFormat] for what each writes.
@@ -154,6 +162,21 @@ enum class PictureFormat {
     RAW,
     RAW_JPEG,
     HEIF
+}
+
+/**
+ * The codec a recording's video is encoded with. See [CameraState.supportedVideoCodecs] and
+ * [CameraSettings.videoCodec].
+ */
+enum class VideoCodec {
+    /** The camera's own choice for the quality, which is usually H.264. */
+    AUTO,
+    /** H.264 (AVC), which plays everywhere. */
+    H264,
+    /** H.265 (HEVC), about half H.264's size for the same picture. */
+    HEVC,
+    /** AV1, smaller again, which few phones encode and older players can't play. */
+    AV1
 }
 
 /** Standard or high dynamic range video. See [CameraState.supportedDynamicRanges]. */
@@ -207,7 +230,29 @@ enum class WhiteBalance {
     WARM_FLUORESCENT
 }
 
-/** An optional vendor photo-processing extension. See [CameraState.supportedExtensions]. */
+/**
+ * A way of taking pictures, such as a night mode, through the phone maker's own processing where
+ * the camera has it and the library's where it does not. See [CameraSettings.photoMode] and
+ * [CameraState.supportedPhotoModes].
+ */
+enum class PhotoMode {
+    /** The camera's ordinary pictures. */
+    NONE,
+    /** Keeps the subject sharp and blurs what is behind them, as a portrait mode does. */
+    BACKGROUND_BLUR,
+    /** Combines several frames, so a scene's bright and dark parts both keep detail. */
+    HDR,
+    /** Combines several frames of a dark scene into one brighter, less noisy picture. */
+    NIGHT,
+    /** Smooths skin and evens out the faces in the picture. */
+    FACE_RETOUCH,
+    /** Lets the camera choose among its other modes, scene by scene. */
+    AUTO
+}
+
+/** One of the phone maker's own photo modes. */
+@Deprecated("Use PhotoMode, where BOKEH is BACKGROUND_BLUR and each other value keeps its name.",
+    ReplaceWith("PhotoMode"))
 enum class Extension {
     NONE,
     BOKEH,
@@ -271,7 +316,8 @@ data class CameraState(
     /** Always holds at least [PictureFormat.JPEG], which every camera can write. */
     val supportedPictureFormats: Set<PictureFormat> = emptySet(),
     val supportedDynamicRanges: Set<DynamicRange> = emptySet(),
-    val supportedExtensions: Set<Extension> = emptySet(),
+    @Deprecated("Read supportedPhotoModes.", ReplaceWith("supportedPhotoModes"))
+    val supportedExtensions: Set<@Suppress("DEPRECATION") Extension> = emptySet(),
     val isStabilizationSupported: Boolean = false,
     val isLowLightBoostSupported: Boolean = false,
     /** Whether [Camera]'s motionPhotoEnabled can make this camera's pictures motion photos. */
@@ -358,6 +404,30 @@ data class CameraState(
      * can be told where to meter.
      */
     val supportedMetering: Set<Metering> = emptySet(),
+    /**
+     * The frame rates [CameraSettings.videoFrameRate] holds a recording to on this camera,
+     * slowest first, or empty where it lists none.
+     */
+    val supportedVideoFrameRates: List<Int> = emptyList(),
+    /** The codecs [CameraSettings.videoCodec] can encode recordings with on this device. */
+    val supportedVideoCodecs: Set<VideoCodec> = setOf(VideoCodec.AUTO),
+    /**
+     * The photo modes [CameraSettings.photoMode] can take on this camera, through its own
+     * processing or the library's. Always holds [PhotoMode.NONE].
+     */
+    val supportedPhotoModes: Set<PhotoMode> = emptySet(),
+    /** Whether this camera's lens can be told a distance to focus at, with autofocus off. */
+    val isManualFocusSupported: Boolean = false,
+    /**
+     * The closest this camera's lens focuses, in diopters (one over the distance in metres), or 0
+     * for a fixed-focus camera.
+     */
+    val minimumFocusDistance: Float = 0f,
+    /**
+     * Whether this camera's focus distances are in diopters. Where it is false they are only
+     * ordered, from 0, the farthest, to [minimumFocusDistance], the closest.
+     */
+    val isFocusDistanceCalibrated: Boolean = false,
     /**
      * The physical lenses behind the camera, widest first, for [CameraSettings.lens], or empty
      * where there is no choice. See [CameraView.getLenses].
@@ -612,6 +682,20 @@ interface CameraController {
     ): Boolean
 
     fun stopFrameAnalysis()
+
+    /**
+     * Hands the camera's motion to [listener] as the gyroscope and accelerometer read it, on the
+     * clock the camera stamps its frames with and in the axes of [startFrameAnalysis]'s frames,
+     * until [stopMotionStream]. Each frame's [FrameStream.Frame.getLensCalibration] says where its
+     * rays land. The listener is called on the sensors' own thread.
+     *
+     * @return whether the stream started. False where the device has neither a gyroscope nor an
+     *     accelerometer.
+     * @throws IllegalStateException if the camera is not open, or a stream is already running
+     */
+    fun startMotionStream(listener: (sample: MotionStream.Sample) -> Unit): Boolean = false
+
+    fun stopMotionStream() {}
 
     /**
      * Reports the faces the camera is tracking, or stops when given null.
@@ -994,25 +1078,22 @@ private class CameraControllerImpl(
             ?: Log.e(TAG, "View not available for dismissBarcode")
     }
 
-    @SuppressLint("WrongConstant")
     @RequiresPermission(Manifest.permission.CAMERA)
-    private fun startBarcodeScanner(listener: CameraView.BarcodeDetectorListener, formats: IntArray) {
+    private fun startBarcodeScanner(listener: CameraView.BarcodeDetectorListener,
+            @Barcode.Format formats: IntArray) {
         val view = getView()
         if (view == null) {
             Log.e(TAG, "View not available for enterBarcodeScanner")
             return
         }
-        val requested = if (formats.isNotEmpty()) {
-            formats
+        // The view takes its first format apart from the rest. The formats are passed on as the
+        // caller gave them, so they keep their @Barcode.Format, with QR codes for none.
+        val entered = if (formats.isEmpty()) {
+            view.enterBarcodeScanner(listener, Barcode.Format.QR_CODE)
         } else {
-            intArrayOf(Barcode.Format.QR_CODE)
+            view.enterBarcodeScanner(listener, formats[0], *formats.copyOfRange(1, formats.size))
         }
-        val rest = if (requested.size > 1) {
-            requested.sliceArray(1 until requested.size)
-        } else {
-            IntArray(0)
-        }
-        if (!view.enterBarcodeScanner(listener, requested[0], *rest)) {
+        if (!entered) {
             Log.w(TAG, "Barcode scanning is unavailable on this device")
         }
     }
@@ -1068,6 +1149,20 @@ private class CameraControllerImpl(
         }
         view.stopFrameAnalysis()
         onCameraStateChanged()
+    }
+
+    override fun startMotionStream(listener: (sample: MotionStream.Sample) -> Unit): Boolean {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for startMotionStream")
+            return false
+        }
+        return view.startMotionStream(MotionStream.Listener { sample -> listener(sample) })
+    }
+
+    override fun stopMotionStream() {
+        getView()?.stopMotionStream()
+            ?: Log.e(TAG, "View not available for stopMotionStream")
     }
 
     override fun setFaceDetectionListener(
@@ -1281,6 +1376,7 @@ private fun <T : Enum<T>> supported(values: List<T>, isSupported: (T) -> Boolean
 }
 
 /** Reads everything [CameraState] reports off an open camera. */
+@Suppress("DEPRECATION")
 private fun CameraView.readCameraState(): CameraState {
     return CameraState(
         hasFlash = hasFlash(),
@@ -1345,6 +1441,16 @@ private fun CameraView.readCameraState(): CameraState {
         supportedMetering = supported(Metering.entries) {
             getSupportedMetering().contains(it.toCameraView())
         },
+        supportedVideoFrameRates = supportedVideoFrameRates,
+        supportedVideoCodecs = supported(VideoCodec.entries) {
+            supportedVideoCodecs.contains(it.toCameraView())
+        },
+        supportedPhotoModes = supported(PhotoMode.entries) {
+            isPhotoModeSupported(it.toCameraView())
+        },
+        isManualFocusSupported = isManualFocusSupported,
+        minimumFocusDistance = minimumFocusDistance,
+        isFocusDistanceCalibrated = isFocusDistanceCalibrated,
         lenses = lenses
     )
 }
@@ -1364,6 +1470,13 @@ private fun Metering.toCameraView() = when (this) {
     Metering.MATRIX -> CameraView.Metering.MATRIX
     Metering.CENTER_WEIGHTED -> CameraView.Metering.CENTER_WEIGHTED
     Metering.SPOT -> CameraView.Metering.SPOT
+}
+
+private fun VideoCodec.toCameraView() = when (this) {
+    VideoCodec.AUTO -> CameraView.VideoCodec.AUTO
+    VideoCodec.H264 -> CameraView.VideoCodec.H264
+    VideoCodec.HEVC -> CameraView.VideoCodec.HEVC
+    VideoCodec.AV1 -> CameraView.VideoCodec.AV1
 }
 
 private fun Quality.toCameraView() = when (this) {
@@ -1410,6 +1523,13 @@ private fun StabilizationMode.toCameraView() = CameraView.StabilizationMode.valu
 
 private fun CameraView.StabilizationMode.toCompose() = StabilizationMode.valueOf(name)
 
+private fun AspectRatio.toCameraView() = when (this) {
+    AspectRatio.AUTO -> CameraView.AspectRatio.AUTO
+    AspectRatio.VIEW -> CameraView.AspectRatio.VIEW
+    AspectRatio.RATIO_4_3 -> CameraView.AspectRatio.RATIO_4_3
+    AspectRatio.RATIO_16_9 -> CameraView.AspectRatio.RATIO_16_9
+}
+
 private fun PictureFormat.toCameraView() = when (this) {
     PictureFormat.JPEG -> CameraView.PictureFormat.JPEG
     PictureFormat.ULTRA_HDR -> CameraView.PictureFormat.ULTRA_HDR
@@ -1435,6 +1555,46 @@ private fun KeyHoldAction.toCameraView() = when (this) {
     KeyHoldAction.BURST -> CameraView.KeyHoldAction.BURST
 }
 
+@CameraView.PhotoMode
+private fun PhotoMode.toCameraView(): Int = when (this) {
+    PhotoMode.NONE -> CameraView.PhotoMode.NONE
+    PhotoMode.BACKGROUND_BLUR -> CameraView.PhotoMode.BACKGROUND_BLUR
+    PhotoMode.HDR -> CameraView.PhotoMode.HDR
+    PhotoMode.NIGHT -> CameraView.PhotoMode.NIGHT
+    PhotoMode.FACE_RETOUCH -> CameraView.PhotoMode.FACE_RETOUCH
+    PhotoMode.AUTO -> CameraView.PhotoMode.AUTO
+}
+
+@Suppress("DEPRECATION")
+private fun Extension.toPhotoMode() = when (this) {
+    Extension.NONE -> PhotoMode.NONE
+    Extension.BOKEH -> PhotoMode.BACKGROUND_BLUR
+    Extension.HDR -> PhotoMode.HDR
+    Extension.NIGHT -> PhotoMode.NIGHT
+    Extension.FACE_RETOUCH -> PhotoMode.FACE_RETOUCH
+    Extension.AUTO -> PhotoMode.AUTO
+}
+
+/** Asks for an extension the deprecated way, which runs only the camera's own processing. */
+@Suppress("DEPRECATION")
+private fun CameraView.applyExtension(extension: Extension) {
+    setExtension(extension.toCameraView())
+}
+
+/** The mode the settings ask for: their photoMode, or else the deprecated extension's. */
+@Suppress("DEPRECATION")
+private fun CameraSettings.photoModeInUse(): PhotoMode =
+    if (photoMode != PhotoMode.NONE) photoMode else extension.toPhotoMode()
+
+/**
+ * The deprecated extension the settings ask for, which runs only through the camera's own
+ * processing, or null where their photoMode, or no mode at all, is what they ask for.
+ */
+@Suppress("DEPRECATION")
+private fun CameraSettings.extensionInUse(): Extension? =
+    if (photoMode == PhotoMode.NONE && extension != Extension.NONE) extension else null
+
+@Suppress("DEPRECATION")
 private fun Extension.toCameraView() = when (this) {
     Extension.NONE -> CameraView.Extension.NONE
     Extension.BOKEH -> CameraView.Extension.BOKEH
@@ -1491,6 +1651,11 @@ private fun Extension.toCameraView() = when (this) {
  *  a recording runs, in dBFS: its loudest sample, 0 at full scale, and its RMS, where a
  *  full-scale sine wave reads -3; both negative infinity in silence. Null, the default, measures
  *  nothing. Give it before the recording starts.
+ * @param onHistogram Receives the preview's histogram, at most ten times a second: how many pixels
+ *  of what it shows sit at each level of luma, red, green and blue, for the app to draw. Null, the
+ *  default, counts none.
+ * @param onWaveform Receives the preview's waveform, at most ten times a second: for each column
+ *  of what it shows, how many pixels sit at each level of luma. Null, the default, counts none.
  */
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
@@ -1516,6 +1681,8 @@ fun Camera(
     onCountdownCancelled: () -> Unit = {},
     onReadings: ((readings: CameraReadings) -> Unit)? = null,
     onAudioLevel: ((peakDbfs: Float, rmsDbfs: Float) -> Unit)? = null,
+    onHistogram: ((histogram: Histogram) -> Unit)? = null,
+    onWaveform: ((waveform: Waveform) -> Unit)? = null,
 ) {
     val zoomSync = remember { ZoomSync() }
     val context = LocalContext.current
@@ -1562,7 +1729,8 @@ fun Camera(
         colorSpace = settings.colorSpace,
         pictureFormat = settings.pictureFormat,
         dynamicRange = settings.dynamicRange,
-        extension = settings.extension,
+        photoMode = settings.photoModeInUse(),
+        extension = settings.extensionInUse(),
         pictureQuality = settings.pictureQuality,
         stabilizationEnabled = settings.stabilizationEnabled,
         stabilizationMode = settings.stabilizationMode,
@@ -1575,6 +1743,7 @@ fun Camera(
         shutterSoundEnabled = settings.shutterSoundEnabled,
         shutterSound = settings.shutterSound,
         captureDelayMillis = settings.captureDelayMillis,
+        aspectRatio = settings.aspectRatio,
         onCountdown = onCountdown,
         onCountdownCancelled = onCountdownCancelled,
         gridEnabled = settings.gridEnabled,
@@ -1589,11 +1758,26 @@ fun Camera(
         audioGain = settings.audioGain,
         audioMuted = settings.audioMuted,
         windNoiseReductionEnabled = settings.windNoiseReductionEnabled,
+        voice = settings.voice,
+        pitch = settings.pitch,
         onAudioLevel = onAudioLevel,
         exposureLocked = settings.exposureLocked,
         whiteBalanceLocked = settings.whiteBalanceLocked,
         focusLocked = settings.focusLocked,
         metering = settings.metering,
+        zebraEnabled = settings.zebraEnabled,
+        zebraThreshold = settings.zebraThreshold,
+        zebraColor = settings.zebraColor,
+        falseColorEnabled = settings.falseColorEnabled,
+        onHistogram = onHistogram,
+        onWaveform = onWaveform,
+        videoFrameRate = settings.videoFrameRate,
+        videoCodec = settings.videoCodec,
+        videoBitRate = settings.videoBitRate,
+        timecodeEnabled = settings.timecodeEnabled,
+        focusDistance = settings.focusDistance,
+        focusPeakingEnabled = settings.focusPeakingEnabled,
+        focusPeakingColor = settings.focusPeakingColor,
         lens = settings.lens,
         controller = bound,
         state = published,
@@ -1667,7 +1851,9 @@ fun Camera(
  * @param colorSpace The range of colours pictures are recorded in.
  * @param pictureFormat The file a picture is written as.
  * @param dynamicRange The dynamic range videos are recorded in.
- * @param extension An optional vendor photo-processing extension.
+ * @param extension One of the phone maker's own photo modes, which runs only through the camera's
+ *  own processing: a camera without it takes ordinary pictures. [CameraSettings.photoMode] runs a
+ *  mode through the library's processing where the camera has none.
  * @param pictureQuality How hard a still capture is compressed, from 1 to 100.
  * @param stabilizationEnabled Steadies the preview and recorded video against hand shake, on a
  *  camera with [CameraState.isStabilizationSupported]. A change reconfigures the camera, and one
@@ -1730,6 +1916,7 @@ fun Camera(
     "and the settings are not saved. Hoist them: Camera(settings = rememberCameraSettings(), " +
     "controller = rememberCameraController()), with each setting a property of CameraSettings and " +
     "the answers in CameraController.state.")
+@Suppress("DEPRECATION")
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
 fun Camera(
@@ -1802,6 +1989,7 @@ fun Camera(
         colorSpace = colorSpace,
         pictureFormat = pictureFormat,
         dynamicRange = dynamicRange,
+        photoMode = extension.toPhotoMode(),
         extension = extension,
         pictureQuality = pictureQuality,
         stabilizationEnabled = stabilizationEnabled,
@@ -1842,6 +2030,7 @@ fun Camera(
     "Kept for binary compatibility. The overload with barcodeHighlightEnabled replaces it.",
     level = DeprecationLevel.HIDDEN,
 )
+@Suppress("DEPRECATION")
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
 fun Camera(
@@ -1946,6 +2135,7 @@ fun Camera(
     "Kept for binary compatibility. The overload with timeLapseSpeed replaces it.",
     level = DeprecationLevel.HIDDEN,
 )
+@Suppress("DEPRECATION")
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
 fun Camera(
@@ -2048,6 +2238,7 @@ fun Camera(
     "Kept for binary compatibility. The overload with gestures and onGesture replaces it.",
     level = DeprecationLevel.HIDDEN,
 )
+@Suppress("DEPRECATION")
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
 fun Camera(
@@ -2148,6 +2339,7 @@ fun Camera(
     "Kept for binary compatibility. The overload with gridEnabled and levelEnabled replaces it.",
     level = DeprecationLevel.HIDDEN,
 )
+@Suppress("DEPRECATION")
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
 fun Camera(
@@ -2243,6 +2435,7 @@ fun Camera(
  */
 @Deprecated("A level cannot land exactly on a lens. Pass zoomRatio, from " +
     "CameraState.minZoomRatio to maxZoomRatio, where each of CameraState.zoomPresets is exact.")
+@Suppress("DEPRECATION")
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
 fun Camera(
@@ -2303,6 +2496,7 @@ fun Camera(
         colorSpace = colorSpace,
         pictureFormat = pictureFormat,
         dynamicRange = dynamicRange,
+        photoMode = extension.toPhotoMode(),
         extension = extension,
         pictureQuality = pictureQuality,
         stabilizationEnabled = stabilizationEnabled,
@@ -2373,6 +2567,29 @@ private class ZoomSync {
 }
 
 /**
+ * Pushes [Camera]'s pictureFormat with no photo mode on where it has to be. A mode writes JPEGs,
+ * so a new format is refused while one is on: it is set with the mode off, and the photoMode set
+ * after it puts the mode back. Only a format the caller has just changed to, so one the camera
+ * cannot write is not asked for again on every recomposition, turning the mode off and on.
+ */
+private class PictureFormatSync {
+    /** The pictureFormat [Camera] was last given, or null before the first update. */
+    private var last: PictureFormat? = null
+
+    /** Pushes the format, with the mode off first if it is new and a mode is on. */
+    fun update(view: CameraView, format: PictureFormat) {
+        val changed = format != last
+        last = format
+        val wanted = format.toCameraView()
+        if (changed && view.pictureFormat != wanted
+            && view.photoMode != CameraView.PhotoMode.NONE) {
+            view.photoMode = CameraView.PhotoMode.NONE
+        }
+        view.pictureFormat = wanted
+    }
+}
+
+/**
  * Pushes [Camera]'s frameRenderer and cameraTextureProvider to the view when they change, rather
  * than on every recomposition. A background replacement or a face mask draws in the renderer's
  * place, and neither an unrelated recomposition nor a new renderer may undo it; once it ends,
@@ -2431,7 +2648,10 @@ private fun CameraImpl(
     colorSpace: ColorSpace,
     pictureFormat: PictureFormat,
     dynamicRange: DynamicRange,
-    extension: Extension,
+    photoMode: PhotoMode,
+    // The deprecated extension the mode was named as, which runs only through the camera's own
+    // processing, or null for a photo mode.
+    @Suppress("DEPRECATION") extension: Extension?,
     pictureQuality: Int,
     stabilizationEnabled: Boolean,
     stabilizationMode: StabilizationMode? = null,
@@ -2444,6 +2664,7 @@ private fun CameraImpl(
     shutterSoundEnabled: Boolean,
     @RawRes shutterSound: Int,
     captureDelayMillis: Long,
+    aspectRatio: AspectRatio = AspectRatio.AUTO,
     onCountdown: (remainingMillis: Long) -> Unit,
     onCountdownCancelled: () -> Unit,
     gridEnabled: Boolean,
@@ -2458,11 +2679,26 @@ private fun CameraImpl(
     audioGain: Float = 0f,
     audioMuted: Boolean = false,
     windNoiseReductionEnabled: Boolean = false,
+    @CameraView.Voice voice: Int = CameraView.VOICE_NONE,
+    pitch: Float = 1f,
     onAudioLevel: ((peakDbfs: Float, rmsDbfs: Float) -> Unit)? = null,
     exposureLocked: Boolean = false,
     whiteBalanceLocked: Boolean = false,
     focusLocked: Boolean = false,
     metering: Metering = Metering.MATRIX,
+    zebraEnabled: Boolean = false,
+    zebraThreshold: Float = CameraSettings.DEFAULT_ZEBRA_THRESHOLD,
+    zebraColor: Color = Color.Unspecified,
+    falseColorEnabled: Boolean = false,
+    onHistogram: ((histogram: Histogram) -> Unit)? = null,
+    onWaveform: ((waveform: Waveform) -> Unit)? = null,
+    videoFrameRate: Int = CameraView.VIDEO_FRAME_RATE_AUTO,
+    videoCodec: VideoCodec = VideoCodec.AUTO,
+    videoBitRate: Int = CameraView.VIDEO_BIT_RATE_AUTO,
+    timecodeEnabled: Boolean = false,
+    focusDistance: Float? = null,
+    focusPeakingEnabled: Boolean = false,
+    focusPeakingColor: Color = Color.Unspecified,
     lens: CameraLens? = null,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
@@ -2516,6 +2752,15 @@ private fun CameraImpl(
     // measure its sound.
     val audioLevelListener = remember {
         CameraView.OnAudioLevelListener { peak, rms -> currentOnAudioLevel?.invoke(peak, rms) }
+    }
+    val currentOnHistogram by rememberUpdatedState(onHistogram)
+    val currentOnWaveform by rememberUpdatedState(onWaveform)
+    // Installed only while a callback is given, since a listener is what starts the counting.
+    val histogramListener = remember {
+        CameraView.OnHistogramListener { histogram -> currentOnHistogram?.invoke(histogram) }
+    }
+    val waveformListener = remember {
+        CameraView.OnWaveformListener { waveform -> currentOnWaveform?.invoke(waveform) }
     }
 
     // Takes the camera as an argument rather than closing over it, because it is declared ahead of
@@ -2617,6 +2862,7 @@ private fun CameraImpl(
     }
 
     val frameEffects = remember { FrameEffectSync() }
+    val pictureFormats = remember { PictureFormatSync() }
 
     // Cache our camera controller.
     val cameraController = remember(cameraView) {
@@ -2647,48 +2893,11 @@ private fun CameraImpl(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
 
-        // Listen to Display changes
-        val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-        val displayListener = object : DisplayListener {
-            var lastKnownWidth: Int = -1
-            var lastKnownHeight: Int = -1
-            var lastKnownRotation: Int = -1
-
-            override fun onDisplayAdded(displayId: Int) {}
-
-            override fun onDisplayRemoved(displayId: Int) {}
-
-            @SuppressLint("WrongConstant", "MissingPermission")
-            override fun onDisplayChanged(displayId: Int) {
-                if (cameraView.display?.displayId != displayId) {
-                    return
-                }
-
-                val display = cameraView.display ?: return
-                val displaySize = Point()
-                @Suppress("DEPRECATION")
-                display.getRealSize(displaySize)
-                val width = displaySize.x
-                val height = displaySize.y
-                if (lastKnownWidth == width && lastKnownHeight == height && lastKnownRotation == display.rotation) {
-                    return
-                }
-
-                lastKnownWidth = width
-                lastKnownHeight = height
-                lastKnownRotation = display.rotation
-
-                if (cameraView.isOpen) {
-                    cameraView.close()
-                    cameraView.open()
-                }
-            }
-        }
-        displayManager.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+        // A rotation is the view's own to follow: it turns the preview without closing the camera,
+        // and a recreated activity brings a new view with the same settings.
 
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            displayManager.unregisterDisplayListener(displayListener)
 
             val sparseArray = SparseArray<Parcelable>()
             cameraView.saveHierarchyState(sparseArray)
@@ -2703,6 +2912,8 @@ private fun CameraImpl(
             cameraView.setOnZoomChangedListener(null)
             cameraView.setOnGestureListener(null)
             cameraView.setOnAudioLevelListener(null)
+            cameraView.setOnHistogramListener(null)
+            cameraView.setOnWaveformListener(null)
         }
     }
 
@@ -2743,12 +2954,15 @@ private fun CameraImpl(
         view.exposureCompensation = exposureCompensation
         view.isTorchEnabled = torchEnabled
         view.colorSpace = colorSpace.toCameraView()
-        view.pictureFormat = pictureFormat.toCameraView()
+        pictureFormats.update(view, pictureFormat)
         if (view.dynamicRange != dynamicRange.toCameraView()) {
             view.dynamicRange = dynamicRange.toCameraView()
         }
-        if (view.extension != extension.toCameraView()) {
-            view.extension = extension.toCameraView()
+        // The view leaves a mode it already has alone, so neither rebuilds the session for it.
+        if (extension != null) {
+            view.applyExtension(extension)
+        } else {
+            view.photoMode = photoMode.toCameraView()
         }
         view.pictureQuality = pictureQuality
         if (stabilizationMode != null) {
@@ -2776,6 +2990,9 @@ private fun CameraImpl(
         view.isShutterSoundEnabled = shutterSoundEnabled
         view.shutterSound = shutterSound
         view.captureDelay = captureDelayMillis
+        if (view.aspectRatio != aspectRatio.toCameraView()) {
+            view.aspectRatio = aspectRatio.toCameraView()
+        }
         view.isGridEnabled = gridEnabled
         view.isLevelEnabled = levelEnabled
         view.isBarcodeHighlightEnabled = barcodeHighlightEnabled
@@ -2803,6 +3020,8 @@ private fun CameraImpl(
         view.audioGain = audioGain
         view.isAudioMuted = audioMuted
         view.isWindNoiseReductionEnabled = windNoiseReductionEnabled
+        view.voice = voice
+        view.pitch = pitch
         view.setOnAudioLevelListener(if (onAudioLevel != null) audioLevelListener else null)
         if (view.isExposureLocked != exposureLocked) {
             view.isExposureLocked = exposureLocked
@@ -2816,13 +3035,31 @@ private fun CameraImpl(
         if (view.metering != metering.toCameraView()) {
             view.metering = metering.toCameraView()
         }
+        view.isZebraEnabled = zebraEnabled
+        view.applyZebraThreshold(zebraThreshold)
+        view.applyZebraColor(if (zebraColor.isSpecified) zebraColor.toArgb() else null)
+        view.isFalseColorEnabled = falseColorEnabled
+        view.setOnHistogramListener(if (onHistogram != null) histogramListener else null)
+        view.setOnWaveformListener(if (onWaveform != null) waveformListener else null)
+        view.videoFrameRate = videoFrameRate
+        view.videoCodec = videoCodec.toCameraView()
+        view.videoBitRate = videoBitRate
+        view.isTimecodeEnabled = timecodeEnabled
+        val diopters = focusDistance ?: CameraView.FOCUS_DISTANCE_AUTO
+        if (view.focusDistance != diopters) {
+            view.focusDistance = diopters
+        }
+        view.isFocusPeakingEnabled = focusPeakingEnabled
+        view.applyFocusPeakingColor(
+            if (focusPeakingColor.isSpecified) focusPeakingColor.toArgb() else null)
         // Picking one reconfigures the camera, so only a change reaches the view.
         if (view.lens != lens) {
             view.lens = lens
         }
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
-        // What the camera can do depends on what it has just been asked for - a lens, an extension
-        // and a zoom each change the answers - so the snapshot is taken after the settings land.
+        // What the camera can do depends on what it has just been asked for - a lens, a photo
+        // mode and a zoom each change the answers - so the snapshot is taken after the settings
+        // land.
         publishState(view)
     }, modifier = modifier)
 }

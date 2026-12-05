@@ -5,6 +5,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
@@ -31,6 +32,7 @@ import org.junit.runner.RunWith;
 import org.mockito.Mockito;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowCamera;
@@ -60,8 +62,16 @@ public class LegacyCameraModuleTest {
     private static class TestCameraView extends CameraView {
         private final SurfaceTexture mSurfaceTexture = new SurfaceTexture(0);
 
+        /** The rotation the device's screen is held at, as the module reads it. */
+        int displayRotation;
+
         TestCameraView(Context context) {
             super(context);
+        }
+
+        @Override
+        protected int getDisplayRotation() {
+            return displayRotation;
         }
 
         @Override
@@ -97,6 +107,29 @@ public class LegacyCameraModuleTest {
         info.facing = facing;
         info.orientation = orientation;
         ShadowCamera.addCameraInfo(id, info);
+    }
+
+    /**
+     * Turned a half turn while previewing, which changes no layout, the old API turns its
+     * preview by its display orientation, with the camera it has open.
+     */
+    @Test
+    public void turningTheDeviceTurnsThePreviewWithoutReopening() {
+        cameraView.displayRotation = 90;
+        module.open();
+        Camera camera = ReflectionHelpers.getField(module, "mCamera");
+        assertEquals("the back camera, mounted at 90, held at 90",
+                0, Shadows.shadowOf(camera).getDisplayOrientation());
+
+        // Robolectric's camera writes each display orientation into the camera's own info, as if
+        // it were the sensor's; put the sensor back as a real camera never changes it.
+        addCamera(0, Camera.CameraInfo.CAMERA_FACING_BACK, 90);
+        cameraView.displayRotation = 270;
+        module.onDeviceTurned();
+
+        assertSame("the same camera, never reopened", camera,
+                ReflectionHelpers.getField(module, "mCamera"));
+        assertEquals(180, Shadows.shadowOf(camera).getDisplayOrientation());
     }
 
     @Test

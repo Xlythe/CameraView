@@ -72,12 +72,19 @@ public class CameraViewStateTest {
         cameraView.setImageConfirmationEnabled(true);
         cameraView.setVideoConfirmationEnabled(true);
         cameraView.setMatchPreviewAspectRatio(false);
+        cameraView.setAspectRatio(CameraView.AspectRatio.RATIO_16_9);
         cameraView.setDynamicRange(CameraView.DynamicRange.HDR);
         cameraView.setStabilizationEnabled(true);
         cameraView.setTimeLapseSpeed(30);
         cameraView.setMotionPhotoEnabled(true);
         cameraView.setSlowMotionFrameRate(240);
+        cameraView.setVideoFrameRate(24);
+        cameraView.setVideoCodec(CameraView.VideoCodec.HEVC);
+        cameraView.setVideoBitRate(25_000_000);
+        cameraView.setTimecodeEnabled(true);
         cameraView.setExposureCompensation(3);
+        cameraView.setFocusDistance(2.5f);
+        cameraView.setFocusPeakingEnabled(true);
         cameraView.setWhiteBalance(CameraView.WhiteBalance.SHADE);
         cameraView.setColorTemperature(4500);
         cameraView.setColorTint(-12);
@@ -95,12 +102,19 @@ public class CameraViewStateTest {
         assertTrue(restored.isImageConfirmationEnabled());
         assertTrue(restored.isVideoConfirmationEnabled());
         assertFalse(restored.isMatchPreviewAspectRatioEnabled());
+        assertEquals(CameraView.AspectRatio.RATIO_16_9, restored.getAspectRatio());
         assertEquals(CameraView.DynamicRange.HDR, restored.getDynamicRange());
         assertTrue(restored.isStabilizationEnabled());
         assertEquals(30, restored.getTimeLapseSpeed());
         assertTrue(restored.isMotionPhotoEnabled());
         assertEquals(240, restored.getSlowMotionFrameRate());
+        assertEquals(24, restored.getVideoFrameRate());
+        assertEquals(CameraView.VideoCodec.HEVC, restored.getVideoCodec());
+        assertEquals(25_000_000, restored.getVideoBitRate());
+        assertTrue(restored.isTimecodeEnabled());
         assertEquals(3, restored.getExposureCompensation());
+        assertEquals(2.5f, restored.getFocusDistance(), 0f);
+        assertTrue(restored.isFocusPeakingEnabled());
         assertEquals(CameraView.WhiteBalance.SHADE, restored.getWhiteBalance());
         assertEquals(4500, restored.getColorTemperature());
         assertEquals(-12, restored.getColorTint());
@@ -386,9 +400,9 @@ public class CameraViewStateTest {
 
     @Test
     public void thePreviewViewsAreBuiltAndHiddenUntilNeeded() {
-        // The preview, the confirmation view, the sweep guide, the grid, the level, the countdown
-        // and the focus reticle.
-        assertEquals(7, cameraView.getChildCount());
+        // The preview, the exposure tools, the confirmation view, the sweep guide, the grid, the
+        // level, the countdown, focus peaking and the focus reticle.
+        assertEquals(9, cameraView.getChildCount());
         assertNotNull(cameraView.asTextureView());
         assertEquals(View.VISIBLE, cameraView.asTextureView().getVisibility());
     }

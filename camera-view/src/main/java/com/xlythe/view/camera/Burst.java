@@ -57,6 +57,17 @@ public final class Burst {
         void onBurstFinished();
     }
 
+    /** Adds to each picture's file once it is written, before the app hears of it. */
+    public interface Finisher {
+        /**
+         * What to add to a picture's file, run on the burst's thread for saves, or null where
+         * there is nothing to add, which reports the picture at once.
+         */
+        @MainThread
+        @Nullable
+        Runnable finishing(@NonNull File file);
+    }
+
     /** Where every picture of the burst is written. */
     private final File mDirectory;
 
@@ -89,6 +100,10 @@ public final class Burst {
 
     /** What runs once the burst is stopped short of its count, or finishes. */
     private final List<Runnable> mOnStopped = new ArrayList<>();
+
+    /** What each picture's file is finished with before it is reported, or null for nothing. */
+    @Nullable
+    private Finisher mFinisher;
 
     /** Whether the burst has been stopped short of its count, or has finished. */
     private boolean mStopped;
@@ -153,22 +168,43 @@ public final class Burst {
                 mHeif ? "heic" : "jpg"));
     }
 
-    /** Reports a picture written to a file from {@link #nextFile}. */
-    public void onPictureTaken(@NonNull File file) {
-        if (mHeif && !mFinished && Build.VERSION.SDK_INT >= 28) {
-            // On the saving thread, so the pictures still land in the order they were taken,
-            // and still pending meanwhile, so the burst doesn't finish before its last one.
-            EXECUTOR.execute(() -> {
-                HeifPictures.rewrite(file, mHeifQuality);
-                mHandler.post(() -> report(file));
-            });
-            restartStallTimeout();
-            return;
-        }
-        report(file);
+    /**
+     * Has each picture's file finished before it is reported, on the burst's thread for saves,
+     * so pictures are still reported in the order they were taken.
+     */
+    public void setFinisher(@Nullable Finisher finisher) {
+        mFinisher = finisher;
     }
 
-    /** Hands a picture written to a file from {@link #nextFile} on to the callback. */
+    /** Reports a picture written to a file from {@link #nextFile}. */
+    public void onPictureTaken(@NonNull File file) {
+        Finisher finisher = mFinisher;
+        Runnable finishing = finisher == null || mFinished ? null : finisher.finishing(file);
+        boolean heif = mHeif && !mFinished && Build.VERSION.SDK_INT >= 28;
+        if (finishing == null && !heif) {
+            report(file);
+            return;
+        }
+        // On the saving thread, so the pictures still land in the order they were taken, and
+        // still pending meanwhile, so the burst does not end before it is reported. Its motion
+        // goes in first, and the HEIF rewrite carries it across.
+        EXECUTOR.execute(() -> {
+            if (finishing != null) {
+                try {
+                    finishing.run();
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Failed to finish " + file, e);
+                }
+            }
+            if (heif && Build.VERSION.SDK_INT >= 28) {
+                HeifPictures.rewrite(file, mHeifQuality);
+            }
+            mHandler.post(() -> report(file));
+        });
+        restartStallTimeout();
+    }
+
+    /** Hands a written picture to the callback, unless the burst has already given up on it. */
     private void report(@NonNull File file) {
         if (mFinished) {
             // Landed after the burst gave up on it, and after the app was told how many there

@@ -132,7 +132,7 @@ final class CameraMotionTrack {
 
     /** A type the spec defines, from its number, which is one of them. */
     @MediaTags.MotionSample.Type
-    private static int typeOf(int number) {
+    static int typeOf(int number) {
         switch (number) {
             case 0:
                 return MediaTags.MotionSample.TYPE_ANGLE_AXIS;
