@@ -622,7 +622,7 @@ Recordings can be held to a steady frame rate the camera lists, encoded with a c
 has, at a bit rate of your choosing, and stamped with a timecode, the time of day of their first
 frame, which editors show as the clip's start. Each is read when a recording starts. A frame rate
 or codec the camera can't do is recorded at its own, and a bit rate is held to the encoder's
-range. A time-lapse keeps the camera's own frame rate and codec.
+range. A time-lapse keeps its own frame rate; codec and bit rate apply.
 ```java
 if (mCameraView.getSupportedVideoFrameRates().contains(24)) {
   mCameraView.setVideoFrameRate(24);

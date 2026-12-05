@@ -268,6 +268,52 @@ public class LegacyCaptureTest {
         }
     }
 
+    /**
+     * A time-lapse takes the codec asked for, as any recording does, and keeps the profile's frame
+     * rate, which the recorder's capture rate is worked out from.
+     */
+    @Test
+    public void aTimeLapseTakesTheCodecAndKeepsItsFrameRate() throws IOException {
+        ShadowMediaCodecList.reset();
+        MediaFormat format = new MediaFormat();
+        format.setString(MediaFormat.KEY_MIME, MediaFormat.MIMETYPE_VIDEO_HEVC);
+        MediaCodecInfo.CodecProfileLevel level = new MediaCodecInfo.CodecProfileLevel();
+        level.profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain;
+        level.level = MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51;
+        ShadowMediaCodecList.addCodec(MediaCodecInfoBuilder.newBuilder()
+                .setName("test.hevc.encoder")
+                .setIsEncoder(true)
+                .setCapabilities(MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+                        .setMediaFormat(format)
+                        .setIsEncoder(true)
+                        .setProfileLevels(new MediaCodecInfo.CodecProfileLevel[] {level})
+                        .setColorFormats(new int[] {
+                                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface})
+                        .build())
+                .build());
+        try {
+            module.setTimeLapseSpeed(10);
+            module.open();
+            idle();
+            module.setVideoCodec(CameraView.VideoCodec.HEVC);
+            File file = File.createTempFile("legacy-time-lapse", ".mp4");
+            file.deleteOnExit();
+
+            module.startRecording(file);
+            idle();
+            ShadowMediaRecorder recorder = Shadows.shadowOf(
+                    ShadowGeotaggingMediaRecorder.getLastRecorder());
+            assertEquals(MediaRecorder.VideoEncoder.HEVC, recorder.getVideoEncoder());
+            Double captureRate = ShadowGeotaggingMediaRecorder.getLastCaptureRate();
+            assertNotNull(captureRate);
+            assertEquals("its own frame rate over the speed", 3.0, captureRate, 1e-9);
+            module.stopRecording();
+            idle();
+        } finally {
+            ShadowMediaCodecList.reset();
+        }
+    }
+
     /** With no encoder for a codec, the recording keeps the profile's own. */
     @Test
     public void aCodecWithNoEncoderKeepsTheProfiles() throws IOException {

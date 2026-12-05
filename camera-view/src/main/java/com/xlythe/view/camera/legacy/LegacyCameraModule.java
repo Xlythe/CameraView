@@ -1066,8 +1066,8 @@ public class LegacyCameraModule extends ICameraModule {
 
         int timeLapseSpeed = getTimeLapseSpeed();
         // Read while the camera is still the app's: from unlock() until the recorder starts, the
-        // camera service refuses its parameters. A time-lapse is written in the camera's own
-        // codec, at its profile's rate.
+        // camera service refuses its parameters. A time-lapse keeps its profile's frame rate,
+        // which its capture rate is worked out from.
         int frameRate = timeLapseSpeed == 1 ? steadyFrameRate() : 0;
         if (frameRate > 0) {
             // Held steady, rather than slowed in the dark, to the rate the file is written at.
@@ -1096,12 +1096,13 @@ public class LegacyCameraModule extends ICameraModule {
         }
         mVideoRecorder.setVideoSource(MediaRecorder.VideoSource.DEFAULT);
         CamcorderProfile profile = chooseProfile();
-        CameraView.VideoCodec codec =
-                timeLapseSpeed == 1 ? videoCodec() : CameraView.VideoCodec.AUTO;
+        CameraView.VideoCodec codec = videoCodec();
         if (timeLapseSpeed > 1) {
             // The camera hands its frames straight to the recorder, which keeps one in every
             // timeLapseSpeed of them itself.
-            TimeLapse.setUpRecorder(mVideoRecorder, profile, timeLapseSpeed);
+            TimeLapse.setUpRecorder(mVideoRecorder, profile, timeLapseSpeed,
+                    codec == CameraView.VideoCodec.AUTO ? profile.videoCodec
+                            : VideoFormats.mediaRecorderEncoder(codec));
         } else if (codec != CameraView.VideoCodec.AUTO || frameRate > 0) {
             VideoFormats.setProfile(mVideoRecorder, profile, codec == CameraView.VideoCodec.AUTO
                     ? profile.videoCodec : VideoFormats.mediaRecorderEncoder(codec), frameRate);

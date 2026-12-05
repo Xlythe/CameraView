@@ -990,9 +990,10 @@ class VideoSession extends PictureSession {
             try {
                 mRecorderSurface = null;
                 boolean timeLapse = mTimeLapseSpeed > 1;
-                // A time-lapse is written in the camera's own codec, at its profile's rate.
+                // A time-lapse keeps its profile's frame rate, which its capture rate is worked
+                // out from; the codec asked for applies to it as to any other recording.
                 mFrameRate = mHighSpeed == null && !timeLapse ? steadyFrameRate() : 0;
-                CameraView.VideoCodec codec = timeLapse ? CameraView.VideoCodec.AUTO : videoCodec();
+                CameraView.VideoCodec codec = videoCodec();
                 long maxDuration = mCameraView.getMaxVideoDuration();
                 mSessionDurationLimitMillis = sessionDurationLimitMillis(
                         mTimeLapseSpeed, maxDuration, Build.VERSION.SDK_INT);
@@ -1012,7 +1013,9 @@ class VideoSession extends PictureSession {
                     setUpSlowMotion(profile, mHighSpeed, codec);
                 } else if (timeLapse) {
                     TimeLapse.setUpRecorder(mMediaRecorder, profile,
-                            mWrittenByCamera ? mTimeLapseSpeed : 1);
+                            mWrittenByCamera ? mTimeLapseSpeed : 1,
+                            codec == CameraView.VideoCodec.AUTO ? profile.videoCodec
+                                    : VideoFormats.mediaRecorderEncoder(codec));
                     mTimeLapse = mWrittenByCamera
                             ? null : new TimeLapse(mTimeLapseSpeed, profile.videoFrameRate,
                                     mSessionDurationLimitMillis);

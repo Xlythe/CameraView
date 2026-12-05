@@ -3148,12 +3148,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     ? QualitySelector.from(Quality.FHD,
                             FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
                     : createQualitySelector());
-            // An HDR recording is left to CameraX's own codec, the HEVC HDR video is played in,
-            // and a time-lapse to the camera's own codec and frame rate, as on every backend.
+            // An HDR recording is left to CameraX's own codec, the HEVC HDR video is played in. A
+            // time-lapse, drawn in SDR, takes the codec asked for and keeps its own frame rate,
+            // as on every backend.
             boolean hdr = cameraInfo != null && mTimeLapse == null
                     && !DynamicRange.SDR.equals(selectedDynamicRange(cameraInfo));
-            CameraView.VideoCodec codec = hdr || mTimeLapse != null
-                    ? CameraView.VideoCodec.AUTO : videoCodec();
+            CameraView.VideoCodec codec = hdr ? CameraView.VideoCodec.AUTO : videoCodec();
             applyVideoFormat(recorderBuilder, codec,
                     VideoFormats.clampBitRate(codec, getVideoBitRate()));
             recorder = recorderBuilder.build();

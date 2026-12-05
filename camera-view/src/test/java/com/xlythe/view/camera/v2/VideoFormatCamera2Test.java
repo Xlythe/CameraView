@@ -142,6 +142,22 @@ public class VideoFormatCamera2Test {
         assertEquals(MediaRecorder.OutputFormat.MPEG_4, recorder().getOutputFormat());
     }
 
+    /**
+     * A time-lapse takes the codec asked for, as any recording does, and keeps its own frame rate,
+     * which its capture rate is worked out from, rather than a steady rate asked for.
+     */
+    @Test
+    public void aTimeLapseTakesTheCodecAndKeepsItsFrameRate() {
+        addEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC, "1000-100000000");
+        module.setVideoCodec(CameraView.VideoCodec.HEVC);
+        module.setVideoFrameRate(24);
+        module.setTimeLapseSpeed(10);
+        record();
+
+        assertEquals(MediaRecorder.VideoEncoder.HEVC, recorder().getVideoEncoder());
+        assertEquals(PROFILE_FRAME_RATE, recorder().getVideoFrameRate());
+    }
+
     /** A codec this device has no encoder for is recorded with the camera's own. */
     @Test
     public void aCodecWithNoEncoderIsLeftToTheCamera() {
