@@ -20,7 +20,10 @@ import androidx.annotation.RequiresPermission;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.WorkerThread;
 
+import com.xlythe.view.camera.AppAudioProcessor;
+import com.xlythe.view.camera.AudioProcessor;
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.RecordingVoice;
 import com.xlythe.view.camera.VideoStream;
 
 import java.io.IOException;
@@ -176,9 +179,8 @@ public class AudioRecorder {
               public void run() {
                 setThreadPriority(THREAD_PRIORITY_AUDIO);
 
-                PcmSource source = VoicedSource.of(mSourceFactory.open(
-                        mPreferredSampleRate, mPreferredChannelCount, mOptions),
-                        mOptions.getVoice(), mOptions.getPitch());
+                PcmSource source = ProcessedSource.of(mSourceFactory.open(
+                        mPreferredSampleRate, mPreferredChannelCount, mOptions), mOptions);
                 if (source == null) {
                   Log.w(TAG, "Failed to start recording audio");
                   mIsAlive = false;
@@ -506,6 +508,9 @@ public class AudioRecorder {
     /** The pitch of the voice as a ratio, 1 as spoken, applied ahead of {@link #mVoice}. */
     private final float mPitch;
 
+    /** The app's own processor, applied after the voice, or null for none. */
+    @Nullable private final AudioProcessor mProcessor;
+
     public Options(@Nullable byte[] playbackCapabilities, boolean noiseSuppression,
         boolean echoCancellation, boolean automaticGainControl,
         @Nullable DeliveryMeter deliveryMeter) {
@@ -521,6 +526,20 @@ public class AudioRecorder {
     public Options(@Nullable byte[] playbackCapabilities, boolean noiseSuppression,
         boolean echoCancellation, boolean automaticGainControl,
         @Nullable DeliveryMeter deliveryMeter, @CameraView.Voice int voice, float pitch) {
+      this(playbackCapabilities, noiseSuppression, echoCancellation, automaticGainControl,
+          deliveryMeter, voice, pitch, null);
+    }
+
+    /**
+     * The options, with an effect on the voice, its pitch and the app's own processor, as the
+     * camera's microphone is set to ({@link CameraView#setVoice}, {@link CameraView#setPitch},
+     * {@link CameraView#setAudioProcessor}).
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public Options(@Nullable byte[] playbackCapabilities, boolean noiseSuppression,
+        boolean echoCancellation, boolean automaticGainControl,
+        @Nullable DeliveryMeter deliveryMeter, @CameraView.Voice int voice, float pitch,
+        @Nullable AudioProcessor processor) {
       mPlaybackCapabilities = playbackCapabilities == null ? null : playbackCapabilities.clone();
       mNoiseSuppression = noiseSuppression;
       mEchoCancellation = echoCancellation;
@@ -528,6 +547,7 @@ public class AudioRecorder {
       mDeliveryMeter = deliveryMeter;
       mVoice = voice;
       mPitch = pitch;
+      mProcessor = processor;
     }
 
     @Nullable
@@ -560,55 +580,68 @@ public class AudioRecorder {
     float getPitch() {
       return mPitch;
     }
+
+    @Nullable
+    AudioProcessor getProcessor() {
+      return mProcessor;
+    }
   }
 
   /**
-   * A source whose PCM goes through voice effects as it is read, so whatever the stream does
-   * with it next, sending it as it is or encoding it, carries the changed voice.
+   * A source whose PCM goes through the voice and the app's processor as it is read, so whatever
+   * the stream does with it next, sending it as it is or encoding it, carries them. They are
+   * started as it opens and stopped as it closes, both on the thread that reads it, as a
+   * recording starts and stops them.
    */
-  static final class VoicedSource implements PcmSource {
+  static final class ProcessedSource implements PcmSource {
     /** Where the PCM comes from. */
     @NonNull private final PcmSource mSource;
 
     /**
-     * The effects it goes through in turn, each prepared for the source's rate and channels:
-     * the pitch first, then the voice, as a video export orders them.
+     * What it goes through in turn, each started for the source's rate and channels: the voice,
+     * its pitch first as a video export orders them, then the app's processor.
      */
-    @NonNull private final VoiceEffects.Effect[] mEffects;
+    @NonNull private final AudioProcessor[] mProcessors;
 
-    private VoicedSource(@NonNull PcmSource source, @NonNull VoiceEffects.Effect... effects) {
+    /** The PCM read, as samples for the processors, reused. Only the reading thread. */
+    @NonNull private short[] mSamples = new short[0];
+
+    @WorkerThread
+    private ProcessedSource(@NonNull PcmSource source, @NonNull AudioProcessor... processors) {
       mSource = source;
-      mEffects = effects;
-      for (VoiceEffects.Effect effect : effects) {
-        effect.prepare(source.getSampleRate(), source.getChannelCount());
+      mProcessors = processors;
+      for (AudioProcessor processor : processors) {
+        processor.onAudioStarted(source.getSampleRate(), source.getChannelCount());
       }
     }
 
     /**
-     * A source changed by a pitch and a voice, or the source as it is for neither, or null for
-     * null.
+     * A source changed by the voice, its pitch and the app's processor the options carry, or the
+     * source as it is for none of them, or null for null.
      */
     @Nullable
-    static PcmSource of(@Nullable PcmSource source, @CameraView.Voice int voice, float pitch) {
+    @WorkerThread
+    static PcmSource of(@Nullable PcmSource source, @NonNull Options options) {
       if (source == null) {
         return null;
       }
-      VoiceEffects.Effect pitched = VoiceEffects.pitch(pitch);
-      VoiceEffects.Effect voiced = VoiceEffects.of(voice);
-      if (pitched != null && voiced != null) {
-        return new VoicedSource(source, pitched, voiced);
-      } else if (pitched != null) {
-        return new VoicedSource(source, pitched);
-      } else if (voiced != null) {
-        return new VoicedSource(source, voiced);
+      List<AudioProcessor> processors = new ArrayList<>(2);
+      RecordingVoice voice = RecordingVoice.of(options.getVoice(), options.getPitch());
+      if (voice != null) {
+        processors.add(voice);
       }
-      return source;
+      AudioProcessor app = options.getProcessor();
+      if (app != null) {
+        processors.add(new AppAudioProcessor(app));
+      }
+      return processors.isEmpty()
+              ? source : new ProcessedSource(source, processors.toArray(new AudioProcessor[0]));
     }
 
-    /** The effects, in the order the PCM goes through them. */
+    /** The processors, in the order the PCM goes through them. */
     @NonNull
-    VoiceEffects.Effect[] getEffects() {
-      return mEffects.clone();
+    AudioProcessor[] getProcessors() {
+      return mProcessors.clone();
     }
 
     @Override
@@ -631,17 +664,48 @@ public class AudioRecorder {
     public int read(@NonNull byte[] buffer, int offset, int length) {
       int read = mSource.read(buffer, offset, length);
       if (read > 0 && read <= length) {
-        for (VoiceEffects.Effect effect : mEffects) {
-          effect.processPcm16(buffer, offset, read);
-        }
+        process(buffer, offset, read);
       }
       return read;
+    }
+
+    /**
+     * Runs the processors over 16-bit little-endian PCM in place. Whole frames only: bytes that
+     * end partway through one are left as they are.
+     */
+    @WorkerThread
+    private void process(@NonNull byte[] buffer, int offset, int length) {
+      int channels = Math.max(1, mSource.getChannelCount());
+      int count = length / BYTES_PER_SAMPLE;
+      count -= count % channels;
+      if (count == 0) {
+        return;
+      }
+      if (mSamples.length < count) {
+        mSamples = new short[count];
+      }
+      for (int i = 0, at = offset; i < count; i++, at += BYTES_PER_SAMPLE) {
+        mSamples[i] = (short) ((buffer[at] & 0xFF) | (buffer[at + 1] << 8));
+      }
+      for (AudioProcessor processor : mProcessors) {
+        processor.onProcessAudio(mSamples, 0, count);
+      }
+      for (int i = 0, at = offset; i < count; i++, at += BYTES_PER_SAMPLE) {
+        buffer[at] = (byte) mSamples[i];
+        buffer[at + 1] = (byte) (mSamples[i] >> 8);
+      }
     }
 
     @WorkerThread
     @Override
     public void close() {
-      mSource.close();
+      try {
+        for (AudioProcessor processor : mProcessors) {
+          processor.onAudioStopped();
+        }
+      } finally {
+        mSource.close();
+      }
     }
   }
 
