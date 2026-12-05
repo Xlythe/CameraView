@@ -92,6 +92,18 @@
                 android:layout_marginStart="16dp"
                 android:text="@string/stream_captions" />
 
+            <CheckBox
+                android:id="@+id/robot_voice"
+                style="@style/ViewerChoice"
+                android:layout_marginStart="16dp"
+                android:text="@string/stream_robot_voice" />
+
+            <CheckBox
+                android:id="@+id/chipmunk_voice"
+                style="@style/ViewerChoice"
+                android:layout_marginStart="16dp"
+                android:text="@string/stream_chipmunk_voice" />
+
         </LinearLayout>
 
     </RelativeLayout>
