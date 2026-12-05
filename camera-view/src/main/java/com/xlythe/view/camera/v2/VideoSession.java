@@ -755,6 +755,14 @@ class VideoSession extends PictureSession {
     }
 
     /**
+     * Whether this recording is a time-lapse a renderer draws, which keeps its own schedule of
+     * frames, and so pauses that rather than its recorder.
+     */
+    boolean drawsTimeLapse() {
+        return mVideoSurface.mTimeLapse != null;
+    }
+
+    /**
      * Whether this recording is written by an {@link HlgRecorder} rather than MediaRecorder,
      * which is known once the recorder is built.
      */
@@ -965,6 +973,19 @@ class VideoSession extends PictureSession {
             Log.w(TAG, "Max duration for recording reached");
             finishLimitedRecording();
         };
+
+        /**
+         * How long is left, in milliseconds of recording, until {@link
+         * #mSessionDurationLimitReached} ends the recording, as of {@link #mLimitCountedFrom}.
+         * The time paused does not count.
+         */
+        private long mLimitRemainingMillis;
+
+        /**
+         * When the recording last started or resumed, in milliseconds on the uptime clock, from
+         * which the time left until the limit is counted down.
+         */
+        private long mLimitCountedFrom;
 
         /**
          * How far the file is tagged to be turned clockwise when it is shown, which is the turn a
@@ -1342,17 +1363,15 @@ class VideoSession extends PictureSession {
                 if (mSessionDurationLimitMillis > 0) {
                     // How long it takes to record that much of a time-lapse. A renderer's
                     // time-lapse keeps no frame past the limit, so a late stop adds none.
+                    mLimitRemainingMillis = mSessionDurationLimitMillis * mTimeLapseSpeed;
+                    mLimitCountedFrom = SystemClock.uptimeMillis();
                     mCameraView.getHandler().postDelayed(mSessionDurationLimitReached,
-                            mSessionDurationLimitMillis * mTimeLapseSpeed);
+                            mLimitRemainingMillis);
                 }
                 // Paused before the first frame reached the recorder, or before this recorder
-                // was built again for the same file. An HlgRecorder has no pause, so the module
-                // refuses one for a recording it writes.
-                if (Build.VERSION.SDK_INT >= 24 && mCameraView.isRecordingPaused()
-                        && mMediaRecorder != null) {
-                    long pausedNs = SystemClock.elapsedRealtimeNanos();
-                    mMediaRecorder.pause();
-                    mCameraView.onRecorderPaused(pausedNs);
+                // was built again for the same file.
+                if (mCameraView.isRecordingPaused()) {
+                    pauseRecorder();
                 }
             } catch (IllegalStateException e) {
                 Log.e(TAG, "Unable to start recording", e);
@@ -1365,33 +1384,80 @@ class VideoSession extends PictureSession {
         }
 
         /** Pauses the recorder once started; {@link #startRecording} pauses one that is not. */
-        @RequiresApi(24)
         void pauseRecording() {
-            if (!mIsRecordingVideo || mMediaRecorder == null) {
-                return;
-            }
-            try {
-                long pausedNs = SystemClock.elapsedRealtimeNanos();
-                mMediaRecorder.pause();
-                mCameraView.onRecorderPaused(pausedNs);
-            } catch (IllegalStateException e) {
-                Log.e(TAG, "Unable to pause the recording", e);
+            if (mIsRecordingVideo) {
+                pauseRecorder();
             }
         }
 
         /** Carries a paused recorder on into the same file. */
-        @RequiresApi(24)
         void resumeRecording() {
-            if (!mIsRecordingVideo || mMediaRecorder == null) {
+            if (mIsRecordingVideo) {
+                resumeRecorder();
+            }
+        }
+
+        /**
+         * Pauses whatever writes the file. A time-lapse a renderer draws pauses its schedule
+         * rather than the recorder: MediaRecorder takes the time paused off the frames after it,
+         * on the scale they were taken at, which would put them behind the frames before it on
+         * the time-lapse's compressed one. Its maximum duration's countdown stops too.
+         */
+        private void pauseRecorder() {
+            // Read just before the recorder is told, and passed on once it has paused, so the
+            // camera's motion is left out from the moment its frames are.
+            long pausedNs = SystemClock.elapsedRealtimeNanos();
+            try {
+                if (mHlgRecorder != null && Build.VERSION.SDK_INT >= 34) {
+                    mHlgRecorder.pause();
+                } else if (mTimeLapse != null) {
+                    mTimeLapse.pause();
+                } else if (Build.VERSION.SDK_INT >= 24) {
+                    mMediaRecorder.pause();
+                } else {
+                    return;
+                }
+            } catch (IllegalStateException e) {
+                Log.e(TAG, "Unable to pause the recording", e);
                 return;
             }
+            mCameraView.onRecorderPaused(pausedNs);
+            if (mSessionDurationLimitMillis > 0) {
+                mCameraView.getHandler().removeCallbacks(mSessionDurationLimitReached);
+                mLimitRemainingMillis -= SystemClock.uptimeMillis() - mLimitCountedFrom;
+            }
+        }
+
+        /**
+         * Carries on whatever writes the file, and its maximum duration's countdown. MediaRecorder
+         * keeps a little of each pause in its file; an HlgRecorder, and a time-lapse whose
+         * schedule paused while the recorder ran on, keep none of it.
+         */
+        private void resumeRecorder() {
+            long resumedNs = SystemClock.elapsedRealtimeNanos();
+            long keptNs;
             try {
-                long resumedNs = SystemClock.elapsedRealtimeNanos();
-                mMediaRecorder.resume();
-                mCameraView.onRecorderResumed(resumedNs,
-                        ICameraModule.MEDIA_RECORDER_PAUSE_KEPT_NS);
+                if (mHlgRecorder != null && Build.VERSION.SDK_INT >= 34) {
+                    mHlgRecorder.resume();
+                    keptNs = 0;
+                } else if (mTimeLapse != null) {
+                    mTimeLapse.resume();
+                    keptNs = 0;
+                } else if (Build.VERSION.SDK_INT >= 24) {
+                    mMediaRecorder.resume();
+                    keptNs = ICameraModule.MEDIA_RECORDER_PAUSE_KEPT_NS;
+                } else {
+                    return;
+                }
             } catch (IllegalStateException e) {
                 Log.e(TAG, "Unable to resume the recording", e);
+                return;
+            }
+            mCameraView.onRecorderResumed(resumedNs, keptNs);
+            if (mSessionDurationLimitMillis > 0) {
+                mLimitCountedFrom = SystemClock.uptimeMillis();
+                mCameraView.getHandler().postDelayed(mSessionDurationLimitReached,
+                        Math.max(0, mLimitRemainingMillis));
             }
         }
 
