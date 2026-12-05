@@ -551,13 +551,21 @@ public class CameraView extends FrameLayout {
      * {@link #takePicture(File)}, and the DNG beside it under the same name, so {@code IMG_1.jpg}
      * gets {@code IMG_1.dng}. Either way the capture is reported once, after every file it writes
      * is on disk. {@link #takePicture()} files both in the gallery, under the same name.</p>
+     *
+     * <p>{@link #HEIF} is about half the size of a JPEG at the same quality, and
+     * {@link #takePicture()} files it as {@code .heic}. On the camera2 backend it is the
+     * camera's own HEIC, from Android 10 on a camera that writes one. Elsewhere it is encoded
+     * from the camera's JPEG, from Android 9 on a device with an HEVC encoder: the JPEG is taken
+     * at the highest quality and encoded at {@link #setPictureQuality the picture quality}, with
+     * the same pixels, Exif and XMP. A HEIF has no motion photo clip.</p>
      */
     public enum PictureFormat {
         /** What every camera writes. */
         JPEG,
         ULTRA_HDR,
         RAW,
-        RAW_JPEG
+        RAW_JPEG,
+        HEIF
     }
 
     /**
@@ -1975,7 +1983,14 @@ public class CameraView extends FrameLayout {
      */
     @VisibleForTesting
     static String pictureExtension(PictureFormat format) {
-        return format == PictureFormat.RAW ? ".dng" : ".jpg";
+        switch (format) {
+            case RAW:
+                return ".dng";
+            case HEIF:
+                return ".heic";
+            default:
+                return ".jpg";
+        }
     }
 
     /**
@@ -2315,6 +2330,7 @@ public class CameraView extends FrameLayout {
         // during the call.
         CaptureRequests.Request request = mPictureRequests.begin(file, listener);
         try {
+            mCameraModule.beginPicture(file);
             boolean motionPhoto = mCameraModule.beginMotionPhoto(file);
             // Freezing the preview to show the picture is right for a still, and wrong in the
             // middle of a recording: the recording would freeze with it. A motion photo keeps the
@@ -2342,7 +2358,9 @@ public class CameraView extends FrameLayout {
      * same size, quality and format, mirrored as the preview is, with the same Exif, including
      * where it was taken when the location is known, and drawn through the renderer, filter or
      * mask when one is drawing. Two things differ: the flash never fires, and no picture clicks.
-     * Where the shutter sound is on, or the device requires it, the burst plays a click looped at
+     * In {@link PictureFormat#HEIF}, where each picture is encoded from the camera's JPEG, the
+     * pictures are reported as they are encoded, so more slowly than they are taken. Where the
+     * shutter sound is on, or the device requires it, the burst plays a click looped at
      * its rate while it runs, and a tone once it ends. Image confirmation does not apply. While something is drawing, each picture is drawn and written
      * before the next is taken, so the burst is slower.</p>
      *
@@ -2396,7 +2414,9 @@ public class CameraView extends FrameLayout {
         Log.v(TAG, "Starting a burst");
         String name = new SimpleDateFormat(CAPTURE_NAME, Locale.US).format(new Date());
         BurstDelivery delivery = new BurstDelivery(listener, fileInGallery);
-        Burst burst = new Burst(directory, name, count, delivery);
+        boolean heif = format == PictureFormat.HEIF
+                && mCameraModule.isPictureFormatSupported(PictureFormat.HEIF);
+        Burst burst = new Burst(directory, name, count, heif, getPictureQuality(), delivery);
         delivery.mBurst = burst;
         mBurst = burst;
         mCameraModule.takeBurst(burst);
@@ -4004,9 +4024,12 @@ public class CameraView extends FrameLayout {
      * Whether this camera can write pictures in a given format.
      *
      * <p>While a renderer, filter or mask is drawing, a picture is drawn as the preview shows it
-     * and written as a JPEG, so JPEG is the only format supported. Ultra HDR set beforehand
-     * falls back to JPEG, and a picture taken in RAW or RAW_JPEG set beforehand fails. Every
-     * format the camera writes is supported again once nothing is drawing.</p>
+     * and written as a JPEG, so JPEG, and HEIF encoded from it, are the only formats supported.
+     * Ultra HDR set beforehand falls back to JPEG, and a picture taken in RAW or RAW_JPEG set
+     * beforehand fails. Every format the camera writes is supported again once nothing is
+     * drawing.</p>
+     *
+     * <p>HEIF is supported in sRGB only: in {@link ColorSpace#DISPLAY_P3}, pictures stay JPEG.</p>
      */
     @MainThread
     public boolean isPictureFormatSupported(PictureFormat format) {

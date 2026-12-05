@@ -216,6 +216,19 @@ class CameraSettingsTest {
         assertEquals(camera.maxColorTemperature, state.maxColorTemperature)
     }
 
+    /** HEIF, added after the other formats, is saved by name and comes back as HEIF. */
+    @Test
+    fun aHeifPictureFormatSurvivesRestoration() {
+        val restoration = StateRestorationTester(compose)
+        var settings: CameraSettings? = null
+        restoration.setContent { settings = rememberCameraSettings() }
+        settings!!.pictureFormat = PictureFormat.HEIF
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        assertEquals(PictureFormat.HEIF, settings!!.pictureFormat)
+    }
+
     /**
      * The sound settings reach the camera when they change, and an onAudioLevel callback
      * installs the view's level listener, which a null one takes away again.

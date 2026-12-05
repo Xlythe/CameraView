@@ -107,12 +107,16 @@ enum class ColorSpace {
     DISPLAY_P3
 }
 
-/** The file a picture is written as. See [CameraState.supportedPictureFormats]. */
+/**
+ * The file a picture is written as. See [CameraState.supportedPictureFormats], and
+ * [CameraView.PictureFormat] for what each writes.
+ */
 enum class PictureFormat {
     JPEG,
     ULTRA_HDR,
     RAW,
-    RAW_JPEG
+    RAW_JPEG,
+    HEIF
 }
 
 /** Standard or high dynamic range video. See [CameraState.supportedDynamicRanges]. */
@@ -1303,6 +1307,7 @@ private fun PictureFormat.toCameraView() = when (this) {
     PictureFormat.ULTRA_HDR -> CameraView.PictureFormat.ULTRA_HDR
     PictureFormat.RAW -> CameraView.PictureFormat.RAW
     PictureFormat.RAW_JPEG -> CameraView.PictureFormat.RAW_JPEG
+    PictureFormat.HEIF -> CameraView.PictureFormat.HEIF
 }
 
 private fun DynamicRange.toCameraView() = when (this) {
