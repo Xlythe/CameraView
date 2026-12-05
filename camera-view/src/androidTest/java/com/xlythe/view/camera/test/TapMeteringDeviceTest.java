@@ -122,8 +122,8 @@ public final class TapMeteringDeviceTest {
      * How much more spread one way than the other a backend's regions may be against Camera2's
      * for the same taps. Regions spread over the whole of a 16:9 stream that a 20:9 screen crops
      * are 1.22 times as spread along the cropped axis, and over one that a 16:10 screen crops,
-     * 1.11 times; regions placed through each preview's crop are spread alike both ways, to
-     * within 0.03 on a phone.
+     * 1.11 times. Regions placed through each preview's crop are spread alike both ways to
+     * within 1% on a Galaxy S25 Ultra, a Pixel 6 Pro and the emulator.
      */
     private static final double SPREAD_ALIKE_BY = 0.06;
 
