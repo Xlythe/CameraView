@@ -20,6 +20,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowBuild;
+import org.robolectric.shadows.ShadowSystemProperties;
 
 import java.util.Arrays;
 import java.util.List;
@@ -703,6 +704,51 @@ public class Camera2QuirksTest {
                 CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_FULL);
         assertFalse("and not its back camera",
                 Camera2Quirks.LEGACY_NEW_SESSION_NEEDS_REOPEN.matches(back));
+    }
+
+    @Test
+    public void aPixelWhoseBuildDoesNotReportTheFixHasNoUltraHdr() {
+        phone("Google", "google", "Pixel 9", "tokay");
+        ShadowBuild.setFingerprint(
+                "google/tokay/tokay:17/CP1A.260405.005/1234567:user/release-keys");
+        assertTrue(Camera2Quirks.ULTRA_HDR_TONE_WRONG.matches(back));
+    }
+
+    @Test
+    public void aPixelBuildListedAsFixedKeepsUltraHdr() {
+        phone("Google", "google", "Pixel 9", "tokay");
+        ShadowBuild.setFingerprint(
+                "google/tokay/tokay:16/BP3A.250905.014/13873947:user/release-keys");
+        assertFalse(Camera2Quirks.ULTRA_HDR_TONE_WRONG.matches(back));
+    }
+
+    @Test
+    public void aPixelWhoseSystemReportsTheFixKeepsUltraHdr() {
+        phone("Google", "google", "Pixel 6 Pro", "raven");
+        ShadowBuild.setFingerprint(
+                "google/raven/raven:17/CP1A.260405.005/1234567:user/release-keys");
+        // The platform's answer: alias 5, bit 5 of the first long.
+        ShadowSystemProperties.override("ro.build.backported_fixes.alias_bitset.long_list", "32");
+        assertFalse(Camera2Quirks.ULTRA_HDR_TONE_WRONG.matches(back));
+        ShadowSystemProperties.override("ro.build.backported_fixes.alias_bitset.long_list", "16");
+        assertTrue("another alias's fix isn't this one",
+                Camera2Quirks.ULTRA_HDR_TONE_WRONG.matches(back));
+    }
+
+    @Test
+    @Config(sdk = 33)
+    public void aPixelBeforeApi34KeepsUltraHdr() {
+        phone("Google", "google", "Pixel 7", "panther");
+        assertFalse(Camera2Quirks.ULTRA_HDR_TONE_WRONG.matches(back));
+    }
+
+    @Test
+    public void anotherMakersPhoneKeepsUltraHdr() {
+        phone("samsung", "samsung", "SM-S938B", "pa3q");
+        assertFalse(Camera2Quirks.ULTRA_HDR_TONE_WRONG.matches(back));
+        phone("Google", "Google", "Pixel 9", "tokay");
+        assertFalse("a brand that isn't exactly google, as core-backported-fixes asks",
+                Camera2Quirks.ULTRA_HDR_TONE_WRONG.matches(back));
     }
 
     /** Has a camera report the LEGACY hardware level. */
