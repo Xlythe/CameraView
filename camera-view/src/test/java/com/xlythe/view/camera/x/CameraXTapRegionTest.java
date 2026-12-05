@@ -90,8 +90,6 @@ public class CameraXTapRegionTest {
         ShadowConfigurableCameraDevice.reset();
         ShadowInjectableImageReader.reset();
         ShadowFrameSurfaceTexture.reset();
-        // A provider left by an earlier test class describes that test's cameras.
-        FakeCameraXHost.shutDownCameraX();
         shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.CAMERA);
         CameraView.setDefaultBackend(CameraView.Backend.CAMERA_X);
         host = new FakeCameraXHost();
@@ -107,9 +105,11 @@ public class CameraXTapRegionTest {
 
     @After
     public void tearDown() {
-        host.getCameraView().close();
-        FakeCameraXHost.idle();
-        host.release();
+        if (host != null) {
+            host.getCameraView().close();
+            FakeCameraXHost.idle();
+            host.release();
+        }
         // So no later test, in this class or another, binds against cameras from this one.
         FakeCameraXHost.shutDownCameraX();
         CameraView.setDefaultBackend(CameraView.Backend.AUTO);
