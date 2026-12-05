@@ -47,6 +47,7 @@ The following permissions are required in your AndroidManfiest.xml
 <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 <uses-permission android:name="android.permission.VIBRATE" />
+<uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
 <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
 <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
 ```
@@ -81,10 +82,14 @@ torchEnabled [boolean], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, ni
 auto], stabilizationEnabled [boolean], lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean],
 timeLapseSpeed [1 or more], slowMotionFrameRate [0, or one of supportedSlowMotionFrameRates],
 captureDelayMillis [milliseconds, counted down on screen before each picture and recording;
-cancelCapture() or a tap cancels it], gridEnabled [boolean] and levelEnabled [boolean]. Camera also
-takes frameRenderer [FrameRenderer, see Filters and masks below] and cameraTextureProvider
-[CameraTextureProvider]. Not every camera can do all of these, so CameraState below says which this
-one supports.
+cancelCapture() or a tap cancels it], gridEnabled [boolean], levelEnabled [boolean], whiteBalance
+[auto, daylight, cloudy, shade, twilight, tungsten, fluorescent, warmFluorescent], colorTemperature
+[kelvin from minColorTemperature to maxColorTemperature, or null for the preset], colorTint [-50 to
+50], iso [0 for auto, or minIso to maxIso] and exposureTime [a Duration from minExposureTime to
+maxExposureTime, or null for auto]. Camera also takes onReadings [CameraReadings: ISO, exposure
+time, focus distance and colour temperature, for a pro readout], frameRenderer [FrameRenderer, see
+Filters and masks below] and cameraTextureProvider [CameraTextureProvider]. Not every camera can do
+all of these, so CameraState below says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
@@ -108,8 +113,11 @@ minZoomRatio, maxZoomRatio, zoomPresets, isExposureCompensationSupported,
 minExposureCompensation, maxExposureCompensation, exposureCompensationStep, supportedColorSpaces,
 supportedPictureFormats, supportedDynamicRanges, supportedExtensions, isStabilizationSupported,
 isLowLightBoostSupported, isMotionPhotoSupported, isSnapshotWhileRecordingSupported, isFaceDetectionSupported,
-horizontalFieldOfView, verticalFieldOfView, isRecording, isAnalyzingFrames, isFrameEffectSupported,
-isReplacingBackground, isCapturingPanorama and supportedSlowMotionFrameRates.
+horizontalFieldOfView, verticalFieldOfView, isRecording, isRecordingPaused, isRecordingPauseSupported,
+isAnalyzingFrames, isFrameEffectSupported, isReplacingBackground, isCapturingPanorama,
+supportedSlowMotionFrameRates, supportedWhiteBalances, isColorTemperatureSupported,
+minColorTemperature, maxColorTemperature, isManualExposureSupported, minIso, maxIso,
+minExposureTime and maxExposureTime.
 
 A pinch writes the zoom it reaches into settings.zoomRatio, so buttons for zoomPresets follow it,
 and animateZoom eases over to each new ratio rather than jumping to it. toggleCamera() switches
@@ -157,6 +165,15 @@ then the DNG.
 Stops recording
 ```kotlin
 cameraController.stopRecording()
+```
+Pauses a recording and carries it on into the same file, which plays straight through the pause.
+The camera state says whether it is paused, and whether this camera can pause at all. A time-lapse
+doesn't pause, nor, on some cameras, does an HDR recording while frames are drawn.
+```kotlin
+if (cameraController.state?.isRecordingPauseSupported == true) {
+    cameraController.pauseRecording()
+}
+cameraController.resumeRecording()
 ```
 Takes up to 50 pictures in quick succession, until stopBurst is called, filing each in the gallery.
 Given a directory first, startBurst writes the pictures there and reports each file instead.
@@ -324,6 +341,35 @@ exposureCompensation is an index rather than a number of stops, from
 getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth
 getExposureCompensationStep() EV, so with a step of 1/6, index 6 brightens by 1 EV.
 
+Balances white for a kind of light, or for a colour temperature in kelvin with an optional
+green-magenta tint, as a pro camera does. A temperature takes the place of the preset while it is
+set.
+```java
+if (mCameraView.getSupportedWhiteBalances().contains(CameraView.WhiteBalance.TUNGSTEN)) {
+  mCameraView.setWhiteBalance(CameraView.WhiteBalance.TUNGSTEN);
+}
+if (mCameraView.isColorTemperatureSupported()) {
+  mCameraView.setColorTemperature(5600);
+  mCameraView.setColorTint(10);
+}
+```
+
+Exposes at an ISO and for a time of your own, as a camera app's pro mode does. Set both for a
+manual exposure, or one, and the other keeps the exposure the camera last metered. A time longer
+than a preview frame is the picture's: the preview makes up the light with ISO.
+```java
+if (mCameraView.isManualExposureSupported()) {
+  mCameraView.setIso(400);
+  mCameraView.setExposureTime(1, TimeUnit.SECONDS);
+}
+mCameraView.setIso(CameraView.ISO_AUTO);
+```
+Reports what the camera exposes at as it frames, at most four times a second, for a readout.
+```java
+mCameraView.setOnCameraReadingsListener(readings ->
+    show(readings.getIso(), readings.getExposureTime(TimeUnit.MICROSECONDS)));
+```
+
 While the camera frames HDR, with dynamicRange set to HDR or the picture format set to
 ULTRA_HDR, the preview shows in HDR too, from Android 14, where the camera and the display can.
 CameraView puts its window into HDR colour mode meanwhile, and the mode the window had before
@@ -411,6 +457,15 @@ or streaming, in a picture format other than JPEG, while frames are drawn, or wi
 Stops recording
 ```java
 mCameraView.stopRecording();
+```
+Pauses a recording and carries it on into the same file, which plays straight through the pause.
+stopRecording() finishes a paused recording as it does any other. A time-lapse doesn't pause, nor,
+on some cameras, does an HDR recording while frames are drawn.
+```java
+if (mCameraView.isRecordingPauseSupported()) {
+  mCameraView.pauseRecording();
+}
+mCameraView.resumeRecording();
 ```
 Returns a stream of bytes for both audio and video channels. These bytes can then be played with VideoView.
 ```java
@@ -959,7 +1014,10 @@ Metadata
 -----------------
 CameraView writes the usual metadata into every picture and video it saves, so there is nothing
 more to do. That includes the light, the air's pressure, temperature and humidity, from whichever
-of those sensors the phone has. MediaTags reads and writes it afterwards, the same way for
+of those sensors the phone has, and how far above the horizon the lens pointed, and which way
+the lens faced: from true north where the app holds a location permission, and otherwise from
+magnetic north, which MediaTags.isHeadingMagnetic() says. MediaTags reads and writes it
+afterwards, the same way for
 pictures, videos and sound: JPEG, PNG, WebP, HEIF, AVIF, JPEG XL, GIF, DNG and TIFF, MP4,
 QuickTime, Matroska and WebM, MP3, AAC, FLAC, Ogg and WAV. It works out the format from the file's
 own bytes. A camera's own raw format and AMR are never written into: opened from a file, their
@@ -986,7 +1044,9 @@ boolean hdr = tags.getGainMap() != MediaTags.GAIN_MAP_NONE;
 original.copyTo(MediaTags.open(edited));
 ```
 Every video also records how the camera moved: its gyroscope and accelerometer readings, as the
-Camera Motion Metadata track Street View reads, each on the video's own clock.
+Camera Motion Metadata track Street View reads, each on the video's own clock. An app that declares
+`HIGH_SAMPLING_RATE_SENSORS` has them read as fast as the sensors go, rather than 200 times a
+second.
 ```java
 for (MediaTags.MotionSample sample : tags.getMotionSamples()) {
     if (sample.getType() == MediaTags.MotionSample.TYPE_GYROSCOPE) {
