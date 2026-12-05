@@ -11,6 +11,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.util.Log;
 import android.util.Size;
+import android.webkit.MimeTypeMap;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -37,7 +38,7 @@ final class Thumbnails {
             if (Build.VERSION.SDK_INT >= 29) {
                 return context.getContentResolver().loadThumbnail(uri, new Size(size, size), null);
             }
-            String type = context.getContentResolver().getType(uri);
+            String type = type(context, uri);
             if (type != null && type.startsWith("video/")) {
                 MediaMetadataRetriever retriever = new MediaMetadataRetriever();
                 try {
@@ -62,6 +63,20 @@ final class Thumbnails {
             Log.w(TAG, "Couldn't make a thumbnail of " + uri, e);
             return null;
         }
+    }
+
+    /**
+     * What a uri holds, such as {@code video/mp4}. Before Android 10 a capture is filed as a
+     * file, whose uri has no type of its own, so its name says.
+     */
+    @Nullable
+    private static String type(@NonNull Context context, @NonNull Uri uri) {
+        String type = context.getContentResolver().getType(uri);
+        if (type != null) {
+            return type;
+        }
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(
+                MimeTypeMap.getFileExtensionFromUrl(uri.toString()));
     }
 
     /**
