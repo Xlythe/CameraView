@@ -129,6 +129,8 @@ public class SizeQuirksTest {
     public void aVivoY91iRecordsAt480p() {
         phone("vivo", "vivo", "vivo 1820", "1820");
         open(CameraView.Quality.HIGH);
+        // The whole frame is recorded, so the file is the camera's size and not the view's cut.
+        module.setMatchPreviewAspectRatio(false);
 
         startRecording();
 

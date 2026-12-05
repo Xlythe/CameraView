@@ -16,12 +16,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import com.xlythe.view.camera.Bracket
 import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CameraLens
 import com.xlythe.view.camera.CameraReadings
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.Histogram
 import com.xlythe.view.camera.Waveform
+import com.xlythe.view.camera.Suggestion
 import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
@@ -147,6 +150,8 @@ class CameraSettingsTest {
             focusPeakingColor = Color(0xFFFF00FF)
             voice = CameraView.VOICE_ECHO
             pitch = 0.75f
+            lens = CameraLens.of("0", "6", 2.74f, 7.9f, 5.6f)
+            detections = Suggestion.BARCODE or Suggestion.DOCUMENT
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -203,9 +208,11 @@ class CameraSettingsTest {
         assertEquals(Color(0xFFFF00FF), after.focusPeakingColor)
         assertEquals(30, after.timeLapseSpeed)
         assertEquals(true, after.barcodeHighlightEnabled)
+        assertEquals(Suggestion.BARCODE or Suggestion.DOCUMENT, after.detections)
         assertEquals(StabilizationMode.OPTICAL, after.stabilizationMode)
         assertEquals(ProcessingLevel.OFF, after.noiseReduction)
         assertEquals(ProcessingLevel.FAST, after.sharpening)
+        assertEquals(CameraLens.of("0", "6", 2.74f, 7.9f, 5.6f), after.lens)
         assertEquals(WhiteBalance.TUNGSTEN, after.whiteBalance)
         assertEquals(5600, after.colorTemperature)
         assertEquals(-12, after.colorTint)
@@ -391,6 +398,7 @@ class CameraSettingsTest {
         assertNull(settings!!.maxVideoSize)
         assertEquals("no gesture is on unless asked for", emptySet<Gesture>(), settings!!.gestures)
         assertEquals("captures are taken at once unless delayed", 0L, settings!!.captureDelayMillis)
+        assertEquals("nothing is noticed unless asked for", 0, settings!!.detections)
         assertNull("stabilization follows its switch", settings!!.stabilizationMode)
         assertEquals(ProcessingLevel.AUTO, settings!!.noiseReduction)
         assertEquals(ProcessingLevel.AUTO, settings!!.sharpening)
@@ -404,6 +412,7 @@ class CameraSettingsTest {
         assertNull(settings!!.focusDistance)
         assertEquals("the theme's colour unless asked for", Color.Unspecified,
             settings!!.focusPeakingColor)
+        assertNull("the camera switches lenses unless one is picked", settings!!.lens)
         assertNull(settings!!.colorTemperature)
         assertEquals(CameraView.ISO_AUTO, settings!!.iso)
         assertNull(settings!!.exposureTime)
@@ -645,6 +654,30 @@ class CameraSettingsTest {
         compose.waitForIdle()
 
         assertEquals(CameraView.FOCUS_DISTANCE_AUTO, requireCameraView().focusDistance)
+    }
+
+    /**
+     * Detections in the settings reach the camera, and what it notices comes back through
+     * onSuggestions, starting with nothing in view.
+     */
+    @Test
+    fun detectionsReachTheCameraAndSuggestionsComeBack() {
+        val settings = CameraSettings()
+        val heard = mutableListOf<List<Suggestion>>()
+        compose.setContent { Camera(settings = settings, onSuggestions = { heard += it }) }
+        awaitUntil { requireCameraView().isOpen }
+        assertEquals(0, requireCameraView().detections)
+
+        settings.detections = Suggestion.DOCUMENT
+        compose.waitForIdle()
+
+        assertEquals(Suggestion.DOCUMENT, requireCameraView().detections)
+        awaitUntil { heard.isNotEmpty() }
+        assertEquals("the list starts empty", emptyList<Suggestion>(), heard.first())
+
+        settings.detections = 0
+        compose.waitForIdle()
+        assertEquals(0, requireCameraView().detections)
     }
 
     /** The grid and the level are off unless asked for, and reach the camera when they change. */
@@ -909,6 +942,27 @@ class CameraSettingsTest {
         assertEquals("a burst that cannot start finishes with none", 0, finished)
         assertTrue("a picture that cannot start is called off, not left waiting",
             (picture as CaptureResult.Failure).error is CameraError.Cancelled)
+
+        var bracketed = -1
+        controller.takeBracket(Bracket.exposure(-1f, 1f), onFinished = { bracketed = it })
+        assertEquals("so does a bracket", 0, bracketed)
+    }
+
+    /** A bracket asked of the controller reaches the camera showing it, which takes its steps. */
+    @Test
+    fun aBracketReachesTheCamera() {
+        lateinit var controller: CameraController
+        compose.setContent {
+            controller = rememberCameraController()
+            Camera(settings = rememberCameraSettings(), controller = controller)
+        }
+        awaitUntil { requireCameraView().isOpen }
+        var finished = -1
+
+        controller.takeBracket(Bracket.focus(1f), onFinished = { finished = it })
+        compose.waitForIdle()
+
+        assertEquals("the fake camera does not focus by hand, and says so", 0, finished)
     }
 
     /** The controller answers for the camera showing it, and promises nothing before one does. */

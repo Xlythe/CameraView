@@ -58,6 +58,8 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
     private static final float BYTE_MAX = 255f;
     /** The texture unit a background look's table is read from, after the frame and the mask. */
     private static final int LOOK_TABLE_UNIT = 2;
+    /** The texture unit a background look's halation map is read from. */
+    private static final int LOOK_GLOW_UNIT = 3;
 
     /** Positions the quad and passes on the camera, mask and background coordinates. */
     private static final String VERTEX_SHADER =
@@ -208,9 +210,15 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
         final int hasMask;
         /** Sets the look's uniforms and uploads its table. */
         final LookShader shader = new LookShader();
+        /** Draws the highlight map a look with halation glows from. */
+        final HalationPass halation;
 
-        /** @throws IllegalStateException if the shaders will not compile or link */
-        LookProgram(@NonNull String fragmentShader) {
+        /**
+         * @param hlg whether frames are HLG 2D textures rather than the camera's external one
+         * @throws IllegalStateException if the shaders will not compile or link
+         */
+        LookProgram(@NonNull String fragmentShader, boolean hlg) {
+            halation = new HalationPass(hlg);
             int vertex = compile(GLES20.GL_VERTEX_SHADER, LOOK_VERTEX_SHADER);
             int fragment = compile(GLES20.GL_FRAGMENT_SHADER, fragmentShader);
             program = GLES20.glCreateProgram();
@@ -236,10 +244,11 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
             shader.start(program);
         }
 
-        /** Gives back the program and the table. */
+        /** Gives back the program, the table and the halation's map. */
         void release() {
             GLES20.glDeleteProgram(program);
             shader.stop();
+            halation.stop();
         }
     }
 
@@ -443,7 +452,7 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
      */
     private void startLookProgram() {
         try {
-            mLookProgram = new LookProgram(LOOK_FRAGMENT_SHADER);
+            mLookProgram = new LookProgram(LOOK_FRAGMENT_SHADER, false);
         } catch (RuntimeException error) {
             Log.w(TAG, "Unable to build the background look program; a look set is drawn as"
                     + " the background colour or image", error);
@@ -459,7 +468,7 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
     private LookProgram hlgLookProgram() {
         if (mHlgLookProgram == null && !mHlgLookFailed) {
             try {
-                mHlgLookProgram = new LookProgram(LOOK_FRAGMENT_SHADER_HLG);
+                mHlgLookProgram = new LookProgram(LOOK_FRAGMENT_SHADER_HLG, true);
             } catch (RuntimeException error) {
                 // HLG frames then draw the colour or image behind the subject, as with no look.
                 Log.w(TAG, "Unable to build the HLG background look program", error);
@@ -577,9 +586,11 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
     private void drawWithLook(@NonNull GlFrame frame, @NonNull Look look,
             @NonNull LookProgram program, boolean hlg) {
         int cameraTarget = hlg ? GLES20.GL_TEXTURE_2D : GLES11Ext.GL_TEXTURE_EXTERNAL_OES;
+        int glow = look.getHalationAmount() > 0 ? program.halation.render(frame) : 0;
         GLES20.glViewport(0, 0, frame.getWidth(), frame.getHeight());
         GLES20.glUseProgram(program.program);
-        program.shader.bind(look, LOOK_TABLE_UNIT, frame.getWidth(), frame.getHeight(),
+        program.shader.bind(look, LOOK_TABLE_UNIT, LOOK_GLOW_UNIT, glow, frame.getWidth(),
+                frame.getHeight(),
                 LookShader.seed(frame.getTimestampNanos()));
 
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
@@ -613,6 +624,8 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + LOOK_TABLE_UNIT);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + LOOK_GLOW_UNIT);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glUseProgram(0);
