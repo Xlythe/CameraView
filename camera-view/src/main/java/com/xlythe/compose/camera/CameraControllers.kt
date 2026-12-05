@@ -21,6 +21,7 @@ import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.Face
 import com.xlythe.view.camera.FrameStream
+import com.xlythe.view.camera.MotionStream
 import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.FaceMask
@@ -247,6 +248,13 @@ internal class HoistedCameraController : CameraController {
         target("stopFrameAnalysis")?.stopFrameAnalysis()
     }
 
+    override fun startMotionStream(listener: (sample: MotionStream.Sample) -> Unit): Boolean =
+        target("startMotionStream")?.startMotionStream(listener) ?: false
+
+    override fun stopMotionStream() {
+        target("stopMotionStream")?.stopMotionStream()
+    }
+
     override fun setFaceDetectionListener(
         listener: ((faces: List<Face>, faceToView: Matrix) -> Unit)?
     ): Boolean = target("setFaceDetectionListener")?.setFaceDetectionListener(listener) ?: false
@@ -285,6 +293,8 @@ internal class HoistedCameraController : CameraController {
     override fun exitBackgroundReplacement() {
         target("exitBackgroundReplacement")?.exitBackgroundReplacement()
     }
+
+    override suspend fun getLogLut(): Uri? = target("getLogLut")?.getLogLut()
 
     @RequiresPermission(Manifest.permission.CAMERA)
     override fun applyFaceMask(mask: FaceMask?): Boolean =

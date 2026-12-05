@@ -35,6 +35,12 @@
                 android:id="@+id/editor_overlays"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent" />
+            <!-- Hears a tap on an object or a loop around it, and shows what was selected. -->
+            <com.xlythe.view.camera.edit.SelectionView
+                android:id="@+id/editor_selection"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:visibility="gone" />
 
             <!-- Shown while a sticker is chosen; dragging it here removes it. -->
             <ImageView
@@ -159,6 +165,26 @@
                 style="@style/EditorTool"
                 android:contentDescription="@string/editor_text"
                 android:src="@drawable/ic_text_fields" />
+        </LinearLayout>
+        <LinearLayout
+            android:id="@+id/editor_select_tools"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="8dp"
+            android:visibility="gone">
+            <ImageButton
+                android:id="@+id/editor_subjects"
+                style="@style/EditorTool"
+                android:contentDescription="@string/editor_subjects"
+                android:src="@drawable/ic_auto_awesome" />
+            <ImageButton
+                android:id="@+id/editor_lift"
+                style="@style/EditorTool"
+                android:contentDescription="@string/editor_lift"
+                android:enabled="false"
+                android:src="@drawable/ic_flip_to_front" />
         </LinearLayout>
     </FrameLayout>
 

@@ -34,6 +34,7 @@ import org.robolectric.annotation.Config;
 import java.io.File;
 import java.io.IOException;
 import java.util.Collections;
+import com.xlythe.view.camera.CameraView;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -482,7 +483,7 @@ public class VideoEditorTranslationTest {
     @Test
     public void aVoiceIsAnAudioProcessorOnTheRecording() {
         Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
-                .setVoice(VideoEdits.VOICE_PHONE)
+                .setVoice(CameraView.VOICE_PHONE)
                 .build());
 
         ImmutableList<AudioProcessor> processors = onlyItem(composition, 0).effects.audioProcessors;
@@ -496,7 +497,7 @@ public class VideoEditorTranslationTest {
     public void aPitchIsShiftedBeforeTheVoiceIsChanged() throws Exception {
         Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
                 .setPitch(1.5f)
-                .setVoice(VideoEdits.VOICE_ROBOT)
+                .setVoice(CameraView.VOICE_ROBOT)
                 .build());
 
         ImmutableList<AudioProcessor> processors = onlyItem(composition, 0).effects.audioProcessors;
@@ -512,7 +513,7 @@ public class VideoEditorTranslationTest {
     public void theRecordedVoiceNeedsNoProcessors() {
         Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
                 .setPitch(1f)
-                .setVoice(VideoEdits.VOICE_NONE)
+                .setVoice(CameraView.VOICE_NONE)
                 .build());
 
         assertTrue(onlyItem(composition, 0).effects.audioProcessors.isEmpty());
@@ -524,7 +525,7 @@ public class VideoEditorTranslationTest {
                 .setTimeRangeMs(0, 2_000)
                 .addClip(SECOND, 0, 2_000)
                 .setCrossfadeMs(500)
-                .setVoice(VideoEdits.VOICE_ECHO)
+                .setVoice(CameraView.VOICE_ECHO)
                 .build(), file -> 0);
 
         ImmutableList<AudioProcessor> first =
@@ -559,7 +560,7 @@ public class VideoEditorTranslationTest {
     public void aVoiceLeavesTheMusicAlone() {
         Composition composition = VideoEditor.toComposition(INPUT, new VideoEdits.Builder()
                 .setBackgroundMusic(new File("/music/track.m4a"), 1f)
-                .setVoice(VideoEdits.VOICE_ROBOT)
+                .setVoice(CameraView.VOICE_ROBOT)
                 .build());
 
         assertTrue(onlyItem(composition, 0).effects.audioProcessors.get(0)

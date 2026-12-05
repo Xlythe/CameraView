@@ -163,6 +163,15 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
 
     // Controls video playback
     @Nullable private MediaPlayer mMediaPlayer;
+    /**
+     * Plays the uri in the platform player's place, where it is a feed media3 plays with a module
+     * the app included, such as an HLS playlist or a DASH manifest; null otherwise.
+     */
+    @Nullable private FeedPlayer mFeedPlayer;
+    /** The surface {@link #mFeedPlayer} draws into, released with it. */
+    @Nullable private Surface mFeedSurface;
+    /** Makes the player for a feed, or null where the platform's plays it; a test's own fakes. */
+    @NonNull private FeedPlayer.Factory mFeedPlayerFactory = VideoView::createMedia3FeedPlayer;
     // The file of the video to play
     @Nullable private File mFile;
     // The uri of the video to play, such as one MediaStore handed back. Set instead of mFile.
@@ -291,11 +300,13 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
      * Plays a video by uri rather than by file, such as the content uri
      * {@link CameraView.OnVideoCapturedListener#onVideoSaved(Uri)} reports.
      *
-     * <p>A uri can also be a feed over the network, as far as the platform's player goes: an
-     * {@code http} or {@code https} file or HLS playlist, or an {@code rtsp} camera. That needs
-     * the {@code INTERNET} permission, and plain {@code http} needs cleartext traffic allowed
-     * too. A live feed has no first frame to show before it plays, so it shows nothing until
-     * {@link #play()}, and then plays from now.</p>
+     * <p>A uri can also be a feed over the network: an {@code http} or {@code https} file or
+     * HLS playlist, or an {@code rtsp} camera, as far as the platform's player goes. Where the app
+     * includes media3's {@code media3-exoplayer-hls} or {@code media3-exoplayer-dash}, an HLS
+     * playlist ({@code .m3u8}) or a DASH manifest ({@code .mpd}) plays through media3 instead,
+     * which the platform's player can't do for DASH at all. That needs the {@code INTERNET}
+     * permission, and plain {@code http} needs cleartext traffic allowed too. A live feed plays
+     * from now once {@link #play()} is called.</p>
      */
     public void setUri(@Nullable Uri uri) {
         if (Objects.equals(uri, mUri) && mFile == null && mInputType == InputType.FILE) {
@@ -508,7 +519,12 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             // A feed over the network has no container to read ahead of the player: the
             // retriever cannot open RTSP or a live playlist, and would hold the worker for as long
             // as the network takes. The player reports the size once it knows it.
-            startPreparing(null, uri, surfaceTexture, VideoMetadata.UNKNOWN, generation);
+            FeedPlayer feed = mFeedPlayerFactory.create(getContext(), uri);
+            if (feed != null) {
+                startFeed(feed, surfaceTexture, generation);
+            } else {
+                startPreparing(null, uri, surfaceTexture, VideoMetadata.UNKNOWN, generation);
+            }
             return;
         }
         prepareExecutor().execute(() -> {
@@ -709,9 +725,121 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         }
     }
 
-    /** Whether a uri is fetched over the network, as a file, an HLS playlist or an RTSP feed. */
+    /**
+     * Plays a feed through a player of its own, which takes the platform player's place: the
+     * same states, so play, pause, seeking and the listeners behave as they do for a file.
+     */
+    private void startFeed(@NonNull FeedPlayer feed, @NonNull SurfaceTexture surfaceTexture,
+            int generation) {
+        releaseFeedPlayer();
+        transformPreview(0, 0);
+        holdHdr(false);
+        mLive = false;
+        mPreparedFile = false;
+        mFeedPlayer = feed;
+        mFeedSurface = new Surface(surfaceTexture);
+        feed.setVolume(mMuted ? 0f : mVolume);
+        feed.setLooping(isLooping());
+        feed.prepare(mFeedSurface, new FeedPlayer.Listener() {
+            @Override
+            public void onPrepared(boolean live) {
+                if (generation != mPrepareGeneration || mFeedPlayer != feed) {
+                    return;
+                }
+                mPreparedFile = true;
+                mLive = live;
+                long pendingSeekMs = mPendingSeekMs;
+                mPendingSeekMs = NO_SEEK;
+                if (pendingSeekMs != NO_SEEK) {
+                    feed.seekTo(pendingSeekMs);
+                }
+                if (mIsPlaying) {
+                    playFile();
+                }
+                if (mPrepareListener != null) {
+                    mPrepareListener.onPrepared();
+                }
+            }
+
+            @Override
+            public void onVideoSizeChanged(int width, int height) {
+                if (generation == mPrepareGeneration && mFeedPlayer == feed) {
+                    transformPreview(width, height);
+                }
+            }
+
+            @Override
+            public void onError() {
+                if (generation != mPrepareGeneration || mFeedPlayer != feed) {
+                    return;
+                }
+                Log.e(TAG, "Failed to play the feed " + mUri);
+                setPlayingState(false);
+                notifyPrepareFailed();
+            }
+
+            @Override
+            public void onCompletion() {
+                if (generation != mPrepareGeneration || mFeedPlayer != feed) {
+                    return;
+                }
+                setPlayingState(false);
+                if (mOnCompletionListener != null) {
+                    // The listener is the platform player's; a feed hands it one that never
+                    // played, as a stream has none either.
+                    ensureMediaPlayer();
+                    mOnCompletionListener.onCompletion(mMediaPlayer);
+                }
+            }
+        });
+    }
+
+    /**
+     * The media3 player for a feed media3 plays with a module the app included, or null where
+     * there is none, as in the core build, which has no media3. Reached by name, since the core
+     * build leaves the class out.
+     */
+    @Nullable
+    private static FeedPlayer createMedia3FeedPlayer(@NonNull Context context, @NonNull Uri uri) {
+        try {
+            return (FeedPlayer) Class.forName("com.xlythe.view.camera.Media3FeedPlayer")
+                    .getDeclaredMethod("create", Context.class, Uri.class)
+                    .invoke(null, context, uri);
+        } catch (Exception | LinkageError absent) {
+            // Not ReflectiveOperationException, which is API 19: a handler for a class the
+            // platform lacks fails verification of all of VideoView.
+            if (DEBUG) Log.d(TAG, "media3 is unavailable for feeds", absent);
+            return null;
+        }
+    }
+
+    /** Swaps the feed player factory, for tests that fake one. */
     @VisibleForTesting
-    static boolean isNetworkUri(@Nullable Uri uri) {
+    void setFeedPlayerFactory(@NonNull FeedPlayer.Factory factory) {
+        mFeedPlayerFactory = factory;
+    }
+
+    /** Stops the feed player, if a feed has one, and lets go of its surface. */
+    private void releaseFeedPlayer() {
+        FeedPlayer feed = mFeedPlayer;
+        Surface surface = mFeedSurface;
+        mFeedPlayer = null;
+        mFeedSurface = null;
+        if (feed != null) {
+            feed.release();
+        }
+        if (surface != null) {
+            surface.release();
+        }
+    }
+
+    /**
+     * Whether a uri is fetched over the network, as a file, an HLS playlist, a DASH manifest or
+     * an RTSP feed.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public static boolean isNetworkUri(@Nullable Uri uri) {
         String scheme = uri == null ? null : uri.getScheme();
         if (scheme == null) {
             return false;
@@ -834,6 +962,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         // Whatever plays next is prepared first, from its start unless it is asked otherwise.
         mPreparedFile = false;
         mPendingSeekMs = NO_SEEK;
+        releaseFeedPlayer();
 
         MediaPlayer mediaPlayer = mMediaPlayer;
         mMediaPlayer = null;
@@ -940,6 +1069,11 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             // feed while paused.
             return;
         }
+        if (mFeedPlayer != null) {
+            // Its player shows a frame wherever it is, paused or not.
+            mFeedPlayer.seekTo(0);
+            return;
+        }
         showFrame(1);
     }
 
@@ -961,6 +1095,10 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         long timeMs = Math.max(0, unit.toMillis(time));
         if (!mPreparedFile) {
             mPendingSeekMs = timeMs;
+            return;
+        }
+        if (mFeedPlayer != null) {
+            mFeedPlayer.seekTo(timeMs);
             return;
         }
         ensureMediaPlayer();
@@ -1022,6 +1160,12 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             setPlayingState(true);
             return true;
         }
+        if (mFeedPlayer != null) {
+            mFeedPlayer.setLooping(isLooping());
+            mFeedPlayer.play();
+            setPlayingState(true);
+            return true;
+        }
         ensureMediaPlayer();
 
         try {
@@ -1071,6 +1215,11 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
             setPlayingState(false);
             return true;
         }
+        if (mFeedPlayer != null) {
+            mFeedPlayer.pause();
+            setPlayingState(false);
+            return true;
+        }
         ensureMediaPlayer();
 
         try {
@@ -1112,6 +1261,46 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         return mInputType == InputType.FILE && mPreparedFile;
     }
 
+    /**
+     * Where a prepared file or uri has reached, in milliseconds from its start, from whichever
+     * player plays it; 0 before it is prepared and for a stream.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @UiThread
+    public long getPositionMillis() {
+        if (!isPrepared()) {
+            return 0;
+        }
+        if (mFeedPlayer != null) {
+            return mFeedPlayer.getPosition();
+        }
+        try {
+            return mMediaPlayer == null ? 0 : Math.max(0, mMediaPlayer.getCurrentPosition());
+        } catch (IllegalStateException notReady) {
+            return 0;
+        }
+    }
+
+    /**
+     * How long a prepared file or uri is, in milliseconds, from whichever player plays it; 0
+     * before it is prepared, for a live feed and for a stream.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @UiThread
+    public long getDurationMillis() {
+        if (!isPrepared()) {
+            return 0;
+        }
+        if (mFeedPlayer != null) {
+            return mFeedPlayer.getDuration();
+        }
+        try {
+            return mMediaPlayer == null ? 0 : Math.max(0, mMediaPlayer.getDuration());
+        } catch (IllegalStateException notReady) {
+            return 0;
+        }
+    }
+
     private void setPlayingState(boolean state) {
         if (mIsPlaying != state) {
             mIsPlaying = state;
@@ -1136,6 +1325,9 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
 
     public void setShouldLoop(boolean loop) {
         mIsLooping = loop;
+        if (mFeedPlayer != null) {
+            mFeedPlayer.setLooping(loop);
+        }
     }
 
     public boolean isLooping() {
@@ -1154,6 +1346,9 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         mVolume = clampedVolume;
         float applied = mMuted ? 0f : clampedVolume;
         Objects.requireNonNull(mMediaPlayer).setVolume(applied, applied);
+        if (mFeedPlayer != null) {
+            mFeedPlayer.setVolume(applied);
+        }
     }
 
     /**
@@ -1175,6 +1370,13 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
 
     /** Moves the playhead of a prepared file, within the file. A stream cannot seek. */
     private void seekBy(int deltaMillis) {
+        FeedPlayer feed = mFeedPlayer;
+        if (isPrepared() && feed != null) {
+            long duration = feed.getDuration();
+            long target = Math.max(0, feed.getPosition() + deltaMillis);
+            feed.seekTo(duration > 0 ? Math.min(target, duration) : target);
+            return;
+        }
         MediaPlayer player = mMediaPlayer;
         if (!isPrepared() || player == null) {
             return;
@@ -1191,6 +1393,9 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     /** Silences the sound, or puts back the volume it had. */
     private void toggleMute() {
         mMuted = !mMuted;
+        if (mFeedPlayer != null) {
+            mFeedPlayer.setVolume(mMuted ? 0f : mVolume);
+        }
         MediaPlayer player = mMediaPlayer;
         if (player != null) {
             float applied = mMuted ? 0f : mVolume;
