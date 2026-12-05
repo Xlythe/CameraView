@@ -114,20 +114,14 @@ public final class StreamLensSwitchDeviceTest {
         Assume.assumeTrue("no software H.264 decoder to read the stream with",
                 decoderName != null);
         Reader reader;
+        Reader ownReader;
         long switchedAtMillis;
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
             CameraView camera = openCamera(scenario);
             Assume.assumeTrue("this device has only one camera",
                     onMain(camera::hasFrontFacingCamera));
-            VideoStream stream = onMain(() -> camera.stream(new VideoStream.Params.Builder()
-                    .setAudioEnabled(false)
-                    .setVideoEnabled(true)
-                    .setMaxSize(new Size(640, 480))
-                    .setBitRate(2_000_000)
-                    .setIFrameInterval(I_FRAME_INTERVAL)
-                    .setIsLossy(false)
-                    .build()));
+            VideoStream stream = onMain(() -> camera.stream(params()));
             reader = new Reader(stream.getVideoInputStream(), decoderName);
             reader.start();
             SystemClock.sleep(RUN_MILLIS);
@@ -136,6 +130,14 @@ public final class StreamLensSwitchDeviceTest {
             SystemClock.sleep(RUN_MILLIS);
             stream.close();
             assertTrue("the video never ended", reader.ended.await(10, TimeUnit.SECONDS));
+
+            // What the new lens shows in a stream of its own, to compare the switched stream with.
+            VideoStream own = onMain(() -> camera.stream(params()));
+            ownReader = new Reader(own.getVideoInputStream(), decoderName);
+            ownReader.start();
+            SystemClock.sleep(RUN_MILLIS / 2);
+            own.close();
+            assertTrue("the second video never ended", ownReader.ended.await(10, TimeUnit.SECONDS));
             onMain(camera::close);
         }
 
@@ -176,6 +178,106 @@ public final class StreamLensSwitchDeviceTest {
                 reader.header.getWidth() + "x" + reader.header.getHeight(),
                 lastAfter.width + "x" + lastAfter.height);
         assertTrue("with a picture rather than black: " + result, lastAfter.lumaSpread > 4);
+
+        // Shown as each stream's header says, the switched stream's last frame and the new
+        // lens's own stream show the same picture: the right way up, mirrored as it would be.
+        assertNotNull("the new lens streamed on its own", ownReader.header);
+        assertNotNull(reader.lastLuma);
+        assertNotNull(ownReader.lastLuma);
+        double[] switched = shown(reader.lastLuma, reader.lastWidth, reader.lastHeight,
+                reader.header.getOrientation(), reader.header.isFlipped());
+        double[] own = shown(ownReader.lastLuma, ownReader.lastWidth, ownReader.lastHeight,
+                ownReader.header.getOrientation(), ownReader.header.isFlipped());
+        double[] turned = shown(ownReader.lastLuma, ownReader.lastWidth, ownReader.lastHeight,
+                ownReader.header.getOrientation() + 180, ownReader.header.isFlipped());
+        double[] unmirrored = shown(ownReader.lastLuma, ownReader.lastWidth,
+                ownReader.lastHeight, ownReader.header.getOrientation(),
+                !ownReader.header.isFlipped());
+        double same = correlation(switched, own);
+        String shownResult = String.format(Locale.US, "%s sdk=%d: as shown, the switched"
+                        + " stream against the new lens's own: r=%.3f; turned half round r=%.3f;"
+                        + " mirrored the other way r=%.3f; own header %dx%d at %d, mirrored %b",
+                backend, Build.VERSION.SDK_INT, same, correlation(switched, turned),
+                correlation(switched, unmirrored), ownReader.header.getWidth(),
+                ownReader.header.getHeight(), ownReader.header.getOrientation(),
+                ownReader.header.isFlipped());
+        Log.i(TAG, shownResult);
+        assertTrue(shownResult, same > 0.8);
+    }
+
+    /** What the stream asks for: video alone, in full, with few key frames of its own. */
+    @NonNull
+    private static VideoStream.Params params() {
+        return new VideoStream.Params.Builder()
+                .setAudioEnabled(false)
+                .setVideoEnabled(true)
+                .setMaxSize(new Size(640, 480))
+                .setBitRate(2_000_000)
+                .setIFrameInterval(I_FRAME_INTERVAL)
+                .setIsLossy(false)
+                .build();
+    }
+
+    /** Grid points across a shown frame, each way. */
+    private static final int GRID = 32;
+
+    /**
+     * A frame's luma as it is shown, sampled on a grid: turned clockwise by an orientation, then
+     * mirrored left to right or not, as a receiver shows a stream's frames.
+     */
+    @NonNull
+    private static double[] shown(@NonNull byte[] luma, int width, int height, int orientation,
+            boolean mirrored) {
+        double[] samples = new double[GRID * GRID];
+        int turn = ((orientation % 360) + 360) % 360;
+        for (int row = 0; row < GRID; row++) {
+            for (int column = 0; column < GRID; column++) {
+                double u = (column + 0.5) / GRID;
+                double v = (row + 0.5) / GRID;
+                if (mirrored) {
+                    u = 1 - u;
+                }
+                double x;
+                double y;
+                switch (turn) {
+                    case 90:
+                        x = v;
+                        y = 1 - u;
+                        break;
+                    case 180:
+                        x = 1 - u;
+                        y = 1 - v;
+                        break;
+                    case 270:
+                        x = 1 - v;
+                        y = u;
+                        break;
+                    default:
+                        x = u;
+                        y = v;
+                        break;
+                }
+                int px = Math.min(width - 1, (int) (x * width));
+                int py = Math.min(height - 1, (int) (y * height));
+                samples[row * GRID + column] = luma[py * width + px] & 0xFF;
+            }
+        }
+        return samples;
+    }
+
+    /** Pearson's correlation of two lists of samples. */
+    private static double correlation(@NonNull double[] a, @NonNull double[] b) {
+        double meanA = Arrays.stream(a).average().orElse(0);
+        double meanB = Arrays.stream(b).average().orElse(0);
+        double cross = 0;
+        double squaresA = 0;
+        double squaresB = 0;
+        for (int i = 0; i < a.length; i++) {
+            cross += (a[i] - meanA) * (b[i] - meanB);
+            squaresA += (a[i] - meanA) * (a[i] - meanA);
+            squaresB += (b[i] - meanB) * (b[i] - meanB);
+        }
+        return squaresA == 0 || squaresB == 0 ? 0 : cross / Math.sqrt(squaresA * squaresB);
     }
 
     /** Opens the camera in the activity and waits for it. */
@@ -279,6 +381,10 @@ public final class StreamLensSwitchDeviceTest {
         /** A decoded frame from early on, and the last one decoded, as pictures. */
         volatile Bitmap beforeImage;
         volatile Bitmap afterImage;
+        /** The last decoded frame's luma, a row at a time, and its size. */
+        volatile byte[] lastLuma;
+        volatile int lastWidth;
+        volatile int lastHeight;
 
         Reader(@NonNull InputStream in, @NonNull String decoderName) {
             super("StreamLensSwitchReader");
@@ -391,6 +497,17 @@ public final class StreamLensSwitchDeviceTest {
                     pixels[row * columns + column] = Color.rgb(value, value, value);
                 }
             }
+            byte[] copy = new byte[arrived.width * arrived.height];
+            for (int row = 0; row < arrived.height; row++) {
+                for (int column = 0; column < arrived.width; column++) {
+                    copy[row * arrived.width + column] = buffer.get(
+                            (image.getCropRect().top + row) * luma.getRowStride()
+                                    + (image.getCropRect().left + column) * luma.getPixelStride());
+                }
+            }
+            lastWidth = arrived.width;
+            lastHeight = arrived.height;
+            lastLuma = copy;
             int count = columns * rows;
             double mean = sum / count;
             arrived.lumaSpread = Math.sqrt(Math.max(0, squares / count - mean * mean));
