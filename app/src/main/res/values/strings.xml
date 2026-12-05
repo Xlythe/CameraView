@@ -5,6 +5,7 @@
     <string name="app_name_stream">Stream Demo</string>
     <!-- Turns live captions of what the microphone hears on and off -->
     <string name="stream_captions">CC</string>
+    <string name="stream_robot_voice">Robot</string>
     <string name="app_name_resizing">Resizing Demo</string>
     <string name="app_name_qr_code">QR Code Demo</string>
     <string name="qr_action_open">Open link</string>
@@ -64,6 +65,12 @@
     <!-- Takes Ultra HDR pictures and records HDR video, framed in HDR where the display can
          show it -->
     <string name="hdr">HDR</string>
+    <!-- Saves pictures as HEIF, about half a JPEG's size -->
+    <string name="heif">HEIF</string>
+    <!-- Records log video for grading -->
+    <string name="log">Log</string>
+    <!-- Said once a log recording's LUT is filed beside it -->
+    <string name="log_lut_saved">Grading LUT saved to Downloads</string>
     <string name="motion_photo">Motion photo</string>
     <!-- Starts the self-timer when a palm is raised -->
     <string name="palm_timer">Palm timer</string>
@@ -104,6 +111,7 @@
     <string name="editor_tool_filter">Filter</string>
     <string name="editor_tool_draw">Draw</string>
     <string name="editor_tool_stickers">Stickers</string>
+    <string name="editor_tool_select">Select</string>
     <!-- Takes back the last change, or puts it back -->
     <string name="editor_undo">Undo</string>
     <string name="editor_redo">Redo</string>
@@ -126,6 +134,10 @@
     <string name="editor_aspect_a4">A4</string>
     <!-- No page was found to square up -->
     <string name="editor_no_document">No page found</string>
+
+    <string name="editor_subjects">Select every subject</string>
+    <string name="editor_lift">Lift onto a sticker</string>
+    <string name="editor_nothing_selected">Nothing to select there</string>
     <!-- Adds a line of text over the picture, or changes the chosen one -->
     <string name="editor_text">Text</string>
     <!-- Hint in the box where the text to add is typed -->
@@ -161,6 +173,10 @@
     <string name="exposure_compensation_none">0 EV</string>
     <!-- What the exposure compensation slider is, for accessibility services -->
     <string name="exposure_compensation_description">Exposure compensation</string>
+    <string name="lock">AE/AF lock</string>
+    <string name="metering_matrix">Matrix</string>
+    <string name="metering_center_weighted">Centre</string>
+    <string name="metering_spot">Spot</string>
     <string name="white_balance_auto">AWB</string>
     <string name="white_balance_daylight">Daylight</string>
     <string name="white_balance_cloudy">Cloudy</string>
@@ -183,5 +199,25 @@
     <string name="speed_slow">1/%1$dx</string>
     <!-- What the speed button is, for accessibility services -->
     <string name="speed_description">Recording speed</string>
+    <!-- The sound input button, naming the input recordings are made from -->
+    <string name="audio_input_default">Mic: camera\'s</string>
+    <string name="audio_input">Mic: %1$s</string>
+    <!-- The gain button, with the gain in dB -->
+    <string name="audio_gain">Gain %1$+d dB</string>
+    <string name="audio_muted">Mute</string>
+    <string name="wind_noise_reduction">Wind cut</string>
+    <!-- The stabilization mode button, naming the mode in force -->
+    <string name="stabilization_off">Steady: off</string>
+    <string name="stabilization_standard">Steady: standard</string>
+    <string name="stabilization_preview">Steady: preview</string>
+    <string name="stabilization_optical">Steady: optical</string>
+    <!-- Turns the camera's noise reduction and sharpening off, for a picture to edit later -->
+    <string name="natural">Natural</string>
+    <!-- The exposure tool button, naming the tool showing; a tap steps to the next -->
+    <string name="exposure_tool_off">Scopes off</string>
+    <string name="exposure_tool_histogram">Histogram</string>
+    <string name="exposure_tool_waveform">Waveform</string>
+    <string name="exposure_tool_zebras">Zebras</string>
+    <string name="exposure_tool_false_color">False colour</string>
 
 </resources>
