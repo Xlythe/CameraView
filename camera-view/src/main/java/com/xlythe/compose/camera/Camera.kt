@@ -47,9 +47,11 @@ import com.xlythe.view.camera.FrameStream
 import com.xlythe.view.camera.Histogram
 import com.xlythe.view.camera.MotionStream
 import com.xlythe.view.camera.ICameraModule
+import com.xlythe.view.camera.Suggestion
 import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.Waveform
 import com.xlythe.view.camera.ZoomPreset
+import com.xlythe.view.camera.suggestionFlow
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
 import com.xlythe.view.camera.gl.ColorLut
@@ -609,6 +611,8 @@ interface CameraController {
 
     /** Discards a video awaiting confirmation, deleting its file. */
     fun rejectVideo()
+    @Deprecated("Set CameraSettings.detections to Suggestion.BARCODE and take Camera's " +
+        "onSuggestions, which offer each code in view once, with its corners.")
     fun enterBarcodeScanner(listener: (List<Barcode>) -> Unit, @Barcode.Format vararg formats: Int)
 
     /**
@@ -1104,6 +1108,9 @@ private class CameraControllerImpl(
             ?: Log.e(TAG, "View not available for rejectVideo")
     }
 
+    @Deprecated("Set CameraSettings.detections to Suggestion.BARCODE and take Camera's " +
+        "onSuggestions.")
+    @Suppress("DEPRECATION")
     @RequiresPermission(Manifest.permission.CAMERA)
     override fun enterBarcodeScanner(listener: (List<Barcode>) -> Unit, @Barcode.Format vararg formats: Int) {
         startBarcodeScanner(CameraView.BarcodeDetectorListener { barcodes -> listener(barcodes) },
@@ -1728,6 +1735,8 @@ private fun Extension.toCameraView() = when (this) {
  *  default, counts none.
  * @param onWaveform Receives the preview's waveform, at most ten times a second: for each column
  *  of what it shows, how many pixels sit at each level of luma. Null, the default, counts none.
+ * @param onSuggestions Called with everything in view that [CameraSettings.detections] notices,
+ *  each time it changes, as [CameraView.SuggestionListener] hears it.
  */
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
@@ -1755,6 +1764,7 @@ fun Camera(
     onAudioLevel: ((peakDbfs: Float, rmsDbfs: Float) -> Unit)? = null,
     onHistogram: ((histogram: Histogram) -> Unit)? = null,
     onWaveform: ((waveform: Waveform) -> Unit)? = null,
+    onSuggestions: (suggestions: List<Suggestion>) -> Unit = {},
 ) {
     val zoomSync = remember { ZoomSync() }
     val context = LocalContext.current
@@ -1818,6 +1828,8 @@ fun Camera(
         aspectRatio = settings.aspectRatio,
         onCountdown = onCountdown,
         onCountdownCancelled = onCountdownCancelled,
+        detections = settings.detections,
+        onSuggestions = onSuggestions,
         gridEnabled = settings.gridEnabled,
         levelEnabled = settings.levelEnabled,
         barcodeHighlightEnabled = settings.barcodeHighlightEnabled,
@@ -2076,6 +2088,8 @@ fun Camera(
         captureDelayMillis = 0,
         onCountdown = {},
         onCountdownCancelled = {},
+        detections = 0,
+        onSuggestions = {},
         gridEnabled = gridEnabled,
         levelEnabled = levelEnabled,
         barcodeHighlightEnabled = barcodeHighlightEnabled,
@@ -2583,6 +2597,8 @@ fun Camera(
         captureDelayMillis = 0,
         onCountdown = {},
         onCountdownCancelled = {},
+        detections = 0,
+        onSuggestions = {},
         gridEnabled = false,
         levelEnabled = false,
         barcodeHighlightEnabled = false,
@@ -2741,6 +2757,8 @@ private fun CameraImpl(
     aspectRatio: AspectRatio = AspectRatio.AUTO,
     onCountdown: (remainingMillis: Long) -> Unit,
     onCountdownCancelled: () -> Unit,
+    @Suggestion.Kind detections: Int,
+    onSuggestions: (suggestions: List<Suggestion>) -> Unit,
     gridEnabled: Boolean,
     levelEnabled: Boolean,
     barcodeHighlightEnabled: Boolean,
@@ -2821,6 +2839,7 @@ private fun CameraImpl(
         CameraView.OnCameraReadingsListener { readings -> currentOnReadings?.invoke(readings) }
     }
     val currentOnAudioLevel by rememberUpdatedState(onAudioLevel)
+    val currentOnSuggestions by rememberUpdatedState(onSuggestions)
     val currentState by rememberUpdatedState(state)
     // Installed only while a callback is given, since a level listener is what makes a recording
     // measure its sound.
@@ -2937,6 +2956,11 @@ private fun CameraImpl(
 
     val frameEffects = remember { FrameEffectSync() }
     val pictureFormats = remember { PictureFormatSync() }
+
+    // What detections notice goes to the latest onSuggestions, for as long as the view is shown.
+    LaunchedEffect(cameraView) {
+        cameraView.suggestionFlow().collect { suggestions -> currentOnSuggestions(suggestions) }
+    }
 
     // Cache our camera controller.
     val cameraController = remember(cameraView) {
@@ -3064,6 +3088,9 @@ private fun CameraImpl(
         view.isShutterSoundEnabled = shutterSoundEnabled
         view.shutterSound = shutterSound
         view.captureDelay = captureDelayMillis
+        if (view.detections != detections) {
+            view.setDetections(detections)
+        }
         if (view.aspectRatio != aspectRatio.toCameraView()) {
             view.aspectRatio = aspectRatio.toCameraView()
         }

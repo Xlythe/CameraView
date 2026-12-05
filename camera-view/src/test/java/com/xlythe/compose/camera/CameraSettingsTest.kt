@@ -24,6 +24,7 @@ import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.Histogram
 import com.xlythe.view.camera.Waveform
+import com.xlythe.view.camera.Suggestion
 import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
@@ -150,6 +151,7 @@ class CameraSettingsTest {
             voice = CameraView.VOICE_ECHO
             pitch = 0.75f
             lens = CameraLens.of("0", "6", 2.74f, 7.9f, 5.6f)
+            detections = Suggestion.BARCODE or Suggestion.DOCUMENT
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -206,6 +208,7 @@ class CameraSettingsTest {
         assertEquals(Color(0xFFFF00FF), after.focusPeakingColor)
         assertEquals(30, after.timeLapseSpeed)
         assertEquals(true, after.barcodeHighlightEnabled)
+        assertEquals(Suggestion.BARCODE or Suggestion.DOCUMENT, after.detections)
         assertEquals(StabilizationMode.OPTICAL, after.stabilizationMode)
         assertEquals(ProcessingLevel.OFF, after.noiseReduction)
         assertEquals(ProcessingLevel.FAST, after.sharpening)
@@ -395,6 +398,7 @@ class CameraSettingsTest {
         assertNull(settings!!.maxVideoSize)
         assertEquals("no gesture is on unless asked for", emptySet<Gesture>(), settings!!.gestures)
         assertEquals("captures are taken at once unless delayed", 0L, settings!!.captureDelayMillis)
+        assertEquals("nothing is noticed unless asked for", 0, settings!!.detections)
         assertNull("stabilization follows its switch", settings!!.stabilizationMode)
         assertEquals(ProcessingLevel.AUTO, settings!!.noiseReduction)
         assertEquals(ProcessingLevel.AUTO, settings!!.sharpening)
@@ -650,6 +654,30 @@ class CameraSettingsTest {
         compose.waitForIdle()
 
         assertEquals(CameraView.FOCUS_DISTANCE_AUTO, requireCameraView().focusDistance)
+    }
+
+    /**
+     * Detections in the settings reach the camera, and what it notices comes back through
+     * onSuggestions, starting with nothing in view.
+     */
+    @Test
+    fun detectionsReachTheCameraAndSuggestionsComeBack() {
+        val settings = CameraSettings()
+        val heard = mutableListOf<List<Suggestion>>()
+        compose.setContent { Camera(settings = settings, onSuggestions = { heard += it }) }
+        awaitUntil { requireCameraView().isOpen }
+        assertEquals(0, requireCameraView().detections)
+
+        settings.detections = Suggestion.DOCUMENT
+        compose.waitForIdle()
+
+        assertEquals(Suggestion.DOCUMENT, requireCameraView().detections)
+        awaitUntil { heard.isNotEmpty() }
+        assertEquals("the list starts empty", emptyList<Suggestion>(), heard.first())
+
+        settings.detections = 0
+        compose.waitForIdle()
+        assertEquals(0, requireCameraView().detections)
     }
 
     /** The grid and the level are off unless asked for, and reach the camera when they change. */
