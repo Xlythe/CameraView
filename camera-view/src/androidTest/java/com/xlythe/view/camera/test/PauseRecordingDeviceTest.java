@@ -88,6 +88,13 @@ public final class PauseRecordingDeviceTest {
     private static final String KEEP_ARGUMENT = "keepRecordings";
 
     /**
+     * How long after a pause was asked for a recorder may still keep frames, in nanoseconds: a
+     * fifth of a second. CameraX's Recorder handles the pause on its own thread, which was 112 ms
+     * late on an API 28 emulator.
+     */
+    private static final long KEPT_AFTER_PAUSE_NS = 200_000_000L;
+
+    /**
      * The longest gap allowed between two frames or two sound samples, in microseconds. A slow
      * emulator drops frames now and then, which leaves gaps of a few frames; a pause left in the
      * file would be a gap of the whole pause.
@@ -432,8 +439,15 @@ public final class PauseRecordingDeviceTest {
                 events.speeds, SAMPLE_TOLERANCE_NS);
         Match framesBefore = Match.clearest(frameNs, true, MIN_STRETCH_FRAMES, heard,
                 FRAME_TOLERANCES_NS);
-        Match framesAfter = Match.clearest(frameNs, false, MIN_STRETCH_FRAMES, heard,
-                FRAME_TOLERANCES_NS);
+        // Only the frames from after the pause place it. A slow encoder can write fewer than a
+        // stretch's worth of them, and the last stretch would then reach back past the pause.
+        long[] afterPause = framesAfter(frameNs, paused - framesBefore.offsetNs);
+        Log.i(TAG, String.format(Locale.US, "%s: the movie holds %d frames from after the pause",
+                backend, afterPause.length));
+        Assume.assumeTrue(backend + " wrote only " + afterPause.length + " frames after the"
+                + " pause, too few to place it", afterPause.length >= MIN_MATCHED);
+        Match framesAfter = Match.clearest(afterPause, false,
+                Math.min(MIN_STRETCH_FRAMES, afterPause.length), heard, FRAME_TOLERANCES_NS);
         long frameIntervalNs = medianInterval(frameNs);
         // How much later each sample was read than the frame the movie shows with it was
         // captured.
@@ -875,6 +889,22 @@ public final class PauseRecordingDeviceTest {
     }
 
     /** The median gap between neighbouring times, in their unit. */
+    /**
+     * The movie's frames from after a pause: those it shows over {@link #KEPT_AFTER_PAUSE_NS}
+     * later than where the pause began, past any the recorder kept from before it handled it.
+     *
+     * @param pausedNs where the pause began on the movie's clock, as its frames before it place
+     *     the moment it was asked for
+     */
+    @NonNull
+    private static long[] framesAfter(@NonNull long[] frameNs, long pausedNs) {
+        int from = 0;
+        while (from < frameNs.length && frameNs[from] <= pausedNs + KEPT_AFTER_PAUSE_NS) {
+            from++;
+        }
+        return Arrays.copyOfRange(frameNs, from, frameNs.length);
+    }
+
     /** The longest time between two neighbouring times, rising, or 0 with fewer than two. */
     private static long longestInterval(@NonNull long[] times) {
         long longest = 0;

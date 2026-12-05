@@ -1499,8 +1499,10 @@ final class MotionRecorder implements SensorEventListener {
      * the recording's own clock, as the pause was noted: the movie's frames between this pause
      * and the next, matched against the frames heard of at every offset that puts one of the
      * first {@link #PAUSE_SEEDS} of them on one, from all of the pause kept to a second either
-     * way. The offset that lands most of them wins, if it lands at least half of them and over
-     * twice as many as any other; otherwise, as for frames that come evenly, {@link #NO_SHIFT}.
+     * way. The offset that lands most of them wins, if it lands at least half of them and a
+     * third more than any other does; otherwise, as for frames that come evenly, which land as
+     * many a whole frame off, {@link #NO_SHIFT}. An emulator's frames come unevenly, but often
+     * enough a frame apart that half of them land a frame off.
      *
      * @param heardNs when each frame heard of was captured, on the recording's own clock, rising
      * @param frameTimesUs where the movie shows each frame, rising, from its first
@@ -1555,7 +1557,10 @@ final class MotionRecorder implements SensorEventListener {
                 }
             }
         }
-        if (bestScore < 2 || 2 * bestScore < matched || bestScore <= 2 * nextScore) {
+        Log.d(TAG, "The movie's frames after the pause at " + pauseNs + " ns: " + bestScore
+                + " of " + matched + " land on frames heard of at " + bestNs + " ns, the next most "
+                + nextScore);
+        if (bestScore < 2 || 2 * bestScore < matched || 3 * bestScore < 4 * nextScore) {
             return NO_SHIFT;
         }
         // Any offset within the tolerance of the right one lands as many, so the one found is
