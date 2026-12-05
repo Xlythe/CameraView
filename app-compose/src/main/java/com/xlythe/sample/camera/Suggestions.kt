@@ -12,16 +12,23 @@ import android.view.Menu
 import android.view.MenuItem
 import android.widget.Toast
 import com.xlythe.view.camera.Suggestion
+import com.xlythe.view.camera.text.RecognizedText
+import com.xlythe.view.camera.text.TextEntities
+import com.xlythe.view.camera.text.TextEntity
+import com.xlythe.view.camera.text.TextIntents
 
 /** The actions the camera screen offers on what the camera notices while framing. */
 private const val ACTION_OPEN = 1
 private const val ACTION_JOIN = 2
 private const val ACTION_SCAN = 3
+private const val ACTION_ADD_CONTACT = 4
 
 /**
  * Offers what phone cameras offer on what they notice: Open for a link's code, Join for a Wi-Fi
- * network's, and Scan for a document. The camera draws each beside the thing, with its icon; the
- * title is what a screen reader says.
+ * network's or a sticker's, Add contact for a business card, and Scan for a document. Text comes
+ * with the system's own actions on its phone numbers, addresses and the like already in the menu,
+ * after these. The camera draws each beside the thing, with its icon; the title is what a screen
+ * reader says.
  */
 fun addSuggestionActions(suggestion: Suggestion, menu: Menu) {
     when (suggestion.kind) {
@@ -38,6 +45,17 @@ fun addSuggestionActions(suggestion: Suggestion, menu: Menu) {
                     .setIcon(R.drawable.ic_wifi)
             }
         }
+        Suggestion.TEXT -> {
+            val wifi = suggestion.wifiNetwork
+            if (wifi != null) {
+                menu.add(Menu.NONE, ACTION_JOIN, 0, R.string.suggestion_join)
+                    .setIcon(R.drawable.ic_wifi)
+                    .setIntent(wifi.createJoinIntent())
+            } else if (suggestion.documentType == Suggestion.DOCUMENT_CARD) {
+                menu.add(Menu.NONE, ACTION_ADD_CONTACT, 0, R.string.suggestion_add_contact)
+                    .setIcon(R.drawable.ic_person_add)
+            }
+        }
         Suggestion.DOCUMENT -> menu.add(Menu.NONE, ACTION_SCAN, 0, R.string.suggestion_scan)
             .setIcon(R.drawable.ic_document_scanner)
     }
@@ -51,7 +69,8 @@ fun addSuggestionActions(suggestion: Suggestion, menu: Menu) {
  */
 fun onSuggestionAction(context: Context, suggestion: Suggestion, item: MenuItem,
         onScan: () -> Unit): Boolean = when (item.itemId) {
-    ACTION_JOIN -> {
+    // A sticker's network is joined by the item's own intent.
+    ACTION_JOIN -> if (suggestion.kind != Suggestion.BARCODE) false else {
         val wifi = suggestion.barcode?.wifi
         // The network's password is copied for the system's Wi-Fi panel to take.
         wifi?.password?.let { password ->
@@ -66,7 +85,24 @@ fun onSuggestionAction(context: Context, suggestion: Suggestion, item: MenuItem,
         onScan()
         true
     }
+    ACTION_ADD_CONTACT -> {
+        suggestion.text?.let { card -> addContact(context, card) }
+        true
+    }
     else -> false
+}
+
+/**
+ * Opens a new contact filled in from a business card: its phone numbers and email addresses as the
+ * system's text classifier finds them, which needs no download, and the rest of its lines.
+ */
+private fun addContact(context: Context, card: RecognizedText) {
+    TextEntities.extract(context, card.text, object : TextEntities.Callback {
+        override fun onEntitiesFound(entities: List<TextEntity>) =
+            start(context, TextIntents.newContact(card, entities, null))
+
+        override fun onFailure() = start(context, TextIntents.newContact(card, emptyList(), null))
+    })
 }
 
 private fun start(context: Context, intent: Intent) {
