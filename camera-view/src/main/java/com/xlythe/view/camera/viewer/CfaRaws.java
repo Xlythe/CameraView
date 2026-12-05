@@ -30,8 +30,13 @@ import java.util.List;
  * columns interleaved (RowInterleaveFactor and ColumnInterleaveFactor), and the opcodes a phone's
  * raw carries: OpcodeList1's FixBadPixelsConstant and FixBadPixelsList on the stored samples;
  * OpcodeList2's GainMap (lens shading), MapPolynomial and bad pixels, in its order; and
- * OpcodeList3's WarpRectilinear (distortion and lateral colour). These are handed over as
- * corrections; a raw with none develops without.</p>
+ * OpcodeList3's WarpRectilinear or WarpRectilinear2 (distortion and lateral colour) and
+ * FixVignetteRadial, in its order. These are handed over as corrections; a raw with none develops
+ * without. {@link LinearRaws} reads a linear raw's opcodes with the same parsers.</p>
+ *
+ * <p>Where the profile has a look and the add-on renders looks, the white-balanced values are
+ * rendered with it, as {@link LinearRaws#look} describes, in place of the matrix and tone
+ * table.</p>
  *
  * <p>A raw the development can't follow gives way to the file's other images: a pattern other
  * than Bayer's 2x2, floating-point samples, a black level varying by row or column, a
@@ -40,15 +45,12 @@ import java.util.List;
  */
 final class CfaRaws {
     /** Where a layout's image width is; its height follows. */
-    @VisibleForTesting
     static final int LAYOUT_WIDTH = 0;
 
     /** Where a layout's tile width is, or the width for strips; the tile height follows. */
-    @VisibleForTesting
     static final int LAYOUT_TILE_WIDTH = 2;
 
     /** Where a layout's ActiveArea starts: top, left, bottom and right, in the image. */
-    @VisibleForTesting
     static final int LAYOUT_ACTIVE = 4;
 
     /**
@@ -62,7 +64,6 @@ final class CfaRaws {
      * left, row by row: 0, 1 and 2 for the camera's first, second and third colours, of which
      * the second is the green on the pattern's diagonal.
      */
-    @VisibleForTesting
     static final int LAYOUT_PLANES = 12;
 
     /** Where a layout's LinearizationTable starts; it fills the rest, and may be empty. */
@@ -157,7 +158,10 @@ final class CfaRaws {
     private static final int TAG_OPCODE_LIST_3 = 51022;
 
     /** The DNG opcode that warps each plane by a radial and tangential lens model. */
-    private static final int OPCODE_WARP_RECTILINEAR = 1;
+    static final int OPCODE_WARP_RECTILINEAR = 1;
+
+    /** The DNG opcode that multiplies the image by a radial gain, for vignetting. */
+    static final int OPCODE_FIX_VIGNETTE_RADIAL = 3;
 
     /** The DNG opcode that fixes samples equal to a constant from their neighbours. */
     private static final int OPCODE_FIX_BAD_PIXELS_CONSTANT = 4;
@@ -166,10 +170,16 @@ final class CfaRaws {
     private static final int OPCODE_FIX_BAD_PIXELS_LIST = 5;
 
     /** The DNG opcode that maps a plane through a polynomial. */
-    private static final int OPCODE_MAP_POLYNOMIAL = 8;
+    static final int OPCODE_MAP_POLYNOMIAL = 8;
 
     /** The DNG opcode that multiplies an area by an interpolated map of gains. */
-    private static final int OPCODE_GAIN_MAP = 9;
+    static final int OPCODE_GAIN_MAP = 9;
+
+    /**
+     * DNG 1.6's opcode that warps each plane by a radial polynomial in r of up to 15 terms, or
+     * its reciprocal, held to a valid radius, and the tangential terms.
+     */
+    static final int OPCODE_WARP_RECTILINEAR_2 = 14;
 
     /** An opcode's flag: a reader that doesn't know it may skip it. */
     private static final int OPCODE_OPTIONAL = 1;
@@ -178,7 +188,6 @@ final class CfaRaws {
     private static final int OPCODE_PREVIEW_SKIPPABLE = 2;
 
     /** A correction's kind, as the add-on reads it: the row and column interleave factors. */
-    @VisibleForTesting
     static final int CORRECT_INTERLEAVE = 1;
 
     /** A correction's kind: FixBadPixelsConstant's list, constant and Bayer phase. */
@@ -190,7 +199,6 @@ final class CfaRaws {
     static final int CORRECT_BAD_LIST = 3;
 
     /** A correction's kind: an OpcodeList2 MapPolynomial of the one plane, in its place. */
-    @VisibleForTesting
     static final int CORRECT_POLYNOMIAL = 4;
 
     /** A correction's kind: a GainMap, its area, pitch, map and gains. */
@@ -200,6 +208,20 @@ final class CfaRaws {
     /** A correction's kind: WarpRectilinear's three planes' coefficients and its centre. */
     @VisibleForTesting
     static final int CORRECT_WARP = 6;
+
+    /** A correction's kind: FixVignetteRadial's five coefficients and its centre. */
+    @VisibleForTesting
+    static final int CORRECT_VIGNETTE = 7;
+
+    /**
+     * A correction's kind: WarpRectilinear2's three planes' coefficients and valid radii, its
+     * centre, and whether its radial term is a reciprocal.
+     */
+    @VisibleForTesting
+    static final int CORRECT_WARP_2 = 8;
+
+    /** How many radial coefficients WarpRectilinear2 has for each plane: kr0 to kr14. */
+    private static final int WARP_2_TERMS = 15;
 
     /** The most bad points and rectangles a FixBadPixelsList is followed for. */
     private static final int MAX_BAD_PIXELS = 1 << 20;
@@ -227,10 +249,16 @@ final class CfaRaws {
         @Nullable
         final float[] corrections;
 
-        Recipe(@NonNull int[] layout, @NonNull float[] numbers, @Nullable float[] corrections) {
+        /** The profile's look, as the add-on renders it; or null for none. */
+        @Nullable
+        final float[] look;
+
+        Recipe(@NonNull int[] layout, @NonNull float[] numbers, @Nullable float[] corrections,
+                @Nullable float[] look) {
             this.layout = layout;
             this.numbers = numbers;
             this.corrections = corrections;
+            this.look = look;
         }
     }
 
@@ -245,12 +273,12 @@ final class CfaRaws {
     @NonNull
     static Recipe recipe(@NonNull FileChannel channel, @NonNull RawPreview.Found raw)
             throws IOException {
-        return recipe(channel, raw, JpegXl.canCorrectCfaRaws());
+        return recipe(channel, raw, JpegXl.canCorrectCfaRaws(), JpegXl.canRenderLooks());
     }
 
     /**
      * The layout and recipe that develop a JPEG XL CFA raw, with corrections where the add-on
-     * makes them, or as an add-on that doesn't would develop it.
+     * makes them, or as an add-on that doesn't would develop it; without a look.
      *
      * @throws IOException if its tags cannot be read, or it needs something this doesn't do
      */
@@ -259,6 +287,20 @@ final class CfaRaws {
     @NonNull
     static Recipe recipe(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
             boolean correct) throws IOException {
+        return recipe(channel, raw, correct, false);
+    }
+
+    /**
+     * The layout and recipe that develop a JPEG XL CFA raw, with corrections and the profile's
+     * look where the add-on follows them.
+     *
+     * @throws IOException if its tags cannot be read, or it needs something this doesn't do
+     */
+    @VisibleForTesting
+    @WorkerThread
+    @NonNull
+    static Recipe recipe(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
+            boolean correct, boolean looks) throws IOException {
         if (!raw.cfaRaw) {
             throw new IOException("Not a CFA raw");
         }
@@ -326,7 +368,8 @@ final class CfaRaws {
             }
         }
         LinearRaws.toneTable(numbers, RECIPE_TONE);
-        return new Recipe(layout, numbers, corrections);
+        return new Recipe(layout, numbers, corrections,
+                looks ? LinearRaws.look(ifds[0], true) : null);
     }
 
     /**
@@ -355,6 +398,7 @@ final class CfaRaws {
         long width = active[3] - active[1];
         long height = active[2] - active[0];
         int polynomials = 0;
+        boolean warped = false;
         int[] lists = {TAG_OPCODE_LIST_1, TAG_OPCODE_LIST_2, TAG_OPCODE_LIST_3};
         try {
             for (int l = 0; l < lists.length; l++) {
@@ -386,9 +430,13 @@ final class CfaRaws {
                         applied = polynomial(parameters, width, height, out);
                         polynomials += applied ? 1 : 0;
                     } else if (list == 2 && id == OPCODE_GAIN_MAP) {
-                        applied = gainMap(parameters, out);
-                    } else if (list == 3 && id == OPCODE_WARP_RECTILINEAR) {
-                        applied = warp(parameters, out);
+                        applied = gainMap(parameters, 1, out);
+                    } else if (list == 3 && id == OPCODE_WARP_RECTILINEAR && !warped) {
+                        applied = warped = warp(parameters, out);
+                    } else if (list == 3 && id == OPCODE_WARP_RECTILINEAR_2 && !warped) {
+                        applied = warped = warp2(parameters, out);
+                    } else if (list == 3 && id == OPCODE_FIX_VIGNETTE_RADIAL) {
+                        applied = vignette(parameters, out);
                     }
                     if (applied && id != OPCODE_MAP_POLYNOMIAL) {
                         needed = true;
@@ -415,7 +463,7 @@ final class CfaRaws {
     }
 
     /** Adds a record: its kind, how many numbers follow, and those numbers. */
-    private static void add(@NonNull List<Float> out, int kind, float... numbers) {
+    static void add(@NonNull List<Float> out, int kind, float... numbers) {
         out.add((float) kind);
         out.add((float) numbers.length);
         for (float number : numbers) {
@@ -492,10 +540,12 @@ final class CfaRaws {
     }
 
     /**
-     * A GainMap on the one plane: its area, in the active area's coordinates, its pitch, and the
-     * map. One on other planes alone doesn't touch a CFA raw, and is followed by doing nothing.
+     * A GainMap: its area, in the active area's coordinates, its pitch, and the map. One on
+     * other planes alone than the image has doesn't touch it, and is followed by doing nothing.
+     *
+     * @param imagePlanes the image's planes: a CFA raw's one, or a linear raw's three
      */
-    private static boolean gainMap(@NonNull ByteBuffer p, @NonNull List<Float> out) {
+    static boolean gainMap(@NonNull ByteBuffer p, int imagePlanes, @NonNull List<Float> out) {
         if (p.remaining() < 76) {
             return false;
         }
@@ -520,7 +570,7 @@ final class CfaRaws {
                 || p.remaining() != 4 * pointsV * pointsH * mapPlanes) {
             return false;
         }
-        if (plane != 0) {
+        if (plane >= imagePlanes) {
             return true;
         }
         float[] numbers = new float[(int) (15 + pointsV * pointsH * mapPlanes)];
@@ -536,7 +586,7 @@ final class CfaRaws {
     }
 
     /** WarpRectilinear of one plane, as all three, or of three. */
-    private static boolean warp(@NonNull ByteBuffer p, @NonNull List<Float> out) {
+    static boolean warp(@NonNull ByteBuffer p, @NonNull List<Float> out) {
         if (p.remaining() < 4) {
             return false;
         }
@@ -562,6 +612,67 @@ final class CfaRaws {
         numbers[18] = (float) centreH;
         numbers[19] = (float) centreV;
         add(out, CORRECT_WARP, numbers);
+        return true;
+    }
+
+    /**
+     * WarpRectilinear2 of one plane, as all three, or of three: each plane's kr0 to kr14, kt0,
+     * kt1 and the least and greatest radius its radial term holds to, then the centre and whether
+     * the radial term is the polynomial's reciprocal.
+     */
+    static boolean warp2(@NonNull ByteBuffer p, @NonNull List<Float> out) {
+        if (p.remaining() < 4) {
+            return false;
+        }
+        long planes = p.getInt() & 0xFFFFFFFFL;
+        int perPlane = WARP_2_TERMS + 4;
+        if ((planes != 1 && planes != 3) || p.remaining() != 8 * perPlane * planes + 16 + 4) {
+            return false;
+        }
+        double[] coefficients = new double[(int) (perPlane * planes)];
+        for (int i = 0; i < coefficients.length; i++) {
+            coefficients[i] = p.getDouble();
+        }
+        for (int plane = 0; plane < planes; plane++) {
+            double least = coefficients[plane * perPlane + WARP_2_TERMS + 2];
+            double greatest = coefficients[plane * perPlane + WARP_2_TERMS + 3];
+            if (!(least >= 0 && least < greatest && greatest <= 1)) {
+                return false;
+            }
+        }
+        double centreH = p.getDouble();
+        double centreV = p.getDouble();
+        long reciprocal = p.getInt() & 0xFFFFFFFFL;
+        if (!(centreH >= 0 && centreH <= 1 && centreV >= 0 && centreV <= 1)) {
+            return false;
+        }
+        float[] numbers = new float[3 * perPlane + 3];
+        for (int plane = 0; plane < 3; plane++) {
+            for (int k = 0; k < perPlane; k++) {
+                numbers[plane * perPlane + k] =
+                        (float) coefficients[(planes == 1 ? 0 : plane) * perPlane + k];
+            }
+        }
+        numbers[3 * perPlane] = (float) centreH;
+        numbers[3 * perPlane + 1] = (float) centreV;
+        numbers[3 * perPlane + 2] = reciprocal != 0 ? 1 : 0;
+        add(out, CORRECT_WARP_2, numbers);
+        return true;
+    }
+
+    /** FixVignetteRadial: k0 to k4 of its gain in r squared, then its centre. */
+    static boolean vignette(@NonNull ByteBuffer p, @NonNull List<Float> out) {
+        if (p.remaining() != 7 * 8) {
+            return false;
+        }
+        float[] numbers = new float[7];
+        for (int i = 0; i < numbers.length; i++) {
+            numbers[i] = (float) p.getDouble();
+        }
+        if (!(numbers[5] >= 0 && numbers[5] <= 1 && numbers[6] >= 0 && numbers[6] <= 1)) {
+            return false;
+        }
+        add(out, CORRECT_VIGNETTE, numbers);
         return true;
     }
 

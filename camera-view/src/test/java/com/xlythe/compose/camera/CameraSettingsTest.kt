@@ -13,6 +13,7 @@ import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.CameraError
@@ -20,6 +21,8 @@ import com.xlythe.view.camera.CameraLens
 import com.xlythe.view.camera.CameraReadings
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
+import com.xlythe.view.camera.Histogram
+import com.xlythe.view.camera.Waveform
 import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
@@ -45,6 +48,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.milliseconds
@@ -72,6 +76,7 @@ class CameraSettingsTest {
     }
 
     /** Every setting survives the activity being recreated, and the first values are set once. */
+    @Suppress("DEPRECATION")
     @Test
     fun theSettingsSurviveRecreation() {
         val restoration = StateRestorationTester(compose)
@@ -101,6 +106,7 @@ class CameraSettingsTest {
             pictureFormat = PictureFormat.RAW_JPEG
             dynamicRange = DynamicRange.HDR
             extension = Extension.NIGHT
+            photoMode = PhotoMode.HDR
             pictureQuality = 80
             stabilizationEnabled = true
             lowLightBoostEnabled = true
@@ -119,6 +125,29 @@ class CameraSettingsTest {
             colorTint = -12
             iso = 800
             exposureTime = 8.milliseconds
+            audioGain = -6f
+            audioMuted = true
+            windNoiseReductionEnabled = true
+            stabilizationMode = StabilizationMode.OPTICAL
+            noiseReduction = ProcessingLevel.OFF
+            sharpening = ProcessingLevel.FAST
+            exposureLocked = true
+            whiteBalanceLocked = true
+            focusLocked = true
+            metering = Metering.SPOT
+            zebraEnabled = true
+            zebraThreshold = 0.7f
+            zebraColor = Color(0xFF00FF00)
+            falseColorEnabled = true
+            videoFrameRate = 24
+            videoCodec = VideoCodec.HEVC
+            videoBitRate = 20_000_000
+            timecodeEnabled = true
+            focusDistance = 2.5f
+            focusPeakingEnabled = true
+            focusPeakingColor = Color(0xFFFF00FF)
+            voice = CameraView.VOICE_ECHO
+            pitch = 0.75f
             lens = CameraLens.of("0", "6", 2.74f, 7.9f, 5.6f)
         }
 
@@ -144,6 +173,7 @@ class CameraSettingsTest {
         assertEquals(PictureFormat.RAW_JPEG, after.pictureFormat)
         assertEquals(DynamicRange.HDR, after.dynamicRange)
         assertEquals(Extension.NIGHT, after.extension)
+        assertEquals(PhotoMode.HDR, after.photoMode)
         assertEquals(80, after.pictureQuality)
         assertEquals(true, after.stabilizationEnabled)
         assertEquals(true, after.lowLightBoostEnabled)
@@ -155,14 +185,55 @@ class CameraSettingsTest {
         assertEquals(true, after.levelEnabled)
         assertEquals(setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP), after.gestures)
         assertEquals(10_000L, after.captureDelayMillis)
+        assertEquals(-6f, after.audioGain)
+        assertEquals(true, after.audioMuted)
+        assertEquals(true, after.windNoiseReductionEnabled)
+        assertEquals(true, after.exposureLocked)
+        assertEquals(true, after.whiteBalanceLocked)
+        assertEquals(true, after.focusLocked)
+        assertEquals(Metering.SPOT, after.metering)
+        assertEquals(true, after.zebraEnabled)
+        assertEquals(0.7f, after.zebraThreshold)
+        assertEquals(Color(0xFF00FF00), after.zebraColor)
+        assertEquals(true, after.falseColorEnabled)
+        assertEquals(24, after.videoFrameRate)
+        assertEquals(VideoCodec.HEVC, after.videoCodec)
+        assertEquals(20_000_000, after.videoBitRate)
+        assertEquals(true, after.timecodeEnabled)
+        assertEquals(2.5f, after.focusDistance)
+        assertEquals(true, after.focusPeakingEnabled)
+        assertEquals(Color(0xFFFF00FF), after.focusPeakingColor)
         assertEquals(30, after.timeLapseSpeed)
         assertEquals(true, after.barcodeHighlightEnabled)
+        assertEquals(StabilizationMode.OPTICAL, after.stabilizationMode)
+        assertEquals(ProcessingLevel.OFF, after.noiseReduction)
+        assertEquals(ProcessingLevel.FAST, after.sharpening)
         assertEquals(CameraLens.of("0", "6", 2.74f, 7.9f, 5.6f), after.lens)
         assertEquals(WhiteBalance.TUNGSTEN, after.whiteBalance)
         assertEquals(5600, after.colorTemperature)
         assertEquals(-12, after.colorTint)
         assertEquals(800, after.iso)
         assertEquals(8.milliseconds, after.exposureTime)
+        assertEquals(CameraView.VOICE_ECHO, after.voice)
+        assertEquals(0.75f, after.pitch)
+    }
+
+    /** The voice and pitch reach the camera when they change. */
+    @Test
+    fun theVoiceReachesTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        val camera = requireCameraView()
+        assertEquals(CameraView.VOICE_NONE, camera.voice)
+        assertEquals(1f, camera.pitch)
+
+        settings.voice = CameraView.VOICE_ROBOT
+        settings.pitch = 1.5f
+        compose.waitForIdle()
+
+        assertEquals(CameraView.VOICE_ROBOT, camera.voice)
+        assertEquals(1.5f, camera.pitch)
     }
 
     /** The white balance reaches the camera, and a null temperature hands it back to the preset. */
@@ -212,6 +283,85 @@ class CameraSettingsTest {
         assertEquals(camera.maxColorTemperature, state.maxColorTemperature)
     }
 
+    /** HEIF, added after the other formats, is saved by name and comes back as HEIF. */
+    @Test
+    fun aHeifPictureFormatSurvivesRestoration() {
+        val restoration = StateRestorationTester(compose)
+        var settings: CameraSettings? = null
+        restoration.setContent { settings = rememberCameraSettings() }
+        settings!!.pictureFormat = PictureFormat.HEIF
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        assertEquals(PictureFormat.HEIF, settings!!.pictureFormat)
+    }
+
+    /**
+     * The sound settings reach the camera when they change, and an onAudioLevel callback
+     * installs the view's level listener, which a null one takes away again.
+     */
+    @Test
+    fun theSoundSettingsReachTheCamera() {
+        val settings = CameraSettings()
+        val metering = mutableStateOf(false)
+        compose.setContent {
+            Camera(settings = settings,
+                onAudioLevel = if (metering.value) ({ _: Float, _: Float -> }) else null)
+        }
+        compose.waitForIdle()
+        val camera = requireCameraView()
+        assertEquals(0f, camera.audioGain)
+        assertFalse(camera.isAudioMuted)
+        assertFalse(camera.isWindNoiseReductionEnabled)
+
+        settings.audioGain = 12f
+        settings.audioMuted = true
+        settings.windNoiseReductionEnabled = true
+        metering.value = true
+        compose.waitForIdle()
+
+        assertEquals(12f, camera.audioGain)
+        assertTrue(camera.isAudioMuted)
+        assertTrue(camera.isWindNoiseReductionEnabled)
+        assertNotNull(ReflectionHelpers.getField<Any?>(
+            ReflectionHelpers.getField<Any>(camera, "mProAudio"), "mLevelListener"))
+
+        metering.value = false
+        compose.waitForIdle()
+        assertNull(ReflectionHelpers.getField<Any?>(
+            ReflectionHelpers.getField<Any>(camera, "mProAudio"), "mLevelListener"))
+    }
+
+    /** The locks and the metering reach the camera when they change, and let go again. */
+    @Test
+    fun theLocksAndMeteringReachTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertFalse(requireCameraView().isExposureLocked)
+        assertEquals(CameraView.Metering.MATRIX, requireCameraView().metering)
+
+        settings.exposureLocked = true
+        settings.whiteBalanceLocked = true
+        settings.focusLocked = true
+        settings.metering = Metering.CENTER_WEIGHTED
+        compose.waitForIdle()
+
+        assertTrue(requireCameraView().isExposureLocked)
+        assertTrue(requireCameraView().isWhiteBalanceLocked)
+        assertTrue(requireCameraView().isFocusLocked)
+        assertEquals(CameraView.Metering.CENTER_WEIGHTED, requireCameraView().metering)
+
+        settings.exposureLocked = false
+        settings.whiteBalanceLocked = false
+        settings.focusLocked = false
+        compose.waitForIdle()
+
+        assertFalse(requireCameraView().isExposureLocked)
+        assertFalse(requireCameraView().isWhiteBalanceLocked)
+        assertFalse(requireCameraView().isFocusLocked)
+    }
+
     /** The aspect ratio, added after the other settings, is saved by name and reaches the view. */
     @Test
     fun theAspectRatioSurvivesRestorationAndReachesTheCamera() {
@@ -244,6 +394,19 @@ class CameraSettingsTest {
         assertNull(settings!!.maxVideoSize)
         assertEquals("no gesture is on unless asked for", emptySet<Gesture>(), settings!!.gestures)
         assertEquals("captures are taken at once unless delayed", 0L, settings!!.captureDelayMillis)
+        assertNull("stabilization follows its switch", settings!!.stabilizationMode)
+        assertEquals(ProcessingLevel.AUTO, settings!!.noiseReduction)
+        assertEquals(ProcessingLevel.AUTO, settings!!.sharpening)
+        assertEquals("zebras use the theme's colour unless given one", Color.Unspecified,
+            settings!!.zebraColor)
+        assertEquals(CameraSettings.DEFAULT_ZEBRA_THRESHOLD, settings!!.zebraThreshold)
+        assertEquals("the camera's own frame rate", 0, settings!!.videoFrameRate)
+        assertEquals(VideoCodec.AUTO, settings!!.videoCodec)
+        assertEquals("the camera's own bit rate", 0, settings!!.videoBitRate)
+        assertFalse("no timecode unless asked for", settings!!.timecodeEnabled)
+        assertNull(settings!!.focusDistance)
+        assertEquals("the theme's colour unless asked for", Color.Unspecified,
+            settings!!.focusPeakingColor)
         assertNull("the camera switches lenses unless one is picked", settings!!.lens)
         assertNull(settings!!.colorTemperature)
         assertEquals(CameraView.ISO_AUTO, settings!!.iso)
@@ -303,6 +466,189 @@ class CameraSettingsTest {
         deliverReadings(requireCameraView())
         compose.waitForIdle()
         assertTrue("no readings once the caller stops listening", heard.isEmpty())
+    }
+
+    /**
+     * Zebras and false colour are off unless asked for and reach the camera when they change,
+     * with the zebras' threshold and colour; an unspecified colour hands it back to the view.
+     */
+    @Test
+    fun theExposureOverlaysReachTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        val camera = requireCameraView()
+        assertFalse(camera.isZebraEnabled)
+        assertFalse(camera.isFalseColorEnabled)
+
+        settings.zebraEnabled = true
+        settings.falseColorEnabled = true
+        settings.zebraThreshold = 0.7f
+        settings.zebraColor = Color(0xFF00FF00)
+        compose.waitForIdle()
+
+        assertTrue(camera.isZebraEnabled)
+        assertTrue(camera.isFalseColorEnabled)
+        assertEquals(0.7f, ReflectionHelpers.getField<Float>(camera, "mZebraSettingsThreshold"))
+        assertEquals(0xFF00FF00.toInt(),
+            ReflectionHelpers.getField<Int>(camera, "mZebraSettingsColor"))
+
+        settings.zebraColor = Color.Unspecified
+        settings.falseColorEnabled = false
+        compose.waitForIdle()
+
+        assertTrue(camera.isZebraEnabled)
+        assertFalse(camera.isFalseColorEnabled)
+        assertEquals(ReflectionHelpers.getStaticField<Int>(CameraView::class.java, "UNSET_COLOR"),
+            ReflectionHelpers.getField<Int>(camera, "mZebraSettingsColor"))
+    }
+
+    /**
+     * A histogram or waveform callback installs the view's listener, which is what starts the
+     * counting, and the view has none while the callback is null.
+     */
+    @Test
+    fun theScopesListenOnlyWhileACallbackIsGiven() {
+        val listening = mutableStateOf(false)
+        compose.setContent {
+            Camera(
+                settings = rememberCameraSettings(),
+                onHistogram = if (listening.value) ({ _: Histogram -> }) else null,
+                onWaveform = if (listening.value) ({ _: Waveform -> }) else null,
+            )
+        }
+        compose.waitForIdle()
+        val camera = requireCameraView()
+        assertNull(ReflectionHelpers.getField<Any?>(camera, "mOnHistogramListener"))
+        assertNull(ReflectionHelpers.getField<Any?>(camera, "mOnWaveformListener"))
+
+        listening.value = true
+        compose.waitForIdle()
+
+        assertNotNull(ReflectionHelpers.getField<Any?>(camera, "mOnHistogramListener"))
+        assertNotNull(ReflectionHelpers.getField<Any?>(camera, "mOnWaveformListener"))
+
+        listening.value = false
+        compose.waitForIdle()
+
+        assertNull(ReflectionHelpers.getField<Any?>(camera, "mOnHistogramListener"))
+        assertNull(ReflectionHelpers.getField<Any?>(camera, "mOnWaveformListener"))
+    }
+
+    /** The video format reaches the camera when it changes, and back to its own again. */
+    @Test
+    fun theVideoFormatReachesTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertEquals(CameraView.VIDEO_FRAME_RATE_AUTO, requireCameraView().videoFrameRate)
+        assertEquals(CameraView.VideoCodec.AUTO, requireCameraView().videoCodec)
+        assertEquals(CameraView.VIDEO_BIT_RATE_AUTO, requireCameraView().videoBitRate)
+        assertFalse(requireCameraView().isTimecodeEnabled)
+
+        settings.videoFrameRate = 60
+        settings.videoCodec = VideoCodec.AV1
+        settings.videoBitRate = 40_000_000
+        settings.timecodeEnabled = true
+        compose.waitForIdle()
+
+        assertEquals(60, requireCameraView().videoFrameRate)
+        assertEquals(CameraView.VideoCodec.AV1, requireCameraView().videoCodec)
+        assertEquals(40_000_000, requireCameraView().videoBitRate)
+        assertTrue(requireCameraView().isTimecodeEnabled)
+
+        settings.videoFrameRate = 0
+        settings.videoCodec = VideoCodec.AUTO
+        settings.videoBitRate = 0
+        settings.timecodeEnabled = false
+        compose.waitForIdle()
+
+        assertEquals(CameraView.VIDEO_FRAME_RATE_AUTO, requireCameraView().videoFrameRate)
+        assertEquals(CameraView.VideoCodec.AUTO, requireCameraView().videoCodec)
+        assertEquals(CameraView.VIDEO_BIT_RATE_AUTO, requireCameraView().videoBitRate)
+        assertFalse(requireCameraView().isTimecodeEnabled)
+    }
+
+    /**
+     * The photo mode in the settings reaches the camera. The deprecated extension asks for its
+     * mode through the camera's own processing, and a photo mode takes its place.
+     */
+    @Suppress("DEPRECATION")
+    @Test
+    fun thePhotoModeReachesTheCamera() {
+        val settings = CameraSettings().apply { photoMode = PhotoMode.NIGHT }
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertEquals(CameraView.PhotoMode.NIGHT, requireCameraView().photoMode)
+
+        settings.photoMode = PhotoMode.NONE
+        settings.extension = Extension.BOKEH
+        compose.waitForIdle()
+        assertEquals(CameraView.PhotoMode.BACKGROUND_BLUR, requireCameraView().photoMode)
+        assertEquals(CameraView.Extension.BOKEH, requireCameraView().extension)
+
+        settings.photoMode = PhotoMode.HDR
+        compose.waitForIdle()
+        assertEquals("a photo mode takes the extension's place",
+                CameraView.PhotoMode.HDR, requireCameraView().photoMode)
+
+        settings.photoMode = PhotoMode.NONE
+        settings.extension = Extension.NONE
+        compose.waitForIdle()
+        assertEquals(CameraView.PhotoMode.NONE, requireCameraView().photoMode)
+    }
+
+    /**
+     * The peaking colour in the settings reaches the overlay that marks the edges, and unset
+     * gives it the theme's back. The view has no public colour setter: the settings reach it
+     * through the library's own call.
+     */
+    @Test
+    fun theFocusPeakingColorReachesTheOverlay() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        val themeColor = peakingColor()
+
+        settings.focusPeakingColor = Color(0xFF00FF00)
+        compose.waitForIdle()
+        assertEquals(0xFF00FF00.toInt(), peakingColor())
+
+        settings.focusPeakingColor = Color.Unspecified
+        compose.waitForIdle()
+        assertEquals(themeColor, peakingColor())
+    }
+
+    /** The colour the focus peaking overlay marks edges in, read from the overlay itself. */
+    private fun peakingColor(): Int {
+        val view = requireCameraView()
+        val peaking = (0 until view.childCount).map { view.getChildAt(it) }
+            .first { it.javaClass.simpleName == "FocusPeaking" }
+        val getter = peaking.javaClass.getDeclaredMethod("getColor")
+        getter.isAccessible = true
+        return getter.invoke(peaking) as Int
+    }
+
+    /** The focus distance and peaking reach the camera, and null hands focus back to it. */
+    @Test
+    fun theFocusReachesTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertEquals(CameraView.FOCUS_DISTANCE_AUTO, requireCameraView().focusDistance)
+        assertFalse(requireCameraView().isFocusPeakingEnabled)
+
+        settings.focusDistance = 3f
+        settings.focusPeakingEnabled = true
+        compose.waitForIdle()
+
+        assertEquals(3f, requireCameraView().focusDistance)
+        assertTrue(requireCameraView().isFocusPeakingEnabled)
+
+        settings.focusDistance = null
+        compose.waitForIdle()
+
+        assertEquals(CameraView.FOCUS_DISTANCE_AUTO, requireCameraView().focusDistance)
     }
 
     /** The grid and the level are off unless asked for, and reach the camera when they change. */
@@ -397,6 +743,43 @@ class CameraSettingsTest {
         settings.captureDelayMillis = 0L
         compose.waitForIdle()
         assertEquals(0L, requireCameraView().captureDelay)
+    }
+
+    /**
+     * The stabilization mode and the processing levels reach the camera, and a mode set back to
+     * null hands stabilization back to its switch, even where the switch itself is unchanged.
+     */
+    @Test
+    fun stabilizationModeAndProcessingReachTheCamera() {
+        val application = RuntimeEnvironment.getApplication()
+        FakeCamera2.addExposureAndStabilization(application, FakeCamera2.BACK_ID)
+        val every = intArrayOf(CameraMetadata.NOISE_REDUCTION_MODE_OFF,
+            CameraMetadata.NOISE_REDUCTION_MODE_FAST, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+            CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES, every)
+        FakeCamera2.setCharacteristic(application, FakeCamera2.BACK_ID,
+            CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES, every)
+        val settings = CameraSettings().apply { stabilizationEnabled = true }
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertEquals(CameraView.StabilizationMode.PREVIEW, requireCameraView().stabilizationMode)
+        assertEquals(CameraView.ProcessingLevel.AUTO, requireCameraView().noiseReduction)
+
+        settings.stabilizationMode = StabilizationMode.OPTICAL
+        settings.noiseReduction = ProcessingLevel.OFF
+        settings.sharpening = ProcessingLevel.HIGH_QUALITY
+        compose.waitForIdle()
+
+        assertEquals(CameraView.StabilizationMode.OPTICAL, requireCameraView().stabilizationMode)
+        assertEquals(CameraView.ProcessingLevel.OFF, requireCameraView().noiseReduction)
+        assertEquals(CameraView.ProcessingLevel.HIGH_QUALITY, requireCameraView().sharpening)
+
+        settings.stabilizationMode = null
+        compose.waitForIdle()
+
+        assertTrue(requireCameraView().isStabilizationEnabled)
+        assertEquals("back to the best available", CameraView.StabilizationMode.PREVIEW,
+            requireCameraView().stabilizationMode)
     }
 
     /** A setting changed after the camera shows reaches the camera. */

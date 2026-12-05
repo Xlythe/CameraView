@@ -421,6 +421,7 @@ class CameraComposableTest {
     }
 
     /** The settings the backends read, which have to land on the view like the older ones. */
+    @Suppress("DEPRECATION")
     @Test
     fun theBackendSettingsReachTheCamera() {
         val controller = mutableStateOf<CameraController?>(null)
@@ -445,8 +446,35 @@ class CameraComposableTest {
         assertTrue(camera.isTorchEnabled)
         assertEquals(CameraView.DynamicRange.HDR, camera.dynamicRange)
         assertEquals(CameraView.Extension.BOKEH, camera.extension)
+        assertEquals(CameraView.PhotoMode.BACKGROUND_BLUR, camera.photoMode)
         assertEquals(60, camera.pictureQuality)
         assertTrue(camera.isStabilizationEnabled)
+    }
+
+    /** The overload that names a photo mode as an extension still reaches the camera. */
+    @Suppress("DEPRECATION")
+    @Test
+    fun theDeprecatedExtensionReachesTheCameraAsAPhotoMode() {
+        val controller = mutableStateOf<CameraController?>(null)
+
+        compose.setContent { Camera(extension = Extension.BOKEH, controller = controller) }
+        compose.waitForIdle()
+
+        assertEquals(CameraView.PhotoMode.BACKGROUND_BLUR, requireCameraView().photoMode)
+    }
+
+    /** And the one that zooms by level, which keeps its extension. */
+    @Suppress("DEPRECATION")
+    @Test
+    fun theZoomLevelOverloadsExtensionReachesTheCameraAsAPhotoMode() {
+        val controller = mutableStateOf<CameraController?>(null)
+
+        compose.setContent {
+            Camera(zoomLevel = 10, extension = Extension.NIGHT, controller = controller)
+        }
+        compose.waitForIdle()
+
+        assertEquals(CameraView.PhotoMode.NIGHT, requireCameraView().photoMode)
     }
 
     /** Low-light boost on its own, since it and the torch turn each other off. */
@@ -538,7 +566,7 @@ class CameraComposableTest {
         val camera = requireCameraView()
         assertEquals(CameraView.ColorSpace.SRGB, camera.colorSpace)
         assertEquals(CameraView.DynamicRange.SDR, camera.dynamicRange)
-        assertEquals(CameraView.Extension.NONE, camera.extension)
+        assertEquals(CameraView.PhotoMode.NONE, camera.photoMode)
         assertEquals(95, camera.pictureQuality)
         assertFalse(camera.isTorchEnabled)
     }
@@ -585,7 +613,11 @@ class CameraComposableTest {
         assertTrue("a FULL camera2 device can hold a still alongside a recording",
                 published.isSnapshotWhileRecordingSupported)
         assertEquals(setOf(DynamicRange.SDR), published.supportedDynamicRanges)
-        assertEquals(setOf(Extension.NONE), published.supportedExtensions)
+        assertEquals("every mode, the library's where the camera has none",
+                PhotoMode.entries.toSet(), published.supportedPhotoModes)
+        @Suppress("DEPRECATION")
+        assertEquals("the extensions are the camera's own, which it has none of",
+                setOf(Extension.NONE), published.supportedExtensions)
         assertEquals(setOf(PictureFormat.JPEG), published.supportedPictureFormats)
         assertFalse("the plain fake camera's sensor has no unbinned readout",
             published.isFullResolutionSupported)
@@ -617,6 +649,10 @@ class CameraComposableTest {
         assertEquals(1 / 6f, published.exposureCompensationStep, 1e-6f)
         assertTrue(published.isStabilizationSupported)
         assertFalse(published.isLowLightBoostSupported)
+        assertEquals(StabilizationMode.values().toSet(), published.supportedStabilizationModes)
+        assertEquals("a camera listing no levels offers AUTO alone",
+            setOf(ProcessingLevel.AUTO), published.supportedNoiseReductions)
+        assertEquals(setOf(ProcessingLevel.AUTO), published.supportedSharpenings)
         assertTrue("a camera with one lens offers no choice", published.lenses.isEmpty())
     }
 

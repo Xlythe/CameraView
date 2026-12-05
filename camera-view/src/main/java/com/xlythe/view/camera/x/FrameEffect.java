@@ -23,6 +23,7 @@ import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.GlMath;
+import com.xlythe.view.camera.gl.HdrEglSurface;
 import com.xlythe.view.camera.gl.TimeLapse;
 
 import java.util.LinkedHashSet;
@@ -84,9 +85,27 @@ final class FrameEffect extends CameraEffect {
             @Nullable FrameRenderer renderer,
             @Nullable CameraTextureProvider textureProvider,
             @NonNull Consumer<Throwable> errorListener) {
+        return create(targets, executor, renderer, textureProvider, false /* hdrInputAllowed */,
+                errorListener);
+    }
+
+    /**
+     * {@link #create}, with the context made able to draw an HLG camera stream where it can: for
+     * one of the library's own renderers, on Android 14 and up, asked for only while HDR is.
+     */
+    @Nullable
+    @MainThread
+    static FrameEffect create(
+            int targets,
+            @NonNull Executor executor,
+            @Nullable FrameRenderer renderer,
+            @Nullable CameraTextureProvider textureProvider,
+            boolean hdrInputAllowed,
+            @NonNull Consumer<Throwable> errorListener) {
         FrameRenderThread renderThread = new FrameRenderThread("CameraViewFrameRenderer");
         renderThread.setCameraTextureProvider(textureProvider);
         renderThread.setFrameRenderer(renderer);
+        renderThread.setHdrInputAllowed(hdrInputAllowed);
         if (!renderThread.start()) {
             return null;
         }
@@ -141,6 +160,32 @@ final class FrameEffect extends CameraEffect {
      */
     boolean usesTextureFrom(@Nullable CameraTextureProvider provider) {
         return mTextureProvider == provider;
+    }
+
+    /** Whether the context was made to draw an HLG stream, which is fixed once it is made. */
+    @MainThread
+    boolean isHdrInputAllowed() {
+        return mProcessor.mRenderThread.isHdrInputAllowed();
+    }
+
+    /**
+     * Whether this effect draws an HLG camera stream into an HLG output: its context came up with
+     * OpenGL ES 3.0, a GPU that samples raw Y'CbCr, and EGL's 10-bit HLG windows.
+     */
+    @MainThread
+    boolean drawsHlg() {
+        FrameRenderThread renderThread = mProcessor.mRenderThread;
+        return renderThread.isHdrInputReady() && renderThread.canDrawHlgOutput();
+    }
+
+    /**
+     * Whether the output CameraX asks for next is HLG: the camera streams HLG into the effect for
+     * an HLG preview or recording, and the one output shared by both is drawn in HLG to match. Set
+     * before each bind, since the output is asked for as the use cases bind.
+     */
+    @MainThread
+    void setHlgOutput(boolean hlg) {
+        mProcessor.mHlgOutput = hlg;
     }
 
     /**
@@ -264,14 +309,33 @@ final class FrameEffect extends CameraEffect {
         return rotationDegrees % 180 == 0 ? frame : new Size(frame.getHeight(), frame.getWidth());
     }
 
-    /** Stops drawing, closes every output and gives the GL context back. */
+    /**
+     * Stops drawing while CameraX still has this effect bound, for one a new effect replaces at
+     * the next bind, ahead of {@link #release} after the unbind. Nothing more is drawn into the
+     * outputs, and the renderer stops now, before the new effect starts the same renderer on its
+     * own thread.
+     */
+    @MainThread
+    void stopDrawing() {
+        mProcessor.stopDrawing();
+        // Blocks until the renderer has stopped, and the outputs above have gone with it.
+        mProcessor.mRenderThread.stopFrameRenderer();
+    }
+
+    /**
+     * Stops drawing and closes every output at once, and gives the GL context and the camera's
+     * texture back once CameraX has given back every surface it was handed over that texture.
+     */
     @MainThread
     void release() {
         stopTimeLapse();
         mProcessor.release();
-        // Last, because it blocks until the render thread has stopped, and the outputs above
-        // are surfaces it was drawing into.
-        mProcessor.mRenderThread.stop();
+        // Blocks until the renderer has stopped, so a new effect can start the same renderer, and
+        // until the outputs above, surfaces the next bind may hand a new effect, are let go.
+        mProcessor.mRenderThread.stopFrameRenderer();
+        // CameraX lets a session go on its own threads after an unbind, and one still being
+        // configured fails on an abandoned surface, which errors the camera that binds next.
+        mProcessor.whenInputsReturned(mProcessor.mRenderThread::stop);
     }
 
     /** Another set of targets for a processor this effect already has. */
@@ -306,6 +370,17 @@ final class FrameEffect extends CameraEffect {
         /** Whether the effect has been released, after which new surfaces are refused. */
         private boolean mReleased;
 
+        /** Whether outputs are drawn in HLG, as the bind they come from asked. Main thread only. */
+        private boolean mHlgOutput;
+
+        /** Input surfaces CameraX has been handed and not yet given back. Main thread only. */
+        private int mInputsHeld;
+
+        /**
+         * What runs once CameraX has given every input surface back, or null. Main thread only.
+         */
+        @Nullable private Runnable mOnInputsReturned;
+
         private Processor(@NonNull FrameRenderThread renderThread, @NonNull Executor executor,
                 @Nullable TimeLapse timeLapse) {
             mRenderThread = renderThread;
@@ -332,12 +407,29 @@ final class FrameEffect extends CameraEffect {
             // consumer rather than here, because that only runs once CameraX has stopped writing
             // to it.
             Surface surface = new Surface(texture);
+            mInputsHeld++;
             request.provideSurface(surface, mExecutor, result -> {
                 surface.release();
                 if (DEBUG) {
                     Log.d(TAG, "Frame input surface released with result " + result.getResultCode());
                 }
+                mInputsHeld--;
+                Runnable onReturned = mOnInputsReturned;
+                if (mInputsHeld == 0 && onReturned != null) {
+                    mOnInputsReturned = null;
+                    onReturned.run();
+                }
             });
+        }
+
+        /** Runs the given work once CameraX holds no input surface, which may be now. */
+        @MainThread
+        private void whenInputsReturned(@NonNull Runnable work) {
+            if (mInputsHeld == 0) {
+                work.run();
+            } else {
+                mOnInputsReturned = work;
+            }
         }
 
         @Override
@@ -367,7 +459,15 @@ final class FrameEffect extends CameraEffect {
             // and cropped the camera's buffer to fill it. So the scale type decides nothing here -
             // which is the intent: where the frame sits is CameraX's answer, not ours.
             mRenderThread.addOutput(output, surface, size, size, GlMath.ScaleType.FILL_CENTER,
-                    transform);
+                    transform, mHlgOutput ? HdrEglSurface.HLG : HdrEglSurface.NONE);
+        }
+
+        /** Stops drawing into every output, which stay open until {@link #release}. */
+        @MainThread
+        private void stopDrawing() {
+            for (SurfaceOutput output : mOutputs) {
+                mRenderThread.removeOutput(output);
+            }
         }
 
         /** Closes every output, and lets a time-lapse's stream go. The thread is the effect's. */
