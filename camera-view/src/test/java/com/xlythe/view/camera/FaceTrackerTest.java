@@ -1,5 +1,6 @@
 package com.xlythe.view.camera;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -60,6 +61,28 @@ public class FaceTrackerTest {
         assertTrue("from a lens the preview mirrors", faces.isMirrored());
         assertEquals(123_456_789L, faces.getTimestampNanos());
         assertSame(FACE, faces.getFaces().get(0));
+    }
+
+    @Test
+    public void eachFacesExpressionsGoWithIt() {
+        float[] smiling = {0f, 0.8f, 0f, 0f};
+        landmarker.expressions = Collections.singletonList(smiling);
+
+        tracker.track(FakeImage.yuv420(64, 48, 0, 1, 1L), 0, false);
+        TrackedFaces live = reported.get(0);
+        TrackedFaces still = tracker.findFaces(Bitmap.createBitmap(30, 40,
+                Bitmap.Config.ARGB_8888));
+
+        assertSame(smiling, live.getExpressions().get(0));
+        assertSame(smiling, still.getExpressions().get(0));
+    }
+
+    @Test
+    public void aModelThatSaysNothingOfExpressionsGivesEachFaceNone() {
+        tracker.track(FakeImage.yuv420(64, 48, 0, 1, 1L), 0, false);
+
+        assertArrayEquals(new float[FaceMask.EXPRESSION_COUNT],
+                reported.get(0).getExpressions().get(0), 0f);
     }
 
     @Test
@@ -141,6 +164,22 @@ public class FaceTrackerTest {
     }
 
     @Test
+    public void eachHeadsPoseGoesWithItsFaceLiveAndOnPictures() {
+        float[] pose = new float[16];
+        pose[0] = pose[5] = pose[10] = pose[15] = 1f;
+        pose[14] = -40f;
+        landmarker.transforms = Collections.singletonList(pose);
+
+        tracker.track(FakeImage.yuv420(64, 48, 0, 1, 1L), 0, false);
+        TrackedFaces picture = tracker.findFaces(Bitmap.createBitmap(30, 40,
+                Bitmap.Config.ARGB_8888));
+
+        assertEquals(1, reported.size());
+        assertArrayEquals(pose, reported.get(0).getTransforms().get(0), 0f);
+        assertArrayEquals(pose, picture.getTransforms().get(0), 0f);
+    }
+
+    @Test
     public void aPictureTheModelFailsOnHasNoFaces() {
         landmarker.fail = true;
 
@@ -201,12 +240,16 @@ public class FaceTrackerTest {
         final List<Integer> heights = new ArrayList<>();
         final List<Long> timestamps = new ArrayList<>();
         List<float[]> faces = Collections.singletonList(FACE);
+        /** What the model says of each face's expressions, or null for nothing. */
+        List<float[]> expressions;
+        /** What the model says of each head's pose, or null for nothing. */
+        List<float[]> transforms;
         boolean fail;
         int closes;
 
         @NonNull
         @Override
-        public List<float[]> detect(@NonNull Bitmap upright, long timestampMillis) {
+        public FaceTracker.Found detect(@NonNull Bitmap upright, long timestampMillis) {
             assertNotNull(upright);
             if (fail) {
                 throw new IllegalStateException("the model failed");
@@ -214,7 +257,7 @@ public class FaceTrackerTest {
             widths.add(upright.getWidth());
             heights.add(upright.getHeight());
             timestamps.add(timestampMillis);
-            return faces;
+            return new FaceTracker.Found(faces, expressions, transforms);
         }
 
         @Override

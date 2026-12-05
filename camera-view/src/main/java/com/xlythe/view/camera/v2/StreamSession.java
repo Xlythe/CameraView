@@ -16,6 +16,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 
+import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
 import java.util.ArrayList;
@@ -54,6 +55,11 @@ class StreamSession extends PictureSession {
 
     public VideoRecorder.SurfaceProvider getSurfaceProvider() {
         return mStreamSurface.mSurfaceProvider;
+    }
+
+    @Override
+    boolean feedsFrameStream() {
+        return getSurfaceProvider() instanceof FrameStream.FrameSurfaceProvider;
     }
 
     /** A stream's encoder takes 8-bit frames, so the preview beside it stays 8-bit too. */
@@ -109,27 +115,53 @@ class StreamSession extends PictureSession {
         return false;
     }
 
+    /**
+     * Whether the stream is frames for analysis, such as frame analysis's, subject tracking's or
+     * detections', rather than an encoder's.
+     */
+    private boolean carriesFrames() {
+        return mStreamSurface.mSurfaceProvider instanceof FrameStream.FrameSurfaceProvider;
+    }
+
     private CaptureRequest createCaptureRequest(@NonNull CameraDevice device) throws CameraAccessException {
-        CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+        return newRepeatingRequestBuilder(device).build();
+    }
+
+    @NonNull
+    @Override
+    CaptureRequest.Builder newRepeatingRequestBuilder(@NonNull CameraDevice device)
+            throws CameraAccessException {
+        // Frames for analysis repeat as the preview alone would, and only an encoder's stream
+        // takes the record template. Beside the record template a camera may take its pictures
+        // as video snapshots rather than from the frames it already holds: a Pixel 6 Pro took
+        // them 120 ms later, which frames for analysis have no reason to cost.
+        boolean frames = carriesFrames();
+        CaptureRequest.Builder builder = device.createCaptureRequest(
+                frames ? CameraDevice.TEMPLATE_PREVIEW : CameraDevice.TEMPLATE_RECORD);
+        builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, frames
+                ? CameraMetadata.CONTROL_CAPTURE_INTENT_PREVIEW
+                : CameraMetadata.CONTROL_CAPTURE_INTENT_VIDEO_RECORD);
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
+        applyManualExposure(builder, THIRTIETH_NANOS);
         applyExposureCompensation(builder);
+        applyManualFocus(builder);
+        applyWhiteBalance(builder);
         applyExposureLock(builder);
-        if (mMeteringRectangle != null) {
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-            builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-        }
+        applyRegions(builder);
         applyZoom(builder);
         applyStabilization(builder);
+        applyProcessing(builder);
         applyFaceDetection(builder);
+        applyOisData(builder);
         builder.addTarget(getPreviewSurface().getSurface());
         builder.addTarget(mStreamSurface.getSurface());
-        return builder.build();
+        return builder;
     }
 
     @Override
     boolean feedsAnEncoder() {
-        return true;
+        return !carriesFrames();
     }
 
     @Override

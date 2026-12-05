@@ -10,13 +10,17 @@ import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.audio.BaseAudioProcessor;
 import androidx.media3.common.util.UnstableApi;
 
+import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.stream.VoiceEffects;
+
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
 /**
  * The voice effects a video export applies to the recorded sound, as media3 audio processors:
- * a ring-modulated robot, an echo, and the narrow band of a phone line. The pitch shift is
- * media3's own Sonic, in {@link VideoEditor}.
+ * a ring-modulated robot, an echo, and the narrow band of a phone line, each the shared
+ * {@link VoiceEffects} a live stream also uses. The pitch shift is media3's own Sonic, in
+ * {@link VideoEditor}.
  *
  * <p>Each works on 16-bit or float PCM, sample by sample, in place, so the sound keeps its
  * length and stays in step with the picture. Time and filter state start over at each flush,
@@ -24,55 +28,67 @@ import java.nio.ByteOrder;
  */
 @OptIn(markerClass = UnstableApi.class)
 final class VideoEditVoices {
-    /** The robot's carrier, low enough to sound like a buzz in the voice rather than a tone. */
+    /** The robot's carrier, as {@link VoiceEffects#ROBOT_CARRIER_HZ}. */
     @VisibleForTesting
-    static final float ROBOT_CARRIER_HZ = 50f;
+    static final float ROBOT_CARRIER_HZ = VoiceEffects.ROBOT_CARRIER_HZ;
 
-    /** How long after the sound its echo comes back. */
+    /** How long after the sound its echo comes back, as {@link VoiceEffects#ECHO_DELAY_US}. */
     @VisibleForTesting
-    static final long ECHO_DELAY_US = 250_000;
+    static final long ECHO_DELAY_US = VoiceEffects.ECHO_DELAY_US;
 
-    /** How loud each echo is against the sound before it: each repeat is this much quieter. */
+    /** How much quieter each echo is, as {@link VoiceEffects#ECHO_FEEDBACK}. */
     @VisibleForTesting
-    static final float ECHO_FEEDBACK = 0.45f;
+    static final float ECHO_FEEDBACK = VoiceEffects.ECHO_FEEDBACK;
 
-    /** The band a phone line carries, from its lowest to its highest frequency. */
+    /** The band a phone line carries, as {@link VoiceEffects} has it. */
     @VisibleForTesting
-    static final float PHONE_LOW_HZ = 300f;
+    static final float PHONE_LOW_HZ = VoiceEffects.PHONE_LOW_HZ;
     @VisibleForTesting
-    static final float PHONE_HIGH_HZ = 3400f;
+    static final float PHONE_HIGH_HZ = VoiceEffects.PHONE_HIGH_HZ;
 
     private VideoEditVoices() {}
 
-    /** The processor for a voice, or null for {@link VideoEdits#VOICE_NONE}. */
+    /** The processor for a voice, or null for {@link CameraView#VOICE_NONE}. */
     @Nullable
-    static AudioProcessor of(@VideoEdits.Voice int voice) {
+    static AudioProcessor of(@CameraView.Voice int voice) {
         switch (voice) {
-            case VideoEdits.VOICE_ROBOT:
+            case CameraView.VOICE_ROBOT:
                 return new Robot();
-            case VideoEdits.VOICE_ECHO:
+            case CameraView.VOICE_ECHO:
                 return new Echo();
-            case VideoEdits.VOICE_PHONE:
+            case CameraView.VOICE_PHONE:
                 return new Phone();
-            case VideoEdits.VOICE_NONE:
+            case CameraView.VOICE_NONE:
             default:
                 return null;
         }
     }
 
     /**
-     * A processor that changes each sample in turn, given as a float from -1 to 1 whatever the
-     * encoding, and clips what it returns to that range.
+     * A processor that changes each sample in turn through one of the shared
+     * {@link VoiceEffects}, given as a float from -1 to 1 whatever the encoding, and clips what
+     * it returns to that range.
      */
     abstract static class SampleProcessor extends BaseAudioProcessor {
+        /** The effect each sample goes through. */
+        @NonNull private final VoiceEffects.Effect mEffect;
+
         /** The frames, one sample per channel, read since the last flush. */
         private long mFrames;
 
+        SampleProcessor(@NonNull VoiceEffects.Effect effect) {
+            mEffect = effect;
+        }
+
         /** Readies the effect for a sample rate and channel count, clearing what it held. */
-        abstract void prepare(int sampleRate, int channelCount);
+        final void prepare(int sampleRate, int channelCount) {
+            mEffect.prepare(sampleRate, channelCount);
+        }
 
         /** One sample, of a channel, at a frame counted from the last flush. */
-        abstract float process(float sample, int channel, long frame);
+        final float process(float sample, int channel, long frame) {
+            return mEffect.process(sample, channel, frame);
+        }
 
         @NonNull
         @Override
@@ -126,136 +142,24 @@ final class VideoEditVoices {
         }
     }
 
-
-    /**
-     * A ring modulator: the voice multiplied by a low sine wave, which moves each of its
-     * frequencies up and down by the carrier's and leaves none where it was, the metallic voice
-     * of a robot.
-     */
+    /** The robot, as {@link VoiceEffects.Robot} makes it. */
     static final class Robot extends SampleProcessor {
-        /** How far the carrier turns per frame, in radians. */
-        private double mStep;
-
-        @Override
-        void prepare(int sampleRate, int channelCount) {
-            mStep = 2 * Math.PI * ROBOT_CARRIER_HZ / sampleRate;
-        }
-
-        @Override
-        float process(float sample, int channel, long frame) {
-            return (float) (sample * Math.sin(mStep * frame));
+        Robot() {
+            super(new VoiceEffects.Robot());
         }
     }
 
-    /**
-     * An echo: the sound comes back after a delay, and that comes back again, each repeat
-     * quieter by the feedback, until it dies away. The output is as long as the input, so an
-     * echo still sounding at the end of a clip is cut off there.
-     */
+    /** The echo, as {@link VoiceEffects.Echo} makes it. */
     static final class Echo extends SampleProcessor {
-        /** The output delayed, a ring of frames for each channel. */
-        private float[] mDelayed = new float[0];
-        /** How many frames the delay is. */
-        private int mDelayFrames;
-        /** How many channels the ring interleaves. */
-        private int mChannels;
-
-        @Override
-        void prepare(int sampleRate, int channelCount) {
-            mDelayFrames = (int) Math.max(1, ECHO_DELAY_US * sampleRate / C.MICROS_PER_SECOND);
-            mChannels = channelCount;
-            mDelayed = new float[mDelayFrames * channelCount];
-        }
-
-        @Override
-        float process(float sample, int channel, long frame) {
-            int index = (int) (frame % mDelayFrames) * mChannels + channel;
-            float output = sample + ECHO_FEEDBACK * mDelayed[index];
-            mDelayed[index] = output;
-            return output;
+        Echo() {
+            super(new VoiceEffects.Echo());
         }
     }
 
-    /**
-     * A phone line: only the band a call carries, between two fourth-order filters, a high
-     * pass and a low pass, each two Butterworth sections in a row.
-     */
+    /** The phone line, as {@link VoiceEffects.Phone} makes it. */
     static final class Phone extends SampleProcessor {
-        /** The four sections, each with its own state for every channel. */
-        private Biquad[][] mSections = new Biquad[0][];
-
-        @Override
-        void prepare(int sampleRate, int channelCount) {
-            // A low pass above what the rate can carry would do nothing but ring.
-            float high = Math.min(PHONE_HIGH_HZ, sampleRate * 0.45f);
-            mSections = new Biquad[channelCount][];
-            for (int channel = 0; channel < channelCount; channel++) {
-                mSections[channel] = new Biquad[] {
-                        Biquad.highPass(PHONE_LOW_HZ, sampleRate),
-                        Biquad.highPass(PHONE_LOW_HZ, sampleRate),
-                        Biquad.lowPass(high, sampleRate),
-                        Biquad.lowPass(high, sampleRate)};
-            }
-        }
-
-        @Override
-        float process(float sample, int channel, long frame) {
-            float value = sample;
-            for (Biquad section : mSections[channel]) {
-                value = section.process(value);
-            }
-            return value;
-        }
-    }
-
-    /** A second-order filter section, from the Audio EQ Cookbook, with a Butterworth Q. */
-    static final class Biquad {
-        /** The Q of a Butterworth section, which is flat in its pass band. */
-        private static final double BUTTERWORTH_Q = Math.sqrt(0.5);
-
-        /** The coefficients, normalized so the output's own is 1. */
-        private final double mB0;
-        private final double mB1;
-        private final double mB2;
-        private final double mA1;
-        private final double mA2;
-        /** The last two inputs and outputs. */
-        private double mX1;
-        private double mX2;
-        private double mY1;
-        private double mY2;
-
-        private Biquad(double b0, double b1, double b2, double a0, double a1, double a2) {
-            mB0 = b0 / a0;
-            mB1 = b1 / a0;
-            mB2 = b2 / a0;
-            mA1 = a1 / a0;
-            mA2 = a2 / a0;
-        }
-
-        static Biquad lowPass(float cutoffHz, int sampleRate) {
-            double w = 2 * Math.PI * cutoffHz / sampleRate;
-            double alpha = Math.sin(w) / (2 * BUTTERWORTH_Q);
-            double cos = Math.cos(w);
-            return new Biquad((1 - cos) / 2, 1 - cos, (1 - cos) / 2,
-                    1 + alpha, -2 * cos, 1 - alpha);
-        }
-
-        static Biquad highPass(float cutoffHz, int sampleRate) {
-            double w = 2 * Math.PI * cutoffHz / sampleRate;
-            double alpha = Math.sin(w) / (2 * BUTTERWORTH_Q);
-            double cos = Math.cos(w);
-            return new Biquad((1 + cos) / 2, -(1 + cos), (1 + cos) / 2,
-                    1 + alpha, -2 * cos, 1 - alpha);
-        }
-
-        float process(float input) {
-            double output = mB0 * input + mB1 * mX1 + mB2 * mX2 - mA1 * mY1 - mA2 * mY2;
-            mX2 = mX1;
-            mX1 = input;
-            mY2 = mY1;
-            mY1 = output;
-            return (float) output;
+        Phone() {
+            super(new VoiceEffects.Phone());
         }
     }
 }

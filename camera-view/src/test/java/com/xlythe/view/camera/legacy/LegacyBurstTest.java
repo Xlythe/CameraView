@@ -13,6 +13,7 @@ import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
 import android.location.Location;
 import android.location.LocationManager;
+import android.os.SystemClock;
 
 import androidx.annotation.NonNull;
 
@@ -22,6 +23,8 @@ import com.xlythe.view.camera.CameraSoundsTest;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.FakeLocation;
+import com.xlythe.view.camera.MediaTags;
+import com.xlythe.view.camera.MotionAccess;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowJpegCamera;
 
@@ -305,6 +308,45 @@ public class LegacyBurstTest {
 
         assertEquals(List.of(BurstSoundRecorder.END), BurstSoundRecorder.EVENTS);
         assertEquals(List.of(true), BurstSoundRecorder.PLAYERS);
+    }
+
+    /**
+     * Each picture keeps the motion around its shutter, which is all this API says of when it
+     * was exposed, before the app hears of it.
+     */
+    @Test
+    public void eachPictureKeepsTheMotionAroundItsShutter() throws Exception {
+        module.open();
+        Burst burst = new Burst(directory, "motion", 2, heard);
+        module.takeBurst(burst);
+        // A reading every 5 ms, from a second before now to three after, which the pictures'
+        // shutters fall within.
+        long now = SystemClock.elapsedRealtimeNanos();
+        for (long t = now - 1_000_000_000L; t <= now + 3_000_000_000L; t += 5_000_000L) {
+            MotionAccess.record(module, t);
+        }
+
+        for (int i = 0; i < 500 && !burst.isFinished(); i++) {
+            idle();
+            ShadowLooper.idleMainLooper(LegacyCameraModule.PREVIEW_FRAME_TIMEOUT_MILLIS,
+                    TimeUnit.MILLISECONDS);
+            Thread.sleep(5);
+        }
+
+        assertTrue(burst.isFinished());
+        assertEquals(2, heard.pictures.size());
+        for (File picture : heard.pictures) {
+            List<MediaTags.MotionSample> samples = MediaTags.open(picture).getMotionSamples();
+            assertTrue(picture.getName(), samples.size() > 1);
+            assertEquals(MediaTags.MotionSample.TYPE_EXPOSURE, samples.get(0).getType());
+            // The fake camera's JPEG says nothing of its exposure, and nothing of the shutter.
+            assertEquals(0, samples.get(0).getValues()[0], 0);
+            assertEquals(0, samples.get(0).getValues()[1], 0);
+            for (int j = 1; j < samples.size(); j++) {
+                long time = samples.get(j).getTime(TimeUnit.MILLISECONDS);
+                assertTrue("within 10 ms of the shutter: " + time, time >= -10 && time <= 10);
+            }
+        }
     }
 
     /** Closing the camera mid-burst stops the loop and plays the end tone. */

@@ -11,6 +11,8 @@ import android.content.Context;
 import android.os.Bundle;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.os.Vibrator;
+import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
@@ -229,6 +231,70 @@ public class CameraFragmentBindingTest {
         // The camera is not open, so recording fails rather than starting; what matters is that
         // the gesture took the recording path and not the picture one.
         assertEquals(0, fragment.takePictureCalls.get());
+    }
+
+    /**
+     * A hold sets a photo mode aside to record. Behind a capture delay the recording waits for the
+     * count, so the mode stays aside until the hold is let go, which cancels the count.
+     */
+    @Test
+    public void aHoldKeepsThePhotoModeAsideThroughItsCountdown() {
+        FullFragment fragment = addFullFragment();
+        CameraView camera = requireView(fragment, R.id.camera);
+        View capture = requireView(fragment, R.id.capture);
+        camera.setPhotoMode(CameraView.PhotoMode.NIGHT);
+        camera.setCaptureDelay(3_000);
+
+        long now = SystemClock.uptimeMillis();
+        long held = ViewConfiguration.getLongPressTimeout() + 50;
+        capture.dispatchTouchEvent(motionEvent(MotionEvent.ACTION_DOWN, now, now));
+        ShadowLooper.shadowMainLooper().idleFor(java.time.Duration.ofMillis(held));
+
+        assertEquals("set aside while the count runs",
+                CameraView.PhotoMode.NONE, camera.getPhotoMode());
+
+        capture.dispatchTouchEvent(motionEvent(MotionEvent.ACTION_UP, now, now + held + 50));
+        ShadowLooper.shadowMainLooper().idle();
+
+        assertEquals("back once the hold is let go",
+                CameraView.PhotoMode.NIGHT, camera.getPhotoMode());
+    }
+
+    /**
+     * The hold's tick goes through the capture button's own haptic feedback, which the system's
+     * touch feedback setting governs, and not the Vibrator, though VIBRATE is granted here.
+     */
+    @Test
+    public void aHoldTicksThroughTheButtonsHapticFeedback() {
+        Shadows.shadowOf((android.app.Application) RuntimeEnvironment.getApplication())
+                .grantPermissions(Manifest.permission.VIBRATE);
+        FullFragment fragment = addFullFragment();
+        View capture = requireView(fragment, R.id.capture);
+
+        long now = SystemClock.uptimeMillis();
+        capture.dispatchTouchEvent(motionEvent(MotionEvent.ACTION_DOWN, now, now));
+        ShadowLooper.shadowMainLooper()
+                .idleFor(java.time.Duration.ofMillis(ViewConfiguration.getLongPressTimeout() + 50));
+
+        assertEquals(HapticFeedbackConstants.LONG_PRESS,
+                Shadows.shadowOf(capture).lastHapticFeedbackPerformed());
+        Vibrator vibrator = (Vibrator) activity.getSystemService(Context.VIBRATOR_SERVICE);
+        assertFalse("the Vibrator is left alone", Shadows.shadowOf(vibrator).isVibrating());
+        assertEquals(0, Shadows.shadowOf(vibrator).getMilliseconds());
+    }
+
+    /** A tap takes a picture without a tick: the shutter is its feedback. */
+    @Test
+    public void aTapDoesNotTick() {
+        FullFragment fragment = addFullFragment();
+        View capture = requireView(fragment, R.id.capture);
+
+        long now = SystemClock.uptimeMillis();
+        capture.dispatchTouchEvent(motionEvent(MotionEvent.ACTION_DOWN, now, now));
+        capture.dispatchTouchEvent(motionEvent(MotionEvent.ACTION_UP, now, now + 20));
+        ShadowLooper.shadowMainLooper().idle();
+
+        assertEquals(-1, Shadows.shadowOf(capture).lastHapticFeedbackPerformed());
     }
 
     @Test
