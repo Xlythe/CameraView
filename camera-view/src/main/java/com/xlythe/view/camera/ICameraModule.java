@@ -3582,6 +3582,23 @@ public abstract class ICameraModule {
     }
 
     /**
+     * The ISO the camera's own metering last chose, or 0 before it has or where the backend
+     * cannot say, which a bracket steps its exposure from.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public int getMeteredIso() {
+        return 0;
+    }
+
+    /** The exposure time the camera's own metering last chose, in nanoseconds, or 0. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public long getMeteredExposureTimeNanos() {
+        return 0;
+    }
+
+    /**
      * Hands what the camera reports of a frame to the view's readings listener, at most four times
      * a second and only when something changed. Called on the main thread.
      */
@@ -4058,7 +4075,8 @@ public abstract class ICameraModule {
      * Reports a focus request the camera accepted.
      *
      * <p>Called by a backend once it has handed the request to the camera, rather than when one
-     * arrives, so that a request a camera refused is never reported as made.</p>
+     * arrives, so that nothing is reported for a camera that cannot focus. A request the camera
+     * then fails to carry out is answered as not converged.</p>
      *
      * @param focusArea the area asked for, in the space {@link #focus} takes it in
      */

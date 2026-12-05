@@ -7,12 +7,15 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
+import android.content.Context;
 import android.content.pm.PackageManager;
 import android.hardware.Camera;
 import android.graphics.BitmapFactory;
 import android.graphics.Rect;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
+import android.location.Location;
+import android.location.LocationManager;
 import android.os.Build;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -21,6 +24,7 @@ import android.util.Size;
 import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
+import androidx.core.content.ContextCompat;
 import androidx.exifinterface.media.ExifInterface;
 
 import androidx.test.core.app.ActivityScenario;
@@ -839,6 +843,8 @@ public final class BackendMatrixDeviceTest {
         List<Long> landed = new ArrayList<>();
         long[] started = {0};
         AtomicReference<File> single = new AtomicReference<>();
+        AtomicBoolean locatedBefore = new AtomicBoolean();
+        AtomicBoolean locatedAfter = new AtomicBoolean();
 
         withOpenCamera(camera -> {
             if (front) {
@@ -846,6 +852,7 @@ public final class BackendMatrixDeviceTest {
                         onMain(camera::hasFrontFacingCamera));
                 switchToTheFrontCamera(camera, backend);
             }
+            locatedBefore.set(isLocationKnown());
             InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
                 camera.setShutterSoundEnabled(false);
                 started[0] = SystemClock.elapsedRealtime();
@@ -863,6 +870,7 @@ public final class BackendMatrixDeviceTest {
             assertTrue("the burst never finished on " + backend,
                     finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             single.set(takePicture(camera, temporaryFile(".jpg")));
+            locatedAfter.set(isLocationKnown());
         });
 
         assertEquals("the burst lost pictures on " + backend, BURST_COUNT, count.get());
@@ -874,7 +882,7 @@ public final class BackendMatrixDeviceTest {
             assertTrue(picture.getName() + " is empty", picture.length() > 0);
         }
         assertNotNull("a single picture after the burst failed on " + backend, single.get());
-        assertSamePicture(pictures[0], single.get());
+        assertSamePicture(pictures[0], single.get(), locatedBefore.get() == locatedAfter.get());
         long first = landed.get(0) - started[0];
         double seconds = (landed.get(landed.size() - 1) - landed.get(0)) / 1000.0;
         Log.i(BURST_TAG, String.format(Locale.US,
@@ -1039,7 +1047,12 @@ public final class BackendMatrixDeviceTest {
      * and orientation, the same values for what the settings decide, and the same tags present
      * for what the scene decides.
      */
-    private void assertSamePicture(File burst, File single) throws Exception {
+    /**
+     * @param locationSteady whether the device knew its location, or didn't, throughout both
+     *     pictures. A first fix that lands between them tags only the later, as it should.
+     */
+    private void assertSamePicture(File burst, File single, boolean locationSteady)
+            throws Exception {
         BitmapFactory.Options burstBounds = bounds(burst);
         BitmapFactory.Options singleBounds = bounds(single);
         assertEquals("a burst picture is as wide as a single one on " + backend,
@@ -1053,11 +1066,43 @@ public final class BackendMatrixDeviceTest {
                     singleExif.getAttribute(tag), burstExif.getAttribute(tag));
         }
         for (String tag : BURST_PRESENT_TAGS) {
+            if (!locationSteady && ExifInterface.TAG_GPS_LATITUDE.equals(tag)) {
+                Log.i(BURST_TAG, "the first location fix landed during the burst on " + backend
+                        + ", so only the pictures after it are tagged");
+                continue;
+            }
             assertEquals(tag + " is in only one of a burst picture and a single one on " + backend,
                     singleExif.getAttribute(tag) != null, burstExif.getAttribute(tag) != null);
         }
         assertEquals("a burst picture has a thumbnail where a single one does on " + backend,
                 singleExif.hasThumbnail(), burstExif.hasThumbnail());
+    }
+
+    /**
+     * Whether the device knows where it is, as the library reads it to tag a capture: a fix no
+     * more than two hours old from a provider the app may read.
+     */
+    private static boolean isLocationKnown() {
+        Context context = ApplicationProvider.getApplicationContext();
+        LocationManager manager =
+                (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
+        if (manager == null || ContextCompat.checkSelfPermission(context,
+                Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            return false;
+        }
+        for (String provider : new String[] {
+                LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}) {
+            try {
+                Location known = manager.getLastKnownLocation(provider);
+                if (known != null && SystemClock.elapsedRealtimeNanos()
+                        - known.getElapsedRealtimeNanos() < TimeUnit.HOURS.toNanos(2)) {
+                    return true;
+                }
+            } catch (IllegalArgumentException absent) {
+                // A device without this provider knows nothing from it.
+            }
+        }
+        return false;
     }
 
     private static BitmapFactory.Options bounds(File picture) {

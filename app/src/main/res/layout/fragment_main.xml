@@ -117,6 +117,18 @@
                 app:cornerRadius="20dp"
                 tools:text="1x" />
 
+            <!-- Three pictures two stops apart, for an HDR merge -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/bracket"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/bracket"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                app:backgroundTint="#80000000"
+                app:cornerRadius="20dp" />
+
             <!-- Steps through the exposure tools: histogram, waveform, zebras and false colour -->
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/exposure_tool"
