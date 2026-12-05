@@ -4,6 +4,7 @@ import static com.xlythe.view.camera.FakeLocation.LATITUDE;
 import static com.xlythe.view.camera.FakeLocation.LONGITUDE;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -171,6 +172,27 @@ public class BurstCaptureTest {
         assertEquals("compressed like any other picture",
                 Byte.valueOf((byte) module.getPictureQuality()),
                 request.get(CaptureRequest.JPEG_QUALITY));
+    }
+
+    /**
+     * Every picture of a burst is asked for with the preview's intent and with zero shutter lag
+     * off. A camera may take a still from its buffer though the request turns that off, as a
+     * Pixel 6 Pro does once a burst is under way, and hand a picture a frame an earlier one
+     * already took, which never arrives; that buffer serves still captures alone.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void everyPictureIsAFrameCapturedAfterItWasAskedFor() {
+        openAndStart(4);
+        deliverFrames(1);
+
+        List<CaptureRequest> requests = burstRequests();
+        assertEquals("the first picture's frame asks for the fourth", 4, requests.size());
+        for (CaptureRequest request : requests) {
+            assertEquals(Integer.valueOf(CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW),
+                    request.get(CaptureRequest.CONTROL_CAPTURE_INTENT));
+            assertNotEquals(Boolean.TRUE, request.get(CaptureRequest.CONTROL_ENABLE_ZSL));
+        }
     }
 
     /** Stopping asks for nothing more, and the pictures already asked for still land. */
