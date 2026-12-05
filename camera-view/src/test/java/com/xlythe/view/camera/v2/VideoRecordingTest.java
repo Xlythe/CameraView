@@ -2,6 +2,7 @@ package com.xlythe.view.camera.v2;
 
 import static com.xlythe.view.camera.FakeLocation.LATITUDE;
 import static com.xlythe.view.camera.FakeLocation.LONGITUDE;
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -11,10 +12,13 @@ import static org.junit.Assert.assertTrue;
 import android.content.Context;
 import android.location.LocationManager;
 import android.media.MediaActionSound;
+import android.os.SystemClock;
 
 import com.xlythe.view.camera.CameraSoundsTest;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.FakeLocation;
+import com.xlythe.view.camera.ICameraModule;
+import com.xlythe.view.camera.MotionRecorderAccess;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
@@ -28,8 +32,10 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowMediaActionSound;
+import org.robolectric.shadows.ShadowSystemClock;
 
 import java.io.File;
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -272,6 +278,67 @@ public class VideoRecordingTest {
 
         assertTrue(module.isRecordingPaused());
         assertTrue("the recorder starts paused", lastRecorder().isPaused());
+    }
+
+    /**
+     * The camera's motion leaves a pause out as MediaRecorder leaves out its frames: nothing read
+     * while paused is kept, and what is read after it is moved back by the pause, less the part
+     * MediaRecorder keeps.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void theMotionLeavesThePauseOutAsTheRecorderDoes() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+        MotionRecorderAccess.startRecordingMotion(module);
+        module.startRecording(output);
+        FakeCamera2.idleMainLooper();
+        long before = SystemClock.elapsedRealtimeNanos();
+        MotionRecorderAccess.read(module, before);
+        ShadowSystemClock.advanceBy(Duration.ofMillis(100));
+
+        long paused = SystemClock.elapsedRealtimeNanos();
+        module.pauseRecording();
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(2));
+        MotionRecorderAccess.read(module, paused + 1_000_000_000L);
+        long resumed = SystemClock.elapsedRealtimeNanos();
+        module.resumeRecording();
+        MotionRecorderAccess.read(module, resumed + 500_000_000L);
+
+        long leftOut = resumed - paused - ICameraModule.MEDIA_RECORDER_PAUSE_KEPT_NS;
+        assertArrayEquals(new long[] {before, resumed + 500_000_000L - leftOut},
+                MotionRecorderAccess.takeReadingTimes(module));
+    }
+
+    /**
+     * A recorder that starts paused leaves the camera's motion out from its start until it
+     * resumes, as it does its frames.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void aRecorderThatStartsPausedLeavesTheMotionOutUntilItResumes() {
+        module.open();
+        FakeCamera2.idleMainLooper();
+        MotionRecorderAccess.startRecordingMotion(module);
+        module.startRecording(output);
+        module.pauseRecording();
+        long starting = SystemClock.elapsedRealtimeNanos();
+        FakeCamera2.idleMainLooper();
+        long started = SystemClock.elapsedRealtimeNanos();
+        assertTrue(lastRecorder().isPaused());
+        MotionRecorderAccess.read(module, started);
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1));
+
+        long resumed = SystemClock.elapsedRealtimeNanos();
+        module.resumeRecording();
+        MotionRecorderAccess.read(module, resumed + 100_000_000L);
+
+        long[] times = MotionRecorderAccess.takeReadingTimes(module);
+        assertEquals("what was read while paused is left out", 1, times.length);
+        // Moved back to where the pause began, which was as the recorder started.
+        long kept = ICameraModule.MEDIA_RECORDER_PAUSE_KEPT_NS;
+        assertTrue(times[0] >= starting + kept + 100_000_000L);
+        assertTrue(times[0] <= started + kept + 100_000_000L);
     }
 
     /**
