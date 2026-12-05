@@ -86,6 +86,17 @@
                 android:layout_marginTop="72dp"
                 android:orientation="vertical">
 
+                <!-- Three pictures two stops apart, for an HDR merge -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/bracket"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/bracket"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    app:backgroundTint="#80000000"
+                    app:cornerRadius="20dp" />
+
                 <!-- The shape of pictures and recordings, stepped by MainFragment on a tap -->
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/aspect_ratio"
@@ -255,17 +266,41 @@
             </LinearLayout>
 
             <!-- Exposure compensation, shown by MainFragment where the camera can compensate -->
-            <!-- Photo modes, filled in by MainFragment with the ones the camera has -->
+            <!-- The top centre: the photo modes, and the lens below them -->
             <LinearLayout
-                android:id="@+id/photo_modes"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="top|center_horizontal"
-                android:layout_marginTop="16dp"
-                android:background="@drawable/photo_mode_row_background"
-                android:orientation="horizontal"
-                android:paddingHorizontal="4dp"
-                android:visibility="gone" />
+                android:orientation="vertical">
+
+                <!-- Photo modes, filled in by MainFragment with the ones the camera has -->
+                <LinearLayout
+                    android:id="@+id/photo_modes"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center_horizontal"
+                    android:layout_marginTop="16dp"
+                    android:background="@drawable/photo_mode_row_background"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="4dp"
+                    android:visibility="gone" />
+
+                <!-- The lens every stream comes from, shown by MainFragment where the camera has a
+                     choice of lenses, and stepped on a tap -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/lens"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center_horizontal"
+                    android:layout_marginTop="16dp"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:visibility="gone"
+                    app:backgroundTint="#80000000"
+                    app:cornerRadius="20dp"
+                    tools:text="Lens: auto" />
+
+            </LinearLayout>
 
             <LinearLayout
                 android:id="@+id/exposure_control"
