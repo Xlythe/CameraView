@@ -26,6 +26,7 @@ import android.graphics.drawable.Drawable;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
+import android.net.Uri;
 import android.os.Build;
 import com.xlythe.view.camera.PlaybackSession;
 import android.view.KeyEvent;
@@ -545,6 +546,23 @@ public class MediaViewTest {
         assertNull(mView.getContentView());
         mView.setUri(null);
         assertEquals(MediaView.UNKNOWN, mView.getMediaType());
+    }
+
+    /**
+     * A feed over the network can't be read ahead to tell what it is, and an RTSP camera can't be
+     * opened by anything but a player, so it goes straight to a video view, which plays it.
+     */
+    @Test
+    public void aFeedOverTheNetworkGoesToAVideoView() {
+        for (String feed : new String[] {"rtsp://192.0.2.10:554/stream1",
+                "https://example.com/live/index.m3u8", "http://192.0.2.4:8080/vod/manifest.mpd"}) {
+            mView.setUri(Uri.parse(feed));
+            ShadowLooper.idleMainLooper();
+            assertEquals(feed, MediaView.VIDEO, mView.getMediaType());
+            assertTrue(feed, mView.getContentView() instanceof VideoView);
+            assertFalse(feed, mRecorder.failed);
+            mView.setUri(null);
+        }
     }
 
     @Test
