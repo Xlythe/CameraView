@@ -280,6 +280,12 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_STABILIZATION = "stabilization";
     /** Saved-state key for the time-lapse speed. */
     private static final String EXTRA_TIME_LAPSE_SPEED = "time_lapse_speed";
+    /** Saved-state key for the stabilization mode picked, by name, absent where none was. */
+    private static final String EXTRA_STABILIZATION_MODE = "stabilization_mode";
+    /** Saved-state key for the noise reduction level, by name. */
+    private static final String EXTRA_NOISE_REDUCTION = "noise_reduction";
+    /** Saved-state key for the sharpening level, by name. */
+    private static final String EXTRA_SHARPENING = "sharpening";
     /** Saved-state key for exposure compensation. */
     private static final String EXTRA_EXPOSURE_COMPENSATION = "exposure_compensation";
     /** Saved-state key for the white balance preset. */
@@ -537,6 +543,33 @@ public class CameraView extends FrameLayout {
             }
             throw new IllegalArgumentException();
         }
+    }
+
+    /**
+     * How much processing a camera applies to noise or to edges, for
+     * {@link #setNoiseReduction} and {@link #setSharpening}. {@link #AUTO} leaves it to the
+     * camera, as before. {@link #OFF} applies none, which is what a pro working on the file later
+     * wants. {@link #FAST} applies what keeps the frame rate, and {@link #HIGH_QUALITY} the most
+     * the camera does, which can slow the stream.
+     */
+    public enum ProcessingLevel {
+        AUTO,
+        OFF,
+        FAST,
+        HIGH_QUALITY
+    }
+
+    /**
+     * Which stabilization the camera applies, for {@link #setStabilizationMode}.
+     * {@link #STANDARD} steadies recordings, {@link #PREVIEW} steadies the preview and with it
+     * everything the camera outputs, so what is seen is what is recorded, and {@link #OPTICAL}
+     * moves the lens rather than the image, which narrows nothing.
+     */
+    public enum StabilizationMode {
+        OFF,
+        STANDARD,
+        PREVIEW,
+        OPTICAL
     }
 
     /**
@@ -1180,6 +1213,12 @@ public class CameraView extends FrameLayout {
         state.putInt(EXTRA_EXTENSION, getExtension().id);
         state.putBoolean(EXTRA_STABILIZATION, isStabilizationEnabled());
         state.putInt(EXTRA_TIME_LAPSE_SPEED, getTimeLapseSpeed());
+        StabilizationMode pickedStabilization = mCameraModule.getPickedStabilizationMode();
+        if (pickedStabilization != null) {
+            state.putString(EXTRA_STABILIZATION_MODE, pickedStabilization.name());
+        }
+        state.putString(EXTRA_NOISE_REDUCTION, getNoiseReduction().name());
+        state.putString(EXTRA_SHARPENING, getSharpening().name());
         state.putInt(EXTRA_EXPOSURE_COMPENSATION, getExposureCompensation());
         state.putInt(EXTRA_WHITE_BALANCE, getWhiteBalance().id);
         state.putInt(EXTRA_COLOR_TEMPERATURE, getColorTemperature());
@@ -1241,6 +1280,16 @@ public class CameraView extends FrameLayout {
             setExtension(Extension.fromId(state.getInt(EXTRA_EXTENSION, Extension.NONE.id)));
             setStabilizationEnabled(state.getBoolean(EXTRA_STABILIZATION));
             setTimeLapseSpeed(state.getInt(EXTRA_TIME_LAPSE_SPEED, 1));
+            // After the switch, which goes back to the best available.
+            StabilizationMode pickedStabilization = named(StabilizationMode.class,
+                    state.getString(EXTRA_STABILIZATION_MODE), null);
+            if (pickedStabilization != null) {
+                setStabilizationMode(pickedStabilization);
+            }
+            setNoiseReduction(named(ProcessingLevel.class,
+                    state.getString(EXTRA_NOISE_REDUCTION), ProcessingLevel.AUTO));
+            setSharpening(named(ProcessingLevel.class,
+                    state.getString(EXTRA_SHARPENING), ProcessingLevel.AUTO));
             setExposureCompensation(state.getInt(EXTRA_EXPOSURE_COMPENSATION));
             setWhiteBalance(WhiteBalance.fromId(
                     state.getInt(EXTRA_WHITE_BALANCE, WhiteBalance.AUTO.id)));
@@ -1288,6 +1337,23 @@ public class CameraView extends FrameLayout {
             super.onRestoreInstanceState(savedState);
         }
         mHasSavedState = false;
+    }
+
+    /**
+     * The constant of an enum a saved state names, or a fallback where it names none, as a state
+     * saved before the key existed does.
+     */
+    @Nullable
+    private static <T extends Enum<T>> T named(@NonNull Class<T> type, @Nullable String name,
+            @Nullable T fallback) {
+        if (name == null) {
+            return fallback;
+        }
+        try {
+            return Enum.valueOf(type, name);
+        } catch (IllegalArgumentException unknown) {
+            return fallback;
+        }
     }
 
     @MainThread
@@ -4995,6 +5061,97 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isStabilizationSupported() {
         return mCameraModule.isStabilizationSupported();
+    }
+
+    /**
+     * Picks one kind of stabilization rather than the best available. {@link StabilizationMode#OFF}
+     * turns every kind off, the lens's too, where {@code setStabilizationEnabled(false)} leaves
+     * the camera's own default. Any other mode turns stabilization on, as
+     * {@link #isStabilizationEnabled()} then says. An open camera without the mode, as
+     * {@link #getSupportedStabilizationModes()} says, logs and ignores it. Picked while closed,
+     * it is kept across lenses, and one that lacks it applies the best it has.
+     * {@link #setStabilizationEnabled} goes back to the best available. Changing it reconfigures
+     * the camera, as turning stabilization on does.
+     */
+    @MainThread
+    public void setStabilizationMode(@NonNull StabilizationMode mode) {
+        if (postedToMainThread("setStabilizationMode", () -> setStabilizationMode(mode))) {
+            return;
+        }
+        mCameraModule.setStabilizationMode(mode);
+    }
+
+    /**
+     * The mode picked, or with stabilization turned on the best this camera has, or
+     * {@link StabilizationMode#OFF}.
+     */
+    @MainThread
+    @NonNull
+    public StabilizationMode getStabilizationMode() {
+        return mCameraModule.getStabilizationMode();
+    }
+
+    /** The modes this camera has, always with {@link StabilizationMode#OFF}. */
+    @MainThread
+    @NonNull
+    public Set<StabilizationMode> getSupportedStabilizationModes() {
+        return mCameraModule.getSupportedStabilizationModes();
+    }
+
+    /**
+     * How much the camera reduces noise, {@link ProcessingLevel#AUTO} by default. It applies to
+     * the preview, pictures and recordings. An open camera without the level, as
+     * {@link #getSupportedNoiseReductions()} says, logs and ignores it. Set while closed, it is
+     * kept across lenses, and one that lacks it keeps its own, as with AUTO.
+     */
+    @MainThread
+    public void setNoiseReduction(@NonNull ProcessingLevel level) {
+        if (postedToMainThread("setNoiseReduction", () -> setNoiseReduction(level))) {
+            return;
+        }
+        mCameraModule.setNoiseReduction(level);
+    }
+
+    /** The noise reduction set, {@link ProcessingLevel#AUTO} unless one was picked. */
+    @MainThread
+    @NonNull
+    public ProcessingLevel getNoiseReduction() {
+        return mCameraModule.getNoiseReduction();
+    }
+
+    /** The noise reduction levels this camera has, always with {@link ProcessingLevel#AUTO}. */
+    @MainThread
+    @NonNull
+    public Set<ProcessingLevel> getSupportedNoiseReductions() {
+        return mCameraModule.getSupportedNoiseReductions();
+    }
+
+    /**
+     * How much the camera sharpens edges, {@link ProcessingLevel#AUTO} by default. It applies to
+     * the preview, pictures and recordings. An open camera without the level, as
+     * {@link #getSupportedSharpenings()} says, logs and ignores it. Set while closed, it is kept
+     * across lenses, and one that lacks it keeps its own, as with AUTO.
+     */
+    @MainThread
+    public void setSharpening(@NonNull ProcessingLevel level) {
+        if (postedToMainThread("setSharpening", () -> setSharpening(level))) {
+            return;
+        }
+        mCameraModule.setSharpening(level);
+    }
+
+    /** The sharpening set, {@link ProcessingLevel#AUTO} unless one was picked. */
+    @MainThread
+    @NonNull
+    public ProcessingLevel getSharpening() {
+        return mCameraModule.getSharpening();
+    }
+
+    /** The sharpening levels this camera has, always with {@link ProcessingLevel#AUTO}. */
+    @MainThread
+    @NonNull
+    public Set<ProcessingLevel> getSupportedSharpenings() {
+        return mCameraModule.getSupportedSharpenings();
     }
 
     /**

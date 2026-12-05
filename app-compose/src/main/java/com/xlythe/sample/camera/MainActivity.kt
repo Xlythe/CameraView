@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -85,6 +86,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,6 +100,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xlythe.view.camera.Barcode
@@ -109,6 +112,8 @@ import com.xlythe.compose.camera.rememberCameraSettings
 import com.xlythe.compose.camera.Gesture
 import com.xlythe.compose.camera.PanoramaMode
 import com.xlythe.compose.camera.PictureFormat
+import com.xlythe.compose.camera.ProcessingLevel
+import com.xlythe.compose.camera.StabilizationMode
 import com.xlythe.compose.camera.Permissions
 import com.xlythe.compose.camera.Video
 import com.xlythe.compose.camera.VideoController
@@ -371,6 +376,22 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
         }
     }
     val audioInputs = cameraState?.audioInputs.orEmpty()
+    // The stabilization modes this lens has to pick from, beyond off.
+    val stabilizationModes = cameraState?.supportedStabilizationModes.orEmpty().sorted()
+    // No noise reduction or sharpening, for a picture to edit later, where the lens can turn
+    // either off. Saved apart from the levels, which follow it as far as each lens can.
+    var natural by rememberSaveable { mutableStateOf(false) }
+    val noiseReductions = cameraState?.supportedNoiseReductions
+    val sharpenings = cameraState?.supportedSharpenings
+    val naturalSupported = ProcessingLevel.OFF in noiseReductions.orEmpty()
+            || ProcessingLevel.OFF in sharpenings.orEmpty()
+    LaunchedEffect(natural, noiseReductions, sharpenings) {
+        if (noiseReductions == null || sharpenings == null) return@LaunchedEffect
+        settings.noiseReduction = if (natural && ProcessingLevel.OFF in noiseReductions)
+            ProcessingLevel.OFF else ProcessingLevel.AUTO
+        settings.sharpening = if (natural && ProcessingLevel.OFF in sharpenings)
+            ProcessingLevel.OFF else ProcessingLevel.AUTO
+    }
     // The last picture filed; with RAW on, the DNG, which is filed after the JPEG.
     var lastSaved by remember { mutableStateOf<Uri?>(null) }
     var hasRequiredPermissions by remember { mutableStateOf(false) }
@@ -677,6 +698,44 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     }) {
                         Text(settings.audioInput?.productName?.toString() ?: "Camera mic",
                             fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            if (stabilizationModes.size > 1 || naturalSupported) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (stabilizationModes.size > 1) {
+                        // Steps through this lens's modes. The mode picked carries to the other
+                        // lens, which applies the best it has where it lacks it.
+                        val mode = settings.stabilizationMode ?: StabilizationMode.OFF
+                        TextButton(onClick = {
+                            val next = stabilizationModes.indexOf(mode) + 1
+                            settings.stabilizationMode =
+                                stabilizationModes.getOrElse(next) { stabilizationModes.first() }
+                        }) {
+                            Text(
+                                "Steady: ${mode.name.lowercase()}",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    if (naturalSupported) {
+                        // The label toggles it too, as one control.
+                        Row(
+                            modifier = Modifier.toggleable(
+                                value = natural,
+                                onValueChange = { natural = it },
+                                role = Role.Checkbox
+                            ),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = natural, onCheckedChange = null)
+                            Text("Natural", color = Color.White)
+                        }
                     }
                 }
             }

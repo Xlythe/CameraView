@@ -107,6 +107,22 @@ enum class ColorSpace {
     DISPLAY_P3
 }
 
+/** How much a camera processes noise or edges. See [CameraView.ProcessingLevel]. */
+enum class ProcessingLevel {
+    AUTO,
+    OFF,
+    FAST,
+    HIGH_QUALITY
+}
+
+/** Which stabilization a camera applies. See [CameraView.StabilizationMode]. */
+enum class StabilizationMode {
+    OFF,
+    STANDARD,
+    PREVIEW,
+    OPTICAL
+}
+
 /**
  * The file a picture is written as. See [CameraState.supportedPictureFormats], and
  * [CameraView.PictureFormat] for what each writes.
@@ -299,7 +315,13 @@ data class CameraState(
      */
     val audioInputs: List<AudioDeviceInfo> = emptyList(),
     /** Whether [CameraSettings.windNoiseReductionEnabled] cuts wind here. */
-    val isWindNoiseReductionSupported: Boolean = false
+    val isWindNoiseReductionSupported: Boolean = false,
+    /** The levels [CameraSettings.noiseReduction] takes on this camera, always with AUTO. */
+    val supportedNoiseReductions: Set<ProcessingLevel> = setOf(ProcessingLevel.AUTO),
+    /** The levels [CameraSettings.sharpening] takes on this camera, always with AUTO. */
+    val supportedSharpenings: Set<ProcessingLevel> = setOf(ProcessingLevel.AUTO),
+    /** The modes [CameraSettings.stabilizationMode] takes on this camera, always with OFF. */
+    val supportedStabilizationModes: Set<StabilizationMode> = setOf(StabilizationMode.OFF)
 )
 
 interface CameraController {
@@ -1253,7 +1275,11 @@ private fun CameraView.readCameraState(): CameraState {
         isRecordingPaused = isRecordingPaused,
         isRecordingPauseSupported = isRecordingPauseSupported,
         audioInputs = if (Build.VERSION.SDK_INT >= 23) audioInputs else emptyList(),
-        isWindNoiseReductionSupported = isWindNoiseReductionSupported
+        isWindNoiseReductionSupported = isWindNoiseReductionSupported,
+        supportedNoiseReductions = supportedNoiseReductions.mapTo(mutableSetOf()) { it.toCompose() },
+        supportedSharpenings = supportedSharpenings.mapTo(mutableSetOf()) { it.toCompose() },
+        supportedStabilizationModes =
+            supportedStabilizationModes.mapTo(mutableSetOf()) { it.toCompose() }
     )
 }
 
@@ -1301,6 +1327,14 @@ private fun ColorSpace.toCameraView() = when (this) {
     ColorSpace.SRGB -> CameraView.ColorSpace.SRGB
     ColorSpace.DISPLAY_P3 -> CameraView.ColorSpace.DISPLAY_P3
 }
+
+private fun ProcessingLevel.toCameraView() = CameraView.ProcessingLevel.valueOf(name)
+
+private fun CameraView.ProcessingLevel.toCompose() = ProcessingLevel.valueOf(name)
+
+private fun StabilizationMode.toCameraView() = CameraView.StabilizationMode.valueOf(name)
+
+private fun CameraView.StabilizationMode.toCompose() = StabilizationMode.valueOf(name)
 
 private fun PictureFormat.toCameraView() = when (this) {
     PictureFormat.JPEG -> CameraView.PictureFormat.JPEG
@@ -1456,6 +1490,9 @@ fun Camera(
         extension = settings.extension,
         pictureQuality = settings.pictureQuality,
         stabilizationEnabled = settings.stabilizationEnabled,
+        stabilizationMode = settings.stabilizationMode,
+        noiseReduction = settings.noiseReduction,
+        sharpening = settings.sharpening,
         lowLightBoostEnabled = settings.lowLightBoostEnabled,
         motionPhotoEnabled = settings.motionPhotoEnabled,
         timeLapseSpeed = settings.timeLapseSpeed,
@@ -2317,6 +2354,9 @@ private fun CameraImpl(
     extension: Extension,
     pictureQuality: Int,
     stabilizationEnabled: Boolean,
+    stabilizationMode: StabilizationMode? = null,
+    noiseReduction: ProcessingLevel = ProcessingLevel.AUTO,
+    sharpening: ProcessingLevel = ProcessingLevel.AUTO,
     lowLightBoostEnabled: Boolean,
     motionPhotoEnabled: Boolean,
     timeLapseSpeed: Int,
@@ -2581,6 +2621,10 @@ private fun CameraImpl(
         }
     }
 
+    // Whether the last update handed the view a stabilization mode, which the switch then has to
+    // clear when the mode goes back to null. A plain holder, so writing it recomposes nothing.
+    val stabilizationModeHanded = remember { BooleanArray(1) }
+
     // Wrap our View in a Composable, and then keep it up to date on updates.
     AndroidView(factory = { _ -> cameraView }, update = { view ->
         // This runs again on every recomposition, every step of a pinch included, and some
@@ -2622,8 +2666,23 @@ private fun CameraImpl(
             view.extension = extension.toCameraView()
         }
         view.pictureQuality = pictureQuality
-        if (view.isStabilizationEnabled != stabilizationEnabled) {
+        if (stabilizationMode != null) {
+            // A mode picked wins over the switch, and turns it on or off itself.
+            if (view.stabilizationMode != stabilizationMode.toCameraView()) {
+                view.stabilizationMode = stabilizationMode.toCameraView()
+            }
+            stabilizationModeHanded[0] = true
+        } else if (view.isStabilizationEnabled != stabilizationEnabled
+            || stabilizationModeHanded[0]) {
+            // The switch goes back to the best available, dropping a mode handed before.
             view.isStabilizationEnabled = stabilizationEnabled
+            stabilizationModeHanded[0] = false
+        }
+        if (view.noiseReduction != noiseReduction.toCameraView()) {
+            view.noiseReduction = noiseReduction.toCameraView()
+        }
+        if (view.sharpening != sharpening.toCameraView()) {
+            view.sharpening = sharpening.toCameraView()
         }
         view.isLowLightBoostEnabled = lowLightBoostEnabled
         view.isMotionPhotoEnabled = motionPhotoEnabled

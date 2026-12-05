@@ -192,5 +192,12 @@
     <string name="audio_gain">Gain %1$+d dB</string>
     <string name="audio_muted">Mute</string>
     <string name="wind_noise_reduction">Wind cut</string>
+    <!-- The stabilization mode button, naming the mode in force -->
+    <string name="stabilization_off">Steady: off</string>
+    <string name="stabilization_standard">Steady: standard</string>
+    <string name="stabilization_preview">Steady: preview</string>
+    <string name="stabilization_optical">Steady: optical</string>
+    <!-- Turns the camera's noise reduction and sharpening off, for a picture to edit later -->
+    <string name="natural">Natural</string>
 
 </resources>

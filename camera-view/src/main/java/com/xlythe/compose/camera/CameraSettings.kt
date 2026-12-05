@@ -116,6 +116,25 @@ class CameraSettings {
     /** Whether the preview and video are steadied, on a camera that can. */
     var stabilizationEnabled by mutableStateOf(false)
 
+    /**
+     * One kind of stabilization picked over the best available, or null to follow
+     * [stabilizationEnabled]. See [StabilizationMode] and
+     * [CameraState.supportedStabilizationModes].
+     */
+    var stabilizationMode by mutableStateOf<StabilizationMode?>(null)
+
+    /**
+     * How much the camera reduces noise. See [ProcessingLevel] and
+     * [CameraState.supportedNoiseReductions].
+     */
+    var noiseReduction by mutableStateOf(ProcessingLevel.AUTO)
+
+    /**
+     * How much the camera sharpens edges. See [ProcessingLevel] and
+     * [CameraState.supportedSharpenings].
+     */
+    var sharpening by mutableStateOf(ProcessingLevel.AUTO)
+
     /** Whether the preview and recordings are brightened in the dark, on a camera that can. */
     var lowLightBoostEnabled by mutableStateOf(false)
 
@@ -269,6 +288,9 @@ class CameraSettings {
                     it.iso, it.exposureTime?.inWholeNanoseconds,
                     if (Build.VERSION.SDK_INT >= 23) it.audioInput?.id else null, it.audioGain,
                     it.audioMuted, it.windNoiseReductionEnabled,
+                    it.stabilizationMode?.name,
+                    it.noiseReduction.name,
+                    it.sharpening.name,
                 )
             },
             restore = { saved ->
@@ -313,6 +335,9 @@ class CameraSettings {
                     audioGain = saved[36] as Float
                     audioMuted = saved[37] as Boolean
                     windNoiseReductionEnabled = saved[38] as Boolean
+                    stabilizationMode = (saved[39] as String?)?.let { StabilizationMode.valueOf(it) }
+                    noiseReduction = ProcessingLevel.valueOf(saved[40] as String)
+                    sharpening = ProcessingLevel.valueOf(saved[41] as String)
                 }
             },
         )

@@ -742,6 +742,7 @@ class PictureSession extends PreviewSession {
         }
         applyZoom(builder, cropRegion);
         applyStabilization(builder);
+        applyProcessing(builder);
         // The camera compresses its own HEIC at this quality too.
         builder.set(CaptureRequest.JPEG_QUALITY, (byte) (mPictureSurface.isHeic()
                 ? getPictureQuality() : getModule().stillJpegQuality()));
