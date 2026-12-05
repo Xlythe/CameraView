@@ -46,6 +46,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The ambient conditions in a capture's metadata: written where each belongs, Exif or XMP, read
@@ -327,7 +328,7 @@ public class AmbientMetadataTest {
         MediaTags tags = MediaTags.open(video);
         List<MediaTags.MotionSample> motion = tags.getMotionSamples();
         assertEquals(1, motion.size());
-        assertEquals(10_000, motion.get(0).getTimeUs());
+        assertEquals(10_000, motion.get(0).getTime(TimeUnit.MICROSECONDS));
         // The device's x is a 90 degree back camera's -y.
         assertEquals(-0.5, motion.get(0).getValues()[1], 1e-6);
         assertNotNull(tags.getAmbientConditions());

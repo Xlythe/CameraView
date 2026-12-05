@@ -1085,8 +1085,12 @@ public class LegacyCameraModule extends ICameraModule {
         mBurstFile = file;
         try {
             // The shutter callback plays nothing: the burst's sound starts with the first
-            // picture, and the platform clicks for each only where it cannot be silenced.
-            camera.takePicture(this::onBurstShutter, null, new LegacyPictureListener(
+            // picture, and the platform clicks for each only where it cannot be silenced. It is
+            // all this API says of when the picture was exposed.
+            camera.takePicture(() -> {
+                onPictureShutter(file);
+                onBurstShutter();
+            }, null, new LegacyPictureListener(
                     file, getRelativeCameraOrientation(false /* isPreview */),
                     isUsingFrontFacingCamera(), exifCaptureParameters(), this,
                     burst.getExecutor(),
