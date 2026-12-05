@@ -795,6 +795,46 @@ public class CameraMotionTest {
                 1_000);
     }
 
+    /**
+     * The old camera API's recorder kept a frame captured 47 ms after it was told to stop, so
+     * counting back from the last frame the preview showed before the stop put the start a frame
+     * early, in every run on an API 37 emulator. Its frames are heard as the preview shows them,
+     * with gaps where it skipped some, and the movie's still stand out among them.
+     */
+    @Test
+    public void framesThePreviewShowedPlaceTheFirstToo() {
+        Random random = new Random(410);
+        long frame = 117_000_000L;
+        long[] captured = new long[45];
+        for (int i = 0; i < captured.length; i++) {
+            captured[i] = 10 * SECOND_NS + i * frame + random.nextInt(4_000_000) - 2_000_000;
+        }
+        // The preview skipped every seventh frame.
+        List<Long> shown = new ArrayList<>();
+        for (int i = 0; i < captured.length; i++) {
+            if (i % 7 != 5) {
+                shown.add(captured[i]);
+            }
+        }
+        long[] heard = new long[shown.size()];
+        for (int i = 0; i < heard.length; i++) {
+            heard[i] = shown.get(i);
+        }
+        // The movie holds frames 3 to 40, the last captured 47 ms after the stop.
+        long stop = captured[40] - 47_000_000L;
+        long[] movieUs = new long[38];
+        for (int i = 0; i < movieUs.length; i++) {
+            movieUs[i] = (captured[3 + i] - captured[3]) / 1000;
+        }
+        MotionRecorder.Anchors anchors = new MotionRecorder.Anchors(captured[1], captured[39],
+                stop, true /* frames as shown */, 9 * SECOND_NS, 1, 0, false, heard);
+        long counted = MotionRecorder.firstFrameNs(anchors,
+                MotionRecorder.spanUs(movieUs), MotionRecorder.endFrameIntervalUs(movieUs));
+        assertEquals("counted a frame early", captured[2], counted, 10_000_000);
+
+        assertEquals(captured[3], MotionRecorder.firstFrameNs(anchors, movieUs));
+    }
+
     /** A dropped frame or two near the end leaves the movie's frame interval as it is. */
     @Test
     public void aDroppedFrameLeavesTheFrameIntervalAsItIs() {
