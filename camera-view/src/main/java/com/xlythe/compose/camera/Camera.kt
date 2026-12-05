@@ -34,10 +34,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.xlythe.view.camera.Barcode
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraReadings
@@ -988,25 +988,22 @@ private class CameraControllerImpl(
             ?: Log.e(TAG, "View not available for dismissBarcode")
     }
 
-    @SuppressLint("WrongConstant")
     @RequiresPermission(Manifest.permission.CAMERA)
-    private fun startBarcodeScanner(listener: CameraView.BarcodeDetectorListener, formats: IntArray) {
+    private fun startBarcodeScanner(listener: CameraView.BarcodeDetectorListener,
+            @Barcode.Format formats: IntArray) {
         val view = getView()
         if (view == null) {
             Log.e(TAG, "View not available for enterBarcodeScanner")
             return
         }
-        val requested = if (formats.isNotEmpty()) {
-            formats
+        // The view takes its first format apart from the rest. The formats are passed on as the
+        // caller gave them, so they keep their @Barcode.Format, with QR codes for none.
+        val entered = if (formats.isEmpty()) {
+            view.enterBarcodeScanner(listener, Barcode.Format.QR_CODE)
         } else {
-            intArrayOf(Barcode.Format.QR_CODE)
+            view.enterBarcodeScanner(listener, formats[0], *formats.copyOfRange(1, formats.size))
         }
-        val rest = if (requested.size > 1) {
-            requested.sliceArray(1 until requested.size)
-        } else {
-            IntArray(0)
-        }
-        if (!view.enterBarcodeScanner(listener, requested[0], *rest)) {
+        if (!entered) {
             Log.w(TAG, "Barcode scanning is unavailable on this device")
         }
     }
