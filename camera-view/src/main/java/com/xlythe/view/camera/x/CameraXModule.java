@@ -75,6 +75,7 @@ import androidx.camera.core.ImageAnalysis;
 import androidx.camera.core.MeteringPoint;
 import androidx.camera.core.MirrorMode;
 import androidx.camera.core.Preview;
+import androidx.camera.core.ResolutionInfo;
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory;
 import androidx.camera.core.SurfaceRequest;
 import androidx.camera.core.SessionConfig;
@@ -1573,6 +1574,24 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
             onFocusCompleted(locked);
         }, mMainExecutor);
+    }
+
+    /**
+     * The preview's stream, which taps are placed on: a metering point spans the whole of the
+     * stream it is made for, in the sensor's orientation, and the view shows that stream
+     * center-cropped, so a view of another shape shows only part of it. The size is the one
+     * {@link SurfaceOrientedMeteringPointFactory} takes the stream's shape from. A view port's
+     * crop is that same center crop.
+     */
+    @MainThread
+    @Nullable
+    @Override
+    protected RectF getAreaFrame() {
+        Preview preview = mPreview;
+        ResolutionInfo information = preview == null ? null : preview.getResolutionInfo();
+        if (information == null) return null;
+        Size resolution = information.getResolution();
+        return new RectF(0, 0, resolution.getWidth(), resolution.getHeight());
     }
 
     @Override public boolean isFocusSupported() {
