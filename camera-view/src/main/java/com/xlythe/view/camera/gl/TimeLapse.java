@@ -114,11 +114,22 @@ public final class TimeLapse {
      */
     public static void setUpRecorder(@NonNull MediaRecorder recorder,
             @NonNull CamcorderProfile profile, @IntRange(from = 1) int captureSpeed) {
+        setUpRecorder(recorder, profile, captureSpeed, profile.videoCodec);
+    }
+
+    /**
+     * {@link #setUpRecorder(MediaRecorder, CamcorderProfile, int)}, encoding with a video encoder
+     * of the app's choosing, one of {@link MediaRecorder.VideoEncoder}'s, in the profile's place.
+     * The frame rate stays the profile's, which the capture rate is worked out from.
+     */
+    public static void setUpRecorder(@NonNull MediaRecorder recorder,
+            @NonNull CamcorderProfile profile, @IntRange(from = 1) int captureSpeed,
+            int videoEncoder) {
         recorder.setOutputFormat(profile.fileFormat);
         recorder.setVideoFrameRate(profile.videoFrameRate);
         recorder.setVideoSize(profile.videoFrameWidth, profile.videoFrameHeight);
         recorder.setVideoEncodingBitRate(profile.videoBitRate);
-        recorder.setVideoEncoder(profile.videoCodec);
+        recorder.setVideoEncoder(videoEncoder);
         if (captureSpeed > 1) {
             recorder.setCaptureRate((double) profile.videoFrameRate / captureSpeed);
         }
