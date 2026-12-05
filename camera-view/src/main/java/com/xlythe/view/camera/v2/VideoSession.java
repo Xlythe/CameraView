@@ -339,7 +339,8 @@ class VideoSession extends PictureSession {
     @NonNull
     private CaptureRequest.Builder newRecordingRequest(@NonNull CameraDevice device)
             throws CameraAccessException {
-        CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+        CaptureRequest.Builder builder =
+                newRecordingRequestBuilder(device, false /* namesRecordIntent */);
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
         // A recording's frames are shown at 30 a second, so none is exposed for longer.
@@ -359,6 +360,8 @@ class VideoSession extends PictureSession {
             // Held steady, rather than slowed in the dark, to the rate the file is written at.
             builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
                     new Range<>(frameRate, frameRate));
+        } else {
+            applyAeTargetFpsRange(builder);
         }
         builder.addTarget(getPreviewSurface().getSurface());
         Surface recording = cameraRecordingTarget();
