@@ -216,6 +216,16 @@ final class ExposureTools extends View {
      */
     private long mLastDeliveredMillis = Long.MIN_VALUE / 2;
 
+    /**
+     * The newest sample's numbers, waiting for a report interval to pass since the last, or null.
+     * A newer sample replaces one still waiting. Main thread.
+     */
+    @Nullable
+    private Sampled mPendingReport;
+
+    /** Hands out {@link #mPendingReport} once it is due. */
+    private final Runnable mDeliverPending = this::deliverPending;
+
     /** Whether a sample is being worked on, so the next waits for it. Main thread. */
     private boolean mBusy;
 
@@ -532,13 +542,8 @@ final class ExposureTools extends View {
         }
         mBusy = false;
         if (sampled.histogram != null || sampled.waveform != null) {
-            long due = mLastDeliveredMillis + REPORT_INTERVAL_MILLIS;
-            if (SystemClock.uptimeMillis() >= due) {
-                deliver(sampled);
-            } else {
-                mLastDeliveredMillis = due;
-                mMainHandler.postAtTime(() -> deliver(sampled), due);
-            }
+            mPendingReport = sampled;
+            deliverPending();
         }
         if (generation != mGeneration) {
             return;
@@ -558,10 +563,26 @@ final class ExposureTools extends View {
         }
     }
 
-    /** Hands the listeners a sample's numbers, if they still listen. */
+    /**
+     * Hands the listeners the waiting sample's numbers, if they still listen, once a report
+     * interval has passed since the last; otherwise waits until it has. When that is, is asked
+     * as it runs, since a main thread that falls behind runs everything that came due at once.
+     */
     @MainThread
-    private void deliver(@NonNull Sampled sampled) {
-        mLastDeliveredMillis = Math.max(mLastDeliveredMillis, SystemClock.uptimeMillis());
+    private void deliverPending() {
+        Sampled sampled = mPendingReport;
+        if (sampled == null) {
+            return;
+        }
+        mMainHandler.removeCallbacks(mDeliverPending);
+        long now = SystemClock.uptimeMillis();
+        long due = mLastDeliveredMillis + REPORT_INTERVAL_MILLIS;
+        if (now < due) {
+            mMainHandler.postAtTime(mDeliverPending, due);
+            return;
+        }
+        mPendingReport = null;
+        mLastDeliveredMillis = now;
         if (sampled.histogram != null && mHistogramListener != null) {
             mHistogramListener.onHistogram(sampled.histogram);
         }
