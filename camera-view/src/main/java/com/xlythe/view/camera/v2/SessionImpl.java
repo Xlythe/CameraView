@@ -89,6 +89,13 @@ abstract class SessionImpl implements Camera2Module.Session {
      */
     private boolean mTorchAsFlash;
 
+    /**
+     * How many of this session's repeating frames the camera has completed, counted only where
+     * the repeating request asks for results: on a phone whose pictures wait for the first few,
+     * those are asked for until they are in.
+     */
+    private int mRepeatingFrames;
+
     SessionImpl(Camera2Module camera2Module) {
         mCamera2Module = camera2Module;
     }
@@ -156,6 +163,16 @@ abstract class SessionImpl implements Camera2Module.Session {
     }
 
     /**
+     * Whether a picture sent now has to wait for more of the preview's frames, on a phone where a
+     * still sent too soon after the preview starts fails.
+     */
+    @MainThread
+    boolean awaitsRepeatingFrames() {
+        return mRepeatingFrames < Camera2Quirks.repeatingFramesBeforeStill(
+                mCamera2Module.getCameraCharacteristics());
+    }
+
+    /**
      * The sizes that fit inside a bound, or all of them when none do.
      *
      * <p>Falling back to all of them rather than to nothing matters: a bound no size fits is a
@@ -201,9 +218,10 @@ abstract class SessionImpl implements Camera2Module.Session {
         boolean results = mCamera2Module.wantsFrameResults();
         boolean frameDetails = feedsFrameStream();
         boolean lensShifts = reportsLensShifts();
+        boolean countsFrames = awaitsRepeatingFrames();
         if (mCamera2Module.getFaceDetectMode() == null && !mCamera2Module.isFocusPending()
                 && !tracksExposure() && !locked && !settling && !results && !frameDetails
-                && !lensShifts) {
+                && !lensShifts && !countsFrames) {
             return null;
         }
         return new CameraCaptureSession.CaptureCallback() {
@@ -213,6 +231,7 @@ abstract class SessionImpl implements Camera2Module.Session {
             @Override
             public void onCaptureCompleted(@NonNull CameraCaptureSession session,
                     @NonNull CaptureRequest request, @NonNull TotalCaptureResult result) {
+                mRepeatingFrames++;
                 if (frameDetails) {
                     FrameCalibration.report(getModule(), result);
                 }
@@ -482,7 +501,7 @@ abstract class SessionImpl implements Camera2Module.Session {
     void applyRegions(@NonNull CaptureRequest.Builder builder) {
         if (mMeteringRectangle != null) {
             builder.set(CaptureRequest.CONTROL_AF_REGIONS,
-                    new MeteringRectangle[]{mMeteringRectangle});
+                    new MeteringRectangle[]{focusRegion(mMeteringRectangle)});
         }
         MeteringRectangle[] metering = mCamera2Module.meteringRegions(mMeteringRectangle);
         if (metering != null) {
@@ -515,6 +534,41 @@ abstract class SessionImpl implements Camera2Module.Session {
                     CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD);
         }
         return builder;
+    }
+
+    /**
+     * The region autofocus is asked to focus on, which is the one asked for, except on a Samsung
+     * front camera before API 33. That camera mirrors it, so it is mirrored first, across the
+     * middle of the active array the module placed it on.
+     */
+    @NonNull
+    MeteringRectangle focusRegion(@NonNull MeteringRectangle region) {
+        CameraCharacteristics characteristics = mCamera2Module.getCameraCharacteristics();
+        if (characteristics == null
+                || !Camera2Quirks.FRONT_FOCUS_REGION_MIRRORED.matches(characteristics)) {
+            return region;
+        }
+        Rect activeArray = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        if (activeArray == null) {
+            return region;
+        }
+        Rect rect = region.getRect();
+        int across = activeArray.left + activeArray.right;
+        return new MeteringRectangle(new Rect(across - rect.right, rect.top,
+                across - rect.left, rect.bottom), region.getMeteringWeight());
+    }
+
+    /**
+     * Asks a LEGACY camera for a frame rate range that lets exposure lengthen in the dark, as
+     * CameraX does, since its own holds it at 30 frames a second. For a repeating request that
+     * asks for no range of its own.
+     */
+    void applyAeTargetFpsRange(@NonNull CaptureRequest.Builder builder) {
+        Range<Integer> range =
+                Camera2Quirks.aeTargetFpsRange(mCamera2Module.getCameraCharacteristics());
+        if (range != null) {
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range);
+        }
     }
 
     /**
