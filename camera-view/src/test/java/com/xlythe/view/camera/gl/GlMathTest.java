@@ -511,6 +511,39 @@ public final class GlMathTest {
                 GlMath.outputAsShown(toBuffer, 0, false)));
     }
 
+    /** A centre crop reads the middle of the frame into the whole output. */
+    @Test
+    public void aCenterCropReadsTheMiddleOfTheFrame() {
+        float[] crop = GlMath.centerCrop(0.25f, 0.5f);
+
+        assertPoint(new float[] {0.375f, 0.25f}, apply(crop, new float[] {0f, 0f}));
+        assertPoint(new float[] {0.625f, 0.75f}, apply(crop, new float[] {1f, 1f}));
+        assertPoint(new float[] {0.5f, 0.5f}, apply(crop, new float[] {0.5f, 0.5f}));
+        assertTrue("keeping it all is no crop", GlMath.isIdentity(GlMath.centerCrop(1f, 1f)));
+    }
+
+    /**
+     * A recording cut to a landscape view while the device is upright, as on a TV, is drawn at
+     * the view's shape: a tall slice of the wide buffer, shown wide once the tag turns it, and
+     * turned and mirrored as the whole recording is.
+     */
+    @Test
+    public void aCroppedRecordingIsDrawnAtTheViewsShape() {
+        for (boolean front : new boolean[] {false, true}) {
+            int sensor = front ? 270 : 90;
+            int tag = ICameraModule.getRelativeImageOrientation(0, sensor, front, false);
+            float[] reported = surfaceTextureMatrix(cameraRequest(sensor, front));
+            float[] recording = GlMath.multiply(GlMath.recordingMatrix(reported, tag, front),
+                    GlMath.centerCrop(404f / 1280f, 1f));
+            float[] toBuffer = GlMath.outputToBuffer(recording, reported);
+
+            assertEquals(new Size(720, 404), GlMath.shownSize(
+                    toBuffer, new Size(1280, 720), new Size(404, 720), tag));
+            assertArrayEquals("a crop is not a turn", GlMath.asShown(tag, false),
+                    GlMath.outputAsShown(toBuffer, tag, front), 1e-6f);
+        }
+    }
+
     @NonNull
     private static float[] apply(@NonNull float[] matrix, @NonNull float[] point) {
         return new float[] {

@@ -173,7 +173,7 @@ public final class TextRecognitionDeviceTest {
     /**
      * On each backend, each word read live sits on that word as the screen shows it: a
      * screenshot of the preview, read as a still picture, has the same word on the same line,
-     * under it.
+     * under it, and the words' ends agree, so none starts a letter late.
      *
      * <p>Needs printed text in front of the camera, on an emulator a virtual scene poster, and
      * skips without it.</p>
@@ -198,7 +198,8 @@ public final class TextRecognitionDeviceTest {
             Log.i(TAG, backend + ": " + placement);
             if (placement == null) {
                 failures.add(backend + " read nothing");
-            } else if (placement.matched < MIN_WORDS || !placement.misplaced.isEmpty()) {
+            } else if (placement.matched < MIN_WORDS || !placement.misplaced.isEmpty()
+                    || !edgesAgree(placement)) {
                 failures.add(backend + ": " + placement);
             }
         }
@@ -219,8 +220,8 @@ public final class TextRecognitionDeviceTest {
         Placement placement = placeLiveWords(CameraView.LensFacing.FRONT);
         Assume.assumeTrue("the front lens sees no text", placement != null);
         Log.i(TAG, "front: " + placement);
-        assertTrue(placement.toString(),
-                placement.matched >= MIN_WORDS && placement.misplaced.isEmpty());
+        assertTrue(placement.toString(), placement.matched >= MIN_WORDS
+                && placement.misplaced.isEmpty() && edgesAgree(placement));
     }
 
     /** A screen reader finds each block where it is drawn, reads its text, and can copy it. */
@@ -380,6 +381,10 @@ public final class TextRecognitionDeviceTest {
         float right;
         /** How far, on average, each matched word's middle is below the preview's. */
         float down;
+        /** How high, on average, each matched word is on the screen. */
+        float height;
+        /** Each matched word, with how far its left and right edges are from the screen's. */
+        final StringBuilder edges = new StringBuilder();
         /** What was read live, and from the screen. */
         String read = "";
 
@@ -387,7 +392,8 @@ public final class TextRecognitionDeviceTest {
         public String toString() {
             return matched + " of " + live + " live words read from the preview too, edges off by "
                     + Math.round(left) + " and " + Math.round(right) + " across, "
-                    + Math.round(down) + " down; misplaced: " + misplaced + "; " + read;
+                    + Math.round(down) + " down, words " + Math.round(height) + " high ("
+                    + edges + "); misplaced: " + misplaced + "; " + read;
         }
     }
 
@@ -487,8 +493,13 @@ public final class TextRecognitionDeviceTest {
             placement.left += (now.left - was.left - placement.left) / placement.matched;
             placement.right += (now.right - was.right - placement.right) / placement.matched;
             placement.down += (now.centerY() - was.centerY() - placement.down) / placement.matched;
+            placement.height += (height(twin) - placement.height) / placement.matched;
+            placement.edges.append(placement.edges.length() == 0 ? "" : ", ")
+                    .append(word.getText()).append(' ').append(Math.round(now.left - was.left))
+                    .append('/').append(Math.round(now.right - was.right));
             // On its line, and over its word: ML Kit puts a word's ends a little differently in
-            // a camera frame than in a sharper screenshot, so across it only has to overlap.
+            // a camera frame than in a sharper screenshot, so across each word only has to
+            // overlap, and their ends have to agree on average.
             float height = height(twin);
             float ratio = height(word) / height;
             float overlap = Math.min(now.right, was.right) - Math.max(now.left, was.left);
@@ -500,6 +511,16 @@ public final class TextRecognitionDeviceTest {
             }
         }
         return placement;
+    }
+
+    /**
+     * Whether the live words' ends sit on the screen's, on average: within a quarter of a word's
+     * height at each end. A recogniser that starts each word a letter late is out by half its
+     * height or more.
+     */
+    private static boolean edgesAgree(@NonNull Placement placement) {
+        float tolerance = placement.height / 4f;
+        return Math.abs(placement.left) <= tolerance && Math.abs(placement.right) <= tolerance;
     }
 
     /**
