@@ -916,6 +916,15 @@ public class VideoRecorder {
   }
 
   public interface SurfaceProvider {
+    /**
+     * The surface for a camera to write its frames into.
+     *
+     * <p>A backend asks once for each camera session it builds. The first ask says what the stream
+     * is: its size, how far its frames turn clockwise to be shown, and whether they are then
+     * mirrored, as a front camera's are. A later ask, as after a lens switch, is a camera starting
+     * afresh: the stream sends a key frame, and frames of another size, turn or mirror than its
+     * own are drawn into it the stream's way up.</p>
+     */
     Surface getSurface(int width, int height, int orientation, boolean flipped);
 
     /**
