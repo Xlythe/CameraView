@@ -206,6 +206,26 @@ public final class FrameStream implements Closeable {
         }
 
         /**
+         * What the lens did to this frame, in its own pixels: its intrinsics, distortion and
+         * pose, and how long its rows were exposed and read out, for fusing it with
+         * {@link MotionStream}'s samples, whose timestamps are on the same clock as
+         * {@code getImage().getTimestamp()}.
+         *
+         * <p>A camera can hand a frame over before it says how it captured it, so this waits up
+         * to a few frames' time for that, on the analyzer's thread.</p>
+         *
+         * @return the calibration, or null where the camera said nothing of this frame or its
+         *     lens, or this stream is not attached to a view
+         */
+        @WorkerThread
+        @Nullable
+        public LensCalibration getLensCalibration() {
+            CameraView view = mCameraView;
+            return view == null ? null
+                    : view.getLensCalibration(mImage.getTimestamp(), getWidth(), getHeight());
+        }
+
+        /**
          * Maps this frame's pixels onto the CameraView showing it.
          *
          * <p>Use this to draw over the preview: run the detection in frame coordinates, then map

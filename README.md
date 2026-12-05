@@ -221,6 +221,12 @@ Hands every camera frame to an analyzer on a background thread, until stopFrameA
 cameraController.startFrameAnalysis { frame -> ... }
 cameraController.stopFrameAnalysis()
 ```
+Hands the gyroscope and accelerometer to a listener as they read, on the frames' clock and axes,
+until stopMotionStream
+```kotlin
+cameraController.startMotionStream { sample -> ... }
+cameraController.stopMotionStream()
+```
 Reports the faces the camera is already tracking, or stops when given null. Returns false if this
 camera cannot report faces, in which case the listener is never called.
 ```kotlin
@@ -1113,6 +1119,23 @@ mCameraView.startFrameAnalysis(frame -> {
   // ... and frame.getFrameToViewTransform() maps a result onto the view
 }, new FrameStream.Params().setMaxSize(new Size(640, 480)));
 mCameraView.stopFrameAnalysis();
+```
+For visual-inertial odometry, scanning or steadying of your own, startMotionStream hands out the
+gyroscope and accelerometer as they read, on a thread of their own. Each sample's timestamp is on
+the clock the frames' images are stamped with, and its values are in the frames' axes as
+delivered: x to the right, y down and z out of the lens. Each frame's lens calibration has its
+intrinsics, distortion and pose in its own pixels, crop and zoom included, and how long its rows
+were exposed and read out.
+```java
+mCameraView.startMotionStream(sample -> {
+  long timestampNs = sample.getTimestamp(TimeUnit.NANOSECONDS);   // as frame.getImage()'s
+  float[] values = sample.getValues();
+});
+mCameraView.startFrameAnalysis(frame -> {
+  LensCalibration lens = frame.getLensCalibration();   // null where the camera says nothing
+  float[] k = lens == null ? null : lens.getIntrinsics();   // fx, fy, cx, cy, skew
+});
+mCameraView.stopMotionStream();
 ```
 
 Panoramas

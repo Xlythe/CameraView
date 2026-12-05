@@ -13,9 +13,11 @@ import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Reads the gyroscope and accelerometer for as long as anything holds it, and keeps the last few
@@ -69,6 +71,16 @@ final class MotionHistory implements SensorEventListener {
         }
     }
 
+    /** Hears each reading as it arrives, on the sensors' own thread. */
+    interface Listener {
+        /** A reading, in the device's axes, on the elapsed-realtime clock. */
+        @WorkerThread
+        void onReading(@NonNull Reading reading);
+    }
+
+    /** Whoever hears each reading as it arrives. */
+    private final List<Listener> mListeners = new CopyOnWriteArrayList<>();
+
     /** The sensors, or null where the device has no sensor service. */
     @Nullable
     private final SensorManager mSensorManager;
@@ -80,6 +92,10 @@ final class MotionHistory implements SensorEventListener {
     /** Where sensor events arrive, while held. Guarded by this. */
     @Nullable
     private HandlerThread mThread;
+
+    /** Runs work on {@link #mThread}, while held. Guarded by this. */
+    @Nullable
+    private Handler mHandler;
 
     /** How many hold the sensors. Guarded by this. */
     private int mHolders;
@@ -119,6 +135,7 @@ final class MotionHistory implements SensorEventListener {
         mThread = new HandlerThread(TAG);
         mThread.start();
         Handler handler = new Handler(mThread.getLooper());
+        mHandler = handler;
         boolean fullRate = MotionRecorder.mayReadAtFullRate(mContext);
         if (gyroscope != null) {
             mSensorManager.registerListener(this, gyroscope,
@@ -150,9 +167,54 @@ final class MotionHistory implements SensorEventListener {
                 mThread.quit();
             }
             mThread = null;
+            mHandler = null;
         }
         mNext = 0;
         mCount = 0;
+    }
+
+    /** Hears each reading from now on, as it arrives, until removed. */
+    @AnyThread
+    void addListener(@NonNull Listener listener) {
+        mListeners.add(listener);
+    }
+
+    /** Stops telling a listener of readings. */
+    @AnyThread
+    void removeListener(@NonNull Listener listener) {
+        mListeners.remove(listener);
+    }
+
+    /**
+     * A moment on the elapsed-realtime clock sensor events are stamped with, on a camera's clock:
+     * the same where the camera stamps its frames on it, and otherwise on the monotonic clock,
+     * which stops while the device sleeps.
+     *
+     * @param cameraRealtime whether the camera stamps its frames on the elapsed-realtime clock
+     */
+    @AnyThread
+    static long toCameraClock(long elapsedNs, boolean cameraRealtime, long elapsedNowNs,
+            long monotonicNowNs) {
+        return cameraRealtime ? elapsedNs : elapsedNs - (elapsedNowNs - monotonicNowNs);
+    }
+
+    /**
+     * Runs work on the sensors' own thread, after the readings already there, while anything
+     * holds the sensors; otherwise drops it.
+     */
+    @AnyThread
+    synchronized void post(@NonNull Runnable work) {
+        if (mHandler != null) {
+            mHandler.post(work);
+        }
+    }
+
+    /** Whether the device has a gyroscope or an accelerometer to read. */
+    @AnyThread
+    static boolean hasSensors(@NonNull Context context) {
+        SensorManager sensors = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+        return sensors != null && (sensors.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null
+                || sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null);
     }
 
     /** Whether anything holds the sensors. */
@@ -193,6 +255,13 @@ final class MotionHistory implements SensorEventListener {
                 ? MediaTags.MotionSample.TYPE_GYROSCOPE
                 : MediaTags.MotionSample.TYPE_ACCELEROMETER;
         record(type, event.timestamp, event.values);
+        if (!mListeners.isEmpty() && event.values.length >= 3) {
+            Reading reading = new Reading(type, event.timestamp, new float[] {
+                    event.values[0], event.values[1], event.values[2]});
+            for (Listener listener : mListeners) {
+                listener.onReading(reading);
+            }
+        }
     }
 
     @Override

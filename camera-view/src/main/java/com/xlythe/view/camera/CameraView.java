@@ -1153,6 +1153,10 @@ public class CameraView extends FrameLayout {
     @Nullable
     private FrameStream mFrameStream;
 
+    /** The caller's live motion stream, if one is running. */
+    @Nullable
+    private MotionStream mMotionStream;
+
     /** The panorama or photosphere being swept, or null when none is. */
     @Nullable
     private PanoramaSession mPanoramaSession;
@@ -2568,6 +2572,7 @@ public class CameraView extends FrameLayout {
         stopFrameAnalysis();
         // What a long press held belongs to the scene it was pressed on.
         releaseLongPressLock();
+        stopMotionStream();
         mSubjectTracking.release();
         mLocationTracker.stop();
         mAmbientSensors.stop();
@@ -4062,6 +4067,63 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isAnalyzingFrames() {
         return mFrameStream != null && mFrameStream.isAnalyzing();
+    }
+
+    /**
+     * Hands the camera's motion to a listener as the gyroscope and accelerometer read it, on the
+     * clock the camera stamps its frames with and in the axes of the frames
+     * {@link #startFrameAnalysis frame analysis} hands out, for an app that fuses them itself.
+     * Each frame's {@link FrameStream.Frame#getLensCalibration lens calibration} says where its
+     * rays land.
+     *
+     * <p>The listener is called on the sensors' own thread as each reading arrives. This runs
+     * alongside frame analysis and recording, and follows the camera across a lens switch. Call
+     * {@link #stopMotionStream()} to let the sensors go.</p>
+     *
+     * @return whether the stream started. False where the device has neither a gyroscope nor an
+     *     accelerometer.
+     * @throws IllegalStateException if the camera is not open, or a stream is already running
+     */
+    @MainThread
+    public boolean startMotionStream(@NonNull MotionStream.Listener listener) {
+        if (!isOpen()) {
+            throw new IllegalStateException("Camera must be open before streaming its motion");
+        }
+        if (mMotionStream != null) {
+            throw new IllegalStateException("The motion stream cannot be started twice");
+        }
+        if (!MotionHistory.hasSensors(getContext())) {
+            Log.w(TAG, "This device has no gyroscope or accelerometer to stream");
+            return false;
+        }
+        if (postedToMainThread("startMotionStream", () -> startMotionStream(listener))) {
+            return true;
+        }
+        mMotionStream = new MotionStream(mCameraModule, listener);
+        mMotionStream.start();
+        return true;
+    }
+
+    /** Stops the stream started by {@link #startMotionStream}. */
+    @MainThread
+    public void stopMotionStream() {
+        if (postedToMainThread("stopMotionStream", () -> stopMotionStream())) {
+            return;
+        }
+        if (mMotionStream != null) {
+            mMotionStream.close();
+            mMotionStream = null;
+        }
+    }
+
+    /**
+     * The lens calibration of a frame the camera captured, by its timestamp, in its own pixels,
+     * or null where the camera said nothing of it. May wait a few frames for the camera to.
+     */
+    @WorkerThread
+    @Nullable
+    LensCalibration getLensCalibration(long timestampNs, int width, int height) {
+        return mCameraModule.getLensCalibration(timestampNs, width, height);
     }
 
     /**

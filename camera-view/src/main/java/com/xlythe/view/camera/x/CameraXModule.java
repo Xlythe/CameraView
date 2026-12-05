@@ -132,6 +132,7 @@ import com.xlythe.view.camera.gl.TimeLapse;
 import com.xlythe.view.camera.gl.GlMath;
 import com.xlythe.view.camera.gl.HdrEglSurface;
 import com.xlythe.view.camera.gl.HdrFrameRenderer;
+import com.xlythe.view.camera.FrameCalibration;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.LensShifts;
@@ -5331,7 +5332,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             builder.setPreviewStabilizationEnabled(true);
         }
         applyCaptureOptions(builder, cameraInfo);
-        applyFaceDetection(builder, cameraInfo);
+        applyPreviewResults(builder, cameraInfo);
         Preview preview = builder.build();
         preview.setSurfaceProvider(mMainExecutor, request -> provideDisplaySurface(generation, request));
         return preview;
@@ -5425,30 +5426,53 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     /**
-     * Asks the camera for the faces it is tracking, through Camera2.
+     * Asks the camera, through Camera2, for what the preview's results carry beyond the frame:
+     * the faces it is tracking, what each frame was exposed at, for the app's exposure and the
+     * readings, what it says of each frame for a frame stream's lens calibrations, and how far
+     * optical stabilisation moved the lens.
      *
-     * <p>CameraX has no face detection of its own, so this goes straight to the camera2 request
-     * the pipeline is going to issue anyway. That is a request option and a session callback, both
-     * fixed when a use case is bound, which is why turning detection on rebinds.</p>
+     * <p>CameraX has none of these of its own, so this goes straight to the camera2 request the
+     * pipeline is going to issue anyway. That is request options and one session callback, all
+     * fixed when a use case is bound, which is why turning any of them on rebinds.</p>
      */
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
-    private void applyFaceDetection(
+    private void applyPreviewResults(
             @NonNull Preview.Builder builder, @Nullable CameraInfo cameraInfo) {
-        Integer mode = mFaceDetectionRequested ? faceDetectMode(cameraInfo) : null;
+        Integer faceMode = mFaceDetectionRequested ? faceDetectMode(cameraInfo) : null;
+        // A frame stream's frames each want what the camera said of them, for their lens.
+        boolean frameDetails = hasFrameStream();
+        // The lens's shifts are read from the preview's results, which come with every frame, for
+        // a recording and a motion stream alike: a recording's own results come only while it
+        // records.
+        boolean lensShifts = Build.VERSION.SDK_INT >= 28 && cameraInfo != null
+                && offersOisData(cameraInfo) && (mVideoCapture != null || isMotionStreaming());
         Camera2Interop.Extender<Preview> extender = new Camera2Interop.Extender<>(builder);
-        if (mode != null) {
-            extender.setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE, mode);
+        if (faceMode != null) {
+            extender.setCaptureRequestOption(CaptureRequest.STATISTICS_FACE_DETECT_MODE,
+                    faceMode);
         }
-        // One callback, since a use case takes one: the faces, and what each frame was exposed
-        // at, which the app's exposure is worked out from and the readings report.
-        boolean faces = mode != null;
+        if (lensShifts) {
+            extender.setCaptureRequestOption(CaptureRequest.STATISTICS_OIS_DATA_MODE,
+                    CaptureRequest.STATISTICS_OIS_DATA_MODE_ON);
+        }
+        // One callback, since a use case takes one: the faces, what each frame was exposed at,
+        // which the app's exposure is worked out from and the readings report, what a frame
+        // stream's frames want of their lens, and the lens's shifts.
+        boolean faces = faceMode != null;
         extender.setSessionCaptureCallback(new CameraCaptureSession.CaptureCallback() {
+            @WorkerThread
             @Override public void onCaptureCompleted(
                     @NonNull CameraCaptureSession session,
                     @NonNull CaptureRequest request,
                     @NonNull TotalCaptureResult result) {
                 if (faces) {
                     onFacesCaptured(result);
+                }
+                if (frameDetails) {
+                    FrameCalibration.report(CameraXModule.this, result);
+                }
+                if (lensShifts && Build.VERSION.SDK_INT >= 28) {
+                    LensShifts.report(CameraXModule.this, result);
                 }
                 Integer iso = result.get(CaptureResult.SENSOR_SENSITIVITY);
                 Long time = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
@@ -5458,6 +5482,74 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 mMainHandler.post(() -> onFrameResult(iso, time, focus, temperature));
             }
         });
+    }
+
+    /** Whether a frame stream is attached, whose frames are analyzed. */
+    private boolean hasFrameStream() {
+        for (VideoRecorder.SurfaceProvider provider : mSurfaceProviders) {
+            if (provider instanceof FrameStream.FrameSurfaceProvider) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether a camera can say, with each frame, how far its optical stabilisation moved. */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @RequiresApi(28)
+    private static boolean offersOisData(@NonNull CameraInfo cameraInfo) {
+        int[] modes = Camera2CameraInfo.from(cameraInfo).getCameraCharacteristic(
+                CameraCharacteristics.STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES);
+        if (modes != null) {
+            for (int mode : modes) {
+                if (mode == CameraCharacteristics.STATISTICS_OIS_DATA_MODE_ON) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A camera that reports its lens's shifts is asked for them, on the preview, only while a
+     * motion stream runs or a recording is bound, which is a request option fixed at binding.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    @Override
+    protected void onMotionStreamChanged() {
+        Camera camera = mActiveCamera;
+        if (Build.VERSION.SDK_INT >= 28 && camera != null
+                && offersOisData(camera.getCameraInfo())) {
+            runOnMainThread(() -> reconcileUseCases(false));
+        }
+    }
+
+    /** The camera a lens was read from, which {@link #mCalibrationLens} is for, or null. */
+    @Nullable
+    private volatile CameraInfo mCalibrationCamera;
+
+    /** What {@link #mCalibrationCamera} says of its lens, or null. */
+    @Nullable
+    private volatile FrameCalibration.Lens mCalibrationLens;
+
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    @Nullable
+    @Override
+    protected FrameCalibration.Lens getCalibrationLens() {
+        Camera camera = mActiveCamera;
+        if (camera == null) {
+            return null;
+        }
+        CameraInfo info = camera.getCameraInfo();
+        if (info != mCalibrationCamera) {
+            mCalibrationLens = FrameCalibration.lens(
+                    Camera2CameraInfo.from(info)::getCameraCharacteristic);
+            mCalibrationCamera = info;
+        }
+        return mCalibrationLens;
     }
 
     /**
@@ -5689,9 +5781,6 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                         if (skew != null) {
                             onFrameReadout(skew);
                         }
-                        if (Build.VERSION.SDK_INT >= 28) {
-                            LensShifts.report(CameraXModule.this, result);
-                        }
                     }
                 });
     }
@@ -5703,21 +5792,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
     private void applyOisData(@NonNull VideoCapture.Builder<Recorder> builder,
             @NonNull CameraInfo cameraInfo) {
-        if (Build.VERSION.SDK_INT < 28) {
-            return;
-        }
-        int[] modes = Camera2CameraInfo.from(cameraInfo).getCameraCharacteristic(
-                CameraCharacteristics.STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES);
-        if (modes == null) {
-            return;
-        }
-        for (int mode : modes) {
-            if (mode == CameraCharacteristics.STATISTICS_OIS_DATA_MODE_ON) {
-                new Camera2Interop.Extender<>(builder).setCaptureRequestOption(
-                        CaptureRequest.STATISTICS_OIS_DATA_MODE,
-                        CaptureRequest.STATISTICS_OIS_DATA_MODE_ON);
-                return;
-            }
+        if (Build.VERSION.SDK_INT >= 28 && offersOisData(cameraInfo)) {
+            new Camera2Interop.Extender<>(builder).setCaptureRequestOption(
+                    CaptureRequest.STATISTICS_OIS_DATA_MODE,
+                    CaptureRequest.STATISTICS_OIS_DATA_MODE_ON);
         }
     }
 
@@ -6717,6 +6795,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     protected int getSensorOrientation() {
         Camera camera = mActiveCamera;
         return camera == null ? mSensorOrientation : camera.getCameraInfo().getSensorRotationDegrees();
+    }
+
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @Override
+    protected boolean isCameraClockRealtime() {
+        Camera camera = mActiveCamera;
+        if (camera == null) {
+            return false;
+        }
+        Integer source = Camera2CameraInfo.from(camera.getCameraInfo()).getCameraCharacteristic(
+                CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE);
+        return source != null
+                && source == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME;
     }
 
     @Override protected int getRelativeCameraOrientation() {
