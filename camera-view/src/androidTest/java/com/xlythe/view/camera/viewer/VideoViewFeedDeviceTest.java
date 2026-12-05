@@ -39,13 +39,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * VideoView playing feeds over the network with the platform's real player: a live RTSP camera,
- * a live HLS playlist, an HLS recording and a progressive MP4 over HTTP.
+ * VideoView playing feeds over the network with the device's real players: a live RTSP camera and
+ * a progressive MP4 over HTTP on the platform's, and live and recorded HLS playlists and DASH
+ * manifests through media3, whose HLS and DASH modules this test app includes.
  *
  * <p>Each feed's uri is an instrumentation argument ({@code rtspLive}, {@code hlsLive},
- * {@code hlsVod}, {@code httpMp4}); without it, that test skips, so it runs only where a server
- * is up. Frames seen are saved under the test app's external files, in feed-proof, named by the
- * device's wall clock in milliseconds.</p>
+ * {@code hlsVod}, {@code dashLive}, {@code dashVod}, {@code httpMp4}); without it, that test
+ * skips, so it runs only where a server is up. Frames seen are saved under the test app's
+ * external files, in feed-proof, named by the device's wall clock in milliseconds.</p>
  */
 @RunWith(AndroidJUnit4.class)
 public class VideoViewFeedDeviceTest {
@@ -109,6 +110,28 @@ public class VideoViewFeedDeviceTest {
         assertTrue("the first frame is shown before play", hasPicture(first));
         play();
         assertMoves("hls-vod", WATCH_MILLIS);
+    }
+
+    /** A live DASH manifest, which the platform's player can't play, plays through media3. */
+    @Test
+    public void aLiveDashManifestPlays() throws Exception {
+        Uri uri = feed("dashLive");
+        assertTrue(prepare(uri));
+        assertFalse(isPlaying());
+        play();
+        assertMoves("dash-live", WATCH_MILLIS);
+    }
+
+    /** A DASH recording shows its first frame before it plays, then plays, through media3. */
+    @Test
+    public void aDashRecordingShowsItsFirstFrameThenPlays() throws Exception {
+        Uri uri = feed("dashVod");
+        assertTrue(prepare(uri));
+        Bitmap first = awaitPicture();
+        save("dash-vod-first-frame", first);
+        assertTrue("the first frame is shown before play", hasPicture(first));
+        play();
+        assertMoves("dash-vod", WATCH_MILLIS);
     }
 
     /** A progressive MP4 over HTTP shows its first frame and plays. */

@@ -121,7 +121,7 @@ public class RawRegionSourceTest {
                 true)) {
             if (raw.cfaRaw) {
                 return new RawRegionSource(descriptor, input, raw,
-                        null, null, CfaRaws.recipe(input.getChannel(), raw), overview,
+                        null, CfaRaws.recipe(input.getChannel(), raw), overview,
                         OVERVIEW_SAMPLE_SIZE);
             }
         }
@@ -139,7 +139,7 @@ public class RawRegionSourceTest {
         assertNotNull(raw);
         assertTrue(raw.linearRaw);
         return new RawRegionSource(descriptor, input, raw,
-                LinearRaws.recipe(input.getChannel(), raw), null, null, overview,
+                LinearRaws.of(input.getChannel(), raw), null, overview,
                 OVERVIEW_SAMPLE_SIZE);
     }
 

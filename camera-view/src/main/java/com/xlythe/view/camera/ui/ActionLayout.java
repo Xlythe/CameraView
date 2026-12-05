@@ -1,40 +1,44 @@
-package com.xlythe.view.camera;
+package com.xlythe.view.camera.ui;
 
 import android.graphics.RectF;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.IntDef;
 import androidx.annotation.NonNull;
+import androidx.annotation.RestrictTo;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 
 /**
- * Where the chosen code's actions go: round buttons beside it, as a text selection's toolbar
- * floats beside the selection. A row above it where there is room, which is where the toolbar
- * goes first; else a row below; else a column at its end, then at its start; else a row over its
- * lower edge. The buttons always stay inside the safe area, centred on the code as far as that
+ * Where a subject's actions go: round buttons beside it, as a text selection's toolbar floats
+ * beside the selection. A row above it where there is room, which is where the toolbar goes
+ * first; else a row below; else a column at its end, then at its start; else a row over its lower
+ * edge. The buttons always stay inside the safe area, centred on the subject as far as that
  * allows, so they follow it.
+ *
+ * @hide
  */
+@RestrictTo(RestrictTo.Scope.LIBRARY)
 @AnyThread
-final class BarcodeActionLayout {
-    /** A row above the code. */
-    static final int ABOVE = 0;
-    /** A row below the code. */
-    static final int BELOW = 1;
-    /** A column after the code, on its right unless the layout runs right to left. */
-    static final int END = 2;
-    /** A column before the code. */
-    static final int START = 3;
-    /** A row over the code's lower edge, when there is room nowhere beside it. */
-    static final int OVER = 4;
+public final class ActionLayout {
+    /** A row above the subject. */
+    public static final int ABOVE = 0;
+    /** A row below the subject. */
+    public static final int BELOW = 1;
+    /** A column after the subject, on its right unless the layout runs right to left. */
+    public static final int END = 2;
+    /** A column before the subject. */
+    public static final int START = 3;
+    /** A row over the subject's lower edge, when there is room nowhere beside it. */
+    public static final int OVER = 4;
 
-    /** Which side of the code the buttons are on. */
+    /** Which side of the subject the buttons are on. */
     @IntDef({ABOVE, BELOW, END, START, OVER})
     @Retention(RetentionPolicy.SOURCE)
-    @interface Side {}
+    public @interface Side {}
 
-    private BarcodeActionLayout() {}
+    private ActionLayout() {}
 
     /**
      * How many buttons fit in a line this long.
@@ -43,7 +47,7 @@ final class BarcodeActionLayout {
      * @param size a button's diameter
      * @param gap the space between two buttons
      */
-    static int fit(float length, float size, float gap) {
+    public static int fit(float length, float size, float gap) {
         if (size <= 0f || length < size) {
             return 0;
         }
@@ -51,52 +55,52 @@ final class BarcodeActionLayout {
     }
 
     /**
-     * Lays out buttons beside a code.
+     * Lays out buttons beside a subject.
      *
-     * @param code the code's bounds as drawn
+     * @param subject the subject's bounds as drawn
      * @param safe where the buttons may go: the view, less its insets and margin
      * @param count how many buttons, no more than {@link #fit} allows across the safe area
      * @param size a button's diameter
      * @param gap the space between two buttons
-     * @param margin the space between the code and the buttons
+     * @param margin the space between the subject and the buttons
      * @param rtl whether the layout runs right to left, which puts its first button on the right
      *     and its end on the left
      * @param out each button's centre, x then y, in order
-     * @return which side of the code they are on
+     * @return which side of the subject they are on
      */
     @Side
-    static int place(@NonNull RectF code, @NonNull RectF safe, int count, float size, float gap,
-            float margin, boolean rtl, @NonNull float[] out) {
+    public static int place(@NonNull RectF subject, @NonNull RectF safe, int count, float size,
+            float gap, float margin, boolean rtl, @NonNull float[] out) {
         float half = size / 2f;
         float line = count * size + Math.max(0, count - 1) * gap;
         if (line <= safe.width()) {
-            float above = code.top - margin - half;
+            float above = subject.top - margin - half;
             if (within(above, half, safe.top, safe.bottom)) {
-                row(code.centerX(), above, safe, count, size, gap, rtl, out);
+                row(subject.centerX(), above, safe, count, size, gap, rtl, out);
                 return ABOVE;
             }
-            float below = code.bottom + margin + half;
+            float below = subject.bottom + margin + half;
             if (within(below, half, safe.top, safe.bottom)) {
-                row(code.centerX(), below, safe, count, size, gap, rtl, out);
+                row(subject.centerX(), below, safe, count, size, gap, rtl, out);
                 return BELOW;
             }
         }
         if (line <= safe.height()) {
-            float right = code.right + margin + half;
-            float left = code.left - margin - half;
+            float right = subject.right + margin + half;
+            float left = subject.left - margin - half;
             boolean rightFits = within(right, half, safe.left, safe.right);
             boolean leftFits = within(left, half, safe.left, safe.right);
             if (rtl ? leftFits : rightFits) {
-                column(rtl ? left : right, code.centerY(), safe, count, size, gap, out);
+                column(rtl ? left : right, subject.centerY(), safe, count, size, gap, out);
                 return END;
             }
             if (rtl ? rightFits : leftFits) {
-                column(rtl ? right : left, code.centerY(), safe, count, size, gap, out);
+                column(rtl ? right : left, subject.centerY(), safe, count, size, gap, out);
                 return START;
             }
         }
-        float over = clamp(code.bottom - margin - half, safe.top + half, safe.bottom - half);
-        row(code.centerX(), over, safe, count, size, gap, rtl, out);
+        float over = clamp(subject.bottom - margin - half, safe.top + half, safe.bottom - half);
+        row(subject.centerX(), over, safe, count, size, gap, rtl, out);
         return OVER;
     }
 

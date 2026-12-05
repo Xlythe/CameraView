@@ -29,8 +29,10 @@ import android.view.Surface;
 import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraErrors;
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.SlowMotion;
+import com.xlythe.view.camera.VideoFormats;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.GlMath;
 import com.xlythe.view.camera.gl.HdrEglSurface;
@@ -146,6 +148,18 @@ class VideoSession extends PictureSession {
     /** Whether this session was built to carry a stream beside the recording. */
     boolean carriesStream() {
         return mStreamSurface != null;
+    }
+
+    /** A recording keeps the lens's shifts beside the gyroscope, so it always asks for them. */
+    @Override
+    boolean asksForOisData() {
+        return true;
+    }
+
+    @Override
+    boolean feedsFrameStream() {
+        return mStreamSurface != null
+                && mStreamSurface.mSurfaceProvider instanceof FrameStream.FrameSurfaceProvider;
     }
 
     /**
@@ -310,21 +324,42 @@ class VideoSession extends PictureSession {
         if (mHighSpeed != null) {
             return createHighSpeedRequest(device, mHighSpeed);
         }
+        return newRecordingRequest(device).build();
+    }
+
+    /** A high-speed session takes requests only in bursts, so it sends no one-off trigger. */
+    @Nullable
+    @Override
+    CaptureRequest.Builder newRepeatingRequestBuilder(@NonNull CameraDevice device)
+            throws CameraAccessException {
+        return mHighSpeed != null ? null : newRecordingRequest(device);
+    }
+
+    /** The recording's repeating request, to every output the recording feeds. */
+    @NonNull
+    private CaptureRequest.Builder newRecordingRequest(@NonNull CameraDevice device)
+            throws CameraAccessException {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
         // A recording's frames are shown at 30 a second, so none is exposed for longer.
         applyManualExposure(builder, THIRTIETH_NANOS);
         applyExposureCompensation(builder);
+        applyManualFocus(builder);
         applyWhiteBalance(builder);
         applyExposureLock(builder);
-        if (mMeteringRectangle != null) {
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-            builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-        }
+        applyRegions(builder);
         applyZoom(builder);
         applyStabilization(builder);
+        applyProcessing(builder);
+        applyOisData(builder);
         applyFaceDetection(builder);
+        int frameRate = mVideoSurface.getFrameRate();
+        if (frameRate > 0) {
+            // Held steady, rather than slowed in the dark, to the rate the file is written at.
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                    new Range<>(frameRate, frameRate));
+        }
         builder.addTarget(getPreviewSurface().getSurface());
         Surface recording = cameraRecordingTarget();
         if (recording != null) {
@@ -335,7 +370,7 @@ class VideoSession extends PictureSession {
         } else if (mStreamTarget != null) {
             builder.setTag(WITHOUT_STREAM);
         }
-        return builder.build();
+        return builder;
     }
 
     /**
@@ -348,12 +383,10 @@ class VideoSession extends PictureSession {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, highSpeed.mFrameRateRange);
         applyExposureCompensation(builder);
+        applyManualFocus(builder);
         applyWhiteBalance(builder);
         applyExposureLock(builder);
-        if (mMeteringRectangle != null) {
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-            builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-        }
+        applyRegions(builder);
         applyZoom(builder);
         builder.addTarget(getPreviewSurface().getSurface());
         builder.addTarget(mVideoSurface.getSurface());
@@ -885,6 +918,11 @@ class VideoSession extends PictureSession {
         /** Whether the recording is HDR: HLG, encoded as HEVC Main 10. */
         private boolean mHdr;
         /**
+         * The steady frame rate the recording was set up at, which its requests hold the camera
+         * to, or 0 for the camera's own.
+         */
+        private int mFrameRate;
+        /**
          * The recorder's input, kept once asked for. The recorder hands out a new Surface object
          * each time, and the session tells its outputs apart by the object it was given.
          */
@@ -979,6 +1017,10 @@ class VideoSession extends PictureSession {
             try {
                 mRecorderSurface = null;
                 boolean timeLapse = mTimeLapseSpeed > 1;
+                // A time-lapse keeps its profile's frame rate, which its capture rate is worked
+                // out from; the codec asked for applies to it as to any other recording.
+                mFrameRate = mHighSpeed == null && !timeLapse ? steadyFrameRate() : 0;
+                CameraView.VideoCodec codec = videoCodec();
                 long maxDuration = mCameraView.getMaxVideoDuration();
                 mSessionDurationLimitMillis = sessionDurationLimitMillis(
                         mTimeLapseSpeed, maxDuration, Build.VERSION.SDK_INT);
@@ -1003,15 +1045,22 @@ class VideoSession extends PictureSession {
                 int intCameraId = getIntCameraId();
                 CamcorderProfile profile = chooseProfile(intCameraId, getQuality());
                 if (mHighSpeed != null) {
-                    setUpSlowMotion(profile, mHighSpeed);
+                    setUpSlowMotion(profile, mHighSpeed, codec);
                 } else if (timeLapse) {
                     TimeLapse.setUpRecorder(mMediaRecorder, profile,
-                            mWrittenByCamera ? mTimeLapseSpeed : 1);
+                            mWrittenByCamera ? mTimeLapseSpeed : 1,
+                            codec == CameraView.VideoCodec.AUTO ? profile.videoCodec
+                                    : VideoFormats.mediaRecorderEncoder(codec));
                     mTimeLapse = mWrittenByCamera
                             ? null : new TimeLapse(mTimeLapseSpeed, profile.videoFrameRate,
                                     mSessionDurationLimitMillis);
                 } else if (mHdr) {
-                    setHdrProfile(mMediaRecorder, profile, Camera2Module.main10Level(), sound);
+                    setHdrProfile(mMediaRecorder, profile, Camera2Module.main10Level(),
+                            mFrameRate, sound);
+                } else if (codec != CameraView.VideoCodec.AUTO || mFrameRate > 0) {
+                    VideoFormats.setProfile(mMediaRecorder, profile,
+                            codec == CameraView.VideoCodec.AUTO ? profile.videoCodec
+                                    : VideoFormats.mediaRecorderEncoder(codec), mFrameRate, sound);
                 } else if (sound) {
                     mMediaRecorder.setProfile(profile);
                 } else {
@@ -1039,9 +1088,8 @@ class VideoSession extends PictureSession {
                 // above is chosen separately, from what the camera supports at this quality and
                 // at the preview's aspect ratio, so the two routinely disagree. Left alone, a
                 // smaller frame is written at a wastefully high rate and a larger one is starved.
-                mMediaRecorder.setVideoEncodingBitRate(scaleBitRate(
-                        profile.videoBitRate, profile.videoFrameWidth, profile.videoFrameHeight,
-                        getWidth(), getHeight()));
+                mMediaRecorder.setVideoEncodingBitRate(videoBitRate(profile,
+                        mHdr ? CameraView.VideoCodec.HEVC : codec));
                 // setProfile set the audio rate from the profile too, and it falls short in the
                 // same way.
                 int audioBitRate = !sound ? 0 : audioBitRateFor(
@@ -1098,9 +1146,10 @@ class VideoSession extends PictureSession {
          * the caller for its size.</p>
          */
         private void setUpSlowMotion(@NonNull CamcorderProfile profile,
-                @NonNull HighSpeed highSpeed) {
+                @NonNull HighSpeed highSpeed, @NonNull CameraView.VideoCodec codec) {
             mMediaRecorder.setOutputFormat(profile.fileFormat);
-            mMediaRecorder.setVideoEncoder(profile.videoCodec);
+            mMediaRecorder.setVideoEncoder(codec == CameraView.VideoCodec.AUTO
+                    ? profile.videoCodec : VideoFormats.mediaRecorderEncoder(codec));
             mMediaRecorder.setVideoFrameRate(SlowMotion.PLAYBACK_FRAME_RATE);
             mMediaRecorder.setCaptureRate(highSpeed.getFrameRate());
         }
@@ -1118,14 +1167,16 @@ class VideoSession extends PictureSession {
             int audioBitRate = audioBitRateFor(
                     profile, highestProfile(intCameraId), getWidth(), getHeight());
             mOrientationHint = mCameraView.getRelativeCameraOrientation();
+            mFrameRate = steadyFrameRate();
             HlgRecorder.Settings settings = new HlgRecorder.Settings(
-                    new Size(getWidth(), getHeight()), profile.videoFrameRate,
-                    scaleBitRate(profile.videoBitRate, profile.videoFrameWidth,
-                            profile.videoFrameHeight, getWidth(), getHeight()),
+                    new Size(getWidth(), getHeight()),
+                    mFrameRate > 0 ? mFrameRate : profile.videoFrameRate,
+                    videoBitRate(profile, CameraView.VideoCodec.HEVC),
                     Camera2Module.main10Level(), profile.audioSampleRate, profile.audioChannels,
                     audioBitRate > 0 ? audioBitRate : profile.audioBitRate, mOrientationHint,
                     getLocation(), mCameraView.getMaxVideoDuration(),
                     mCameraView.getMaxVideoSize());
+            settings.log = mCameraView.recordsLog();
             HlgRecorder recorder = new HlgRecorder(mFile, settings, new HlgRecorder.Listener() {
                 @Override
                 public void onLimitReached() {
@@ -1187,18 +1238,18 @@ class VideoSession extends PictureSession {
          */
         @VisibleForTesting
         static void setHdrProfile(@NonNull MediaRecorder recorder,
-                @NonNull CamcorderProfile profile, int level) {
-            setHdrProfile(recorder, profile, level, true);
+                @NonNull CamcorderProfile profile, int level, int frameRate) {
+            setHdrProfile(recorder, profile, level, frameRate, true);
         }
 
         /**
-         * {@link #setHdrProfile(MediaRecorder, CamcorderProfile, int)}, with the profile's sound
-         * when {@code sound}, or the picture alone.
+         * {@link #setHdrProfile(MediaRecorder, CamcorderProfile, int, int)}, with the profile's
+         * sound when {@code sound}, or the picture alone.
          */
         static void setHdrProfile(@NonNull MediaRecorder recorder,
-                @NonNull CamcorderProfile profile, int level, boolean sound) {
+                @NonNull CamcorderProfile profile, int level, int frameRate, boolean sound) {
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
-            recorder.setVideoFrameRate(profile.videoFrameRate);
+            recorder.setVideoFrameRate(frameRate > 0 ? frameRate : profile.videoFrameRate);
             recorder.setVideoSize(profile.videoFrameWidth, profile.videoFrameHeight);
             recorder.setVideoEncodingBitRate(profile.videoBitRate);
             recorder.setVideoEncoder(MediaRecorder.VideoEncoder.HEVC);
@@ -1213,6 +1264,54 @@ class VideoSession extends PictureSession {
             recorder.setAudioChannels(profile.audioChannels);
             recorder.setAudioSamplingRate(profile.audioSampleRate);
             recorder.setAudioEncoder(profile.audioCodec);
+        }
+
+        /**
+         * The steady frame rate asked for, where the camera holds that rate, or 0 for the
+         * camera's own.
+         */
+        private int steadyFrameRate() {
+            int asked = mCameraView.getVideoFrameRate();
+            if (asked > 0 && !mCameraView.getSupportedVideoFrameRates().contains(asked)) {
+                Log.w(TAG, "This camera doesn't hold " + asked + " frames a second; recording"
+                        + " at its own");
+                return 0;
+            }
+            return asked;
+        }
+
+        /** The codec asked for, where this device has an encoder for it, or AUTO. */
+        @NonNull
+        private CameraView.VideoCodec videoCodec() {
+            CameraView.VideoCodec asked = mCameraView.getVideoCodec();
+            if (!mCameraView.getSupportedVideoCodecs().contains(asked)) {
+                Log.w(TAG, "No encoder for " + asked + "; recording with the camera's own");
+                return CameraView.VideoCodec.AUTO;
+            }
+            return asked;
+        }
+
+        /**
+         * The bit rate to record at: the one asked for, held to the encoder's range, or else the
+         * profile's, scaled to the size chosen and the frame rate held.
+         */
+        private int videoBitRate(@NonNull CamcorderProfile profile,
+                @NonNull CameraView.VideoCodec codec) {
+            int asked = VideoFormats.clampBitRate(codec, mCameraView.getVideoBitRate());
+            if (asked > 0) {
+                return asked;
+            }
+            int scaled = scaleBitRate(profile.videoBitRate, profile.videoFrameWidth,
+                    profile.videoFrameHeight, getWidth(), getHeight());
+            return mFrameRate > 0 && profile.videoFrameRate > 0
+                    ? (int) Math.min(Integer.MAX_VALUE,
+                            (long) scaled * mFrameRate / profile.videoFrameRate)
+                    : scaled;
+        }
+
+        /** The steady frame rate the recording was set up at, or 0 for the camera's own. */
+        int getFrameRate() {
+            return mFrameRate;
         }
 
         @Override
