@@ -39,6 +39,7 @@ import androidx.fragment.app.Fragment;
 import androidx.navigation.fragment.NavHostFragment;
 
 import com.xlythe.fragment.camera.CameraFragment;
+import com.xlythe.view.camera.Bracket;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ZoomPreset;
 
@@ -83,6 +84,7 @@ public class MainFragment extends CameraFragment implements CameraSettingsSheet.
         NIGHT(R.string.mode_night, CameraView.PhotoMode.NIGHT),
         PORTRAIT(R.string.mode_portrait, CameraView.PhotoMode.BACKGROUND_BLUR),
         PHOTO(R.string.mode_photo, CameraView.PhotoMode.NONE),
+        BRACKET(R.string.mode_bracket, CameraView.PhotoMode.NONE),
         VIDEO(R.string.mode_video, CameraView.PhotoMode.NONE),
         PANORAMA(R.string.mode_panorama, CameraView.PhotoMode.NONE);
 
@@ -99,9 +101,13 @@ public class MainFragment extends CameraFragment implements CameraSettingsSheet.
             this.photoMode = photoMode;
         }
 
-        /** Whether the shutter takes pictures in this mode, rather than recording or sweeping. */
-        boolean takesPictures() {
-            return this != VIDEO && this != PANORAMA;
+        /**
+         * Whether CameraFragment's shutter takes this mode's pictures, which the timer counts
+         * down. A recording and a sweep start at a tap of the record button instead, and so does
+         * a bracket, which the camera doesn't count down.
+         */
+        boolean usesShutter() {
+            return this != VIDEO && this != PANORAMA && this != BRACKET;
         }
     }
 
@@ -285,6 +291,12 @@ public class MainFragment extends CameraFragment implements CameraSettingsSheet.
         return mCameraView;
     }
 
+    /** A lens picked in the settings holds the zoom at its own, so the presets change with it. */
+    @Override
+    public void onLensChanged() {
+        showZoomPresets();
+    }
+
     @Override
     public void onCameraOpened() {
         super.onCameraOpened();
@@ -338,7 +350,7 @@ public class MainFragment extends CameraFragment implements CameraSettingsSheet.
 
     /**
      * The modes a lens offers: Night and Portrait where it has their photo modes, and Photo,
-     * Video and Panorama on every lens.
+     * Bracket, Video and Panorama on every lens.
      */
     @AnyThread
     @VisibleForTesting
@@ -367,15 +379,15 @@ public class MainFragment extends CameraFragment implements CameraSettingsSheet.
                 tab.requestRectangleOnScreen(new Rect(0, 0, tab.getWidth(), tab.getHeight()));
             }
         }
-        mCapture.setVisibility(mMode.takesPictures() ? View.VISIBLE : View.GONE);
-        mRecord.setVisibility(mMode.takesPictures() ? View.GONE : View.VISIBLE);
-        mRecord.setBackgroundResource(mMode == Mode.PANORAMA
-                ? R.drawable.shutter_sweep : R.drawable.shutter_record);
-        mRecord.setContentDescription(getString(mMode == Mode.PANORAMA
-                ? R.string.camera_sweep : R.string.camera_record));
-        // The timer counts pictures down; a recording or a sweep starts at the tap.
-        mTimer.setVisibility(mMode.takesPictures() ? View.VISIBLE : View.GONE);
-        if (!mMode.takesPictures()) {
+        mCapture.setVisibility(mMode.usesShutter() ? View.VISIBLE : View.GONE);
+        mRecord.setVisibility(mMode.usesShutter() ? View.GONE : View.VISIBLE);
+        mRecord.setBackgroundResource(mMode == Mode.PANORAMA ? R.drawable.shutter_sweep
+                : mMode == Mode.BRACKET ? R.drawable.shutter_photo : R.drawable.shutter_record);
+        mRecord.setContentDescription(getString(mMode == Mode.PANORAMA ? R.string.camera_sweep
+                : mMode == Mode.BRACKET ? R.string.camera_bracket : R.string.camera_record));
+        // The timer counts pictures down; a recording, a sweep or a bracket starts at the tap.
+        mTimer.setVisibility(mMode.usesShutter() ? View.VISIBLE : View.GONE);
+        if (!mMode.usesShutter()) {
             camera.setCaptureDelay(0);
         }
         showTimer();
@@ -539,7 +551,9 @@ public class MainFragment extends CameraFragment implements CameraSettingsSheet.
                 != PackageManager.PERMISSION_GRANTED) {
             return;
         }
-        if (mMode == Mode.PANORAMA) {
+        if (mMode == Mode.BRACKET) {
+            takeBracket(camera);
+        } else if (mMode == Mode.PANORAMA) {
             if (camera.isCapturingPanorama()) {
                 camera.stopPanorama();
                 showSweeping(false);
@@ -558,6 +572,41 @@ public class MainFragment extends CameraFragment implements CameraSettingsSheet.
                 onRecordStart();
             }
         }
+    }
+
+    /**
+     * Takes three pictures two stops apart, for an HDR merge, each filed in the gallery. The
+     * shutter rings meanwhile, and the metered picture becomes the last capture.
+     */
+    @MainThread
+    private void takeBracket(@NonNull CameraView camera) {
+        mBusy.setVisibility(View.VISIBLE);
+        mRecord.setEnabled(false);
+        setChangesAllowed(false);
+        camera.takeBracket(Bracket.exposure(-2, 0, 2), new Bracket.Callback() {
+            @Override
+            public void onBracketImageSaved(@NonNull Uri uri, float step) {
+                if (getView() != null && Math.abs(step) < 0.1f) {
+                    showLastCapture(uri);
+                }
+            }
+
+            @Override
+            public void onBracketFinished(int count) {
+                if (getView() == null) {
+                    return;
+                }
+                mBusy.setVisibility(View.GONE);
+                mRecord.setEnabled(true);
+                setChangesAllowed(true);
+                if (count > 0) {
+                    Toast.makeText(requireContext(), getString(R.string.bracket_taken, count),
+                            Toast.LENGTH_SHORT).show();
+                } else {
+                    report(R.string.camera_failed);
+                }
+            }
+        });
     }
 
     /** Hears how a sweep ends. CameraView draws its guide over the preview itself. */

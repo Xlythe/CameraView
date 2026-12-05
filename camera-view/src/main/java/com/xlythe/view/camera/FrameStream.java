@@ -7,6 +7,7 @@ import android.graphics.RectF;
 import android.media.Image;
 import android.media.ImageReader;
 import android.os.Build;
+import android.os.Looper;
 import android.util.Log;
 import android.util.Size;
 import android.view.Surface;
@@ -272,6 +273,10 @@ public final class FrameStream implements Closeable {
     /** The thread pulling frames, once started. */
     private final AtomicReference<Thread> mThread = new AtomicReference<>();
 
+    /** The surface provider the pump attached to the camera, until it is detached. */
+    private final AtomicReference<VideoRecorder.SurfaceProvider> mAttached =
+            new AtomicReference<>();
+
     @RequiresApi(19)
     FrameStream(@NonNull VideoRecorder.Canvas canvas, @Nullable CameraView cameraView,
             @NonNull Params params, @NonNull Analyzer analyzer) {
@@ -336,6 +341,15 @@ public final class FrameStream implements Closeable {
     @Override
     public void close() {
         mIsAlive.set(false);
+        // The pump's own detach waits on the main thread, which is waiting for the pump below,
+        // so from the main thread the camera is let go of now: a session rebuilt without the
+        // stream is then on its way before anything asked for next, which waits for it.
+        VideoRecorder.SurfaceProvider attached = mAttached.get();
+        // Only the pump, from API 19, attaches anything.
+        if (attached != null && Build.VERSION.SDK_INT >= 19
+                && Looper.myLooper() == Looper.getMainLooper()) {
+            mCanvas.detachSurface(attached);
+        }
         Thread thread = mThread.getAndSet(null);
         if (thread == null || thread == Thread.currentThread()) {
             return;
@@ -384,6 +398,7 @@ public final class FrameStream implements Closeable {
                 readers.offer(new Offered(image, orientation, flipped, release));
             }
         };
+        mAttached.set(provider);
         mCanvas.attachSurface(provider);
 
         // Keeps the reader emptied while a frame is analyzed, so a slow analyzer never leaves
@@ -431,7 +446,11 @@ public final class FrameStream implements Closeable {
             Log.e(TAG, "Exception with the frame analysis stream", error);
         } finally {
             mIsAlive.set(false);
+            readers.stopTaking();
+            // Again where close() let go of it already, which changes nothing but waits for the
+            // camera to stop filling the surface, emptying the reader meanwhile, before it closes.
             detachWhileDraining(provider, readers);
+            mAttached.set(null);
             readers.closeAll();
         }
     }
@@ -518,6 +537,9 @@ public final class FrameStream implements Closeable {
         /** Whether the stream has ended, after which no surface is handed out. */
         private boolean mClosed;
 
+        /** Whether the pump has stopped, after which a frame handed over goes straight back. */
+        private boolean mStopped;
+
         /** Whether the pump is analyzing a frame, while which the readers are kept emptied. */
         private boolean mAnalyzing;
 
@@ -579,7 +601,7 @@ public final class FrameStream implements Closeable {
 
         /**
          * Keeps a frame the backend handed over for the pump, and releases the one it replaces,
-         * or this one if the stream has ended.
+         * or this one if the pump has stopped.
          *
          * <p>The release runs outside the lock, since giving a frame back to the camera can have
          * it hand over the next one from inside the call.</p>
@@ -588,7 +610,7 @@ public final class FrameStream implements Closeable {
         void offer(@NonNull Offered frame) {
             Offered dropped;
             synchronized (this) {
-                if (mClosed) {
+                if (mStopped || mClosed) {
                     dropped = frame;
                 } else {
                     dropped = mOffered;
@@ -599,6 +621,24 @@ public final class FrameStream implements Closeable {
             }
             if (dropped != null) {
                 dropped.release.run();
+            }
+        }
+
+        /**
+         * Releases the frame waiting for the pump, which has stopped analyzing, and releases each
+         * one handed over from now on as it arrives, rather than once the stream has finished
+         * ending: telling the backend the surface is going can take a while.
+         */
+        @WorkerThread
+        void stopTaking() {
+            Offered waiting;
+            synchronized (this) {
+                mStopped = true;
+                waiting = mOffered;
+                mOffered = null;
+            }
+            if (waiting != null) {
+                waiting.release.run();
             }
         }
 
@@ -749,7 +789,7 @@ public final class FrameStream implements Closeable {
 
         /**
          * Closes every reader and releases a frame still waiting, once the backend has been told
-         * the surface is going. A frame handed over after this is released as it arrives.
+         * the surface is going.
          */
         @AnyThread
         void closeAll() {

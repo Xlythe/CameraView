@@ -54,11 +54,36 @@
                 android:text="@string/settings_ratio_16_9" />
 
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/settings_ratio_1_1"
+                style="@style/SettingsChoice"
+                android:text="@string/settings_ratio_1_1" />
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/settings_ratio_full"
                 style="@style/SettingsChoice"
                 android:text="@string/settings_ratio_full" />
 
         </com.google.android.material.button.MaterialButtonToggleGroup>
+
+        <LinearLayout
+            android:id="@+id/settings_lens_row"
+            style="@style/SettingsRow">
+
+            <ImageView
+                style="@style/SettingsIcon"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_camera" />
+
+            <TextView
+                style="@style/SettingsTitle"
+                android:text="@string/settings_lens" />
+
+        </LinearLayout>
+
+        <!-- Auto, then a button for each of the camera's lenses; CameraSettingsSheet adds them -->
+        <com.google.android.material.button.MaterialButtonToggleGroup
+            android:id="@+id/settings_lens"
+            style="@style/SettingsChoices" />
 
         <LinearLayout
             android:id="@+id/settings_hdr_row"
@@ -141,6 +166,22 @@
                 android:id="@+id/settings_stabilization"
                 style="@style/SettingsSwitch"
                 android:text="@string/settings_stabilization" />
+
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/settings_robot_voice_row"
+            style="@style/SettingsRow">
+
+            <ImageView
+                style="@style/SettingsIcon"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_smart_toy" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/settings_robot_voice"
+                style="@style/SettingsSwitch"
+                android:text="@string/settings_robot_voice" />
 
         </LinearLayout>
 

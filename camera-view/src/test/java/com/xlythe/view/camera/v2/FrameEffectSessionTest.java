@@ -59,6 +59,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -343,6 +344,48 @@ public class FrameEffectSessionTest {
                 -1L, new Exif(output).getTimestamp());
         assertNotSame("the reader is given back once its one frame is read",
                 drawn, ShadowInjectableImageReader.latestReader());
+    }
+
+    /**
+     * Through a landscape view with the device upright, as on a TV, the renderer draws the
+     * picture at the view's shape, filling it from the middle of the frame, as CameraX's view
+     * port cuts it.
+     */
+    @Test
+    public void aPictureIsDrawnAtTheViewsShape() throws IOException {
+        cameraView.layout(0, 0, 1920, 1080);
+        module.setFrameRenderer(renderer);
+        module.open();
+        FakeCamera2.idleMainLooper();
+        FrameRenderThread effect = module.getEffect();
+        assertNotNull(effect);
+        SurfaceTexture still = stillInput(effect);
+
+        module.takePicture(output);
+        FakeCamera2.idleMainLooper();
+        ShadowFrameSurfaceTexture.deliverFrame(still);
+
+        ImageReader drawn = ShadowInjectableImageReader.latestReader();
+        assertNotNull(drawn);
+        assertEquals("the upright frame's width", 1080, drawn.getWidth());
+        assertEquals("cut to the view's shape", 608, drawn.getHeight());
+        // Read from the middle of the frame, not squeezed into the picture whole: the frame's
+        // long side, which stands upright, is read over 608 of its 1920 rows.
+        float[] matrix = renderer.lastMatrix();
+        float[] read = {Math.abs(matrix[0]) + Math.abs(matrix[4]),
+                Math.abs(matrix[1]) + Math.abs(matrix[5])};
+        Arrays.sort(read);
+        assertEquals("the part of the frame the view showed", 608f / 1920f, read[0], 1e-3f);
+        assertEquals("and all of its other side", 1f, read[1], 1e-3f);
+        ShadowInjectableImageReader.offerImage(drawn, FakeImage.rgba(1080, 608, 16, MAGENTA));
+        FakeCamera2.idleMainLooper();
+        FakeCamera2.idleMainLooper();
+
+        assertEquals(output, captured.get());
+        Bitmap written = BitmapFactory.decodeFile(output.getPath());
+        assertNotNull("a JPEG was written", written);
+        assertEquals(1080, written.getWidth());
+        assertEquals(608, written.getHeight());
     }
 
     /**
@@ -786,10 +829,16 @@ public class FrameEffectSessionTest {
         }
     }
 
-    /** A renderer that remembers the size of every frame it was handed and draws nothing. */
+    /**
+     * A renderer that remembers the size and texture matrix of every frame it was handed and draws
+     * nothing.
+     */
     private static final class RecordingRenderer implements FrameRenderer {
         /** The size of every frame handed over, in order, guarded by itself. */
         private final List<Size> mFrameSizes = new ArrayList<>();
+
+        /** A copy of every frame's texture matrix, in the same order, guarded by mFrameSizes. */
+        private final List<float[]> mMatrices = new ArrayList<>();
 
         final AtomicInteger started = new AtomicInteger();
         final AtomicInteger stopped = new AtomicInteger();
@@ -803,6 +852,7 @@ public class FrameEffectSessionTest {
         public boolean onDrawFrame(@NonNull GlFrame frame) {
             synchronized (mFrameSizes) {
                 mFrameSizes.add(new Size(frame.getWidth(), frame.getHeight()));
+                mMatrices.add(frame.getTextureMatrix().clone());
             }
             return false;
         }
@@ -815,6 +865,13 @@ public class FrameEffectSessionTest {
         List<Size> frameSizes() {
             synchronized (mFrameSizes) {
                 return new ArrayList<>(mFrameSizes);
+            }
+        }
+
+        /** The texture matrix of the last frame handed over. */
+        float[] lastMatrix() {
+            synchronized (mFrameSizes) {
+                return mMatrices.get(mMatrices.size() - 1);
             }
         }
     }
