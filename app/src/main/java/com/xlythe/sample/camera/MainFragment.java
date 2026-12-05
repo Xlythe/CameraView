@@ -14,12 +14,14 @@ import android.os.Looper;
 import android.provider.MediaStore;
 import android.util.Log;
 import android.view.LayoutInflater;
+import android.view.Menu;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.Button;
+import android.widget.PopupMenu;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -68,6 +70,15 @@ public class MainFragment extends CameraFragment {
 
     /** The frame rate a slow-motion recording plays back at, which makes its rate a speed. */
     private static final int SLOW_MOTION_PLAYBACK_FRAME_RATE = 30;
+
+    /** The video format menu's groups: frame rates, codecs, bit rates and the timecode. */
+    private static final int MENU_FRAME_RATE = 1;
+    private static final int MENU_CODEC = 2;
+    private static final int MENU_BIT_RATE = 3;
+    private static final int MENU_TIMECODE = 4;
+
+    /** The bit rates the video format menu offers, in megabits a second; 0 is the camera's own. */
+    private static final int[] VIDEO_BIT_RATES_MBPS = {0, 10, 20, 50};
 
     /** The colour temperatures the white balance button offers after the presets: tungsten, sun. */
     private static final int[] TEMPERATURES = {3200, 5600};
@@ -165,6 +176,9 @@ public class MainFragment extends CameraFragment {
     /** Shows the speed the next recording plays at, and steps it on a tap. */
     @Nullable
     private Button mSpeed;
+    /** Opens the video format menu, showing the frame rate the next recording is taken at. */
+    @Nullable
+    private Button mVideoFormat;
 
     /** Names the stabilization mode in force, and steps through this lens's modes on a tap. */
     @Nullable
@@ -275,6 +289,8 @@ public class MainFragment extends CameraFragment {
         mSpeed = view.findViewById(R.id.speed);
         mStabilization = view.findViewById(R.id.stabilization);
         mNatural = view.findViewById(R.id.natural);
+        mVideoFormat = view.findViewById(R.id.video_format);
+        mVideoFormat.setOnClickListener(this::showVideoFormatMenu);
         mViewLast = view.findViewById(R.id.view_last);
         mAudioInput = view.findViewById(R.id.audio_input);
         mAudioGain = view.findViewById(R.id.audio_gain);
@@ -637,6 +653,7 @@ public class MainFragment extends CameraFragment {
         mSpeed = null;
         mStabilization = null;
         mNatural = null;
+        mVideoFormat = null;
         mViewLast = null;
         super.onDestroyView();
     }
@@ -660,6 +677,7 @@ public class MainFragment extends CameraFragment {
         showAudioInput();
         showStabilization();
         showNatural();
+        showVideoFormat();
     }
 
     @Override
@@ -678,6 +696,7 @@ public class MainFragment extends CameraFragment {
         showSpeed();
         showStabilization();
         showNatural();
+        showVideoFormat();
     }
 
     /**
@@ -782,6 +801,80 @@ public class MainFragment extends CameraFragment {
         cameraView.setSharpening(natural && cameraView.getSupportedSharpenings()
                 .contains(CameraView.ProcessingLevel.OFF)
                 ? CameraView.ProcessingLevel.OFF : CameraView.ProcessingLevel.AUTO);
+    }
+
+    /**
+     * Shows the frame rate the next recording is taken at, and goes back to the camera's own on
+     * a lens that doesn't hold the rate asked for.
+     */
+    @MainThread
+    private void showVideoFormat() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mVideoFormat == null) {
+            return;
+        }
+        int rate = cameraView.getVideoFrameRate();
+        if (rate != CameraView.VIDEO_FRAME_RATE_AUTO
+                && !cameraView.getSupportedVideoFrameRates().contains(rate)) {
+            rate = CameraView.VIDEO_FRAME_RATE_AUTO;
+            cameraView.setVideoFrameRate(rate);
+        }
+        mVideoFormat.setText(rate == CameraView.VIDEO_FRAME_RATE_AUTO
+                ? getString(R.string.video_format_auto) : getString(R.string.video_format_fps, rate));
+    }
+
+    /**
+     * Offers the frame rates this lens holds steady, the codecs this device encodes, a few bit
+     * rates, and a timecode, ticking the ones in use.
+     */
+    @MainThread
+    private void showVideoFormatMenu(@NonNull View anchor) {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null) {
+            return;
+        }
+        PopupMenu popup = new PopupMenu(requireContext(), anchor);
+        Menu menu = popup.getMenu();
+        List<Integer> rates = new ArrayList<>();
+        rates.add(CameraView.VIDEO_FRAME_RATE_AUTO);
+        rates.addAll(cameraView.getSupportedVideoFrameRates());
+        for (int rate : rates) {
+            menu.add(MENU_FRAME_RATE, rate, Menu.NONE, rate == CameraView.VIDEO_FRAME_RATE_AUTO
+                    ? getString(R.string.video_format_auto)
+                    : getString(R.string.video_format_fps, rate))
+                    .setChecked(rate == cameraView.getVideoFrameRate());
+        }
+        for (CameraView.VideoCodec codec : cameraView.getSupportedVideoCodecs()) {
+            menu.add(MENU_CODEC, codec.ordinal(), Menu.NONE,
+                    codec == CameraView.VideoCodec.AUTO ? getString(R.string.video_codec_auto)
+                            : getString(R.string.video_codec, codec.name()))
+                    .setChecked(codec == cameraView.getVideoCodec());
+        }
+        for (int megabits : VIDEO_BIT_RATES_MBPS) {
+            menu.add(MENU_BIT_RATE, megabits, Menu.NONE, megabits == 0
+                    ? getString(R.string.video_bit_rate_auto)
+                    : getString(R.string.video_bit_rate, megabits))
+                    .setChecked(megabits * 1_000_000 == cameraView.getVideoBitRate());
+        }
+        menu.add(MENU_TIMECODE, 0, Menu.NONE, R.string.timecode)
+                .setCheckable(true).setChecked(cameraView.isTimecodeEnabled());
+        menu.setGroupCheckable(MENU_FRAME_RATE, true, true);
+        menu.setGroupCheckable(MENU_CODEC, true, true);
+        menu.setGroupCheckable(MENU_BIT_RATE, true, true);
+        popup.setOnMenuItemClickListener(item -> {
+            if (item.getGroupId() == MENU_FRAME_RATE) {
+                cameraView.setVideoFrameRate(item.getItemId());
+            } else if (item.getGroupId() == MENU_CODEC) {
+                cameraView.setVideoCodec(CameraView.VideoCodec.values()[item.getItemId()]);
+            } else if (item.getGroupId() == MENU_BIT_RATE) {
+                cameraView.setVideoBitRate(item.getItemId() * 1_000_000);
+            } else if (item.getGroupId() == MENU_TIMECODE) {
+                cameraView.setTimecodeEnabled(!cameraView.isTimecodeEnabled());
+            }
+            showVideoFormat();
+            return true;
+        });
+        popup.show();
     }
 
     /**

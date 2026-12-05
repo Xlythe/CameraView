@@ -40,6 +40,7 @@ import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.PreviewBarcodeScanner;
 import com.xlythe.view.camera.TransformMath;
+import com.xlythe.view.camera.VideoFormats;
 import com.xlythe.view.camera.ZoomMath;
 import com.xlythe.view.camera.gl.TimeLapse;
 import com.xlythe.view.camera.stream.MotionPhotoRecorder;
@@ -221,6 +222,12 @@ public class LegacyCameraModule extends ICameraModule {
 
     /** The burst being taken, or null when none is. */
     @Nullable private Burst mBurst;
+
+    /**
+     * Whether a recording holds the camera to a steady frame rate, which its end lets go of.
+     * Main thread.
+     */
+    private boolean mHoldingFrameRate;
 
     /**
      * Where the burst picture the camera is taking goes, or null between pictures. A camera that
@@ -1117,10 +1124,19 @@ public class LegacyCameraModule extends ICameraModule {
         mVideoRecorder = new MediaRecorder();
         mRecordingPaused = false;
 
+        int timeLapseSpeed = getTimeLapseSpeed();
+        // Read while the camera is still the app's: from unlock() until the recorder starts, the
+        // camera service refuses its parameters. A time-lapse keeps its profile's frame rate,
+        // which its capture rate is worked out from.
+        int frameRate = timeLapseSpeed == 1 ? steadyFrameRate() : 0;
+        if (frameRate > 0) {
+            // Held steady, rather than slowed in the dark, to the rate the file is written at.
+            holdFrameRate(frameRate);
+            mHoldingFrameRate = true;
+        }
         mCamera.unlock();
         mVideoRecorder.setCamera(mCamera);
 
-        int timeLapseSpeed = getTimeLapseSpeed();
         mRecordingTimeLapse = timeLapseSpeed > 1;
         // A time-lapse has no sound, since sound sped up that far is noise.
         sound &= timeLapseSpeed == 1;
@@ -1145,19 +1161,27 @@ public class LegacyCameraModule extends ICameraModule {
         }
         mVideoRecorder.setVideoSource(MediaRecorder.VideoSource.DEFAULT);
         CamcorderProfile profile = chooseProfile();
+        CameraView.VideoCodec codec = videoCodec();
+        int encoder = codec == CameraView.VideoCodec.AUTO
+                ? profile.videoCodec : VideoFormats.mediaRecorderEncoder(codec);
         if (timeLapseSpeed > 1) {
             // The camera hands its frames straight to the recorder, which keeps one in every
             // timeLapseSpeed of them itself.
-            TimeLapse.setUpRecorder(mVideoRecorder, profile, timeLapseSpeed);
-        } else if (sound) {
-            mVideoRecorder.setProfile(profile);
+            TimeLapse.setUpRecorder(mVideoRecorder, profile, timeLapseSpeed, encoder);
+        } else if (codec != CameraView.VideoCodec.AUTO || frameRate > 0 || !sound) {
+            // setProfile sets the sound up too, which MediaRecorder refuses without a source, and
+            // allows no other encoder or frame rate after it.
+            VideoFormats.setProfile(mVideoRecorder, profile, encoder, frameRate, sound);
         } else {
-            // setProfile sets the sound up too, which MediaRecorder refuses without a source.
-            mVideoRecorder.setOutputFormat(profile.fileFormat);
-            mVideoRecorder.setVideoFrameRate(profile.videoFrameRate);
-            mVideoRecorder.setVideoSize(profile.videoFrameWidth, profile.videoFrameHeight);
-            mVideoRecorder.setVideoEncodingBitRate(profile.videoBitRate);
-            mVideoRecorder.setVideoEncoder(profile.videoCodec);
+            mVideoRecorder.setProfile(profile);
+        }
+        int bitRate = VideoFormats.clampBitRate(codec, getVideoBitRate());
+        if (bitRate > 0) {
+            mVideoRecorder.setVideoEncodingBitRate(bitRate);
+        } else if (frameRate > 0 && profile.videoFrameRate > 0) {
+            // The profile's rate is for its own frame rate; a faster one needs more.
+            mVideoRecorder.setVideoEncodingBitRate((int) Math.min(Integer.MAX_VALUE,
+                    (long) profile.videoBitRate * frameRate / profile.videoFrameRate));
         }
         mVideoRecorder.setOutputFile(file.getAbsolutePath());
         mVideoRecorder.setMaxDuration((int) getMaxVideoDuration());
@@ -1195,7 +1219,7 @@ public class LegacyCameraModule extends ICameraModule {
 
     /**
      * Lets go of a recorder that never started, and gives the camera back to this process, which
-     * unlocking it for the recorder took away.
+     * unlocking it for the recorder took away, with its own frame rates.
      */
     private void abandonRecorder() {
         MediaRecorder recorder = mVideoRecorder;
@@ -1208,6 +1232,7 @@ public class LegacyCameraModule extends ICameraModule {
         } catch (RuntimeException e) {
             Log.w(TAG, "Could not take the camera back from the recorder", e);
         }
+        releaseFrameRate();
     }
 
     /**
@@ -1265,6 +1290,78 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
+     * The steady frame rate asked for, where the camera holds that rate, or 0 for the camera's
+     * own.
+     */
+    private int steadyFrameRate() {
+        int asked = getVideoFrameRate();
+        if (asked > 0 && !getSupportedVideoFrameRates().contains(asked)) {
+            Log.w(TAG, "This camera doesn't hold " + asked + " frames a second; recording at its"
+                    + " own");
+            return 0;
+        }
+        return asked;
+    }
+
+    /** The codec asked for, where this device has an encoder for it, or AUTO. */
+    @NonNull
+    private CameraView.VideoCodec videoCodec() {
+        CameraView.VideoCodec asked = getVideoCodec();
+        if (!getSupportedVideoCodecs().contains(asked)) {
+            Log.w(TAG, "No encoder for " + asked + "; recording with the camera's own");
+            return CameraView.VideoCodec.AUTO;
+        }
+        return asked;
+    }
+
+    /** The frame rates the open camera holds steady, slowest first. */
+    @MainThread
+    @NonNull
+    @Override
+    public List<Integer> getSupportedVideoFrameRates() {
+        if (mCamera == null) {
+            return Collections.emptyList();
+        }
+        List<int[]> ranges;
+        try {
+            ranges = mCamera.getParameters().getSupportedPreviewFpsRange();
+        } catch (RuntimeException e) {
+            return Collections.emptyList();
+        }
+        if (ranges == null) {
+            return Collections.emptyList();
+        }
+        List<int[]> bounds = new ArrayList<>();
+        for (int[] range : ranges) {
+            // This API counts in thousandths of a frame.
+            bounds.add(new int[] {range[Camera.Parameters.PREVIEW_FPS_MIN_INDEX] / 1000,
+                    range[Camera.Parameters.PREVIEW_FPS_MAX_INDEX] / 1000});
+        }
+        return VideoFormats.fixedFrameRates(bounds);
+    }
+
+    /** Gives the camera back its own preview frame rate range once a recording has ended. */
+    @MainThread
+    private void releaseFrameRate() {
+        if (mHoldingFrameRate && mCamera != null) {
+            applyPreviewFpsRange(mCamera);
+        }
+        mHoldingFrameRate = false;
+    }
+
+    /** Holds the camera to a steady frame rate for a recording, where it lists that rate. */
+    @MainThread
+    private void holdFrameRate(int framesPerSecond) {
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            parameters.setPreviewFpsRange(framesPerSecond * 1000, framesPerSecond * 1000);
+            mCamera.setParameters(parameters);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not hold " + framesPerSecond + " frames a second", e);
+        }
+    }
+
+    /**
      * Delivers a recording MediaRecorder ended on its own at a duration or size limit.
      *
      * <p>Capturing has already stopped by this point, but the file is only finalized by stop(),
@@ -1296,10 +1393,12 @@ public class LegacyCameraModule extends ICameraModule {
             mVideoRecorder = null;
             mRecordingPaused = false;
             // MediaRecorder leaves the camera at its widest frame rate range, which lets a dim
-            // scene's preview fall to 5 fps until the camera reopens.
+            // scene's preview fall to 5 fps until the camera reopens, and a steady rate held for
+            // the recording goes with it.
             if (mCamera != null) {
                 applyPreviewFpsRange(mCamera);
             }
+            mHoldingFrameRate = false;
             // A recording turns off the camera's preview callback and leaves it off once stopped,
             // though it is still set on this side, so nothing reading preview frames would get
             // another until the camera reopened. Setting it again turns it back on.

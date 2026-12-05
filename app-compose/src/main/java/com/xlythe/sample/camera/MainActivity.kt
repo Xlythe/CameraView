@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BurstMode
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.Edit
@@ -65,6 +66,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -121,6 +124,8 @@ import com.xlythe.compose.camera.StabilizationMode
 import com.xlythe.compose.camera.Permissions
 import com.xlythe.compose.camera.Video
 import com.xlythe.compose.camera.rememberVideoController
+import com.xlythe.compose.camera.VideoCodec
+import com.xlythe.compose.camera.VideoController
 import com.xlythe.view.camera.VideoStream
 import com.xlythe.sample.camera.ui.theme.CameraViewTheme
 import kotlinx.coroutines.launch
@@ -794,6 +799,48 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                             Checkbox(checked = natural, onCheckedChange = null)
                             Text("Natural", color = Color.White)
                         }
+                    }
+                }
+            }
+
+            // The next recording's format, on a row of its own so the controls above keep their room.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // The next recording's frame rate, codec, bit rate and timecode, in a menu.
+                Box {
+                    var videoFormatOpen by remember { mutableStateOf(false) }
+                    TextButton(onClick = { videoFormatOpen = true }, enabled = !recording) {
+                        Text(
+                            if (settings.videoFrameRate == 0) "Auto fps" else "${settings.videoFrameRate} fps",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    DropdownMenu(expanded = videoFormatOpen, onDismissRequest = { videoFormatOpen = false }) {
+                        (listOf(0) + cameraState?.supportedVideoFrameRates.orEmpty()).forEach { rate ->
+                            DropdownMenuItem(
+                                text = { Text(if (rate == 0) "Auto fps" else "$rate fps") },
+                                onClick = { settings.videoFrameRate = rate; videoFormatOpen = false },
+                                trailingIcon = { if (settings.videoFrameRate == rate) Icon(Icons.Default.Check, null) })
+                        }
+                        cameraState?.supportedVideoCodecs.orEmpty().forEach { codec ->
+                            DropdownMenuItem(
+                                text = { Text(if (codec == VideoCodec.AUTO) "Codec: auto" else "Codec: ${codec.name}") },
+                                onClick = { settings.videoCodec = codec; videoFormatOpen = false },
+                                trailingIcon = { if (settings.videoCodec == codec) Icon(Icons.Default.Check, null) })
+                        }
+                        listOf(0, 10, 20, 50).forEach { megabits ->
+                            DropdownMenuItem(
+                                text = { Text(if (megabits == 0) "Bit rate: auto" else "Bit rate: $megabits Mbps") },
+                                onClick = { settings.videoBitRate = megabits * 1_000_000; videoFormatOpen = false },
+                                trailingIcon = { if (settings.videoBitRate == megabits * 1_000_000) Icon(Icons.Default.Check, null) })
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Timecode") },
+                            onClick = { settings.timecodeEnabled = !settings.timecodeEnabled; videoFormatOpen = false },
+                            trailingIcon = { if (settings.timecodeEnabled) Icon(Icons.Default.Check, null) })
                     }
                 }
             }
