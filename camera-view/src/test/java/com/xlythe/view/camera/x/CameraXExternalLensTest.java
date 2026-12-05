@@ -28,8 +28,8 @@ import org.robolectric.annotation.Config;
  *
  * <p>CameraX is a process-wide singleton that keeps the cameras it found as it started, and it
  * outlives a test class in Robolectric's sandbox. So this test starts CameraX afresh once the
- * camera is plugged in, and shuts it down again after, so the classes after it find only the
- * cameras the camera service then has.</p>
+ * camera is plugged in, and shuts it down after, so the next host starts it again with only the
+ * cameras the camera service then has, and the display of the test running then.</p>
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37}, qualifiers = "w360dp-h800dp-xxxhdpi",
@@ -68,7 +68,7 @@ public class CameraXExternalLensTest {
             module.close();
             FakeCameraXHost.idle();
             host.release();
-            restartCameraX(context);
+            FakeCameraXHost.shutDownCameraX();
         }
     }
 
