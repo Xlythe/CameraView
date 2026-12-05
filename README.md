@@ -1053,12 +1053,14 @@ tint), concat combines them, and ColorFilter takes any 4x4 matrix of your own. A
 returns false from onDrawFrame passes the frame through, so one renderer can filter some frames
 and leave others alone.
 
-A Look is a finished filter: a colour grade from a matrix, tone curves and a .cube lookup table,
-then a vignette and film grain. LookFilter draws one live, and the grain moves as film's does.
-setIntensity takes it from none to full.
+A Look is a finished filter: halation, the warm glow film shows around bright lights, then a
+colour grade from a matrix, tone curves and a .cube lookup table, then a vignette and film grain.
+LookFilter draws one live, and the grain moves as film's does. setIntensity takes it from none to
+full.
 ```java
 ColorLut lut = ColorLut.fromCube(getAssets().open("film.cube"));
 Look look = new Look.Builder()
+    .setHalation(0.6f, 0.02f)
     .setToneCurve(ToneCurve.fade(0.3f))
     .setLut(lut)
     .setVignette(0.4f, 0.5f)
@@ -1631,11 +1633,17 @@ new VideoEdits.Builder()
     .setOverlays(Collections.singletonList(caption), width, height)
     .build();
 ```
-A recording from CameraView can be steadied from the camera's motion recorded with it: the shake
-is taken out and the intended movement kept, with each frame cropped by 5% on every side.
+A video can be steadied: the shake is taken out and the intended movement kept, with each frame
+cropped by 5% on every side.
 ```java
 new VideoEdits.Builder().setStabilized(true).build();
 ```
+A recording from CameraView is steadied from the camera's motion recorded with it. A video
+without that motion, such as one from another camera app, is steadied from its own frames
+instead. The motion between frames is measured in the picture, which is less exact: a subject
+moving across most of the frame is taken for the camera. The clip is read through once before
+the export starts, so the export takes a few times as long.
+
 The recorded voice can be pitched up or down, and turned into a robot, an echo or a phone call,
 keeping its pace.
 ```java
