@@ -3040,6 +3040,22 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * {@link #startRecording()} for the library's own controls, which check the microphone at
+     * run time first. Lint can't take that check for the permission: the library's manifest
+     * declares none, so lint asks for it wherever the call is, checked or not.
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void startRecordingForLibrary() {
+        if (postedToMainThread("startRecordingForLibrary", () -> startRecordingForLibrary())) {
+            return;
+        }
+        requestRecording(newCaptureFile(getContext(), ".mp4"), null);
+    }
+
+    /**
      * Takes a video and calls {@link OnVideoCapturedListener#onVideoCaptured(File)} when done.
      *
      * <p>Records audio alongside the video, so this is where the microphone is needed rather

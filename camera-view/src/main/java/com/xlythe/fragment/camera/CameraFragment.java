@@ -672,8 +672,6 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
          * Starts a video, or the first time asks for the microphone instead: the camera shows
          * without it, and a video records sound. The hold after it is granted records.
          */
-        // Lint doesn't take the check at the top for the one the recording needs.
-        @SuppressWarnings("MissingPermission")
         void onHold() {
             if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
                     != PackageManager.PERMISSION_GRANTED) {
@@ -697,7 +695,8 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
                 mPhotoModeBeforeRecording = photoMode;
                 mCamera.setPhotoMode(CameraView.PhotoMode.NONE);
             }
-            mCamera.startRecording();
+            // Checked above, which lint can't follow: see startRecordingForLibrary.
+            mCamera.startRecordingForLibrary();
             // A recording behind a capture delay starts once the count ends, so the mode stays
             // aside until the hold is let go, which stops the recording or cancels the count.
             if (!mCamera.isRecording() && mCamera.getCaptureDelay() <= 0) {
