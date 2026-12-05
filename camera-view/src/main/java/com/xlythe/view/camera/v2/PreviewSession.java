@@ -105,6 +105,13 @@ class PreviewSession extends SessionImpl {
         return newPreviewRequest(device).build();
     }
 
+    @NonNull
+    @Override
+    CaptureRequest.Builder newRepeatingRequestBuilder(@NonNull CameraDevice device)
+            throws CameraAccessException {
+        return newPreviewRequest(device);
+    }
+
     /** The preview's request, which a one-off request such as a metering trigger starts from. */
     @NonNull
     CaptureRequest.Builder newPreviewRequest(@NonNull CameraDevice device)
@@ -116,12 +123,10 @@ class PreviewSession extends SessionImpl {
         applyExposureCompensation(builder);
         applyWhiteBalance(builder);
         applyExposureLock(builder);
-        if (mMeteringRectangle != null) {
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-            builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{mMeteringRectangle});
-        }
+        applyRegions(builder);
         applyZoom(builder);
         applyStabilization(builder);
+        applyProcessing(builder);
         applyFaceDetection(builder);
         builder.addTarget(mPreviewSurface.getSurface());
         addRepeatingTargets(builder);
@@ -295,7 +300,8 @@ class PreviewSession extends SessionImpl {
                 return Camera2Module.STANDARD_PROFILE;
             }
             int stillFormat = mCameraView.getPictureFormat() == CameraView.PictureFormat.ULTRA_HDR
-                    ? ImageFormat.JPEG_R : ImageFormat.JPEG;
+                    ? ImageFormat.JPEG_R
+                    : mCameraView.writesOwnHeic() ? ImageFormat.HEIC : ImageFormat.JPEG;
             if (!mCameraView.supportsHdrPreview(new Size(getWidth(), getHeight()), stillFormat)) {
                 Log.d(TAG, "This camera cannot stream an HDR preview beside its still");
                 return Camera2Module.STANDARD_PROFILE;

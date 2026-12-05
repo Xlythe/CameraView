@@ -42,6 +42,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TimeZone;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -1491,8 +1492,14 @@ public final class MediaTags {
 
     /**
      * The camera's motion while a video was recorded, as its Camera Motion Metadata track
-     * holds it, in order: CameraView records the gyroscope and accelerometer with every video,
-     * and other cameras the same and more. Each sample's time is on the video's own clock.
+     * holds it, or over the picture's exposure, in order: CameraView records the gyroscope and
+     * accelerometer with every video, and other cameras the same and more. Each sample's time is
+     * on the video's own clock.
+     *
+     * <p>A picture CameraView takes in a burst keeps the motion over its own exposure: first a
+     * {@link MotionSample#TYPE_EXPOSURE} sample at time 0, then the gyroscope and accelerometer
+     * from just before its first row was exposed to just after its last row was, each timed from
+     * the first row's exposure and in the axes of the picture as the file stores it.</p>
      *
      * @return the samples, or an empty list if the file has no motion track or it could not be
      *     read
@@ -1501,7 +1508,11 @@ public final class MediaTags {
     @NonNull
     public List<MotionSample> getMotionSamples() {
         CameraMotionTrack.Table table = mContainer.cameraMotion();
-        if (table == null || mOpener == null) {
+        if (table == null) {
+            return PictureMotion.parse(
+                    mContainer.xmp().getArray(Xmp.NS_CAMERA_VIEW, PictureMotion.PROPERTY));
+        }
+        if (mOpener == null) {
             return new ArrayList<>();
         }
         List<MotionSample> samples = new ArrayList<>(table.sizes.length);
@@ -1520,6 +1531,55 @@ public final class MediaTags {
             Log.w(TAG, "Unable to read the camera's motion", e);
         }
         return samples;
+    }
+
+    /**
+     * How far optical stabilisation moved the lens while a video was recorded, in order:
+     * CameraView records it with every video where the camera reports it. Each sample's time is
+     * on the video's own clock, as {@link #getMotionSamples()}'s are, so a stabiliser can take
+     * off what the lens already steadied before it turns the picture by the gyroscope.
+     *
+     * @return the samples, or an empty list if the file has no lens-shift track or it could not
+     *     be read
+     */
+    @WorkerThread
+    @NonNull
+    public List<LensShiftSample> getLensShiftSamples() {
+        CameraMotionTrack.Table table = mContainer.lensShifts();
+        if (table == null || mOpener == null) {
+            return new ArrayList<>();
+        }
+        List<LensShiftSample> samples = new ArrayList<>(table.sizes.length);
+        try (ByteSource source = ByteSource.of(mOpener.open())) {
+            for (int i = 0; i < table.sizes.length; i++) {
+                if (table.offsets[i] + table.sizes[i] > source.length()) {
+                    break;
+                }
+                LensShiftSample sample = LensShiftTrack.decode(
+                        source.bytes(table.offsets[i], table.sizes[i]), table.timesUs[i]);
+                if (sample != null) {
+                    samples.add(sample);
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Unable to read the lens's shifts", e);
+        }
+        return samples;
+    }
+
+    /**
+     * Keeps the camera's motion over a picture's exposure in its XMP, as
+     * {@link #getMotionSamples()} reads it back, in place of any it kept, or removes it for none.
+     *
+     * @return false, with nothing changed, if the file keeps no XMP or the samples would not fit
+     */
+    @WorkerThread
+    boolean setPictureMotion(@NonNull List<MotionSample> samples) {
+        if (!editable()) {
+            return false;
+        }
+        List<String> entries = PictureMotion.format(samples);
+        return editXmp(xmp -> xmp.setSeq(Xmp.NS_CAMERA_VIEW, PictureMotion.PROPERTY, entries));
     }
 
     /** The motion photo's clip, if the file is a motion photo, or null. */
@@ -2025,11 +2085,11 @@ public final class MediaTags {
 
     /**
      * One reading of a camera's motion, as Google's Camera Motion Metadata defines it: what it
-     * is, when it was taken on the video's clock, and its values in the order the spec gives
-     * them. Directions are in the camera's axes: x to the right of the picture the video stores,
-     * before any turn a player gives it, y down it and z out of the lens. A picture stored
-     * mirrored, as a front camera's preview is, is taken flipped back across its width, since
-     * mirrored axes would not be right-handed.
+     * is, when it was taken on the video's clock, or from a picture's exposure, and its values
+     * in the order the spec gives them. Directions are in the camera's axes: x to the right of
+     * the picture the file stores, before any turn a viewer gives it, y down it and z out of the
+     * lens. A picture stored mirrored, as a front camera's preview is, is taken flipped back
+     * across its width, since mirrored axes would not be right-handed.
      */
     public static final class MotionSample {
         /** What a sample holds. */
@@ -2070,7 +2130,10 @@ public final class MediaTags {
         @Type
         private final int mType;
 
-        /** When it was taken, in microseconds on the video's clock. */
+        /**
+         * When it was taken, in microseconds on the video's clock, or from the first row of a
+         * picture's exposure.
+         */
         private final long mTimeUs;
 
         /** Its values, in the order the spec gives them. */
@@ -2089,9 +2152,13 @@ public final class MediaTags {
             return mType;
         }
 
-        /** When it was taken, in microseconds from the start of the video. */
-        public long getTimeUs() {
-            return mTimeUs;
+        /**
+         * When it was taken, in the given unit: from the start of the video, or for a picture,
+         * from the start of its first row's exposure, which a reading from just before it is
+         * before.
+         */
+        public long getTime(@NonNull TimeUnit unit) {
+            return unit.convert(mTimeUs, TimeUnit.MICROSECONDS);
         }
 
         /** Its values, in the order its type lists them. */
@@ -2105,6 +2172,50 @@ public final class MediaTags {
         public String toString() {
             return "MotionSample{type=" + mType + ", timeUs=" + mTimeUs + ", values="
                     + Arrays.toString(mValues) + "}";
+        }
+    }
+
+    /**
+     * How far optical stabilisation had moved the lens's optical centre at one moment of a
+     * recording, as the camera measured it: in pixels of the picture as the video stores it, x
+     * to its right and y down it, before any turn a player gives it. A picture stored mirrored
+     * is measured as it is stored.
+     */
+    public static final class LensShiftSample {
+        /** When it was measured, in microseconds on the video's clock. */
+        private final long mTimeUs;
+
+        /** How far the optical centre had moved along the stored picture's x, in its pixels. */
+        private final float mX;
+
+        /** How far the optical centre had moved down the stored picture's y, in its pixels. */
+        private final float mY;
+
+        LensShiftSample(long timeUs, float x, float y) {
+            mTimeUs = timeUs;
+            mX = x;
+            mY = y;
+        }
+
+        /** When it was measured, from the start of the video, on its clock, in the given unit. */
+        public long getTime(@NonNull TimeUnit unit) {
+            return unit.convert(mTimeUs, TimeUnit.MICROSECONDS);
+        }
+
+        /** How far the optical centre had moved to the right of the stored picture, in pixels. */
+        public float getX() {
+            return mX;
+        }
+
+        /** How far the optical centre had moved down the stored picture, in pixels. */
+        public float getY() {
+            return mY;
+        }
+
+        @NonNull
+        @Override
+        public String toString() {
+            return "LensShiftSample{timeUs=" + mTimeUs + ", x=" + mX + ", y=" + mY + "}";
         }
     }
 

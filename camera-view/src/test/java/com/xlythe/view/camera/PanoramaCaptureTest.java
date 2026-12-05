@@ -49,6 +49,7 @@ import org.robolectric.shadows.ShadowSensor;
 import org.robolectric.shadows.ShadowSensorManager;
 
 import java.io.File;
+import java.time.Duration;
 import java.lang.reflect.Field;
 
 /**
@@ -306,6 +307,8 @@ public class PanoramaCaptureTest {
         parameters.set("auto-exposure-lock-supported", "true");
         parameters.set("auto-whitebalance-lock-supported", "true");
         camera.setParameters(parameters);
+        // An opened camera meters for a moment before anything holds its exposure.
+        ShadowLooper.shadowMainLooper().idleFor(Duration.ofSeconds(1));
 
         assertTrue(cameraView.startPanorama(file, CameraView.PanoramaMode.PANORAMA, recorder));
         Camera.Size size = camera.getParameters().getPreviewSize();
