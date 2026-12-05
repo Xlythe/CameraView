@@ -474,6 +474,8 @@ public class ShadowRecordingGles20 {
                 params[offset] = sFramebufferBound;
             } else if (pname == GLES20.GL_VIEWPORT) {
                 System.arraycopy(sViewport, 0, params, offset, sViewport.length);
+            } else {
+                params[offset] = 0;
             }
         }
     }
@@ -588,13 +590,6 @@ public class ShadowRecordingGles20 {
             for (int i = 0; i < n; i++) {
                 sDeletedFramebuffers.add(framebuffers[offset + i]);
             }
-        }
-    }
-
-    @Implementation
-    protected static void glGetIntegerv(int name, int[] params, int offset) {
-        synchronized (sLock) {
-            params[offset] = name == GLES20.GL_FRAMEBUFFER_BINDING ? sFramebufferBound : 0;
         }
     }
 
