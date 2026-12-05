@@ -16,7 +16,9 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.os.SystemClock;
+import android.text.TextUtils;
 import android.util.Log;
+import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 
@@ -64,8 +66,6 @@ public final class TextEntitiesDeviceTest {
     private static final String TAG = "TextEntitiesTest";
     /** How long another app is given to show what it was opened on. */
     private static final long APP_SECONDS = 15;
-    /** How long the screen has to stay still for the home screen to count as having come up. */
-    private static final long SETTLED_MILLIS = 500;
 
     /** The card's name, printed largest. */
     private static final String NAME = "Robin Castellane";
@@ -78,18 +78,35 @@ public final class TextEntitiesDeviceTest {
     /** The card's postal address. */
     private static final String ADDRESS = "1600 Harbor Road, Portland, OR 97209";
 
+    /** Whether the test opened another app, which is left in front until the test goes home. */
+    private boolean openedAnotherApp;
+
+    /**
+     * Goes home from an app a test opened, and waits until the home screen is in front.
+     *
+     * <p>Going home is only asked for, and lands when the system gets to it. Landing just after
+     * the next test has started its activity leaves that activity behind the home screen, never
+     * created, and Instrumentation.startActivitySync, under ActivityScenario.launch, waits for it
+     * with no limit. So this waits for the home screen's own window, not for the screen to
+     * settle, which it can do before the system has acted at all.</p>
+     */
     @After
     public void leaveOtherApps() {
+        if (!openedAnotherApp) {
+            return;
+        }
         UiAutomation automation = InstrumentationRegistry.getInstrumentation().getUiAutomation();
-        automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
-        automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
-        // Both are only asked for here. Left to land on their own, the home screen can come up
-        // just after the next test has started its activity, which then never starts, and the
-        // run hangs there.
+        AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+        CharSequence other = root == null ? null : root.getPackageName();
         try {
-            automation.waitForIdle(SETTLED_MILLIS, TimeUnit.SECONDS.toMillis(APP_SECONDS));
-        } catch (TimeoutException busy) {
-            Log.w(TAG, "The screen did not settle after going home", busy);
+            automation.executeAndWaitForEvent(
+                    () -> automation.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME),
+                    event -> event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                            && event.getPackageName() != null
+                            && !TextUtils.equals(event.getPackageName(), other),
+                    TimeUnit.SECONDS.toMillis(APP_SECONDS));
+        } catch (TimeoutException stillThere) {
+            Log.w(TAG, "The home screen did not come up over " + other, stillThere);
         }
     }
 
@@ -169,9 +186,10 @@ public final class TextEntitiesDeviceTest {
      * Opens an intent, skipping the test where nothing handles it. Not asked of the package
      * manager first, which from API 30 sees only the apps this one declares it looks for.
      */
-    private static void open(@NonNull Context context, @NonNull Intent intent,
+    private void open(@NonNull Context context, @NonNull Intent intent,
             @NonNull String missing) {
         try {
+            openedAnotherApp = true;
             context.startActivity(intent);
         } catch (ActivityNotFoundException none) {
             Assume.assumeTrue(missing, false);
