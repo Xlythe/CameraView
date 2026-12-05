@@ -648,6 +648,7 @@ public class MainFragment extends CameraFragment {
     public void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putInt(EXTRA_EXPOSURE_TOOL, mExposureTool.ordinal());
+        outState.putInt(EXTRA_PICKED_PHOTO_MODE, mPickedPhotoMode);
     }
 
     /**
@@ -714,12 +715,6 @@ public class MainFragment extends CameraFragment {
         mAspectRatio = null;
         mViewLast = null;
         super.onDestroyView();
-    }
-
-    @Override
-    public void onSaveInstanceState(@NonNull Bundle outState) {
-        super.onSaveInstanceState(outState);
-        outState.putInt(EXTRA_PICKED_PHOTO_MODE, mPickedPhotoMode);
     }
 
     @Override
