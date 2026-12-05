@@ -72,7 +72,8 @@ private const val KELVIN_STEP = 100
 private const val AUTO_ALPHA = 0.6f
 
 /** The stops within a range, in their order. */
-fun stopsWithin(stops: List<Int>, least: Int, most: Int): List<Int> = stops.filter { it in least..most }
+fun stopsWithin(stops: List<Int>, least: Int, most: Int): List<Int> =
+    stops.filter { it in least..most }
 
 /** Where in a list of stops the nearest to a value is, or 0 for none. */
 fun nearest(stops: List<Int>, value: Int): Int =
@@ -212,7 +213,8 @@ private fun ProSlider(
         ) { v: Float -> settings.exposureTime = 1.seconds / shutterStops[v.roundToInt()] }
         ProControl.WB -> {
             val least = (state.minColorTemperature + KELVIN_STEP - 1) / KELVIN_STEP * KELVIN_STEP
-            val most = maxOf(least + KELVIN_STEP, state.maxColorTemperature / KELVIN_STEP * KELVIN_STEP)
+            val most = maxOf(least + KELVIN_STEP,
+                state.maxColorTemperature / KELVIN_STEP * KELVIN_STEP)
             SliderScale(least.toFloat()..most.toFloat(),
                 (settings.colorTemperature ?: readings?.colorTemperature?.takeIf { it > 0 } ?: 5500)
                     .coerceIn(least, most).toFloat(),

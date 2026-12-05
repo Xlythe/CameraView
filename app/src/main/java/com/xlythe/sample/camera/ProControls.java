@@ -203,8 +203,9 @@ final class ProControls {
                     nanos = mReadings != null ? mReadings.getExposureTime(TimeUnit.NANOSECONDS)
                             : TimeUnit.SECONDS.toNanos(1) / DEFAULT_SHUTTER;
                 }
-                setRange(0, mShutterStops.length - 1, 1, nearest(mShutterStops,
-                        nanos <= 0 ? DEFAULT_SHUTTER : (int) (TimeUnit.SECONDS.toNanos(1) / nanos)));
+                int denominator = nanos <= 0 ? DEFAULT_SHUTTER
+                        : (int) (TimeUnit.SECONDS.toNanos(1) / nanos);
+                setRange(0, mShutterStops.length - 1, 1, nearest(mShutterStops, denominator));
                 break;
             case WB:
                 int least = roundUp(mCamera.getMinColorTemperature(), KELVIN_STEP);
