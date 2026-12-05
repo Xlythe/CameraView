@@ -501,7 +501,7 @@ public class AudioRecorder {
     @Nullable private final DeliveryMeter mDeliveryMeter;
 
     /** The effect on the voice, applied to the microphone before it is encoded. */
-    @VideoStream.Voice private final int mVoice;
+    @CameraView.Voice private final int mVoice;
 
     /** The pitch of the voice as a ratio, 1 as spoken, applied ahead of {@link #mVoice}. */
     private final float mPitch;
@@ -510,17 +510,17 @@ public class AudioRecorder {
         boolean echoCancellation, boolean automaticGainControl,
         @Nullable DeliveryMeter deliveryMeter) {
       this(playbackCapabilities, noiseSuppression, echoCancellation, automaticGainControl,
-          deliveryMeter, VideoStream.VOICE_NONE, 1f);
+          deliveryMeter, CameraView.VOICE_NONE, 1f);
     }
 
     /**
-     * The options, with an effect on the voice and its pitch, as {@link VideoStream.Params}
-     * carries them.
+     * The options, with an effect on the voice and its pitch, as the camera's microphone is set
+     * to ({@link CameraView#setVoice}, {@link CameraView#setPitch}).
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public Options(@Nullable byte[] playbackCapabilities, boolean noiseSuppression,
         boolean echoCancellation, boolean automaticGainControl,
-        @Nullable DeliveryMeter deliveryMeter, @VideoStream.Voice int voice, float pitch) {
+        @Nullable DeliveryMeter deliveryMeter, @CameraView.Voice int voice, float pitch) {
       mPlaybackCapabilities = playbackCapabilities == null ? null : playbackCapabilities.clone();
       mNoiseSuppression = noiseSuppression;
       mEchoCancellation = echoCancellation;
@@ -552,7 +552,7 @@ public class AudioRecorder {
       return mDeliveryMeter;
     }
 
-    @VideoStream.Voice
+    @CameraView.Voice
     int getVoice() {
       return mVoice;
     }
@@ -589,7 +589,7 @@ public class AudioRecorder {
      * null.
      */
     @Nullable
-    static PcmSource of(@Nullable PcmSource source, @VideoStream.Voice int voice, float pitch) {
+    static PcmSource of(@Nullable PcmSource source, @CameraView.Voice int voice, float pitch) {
       if (source == null) {
         return null;
       }
