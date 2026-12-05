@@ -1086,6 +1086,11 @@ the same voices a video export offers. It keeps its timing, so it stays in step 
 ```java
 new VideoStream.Params.Builder().setVoice(VideoStream.VOICE_ROBOT).build();
 ```
+Its pitch can be raised or lowered as it is spoken, up to an octave either way, keeping its pace.
+This delays the sound by a few tens of milliseconds.
+```java
+new VideoStream.Params.Builder().setPitch(1.5f).build();
+```
 In Compose, pass the same parameters to `cameraController.stream(params)`.
 
 

@@ -50,11 +50,11 @@ public final class VideoEdits {
     /** The narrow band of a phone call, without the voice's lows and highs. */
     public static final int VOICE_PHONE = VideoStream.VOICE_PHONE;
 
-    /** The lowest {@link Builder#setPitch pitch}: an octave down. */
-    public static final float MIN_PITCH = 0.5f;
+    /** The lowest {@link Builder#setPitch pitch}: an octave down, as a stream's lowest. */
+    public static final float MIN_PITCH = VideoStream.MIN_PITCH;
 
-    /** The highest {@link Builder#setPitch pitch}: an octave up. */
-    public static final float MAX_PITCH = 2f;
+    /** The highest {@link Builder#setPitch pitch}: an octave up, as a stream's highest. */
+    public static final float MAX_PITCH = VideoStream.MAX_PITCH;
 
     private final long mStartMs;
     private final long mEndMs;
