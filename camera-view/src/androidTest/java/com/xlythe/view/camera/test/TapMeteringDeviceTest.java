@@ -345,8 +345,8 @@ public final class TapMeteringDeviceTest {
      * give the map from the view to the sensor, and each region of this backend's is placed on
      * the view through it. They have to land as Camera2's do, neither turned nor flipped, and
      * spread alike across and down: by as much as Camera2's where the two previews show the same
-     * part of the sensor, and less where this one shows less of it, as the old API's square
-     * preview on a Pixel 6 Pro does.
+     * part of the sensor, and less where this one's preview shows less of it, as the old API's
+     * does on a Pixel 6 Pro.
      */
     private void holdToCamera2s(@NonNull String lens, @NonNull Rect[] regions) {
         if (backend == CameraView.Backend.CAMERA2) {
