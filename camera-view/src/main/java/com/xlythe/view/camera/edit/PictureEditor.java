@@ -31,6 +31,7 @@ import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.EditorMetadata;
 import com.xlythe.view.camera.Exif;
+import com.xlythe.view.camera.HeifEncoder;
 import com.xlythe.view.camera.JpegXl;
 import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.gl.FaceMask;

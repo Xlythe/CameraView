@@ -50,6 +50,16 @@ public class StreamFragment extends CameraFragment {
     /** The latest report of each line, by index, oldest first. */
     private final Map<Integer, LiveCaption> mCaptionLines = new LinkedHashMap<>();
 
+    /** The pitch the chipmunk toggle raises the voice to: a fifth up. */
+    private static final float CHIPMUNK_PITCH = 1.5f;
+
+    /** The effect on the voice the stream sends. */
+    @VideoStream.Voice
+    private int mVoice = VideoStream.VOICE_NONE;
+
+    /** The pitch of the voice the stream sends: 1 as spoken. */
+    private float mPitch = 1f;
+
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
         View view = inflater.inflate(R.layout.fragment_stream, container, false);
@@ -60,6 +70,16 @@ public class StreamFragment extends CameraFragment {
         CompoundButton captions = view.findViewById(R.id.live_captions);
         captions.setVisibility(LiveCaptions.isSupported(requireContext()) ? View.VISIBLE : View.GONE);
         captions.setOnCheckedChangeListener((button, checked) -> setCaptioning(checked));
+        CompoundButton robot = view.findViewById(R.id.robot_voice);
+        robot.setOnCheckedChangeListener((button, checked) -> {
+            mVoice = checked ? VideoStream.VOICE_ROBOT : VideoStream.VOICE_NONE;
+            restartStream();
+        });
+        CompoundButton chipmunk = view.findViewById(R.id.chipmunk_voice);
+        chipmunk.setOnCheckedChangeListener((button, checked) -> {
+            mPitch = checked ? CHIPMUNK_PITCH : 1f;
+            restartStream();
+        });
 
         return view;
     }
@@ -88,13 +108,33 @@ public class StreamFragment extends CameraFragment {
      * however the app asks it to start. The microphone's audio also comes back out of this
      * device's own speaker, which is exactly the loop echo cancellation is for.</p>
      */
-    private static VideoStream.Params streamParams() {
+    private VideoStream.Params streamParams() {
         return new VideoStream.Params.Builder()
                 .setPlaybackCapabilities(VideoStream.getPlaybackCapabilities())
                 .setEchoCancellationEnabled(true)
                 .setNoiseSuppressionEnabled(true)
                 .setAutomaticGainControlEnabled(true)
+                .setVoice(mVoice)
+                .setPitch(mPitch)
                 .build();
+    }
+
+    /** Sends the stream with the voice and pitch now chosen, starting it again if it is running. */
+    private void restartStream() {
+        if (!mCameraView.isOpen()
+                || ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.CAMERA)
+                        != PackageManager.PERMISSION_GRANTED
+                || ContextCompat.checkSelfPermission(requireContext(),
+                        Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        if (mViewStreamView.hasStream()) {
+            Objects.requireNonNull(mViewStreamView.getStream()).close();
+        }
+        mViewStreamView.setStream(mCameraView.stream(streamParams()));
+        if (!mViewStreamView.play()) {
+            Log.w(TAG, "The stream did not play with its new voice");
+        }
     }
 
     /**
