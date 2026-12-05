@@ -26,7 +26,7 @@ final class CameraMotionTrack {
     static final int TIMESCALE = 1_000_000;
 
     /** What the handler box names the track's handler. */
-    private static final String HANDLER_NAME = "CameraMetadataMotionHandler";
+    static final String HANDLER_NAME = "CameraMetadataMotionHandler";
 
     /** The values each type holds, in order, by the type's number. */
     private static final int[] VALUE_COUNTS = {3, 2, 3, 3, 3, 3, 11, 3};
@@ -167,6 +167,25 @@ final class CameraMotionTrack {
     @NonNull
     static byte[] trak(@NonNull long[] timesUs, @NonNull int[] sizes, long offset, long trackId,
             long movieTimescale) {
+        return trak(SAMPLE_ENTRY, HANDLER_NAME, timesUs, sizes, offset, trackId, movieTimescale);
+    }
+
+    /**
+     * A timed metadata track laid out as a CAMM track is, with a sample entry and handler name
+     * of its own, for samples already written one after another at a place in the file.
+     *
+     * @param sampleEntry the four characters of the track's sample entry
+     * @param handlerName what the handler box names the track's handler
+     * @param timesUs each sample's time on the movie's clock, rising, the first at or after 0
+     * @param sizes each sample's size
+     * @param offset where the first sample is in the file
+     * @param trackId the track's number, which no other track has
+     * @param movieTimescale the movie header's timescale, which the track header counts in
+     */
+    @NonNull
+    static byte[] trak(@NonNull String sampleEntry, @NonNull String handlerName,
+            @NonNull long[] timesUs, @NonNull int[] sizes, long offset, long trackId,
+            long movieTimescale) {
         int count = timesUs.length;
         long last = count < 2 ? 1 : Math.max(1, timesUs[count - 1] - timesUs[count - 2]);
         long start = count == 0 ? 0 : timesUs[0];
@@ -202,12 +221,12 @@ final class CameraMotionTrack {
         byte[] mdhd = IsoBoxes.box("mdhd", fullBoxHeader(1, 0), u64(0), u64(0), u32(TIMESCALE),
                 u64(duration), new byte[] {0x55, (byte) 0xC4}, new byte[2]);
         byte[] hdlr = IsoBoxes.box("hdlr", fullBoxHeader(0, 0), u32(0), Bytes.fourCc("meta"),
-                new byte[12], (HANDLER_NAME + "\0").getBytes(Bytes.LATIN_1));
+                new byte[12], (handlerName + "\0").getBytes(Bytes.LATIN_1));
         byte[] dinf = IsoBoxes.box("dinf", IsoBoxes.box("dref", fullBoxHeader(0, 0), u32(1),
                 IsoBoxes.box("url ", fullBoxHeader(0, 1))));
         // A sample entry with nothing but its own six reserved bytes and data reference index.
-        byte[] camm = IsoBoxes.box(SAMPLE_ENTRY, new byte[6], new byte[] {0, 1});
-        byte[] stsd = IsoBoxes.box("stsd", fullBoxHeader(0, 0), u32(1), camm);
+        byte[] entry = IsoBoxes.box(sampleEntry, new byte[6], new byte[] {0, 1});
+        byte[] stsd = IsoBoxes.box("stsd", fullBoxHeader(0, 0), u32(1), entry);
         byte[] stbl = IsoBoxes.box("stbl", stsd, stts(timesUs, last), stsc(count),
                 stsz(sizes), chunkOffset(offset));
         byte[] minf = IsoBoxes.box("minf", IsoBoxes.box("nmhd", fullBoxHeader(0, 0)), dinf,
@@ -298,16 +317,23 @@ final class CameraMotionTrack {
 
     /** Whether a track's first sample entry is a CAMM one. */
     static boolean isCameraMotion(@NonNull byte[] moov, @NonNull IsoBoxes.Box trak) {
+        return hasSampleEntry(moov, trak, SAMPLE_ENTRY);
+    }
+
+    /** Whether a track's first sample entry is of the given type. */
+    static boolean hasSampleEntry(@NonNull byte[] moov, @NonNull IsoBoxes.Box trak,
+            @NonNull String sampleEntry) {
         IsoBoxes.Box stsd = IsoBoxes.path(moov, trak, "mdia", "minf", "stbl", "stsd");
         if (stsd == null || stsd.dataSize() < 8) {
             return false;
         }
         List<IsoBoxes.Box> entries = IsoBoxes.children(moov, stsd, 8);
-        return !entries.isEmpty() && SAMPLE_ENTRY.equals(entries.get(0).type);
+        return !entries.isEmpty() && sampleEntry.equals(entries.get(0).type);
     }
 
     /**
-     * A CAMM track's sample table, or null if any of its tables cannot be read.
+     * A CAMM track's sample table, or that of a timed metadata track laid out as one, or null if
+     * any of its tables cannot be read.
      *
      * @param movieTimescale the movie header's timescale, which edit lists count in
      */
