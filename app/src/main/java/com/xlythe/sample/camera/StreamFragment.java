@@ -53,13 +53,6 @@ public class StreamFragment extends CameraFragment {
     /** The pitch the chipmunk toggle raises the voice to: a fifth up. */
     private static final float CHIPMUNK_PITCH = 1.5f;
 
-    /** The effect on the voice the stream sends. */
-    @VideoStream.Voice
-    private int mVoice = VideoStream.VOICE_NONE;
-
-    /** The pitch of the voice the stream sends: 1 as spoken. */
-    private float mPitch = 1f;
-
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
         View view = inflater.inflate(R.layout.fragment_stream, container, false);
@@ -70,14 +63,18 @@ public class StreamFragment extends CameraFragment {
         CompoundButton captions = view.findViewById(R.id.live_captions);
         captions.setVisibility(LiveCaptions.isSupported(requireContext()) ? View.VISIBLE : View.GONE);
         captions.setOnCheckedChangeListener((button, checked) -> setCaptioning(checked));
+        // The voice is the camera's, set once for the one microphone; a stream takes it as it
+        // starts, so the stream starts again to send it.
         CompoundButton robot = view.findViewById(R.id.robot_voice);
+        robot.setChecked(mCameraView.getVoice() == CameraView.VOICE_ROBOT);
         robot.setOnCheckedChangeListener((button, checked) -> {
-            mVoice = checked ? VideoStream.VOICE_ROBOT : VideoStream.VOICE_NONE;
+            mCameraView.setVoice(checked ? CameraView.VOICE_ROBOT : CameraView.VOICE_NONE);
             restartStream();
         });
         CompoundButton chipmunk = view.findViewById(R.id.chipmunk_voice);
+        chipmunk.setChecked(mCameraView.getPitch() == CHIPMUNK_PITCH);
         chipmunk.setOnCheckedChangeListener((button, checked) -> {
-            mPitch = checked ? CHIPMUNK_PITCH : 1f;
+            mCameraView.setPitch(checked ? CHIPMUNK_PITCH : 1f);
             restartStream();
         });
 
@@ -114,8 +111,6 @@ public class StreamFragment extends CameraFragment {
                 .setEchoCancellationEnabled(true)
                 .setNoiseSuppressionEnabled(true)
                 .setAutomaticGainControlEnabled(true)
-                .setVoice(mVoice)
-                .setPitch(mPitch)
                 .build();
     }
 

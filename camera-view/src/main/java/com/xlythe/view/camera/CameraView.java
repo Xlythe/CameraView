@@ -47,6 +47,7 @@ import android.widget.ImageView;
 import androidx.annotation.AnyThread;
 import androidx.annotation.ColorInt;
 import androidx.annotation.FloatRange;
+import androidx.annotation.IntDef;
 import androidx.annotation.IntRange;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
@@ -79,6 +80,8 @@ import com.xlythe.view.camera.viewer.MediaView;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -193,6 +196,28 @@ public class CameraView extends FrameLayout {
     public static final int ISO_AUTO = 0;
     /** Leaves the exposure time to the camera. See {@link #setExposureTime}. */
     public static final long EXPOSURE_TIME_AUTO = 0;
+
+    /**
+     * An effect on the voice the camera's microphone records and streams, or a video export
+     * gives a recording: one of the {@code VOICE_} constants. See {@link #setVoice}.
+     */
+    @Retention(RetentionPolicy.SOURCE)
+    @IntDef({VOICE_NONE, VOICE_ROBOT, VOICE_ECHO, VOICE_PHONE})
+    public @interface Voice {}
+
+    /** The voice as the microphone hears it. The default. */
+    public static final int VOICE_NONE = 0;
+    /** A metallic robot, the voice ring modulated by a low hum. */
+    public static final int VOICE_ROBOT = 1;
+    /** The voice coming back a quarter of a second later, fainter each time. */
+    public static final int VOICE_ECHO = 2;
+    /** The narrow band of a phone call, without the voice's lows and highs. */
+    public static final int VOICE_PHONE = 3;
+
+    /** The lowest {@link #setPitch pitch}: an octave down. */
+    public static final float MIN_PITCH = 0.5f;
+    /** The highest {@link #setPitch pitch}: an octave up. */
+    public static final float MAX_PITCH = 2f;
 
     public static final String ACTION_CAMERA_STATE_CHANGED = "com.xlythe.view.camera.CAMERA_STATE_CHANGED";
 
@@ -813,9 +838,10 @@ public class CameraView extends FrameLayout {
 
     /**
      * Changes the voice of recordings that start from now, one of the processors {@link
-     * #mProAudio} runs; null for the voice as spoken.
+     * #mProAudio} runs; null for the voice as spoken. Streams take its voice and pitch as they
+     * start, which may be off the main thread.
      */
-    @Nullable private RecordingVoice mRecordingVoice;
+    @Nullable private volatile RecordingVoice mRecordingVoice;
     /**
      * Shows the capture waiting to be confirmed, whatever it is, filling the view as the preview
      * did; hidden while nothing waits.
@@ -1268,7 +1294,7 @@ public class CameraView extends FrameLayout {
             if (Build.VERSION.SDK_INT >= 23 && state.containsKey(EXTRA_AUDIO_INPUT)) {
                 setAudioInput(AudioInputs.find(getContext(), state.getInt(EXTRA_AUDIO_INPUT)));
             }
-            setVoice(state.getInt(EXTRA_VOICE, VideoStream.VOICE_NONE));
+            setVoice(state.getInt(EXTRA_VOICE, VOICE_NONE));
             setPitch(state.getFloat(EXTRA_PITCH, 1f));
 
 
@@ -2853,6 +2879,7 @@ public class CameraView extends FrameLayout {
 
     /**
      * Starts a video stream. The stream will continue until {@link VideoStream#close} is called.
+     * Its sound takes the {@link #setVoice voice} and {@link #setPitch pitch} set as it starts.
      *
      * @return A stream that can be shared to a remote device.
      */
@@ -2872,7 +2899,12 @@ public class CameraView extends FrameLayout {
             warnOffMainThread(mWarnedOffMainThread, "stream");
         }
 
-        return new VideoStream.Builder().attach(mCameraModule).setParams(params).build();
+        // Read once, so the voice and the pitch are the ones set together.
+        RecordingVoice voice = mRecordingVoice;
+        return new VideoStream.Builder().attach(mCameraModule).setParams(params)
+                .setVoice(voice == null ? VOICE_NONE : voice.getVoice(),
+                        voice == null ? 1f : voice.getPitch())
+                .build();
     }
 
     public interface BarcodeDetectorListener {
@@ -4814,18 +4846,18 @@ public class CameraView extends FrameLayout {
     }
 
     /**
-     * Changes the voice in recordings as it is spoken: a robot, an echo or a phone line, the same
-     * voices a stream sends ({@link VideoStream.Params.Builder#setVoice}) and a video export gives
-     * a recording. {@link VideoStream#VOICE_NONE}, the default, records the voice as it is. It
-     * goes with {@link #setPitch}, and applies to recordings that start from now.
+     * Changes the voice the camera's microphone feeds as it is spoken: a robot, an echo or a
+     * phone line, the same voices a video export gives a recording. {@link #VOICE_NONE}, the
+     * default, keeps the voice as it is. It goes with {@link #setPitch}, and applies to
+     * everything that starts from now: recordings, and streams from {@link #stream}.
      *
      * <p>The sound keeps its length, so it stays in step with the picture. Like
      * {@link #setAudioGain}, a voice records the sound apart from the picture on every backend,
      * and joins it to the movie as the recording finishes.</p>
      */
     @MainThread
-    public void setVoice(@VideoStream.Voice int voice) {
-        if (voice < VideoStream.VOICE_NONE || voice > VideoStream.VOICE_PHONE) {
+    public void setVoice(@Voice int voice) {
+        if (voice < VOICE_NONE || voice > VOICE_PHONE) {
             throw new IllegalArgumentException("No such voice: " + voice);
         }
         if (postedToMainThread("setVoice", () -> setVoice(voice))) {
@@ -4834,28 +4866,28 @@ public class CameraView extends FrameLayout {
         applyRecordingVoice(voice, getPitch());
     }
 
-    /** Returns the voice recordings are made with. See {@link #setVoice}. */
+    /** Returns the voice recordings and streams are made with. See {@link #setVoice}. */
     @MainThread
-    @VideoStream.Voice
+    @Voice
     public int getVoice() {
         RecordingVoice voice = mRecordingVoice;
-        return voice == null ? VideoStream.VOICE_NONE : voice.getVoice();
+        return voice == null ? VOICE_NONE : voice.getVoice();
     }
 
     /**
-     * Raises or lowers the voice in recordings as it is spoken, keeping its pace, from
-     * {@link VideoStream#MIN_PITCH} to {@link VideoStream#MAX_PITCH}: 2 is an octave up, 0.5 an
-     * octave down, and 1, the default, the voice as spoken. A {@link #setVoice voice} is applied
-     * to the pitched sound. It applies to recordings that start from now, recorded apart as a
-     * voice is, and puts their sound a few tens of milliseconds behind the picture, which the
-     * change of pitch needs to hear before it can shift it.
+     * Raises or lowers the voice the camera's microphone feeds as it is spoken, keeping its
+     * pace, from {@link #MIN_PITCH} to {@link #MAX_PITCH}: 2 is an octave up, 0.5 an octave
+     * down, and 1, the default, the voice as spoken. A {@link #setVoice voice} is applied to the
+     * pitched sound. It applies to everything that starts from now: recordings, recorded apart
+     * as a voice is, and streams from {@link #stream}. It puts their sound a few tens of
+     * milliseconds behind the picture, which the change of pitch needs to hear before it can
+     * shift it.
      */
     @MainThread
-    public void setPitch(@FloatRange(from = VideoStream.MIN_PITCH, to = VideoStream.MAX_PITCH)
-            float pitch) {
-        if (!(pitch >= VideoStream.MIN_PITCH && pitch <= VideoStream.MAX_PITCH)) {
-            throw new IllegalArgumentException("Pitch must be " + VideoStream.MIN_PITCH + " to "
-                    + VideoStream.MAX_PITCH + ", not " + pitch);
+    public void setPitch(@FloatRange(from = MIN_PITCH, to = MAX_PITCH) float pitch) {
+        if (!(pitch >= MIN_PITCH && pitch <= MAX_PITCH)) {
+            throw new IllegalArgumentException("Pitch must be " + MIN_PITCH + " to "
+                    + MAX_PITCH + ", not " + pitch);
         }
         if (postedToMainThread("setPitch", () -> setPitch(pitch))) {
             return;
@@ -4863,7 +4895,7 @@ public class CameraView extends FrameLayout {
         applyRecordingVoice(getVoice(), pitch);
     }
 
-    /** Returns the pitch recordings are made at. See {@link #setPitch}. */
+    /** Returns the pitch recordings and streams are made at. See {@link #setPitch}. */
     @MainThread
     public float getPitch() {
         RecordingVoice voice = mRecordingVoice;
@@ -4875,7 +4907,7 @@ public class CameraView extends FrameLayout {
      * none for the voice as spoken, which leaves recordings on their usual path.
      */
     @MainThread
-    private void applyRecordingVoice(@VideoStream.Voice int voice, float pitch) {
+    private void applyRecordingVoice(@Voice int voice, float pitch) {
         RecordingVoice old = mRecordingVoice;
         if (old != null && old.getVoice() == voice && old.getPitch() == pitch) {
             return;

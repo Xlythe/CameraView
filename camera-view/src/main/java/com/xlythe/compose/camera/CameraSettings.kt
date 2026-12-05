@@ -20,7 +20,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.ICameraModule
-import com.xlythe.view.camera.VideoStream
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.nanoseconds
 
@@ -233,18 +232,18 @@ class CameraSettings {
     var windNoiseReductionEnabled by mutableStateOf(false)
 
     /**
-     * The voice recordings are made with: [VideoStream.VOICE_NONE] for the voice as spoken, or a
-     * robot, an echo or a phone line, the same voices a stream sends and a video export gives.
-     * Read as each recording starts.
+     * The voice the camera's microphone feeds: [CameraView.VOICE_NONE] for the voice as spoken,
+     * or a robot, an echo or a phone line, the same voices a video export gives. Read as each
+     * recording and each stream from [CameraController.stream] starts.
      */
-    @get:VideoStream.Voice
-    @setparam:VideoStream.Voice
-    var voice by mutableIntStateOf(VideoStream.VOICE_NONE)
+    @get:CameraView.Voice
+    @setparam:CameraView.Voice
+    var voice by mutableIntStateOf(CameraView.VOICE_NONE)
 
     /**
-     * The pitch recordings are made at, from [VideoStream.MIN_PITCH] to [VideoStream.MAX_PITCH]:
-     * 2 is an octave up, 0.5 an octave down, 1 the voice as spoken. [voice] is applied to the
-     * pitched sound. Read as each recording starts.
+     * The pitch of the voice the camera's microphone feeds, from [CameraView.MIN_PITCH] to
+     * [CameraView.MAX_PITCH]: 2 is an octave up, 0.5 an octave down, 1 the voice as spoken.
+     * [voice] is applied to the pitched sound. Read as each recording and each stream starts.
      */
     @get:FloatRange(from = 0.5, to = 2.0)
     @setparam:FloatRange(from = 0.5, to = 2.0)

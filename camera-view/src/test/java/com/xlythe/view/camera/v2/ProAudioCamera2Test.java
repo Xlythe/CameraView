@@ -13,7 +13,7 @@ import android.media.MediaFormat;
 import android.media.MediaRecorder;
 import android.view.ViewGroup;
 
-import com.xlythe.view.camera.VideoStream;
+import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowConfigurableCameraDevice;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
@@ -132,7 +132,7 @@ public class ProAudioCamera2Test {
     /** A voice or a pitch sends it apart too, so the voice can be changed as it is read. */
     @Test
     public void aVoiceRecordsTheSoundApart() {
-        cameraView.setVoice(VideoStream.VOICE_ROBOT);
+        cameraView.setVoice(CameraView.VOICE_ROBOT);
         module.open();
         settle();
 
@@ -144,7 +144,7 @@ public class ProAudioCamera2Test {
         module.stopRecording();
         settle();
 
-        cameraView.setVoice(VideoStream.VOICE_NONE);
+        cameraView.setVoice(CameraView.VOICE_NONE);
         cameraView.setPitch(0.75f);
         module.startRecording(output);
         settle();

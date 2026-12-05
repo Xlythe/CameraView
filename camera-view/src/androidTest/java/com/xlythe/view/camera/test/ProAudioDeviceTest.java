@@ -19,7 +19,6 @@ import androidx.test.rule.GrantPermissionRule;
 
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.PcmProcessor;
-import com.xlythe.view.camera.VideoStream;
 
 import org.junit.After;
 import org.junit.Assume;
@@ -206,7 +205,7 @@ public final class ProAudioDeviceTest {
     @Test
     public void aRobotVoiceIsRecorded() throws Exception {
         Recorded recorded = record(new Tone(1000),
-                camera -> camera.setVoice(VideoStream.VOICE_ROBOT));
+                camera -> camera.setVoice(CameraView.VOICE_ROBOT));
         assumeAFullMovie(recorded);
         double at = recorded.level(1000);
         double below = recorded.level(950);

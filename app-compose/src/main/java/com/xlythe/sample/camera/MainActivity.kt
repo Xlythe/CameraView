@@ -103,6 +103,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xlythe.view.camera.Barcode
 import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
 import com.xlythe.compose.camera.Camera
 import com.xlythe.compose.camera.rememberCameraController
@@ -645,12 +646,12 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     }
                 }
                 IconToggleButton(
-                    checked = settings.voice == VideoStream.VOICE_ROBOT,
+                    checked = settings.voice == CameraView.VOICE_ROBOT,
                     onCheckedChange = {
-                        settings.voice = if (it) VideoStream.VOICE_ROBOT else VideoStream.VOICE_NONE
+                        settings.voice = if (it) CameraView.VOICE_ROBOT else CameraView.VOICE_NONE
                     }) {
                     Icon(Icons.Default.SmartToy, contentDescription = "Robot voice",
-                        tint = if (settings.voice == VideoStream.VOICE_ROBOT) Color.White else Color.Gray)
+                        tint = if (settings.voice == CameraView.VOICE_ROBOT) Color.White else Color.Gray)
                 }
                 TextButton(onClick = { settings.audioGain = nextGain(settings.audioGain) }) {
                     Text("%+d dB".format(settings.audioGain.toInt()), fontWeight = FontWeight.SemiBold)

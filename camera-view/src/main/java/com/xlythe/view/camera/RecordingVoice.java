@@ -17,8 +17,8 @@ import com.xlythe.view.camera.stream.VoiceEffects;
  * next.</p>
  */
 final class RecordingVoice implements PcmProcessor {
-    /** The voice, one of {@link VideoStream}'s {@code VOICE_} constants. */
-    @VideoStream.Voice private final int mVoice;
+    /** The voice, one of {@link CameraView}'s {@code VOICE_} constants. */
+    @CameraView.Voice private final int mVoice;
     /** The pitch, as a ratio: 1 as spoken. */
     private final float mPitch;
     /**
@@ -27,19 +27,19 @@ final class RecordingVoice implements PcmProcessor {
      */
     @NonNull private volatile VoiceEffects.Effect[] mEffects = new VoiceEffects.Effect[0];
 
-    RecordingVoice(@VideoStream.Voice int voice, float pitch) {
+    RecordingVoice(@CameraView.Voice int voice, float pitch) {
         mVoice = voice;
         mPitch = pitch;
     }
 
     /** A processor for a voice and a pitch, or null for the voice as spoken. */
     @Nullable
-    static RecordingVoice of(@VideoStream.Voice int voice, float pitch) {
-        return voice == VideoStream.VOICE_NONE && pitch == 1f
+    static RecordingVoice of(@CameraView.Voice int voice, float pitch) {
+        return voice == CameraView.VOICE_NONE && pitch == 1f
                 ? null : new RecordingVoice(voice, pitch);
     }
 
-    @VideoStream.Voice
+    @CameraView.Voice
     int getVoice() {
         return mVoice;
     }

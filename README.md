@@ -657,12 +657,12 @@ mCameraView.setAudioMuted(true);
 Set the gain, mute, wind reduction or the listener before a recording starts. While one of them is
 in use, changes to the others reach the recording at once.
 
-setVoice changes the voice as it is recorded, into a robot, an echo or a phone call, and setPitch
-raises or lowers it up to an octave, keeping its pace: the same voices a stream sends. Each applies
-to recordings that start afterwards. A pitch puts the sound a few tens of milliseconds behind the
-picture.
+setVoice changes the voice as it is spoken, into a robot, an echo or a phone call, and setPitch
+raises or lowers it up to an octave, keeping its pace. They're set once, for the camera's one
+microphone, and apply to everything that starts afterwards: recordings and streams. A pitch puts
+the sound a few tens of milliseconds behind the picture.
 ```java
-mCameraView.setVoice(VideoStream.VOICE_ROBOT);
+mCameraView.setVoice(CameraView.VOICE_ROBOT);
 mCameraView.setPitch(1.5f);
 ```
 
@@ -983,16 +983,10 @@ slowdown sooner.
 ```java
 stream.reportVideoReceived(totalBytesReceived);
 ```
-The voice a stream sends can be changed as it is spoken, into a robot, an echo or a phone call,
-the same voices a video export offers. It keeps its timing, so it stays in step with the picture.
-```java
-new VideoStream.Params.Builder().setVoice(VideoStream.VOICE_ROBOT).build();
-```
-Its pitch can be raised or lowered as it is spoken, up to an octave either way, keeping its pace.
-This delays the sound by a few tens of milliseconds.
-```java
-new VideoStream.Params.Builder().setPitch(1.5f).build();
-```
+A stream sends the voice and pitch the camera is set to as it starts (see
+[setVoice](#sound)), as a recording does. It keeps its timing, so it stays in step with
+the picture.
+
 In Compose, pass the same parameters to `cameraController.stream(params)`.
 
 
@@ -1331,7 +1325,7 @@ keeping its pace.
 ```java
 new VideoEdits.Builder()
     .setPitch(1.5f)
-    .setVoice(VideoEdits.VOICE_ROBOT)
+    .setVoice(CameraView.VOICE_ROBOT)
     .build();
 ```
 Over a playing or scrubbed video, tell the OverlayView the moment the player is at. It shows each

@@ -19,7 +19,6 @@ import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraReadings
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
-import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.gl.FaceMask
 import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
@@ -123,7 +122,7 @@ class CameraSettingsTest {
             audioGain = -6f
             audioMuted = true
             windNoiseReductionEnabled = true
-            voice = VideoStream.VOICE_ECHO
+            voice = CameraView.VOICE_ECHO
             pitch = 0.75f
         }
 
@@ -170,7 +169,7 @@ class CameraSettingsTest {
         assertEquals(-12, after.colorTint)
         assertEquals(800, after.iso)
         assertEquals(8.milliseconds, after.exposureTime)
-        assertEquals(VideoStream.VOICE_ECHO, after.voice)
+        assertEquals(CameraView.VOICE_ECHO, after.voice)
         assertEquals(0.75f, after.pitch)
     }
 
@@ -181,14 +180,14 @@ class CameraSettingsTest {
         compose.setContent { Camera(settings = settings) }
         compose.waitForIdle()
         val camera = requireCameraView()
-        assertEquals(VideoStream.VOICE_NONE, camera.voice)
+        assertEquals(CameraView.VOICE_NONE, camera.voice)
         assertEquals(1f, camera.pitch)
 
-        settings.voice = VideoStream.VOICE_ROBOT
+        settings.voice = CameraView.VOICE_ROBOT
         settings.pitch = 1.5f
         compose.waitForIdle()
 
-        assertEquals(VideoStream.VOICE_ROBOT, camera.voice)
+        assertEquals(CameraView.VOICE_ROBOT, camera.voice)
         assertEquals(1.5f, camera.pitch)
     }
 

@@ -7,6 +7,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import android.Manifest;
 import android.app.Activity;
 import android.os.Parcelable;
 import android.util.SparseArray;
@@ -17,6 +18,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 
 /**
@@ -31,17 +33,17 @@ public class RecordingVoiceTest {
 
     @Test
     public void theVoiceAsSpokenNeedsNoProcessor() {
-        assertNull(RecordingVoice.of(VideoStream.VOICE_NONE, 1f));
-        assertEquals(VideoStream.VOICE_PHONE, RecordingVoice.of(VideoStream.VOICE_PHONE, 1f)
+        assertNull(RecordingVoice.of(CameraView.VOICE_NONE, 1f));
+        assertEquals(CameraView.VOICE_PHONE, RecordingVoice.of(CameraView.VOICE_PHONE, 1f)
                 .getVoice());
-        assertEquals(0.5f, RecordingVoice.of(VideoStream.VOICE_NONE, 0.5f).getPitch(), 0);
+        assertEquals(0.5f, RecordingVoice.of(CameraView.VOICE_NONE, 0.5f).getPitch(), 0);
     }
 
     /** The samples go through the pitch, then the voice, exactly as the effects give them. */
     @Test
     public void thePitchThenTheVoiceChangeTheSamples() {
         short[] spoken = tone(440, 2);
-        RecordingVoice processor = RecordingVoice.of(VideoStream.VOICE_ROBOT, 1.5f);
+        RecordingVoice processor = RecordingVoice.of(CameraView.VOICE_ROBOT, 1.5f);
         processor.configure(RATE, 2);
         short[] recorded = spoken.clone();
         for (int offset = 0; offset < recorded.length; offset += 1920) {
@@ -52,7 +54,7 @@ public class RecordingVoiceTest {
         VoiceEffects.Effect pitch = VoiceEffects.pitch(1.5f);
         pitch.prepare(RATE, 2);
         pitch.processPcm16(expected, 0, expected.length);
-        VoiceEffects.Effect robot = VoiceEffects.of(VideoStream.VOICE_ROBOT);
+        VoiceEffects.Effect robot = VoiceEffects.of(CameraView.VOICE_ROBOT);
         robot.prepare(RATE, 2);
         robot.processPcm16(expected, 0, expected.length);
         assertArrayEquals(expected, recorded);
@@ -61,7 +63,7 @@ public class RecordingVoiceTest {
     /** Each recording configures it afresh, so an echo never carries into the next one. */
     @Test
     public void eachRecordingStartsAfresh() {
-        RecordingVoice processor = RecordingVoice.of(VideoStream.VOICE_ECHO, 1f);
+        RecordingVoice processor = RecordingVoice.of(CameraView.VOICE_ECHO, 1f);
         short[] first = tone(300, 1);
         processor.configure(RATE, 1);
         processor.process(first, 0, first.length);
@@ -95,17 +97,17 @@ public class RecordingVoiceTest {
     @Test
     public void aVoiceOrAPitchAsksForTheRecordingPath() {
         CameraView camera = new CameraView(Robolectric.buildActivity(Activity.class).setup().get());
-        assertEquals(VideoStream.VOICE_NONE, camera.getVoice());
+        assertEquals(CameraView.VOICE_NONE, camera.getVoice());
         assertEquals(1f, camera.getPitch(), 0);
         assertFalse(camera.getProAudio().needsProcessing());
 
-        camera.setVoice(VideoStream.VOICE_ROBOT);
+        camera.setVoice(CameraView.VOICE_ROBOT);
         assertTrue(camera.getProAudio().needsProcessing());
         camera.setPitch(2f);
-        assertEquals(VideoStream.VOICE_ROBOT, camera.getVoice());
+        assertEquals(CameraView.VOICE_ROBOT, camera.getVoice());
         assertEquals(2f, camera.getPitch(), 0);
 
-        camera.setVoice(VideoStream.VOICE_NONE);
+        camera.setVoice(CameraView.VOICE_NONE);
         assertTrue("the pitch still asks for it", camera.getProAudio().needsProcessing());
         camera.setPitch(1f);
         assertFalse(camera.getProAudio().needsProcessing());
@@ -128,12 +130,43 @@ public class RecordingVoiceTest {
         assertFalse(camera.getProAudio().needsProcessing());
     }
 
+    /**
+     * A stream takes the voice and pitch its camera is set to as it starts, as a recording does:
+     * they're set once, for the one microphone. A stream already running keeps what it started
+     * with.
+     */
+    @Test
+    public void aStreamTakesItsCamerasVoiceAsItStarts() {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        Shadows.shadowOf(activity.getApplication()).grantPermissions(
+                Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
+        CameraView camera = new CameraView(activity);
+        VideoStream.Params audioOnly = new VideoStream.Params.Builder()
+                .setVideoEnabled(false).build();
+        camera.setVoice(CameraView.VOICE_ROBOT);
+        camera.setPitch(1.5f);
+
+        VideoStream robot = camera.stream(audioOnly);
+        camera.setVoice(CameraView.VOICE_NONE);
+        camera.setPitch(1f);
+        VideoStream plain = camera.stream(audioOnly);
+        try {
+            assertEquals(CameraView.VOICE_ROBOT, robot.getVoice());
+            assertEquals(1.5f, robot.getPitch(), 0);
+            assertEquals(CameraView.VOICE_NONE, plain.getVoice());
+            assertEquals(1f, plain.getPitch(), 0);
+        } finally {
+            robot.close();
+            plain.close();
+        }
+    }
+
     @Test
     public void theVoiceSurvivesARestore() {
         Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
         CameraView camera = new CameraView(activity);
         camera.setId(42);
-        camera.setVoice(VideoStream.VOICE_PHONE);
+        camera.setVoice(CameraView.VOICE_PHONE);
         camera.setPitch(0.75f);
         SparseArray<Parcelable> state = new SparseArray<>();
         camera.saveHierarchyState(state);
@@ -142,7 +175,7 @@ public class RecordingVoiceTest {
         restored.setId(42);
         restored.restoreHierarchyState(state);
 
-        assertEquals(VideoStream.VOICE_PHONE, restored.getVoice());
+        assertEquals(CameraView.VOICE_PHONE, restored.getVoice());
         assertEquals(0.75f, restored.getPitch(), 0);
         assertTrue(restored.getProAudio().needsProcessing());
     }

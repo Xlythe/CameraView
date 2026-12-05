@@ -6,7 +6,7 @@ import androidx.annotation.Nullable;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.WorkerThread;
 
-import com.xlythe.view.camera.VideoStream;
+import com.xlythe.view.camera.CameraView;
 
 /**
  * The voice effects, sample by sample: a ring-modulated robot, an echo, the narrow band of a
@@ -53,29 +53,29 @@ public final class VoiceEffects {
     private VoiceEffects() {}
 
     /**
-     * The effect for a pitch, from {@link VideoStream#MIN_PITCH} to {@link VideoStream#MAX_PITCH},
+     * The effect for a pitch, from {@link CameraView#MIN_PITCH} to {@link CameraView#MAX_PITCH},
      * or null for 1, which leaves the voice as it is.
      */
     @Nullable
     public static Effect pitch(float pitch) {
-        if (!(pitch >= VideoStream.MIN_PITCH && pitch <= VideoStream.MAX_PITCH)) {
-            throw new IllegalArgumentException("Pitch must be " + VideoStream.MIN_PITCH + " to "
-                    + VideoStream.MAX_PITCH + ", not " + pitch);
+        if (!(pitch >= CameraView.MIN_PITCH && pitch <= CameraView.MAX_PITCH)) {
+            throw new IllegalArgumentException("Pitch must be " + CameraView.MIN_PITCH + " to "
+                    + CameraView.MAX_PITCH + ", not " + pitch);
         }
         return pitch == 1f ? null : new Pitch(pitch);
     }
 
-    /** The effect for a voice, or null for {@link VideoStream#VOICE_NONE} or one unknown. */
+    /** The effect for a voice, or null for {@link CameraView#VOICE_NONE} or one unknown. */
     @Nullable
-    public static Effect of(@VideoStream.Voice int voice) {
+    public static Effect of(@CameraView.Voice int voice) {
         switch (voice) {
-            case VideoStream.VOICE_ROBOT:
+            case CameraView.VOICE_ROBOT:
                 return new Robot();
-            case VideoStream.VOICE_ECHO:
+            case CameraView.VOICE_ECHO:
                 return new Echo();
-            case VideoStream.VOICE_PHONE:
+            case CameraView.VOICE_PHONE:
                 return new Phone();
-            case VideoStream.VOICE_NONE:
+            case CameraView.VOICE_NONE:
             default:
                 return null;
         }

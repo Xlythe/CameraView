@@ -149,9 +149,9 @@ public class ProAudioCameraViewTest {
         camera.setOnAudioLevelListener(null);
         assertTrue(camera.isRecordingPauseSupported());
 
-        camera.setVoice(VideoStream.VOICE_ROBOT);
+        camera.setVoice(CameraView.VOICE_ROBOT);
         assertFalse(camera.isRecordingPauseSupported());
-        camera.setVoice(VideoStream.VOICE_NONE);
+        camera.setVoice(CameraView.VOICE_NONE);
         camera.setPitch(1.5f);
         assertFalse(camera.isRecordingPauseSupported());
         camera.setPitch(1f);

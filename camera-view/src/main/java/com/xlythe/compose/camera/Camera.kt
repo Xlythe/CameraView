@@ -2335,7 +2335,7 @@ private fun CameraImpl(
     audioGain: Float = 0f,
     audioMuted: Boolean = false,
     windNoiseReductionEnabled: Boolean = false,
-    @VideoStream.Voice voice: Int = VideoStream.VOICE_NONE,
+    @CameraView.Voice voice: Int = CameraView.VOICE_NONE,
     pitch: Float = 1f,
     onAudioLevel: ((peakDbfs: Float, rmsDbfs: Float) -> Unit)? = null,
     controller: MutableState<CameraController?>,
