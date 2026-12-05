@@ -21,6 +21,8 @@ import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 import androidx.core.content.ContextCompat;
 
+import com.xlythe.view.camera.text.RecognizedText;
+
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -30,14 +32,20 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Looks at the camera's frames while a shot is framed, for codes and documents, and hands what
- * it finds to the main thread with its corners on the view.
+ * Looks at the camera's frames while a shot is framed, for codes, documents and text, and hands
+ * what it finds to the main thread with its corners on the view.
  *
  * <p>Frames come as subject tracking's do: from frame analysis on the backends built on
  * camera2, no larger than 640 by 480, and from the preview callback on the original camera API.
  * {@link AnalysisPacer} picks two to five a second to look at, and none while the camera
  * captures; the rest go straight back to the camera. Codes are read by ML Kit, where the app
  * includes it, and documents by the crop's detector, from the frame's brightness.</p>
+ *
+ * <p>Text is read by ML Kit too, which takes several times as long as a code, so it is read
+ * less often: off a page in view, or anywhere when text is all that's looked for, at most once
+ * a second, and on a slower device less often still, so that reading it takes no more than a
+ * tenth of the time. Its time counts towards the frame's, which the pacer paces as any other.
+ * Between reads, the text last read on a page moves with the page.</p>
  */
 final class FramingAnalysis {
     /** Log tag shared with CameraView. */
@@ -54,6 +62,17 @@ final class FramingAnalysis {
 
     /** What a document's findings are told apart by: there is one document at a time. */
     private static final String DOCUMENT_KEY = "document";
+
+    /** What text's findings are told apart by: the text in view, or on the page, is one. */
+    private static final String TEXT_KEY = "text";
+
+    /** The shortest wait between two reads of text. */
+    @VisibleForTesting
+    static final long MIN_TEXT_INTERVAL_MILLIS = 1000;
+
+    /** How many times its own length a read of text waits before the next. */
+    @VisibleForTesting
+    static final int INTERVALS_PER_TEXT_READ = 10;
 
     /** Hears what each frame looked at holds. */
     interface Listener {
@@ -81,13 +100,41 @@ final class FramingAnalysis {
         void close();
     }
 
+    /** Reads text out of frames: ML Kit's {@link FramingText}, or a test's. */
+    interface TextReader {
+        /**
+         * The text in a camera frame, with corners in the frame turned upright, or null where it
+         * could not be read.
+         */
+        @RequiresApi(19)
+        @WorkerThread
+        @Nullable
+        RecognizedText read(@NonNull Image image, int rotationDegrees);
+
+        /**
+         * The text in an NV21 preview frame, with corners in the frame turned upright, or null
+         * where it could not be read.
+         */
+        @WorkerThread
+        @Nullable
+        RecognizedText readNv21(@NonNull byte[] nv21, int width, int height,
+                int rotationDegrees);
+
+        /** Lets the reader's model go. */
+        @AnyThread
+        void close();
+    }
+
     /** The view findings are mapped onto. */
     private final CameraView mView;
 
     /** The backend that supplies the frames. */
     private final ICameraModule mModule;
 
-    /** What to look for: {@link Suggestion#BARCODE}, {@link Suggestion#DOCUMENT}, or both. */
+    /**
+     * What to look for: any of {@link Suggestion#BARCODE}, {@link Suggestion#DOCUMENT} and
+     * {@link Suggestion#TEXT}.
+     */
     @Suggestion.Kind
     private final int mKinds;
 
@@ -98,8 +145,42 @@ final class FramingAnalysis {
     @Nullable
     private final CodeReader mCodes;
 
+    /** Reads text, or null when text isn't looked for or can't be read here. */
+    @Nullable
+    private final TextReader mTexts;
+
     /** Finds documents. Frame thread only. */
     private final DocumentFinder mDocuments = new DocumentFinder();
+
+    /** When text may next be read, on {@link SystemClock#uptimeMillis()}. Frame thread only. */
+    private long mNextTextMillis;
+
+    /**
+     * The text last read, on the view, carried from frame to frame until the next read. Null when
+     * none is. Frame thread only.
+     */
+    @Nullable
+    private RecognizedText mLastText;
+
+    /** The Wi-Fi network {@link #mLastText} names, or null. Frame thread only. */
+    @Nullable
+    private WifiNetwork mLastWifi;
+
+    /**
+     * The corners on the view of the page {@link #mLastText} was read off, from which it is
+     * carried to where the page is now; null for text read off no page. Frame thread only.
+     */
+    @Nullable
+    private float[] mLastTextPage;
+
+    /**
+     * How many frames in a row have missed the page {@link #mLastText} was read off. Frame
+     * thread only.
+     */
+    private int mPageMisses;
+
+    /** Whether the text last read is to be forgotten before the next frame is looked at. */
+    private volatile boolean mForgetText;
 
     /** Picks the frames to look at. */
     private final AnalysisPacer mPacer = new AnalysisPacer();
@@ -129,10 +210,17 @@ final class FramingAnalysis {
 
     FramingAnalysis(@NonNull CameraView view, @NonNull ICameraModule module,
             @Suggestion.Kind int kinds, @Nullable CodeReader codes, @NonNull Listener listener) {
+        this(view, module, kinds, codes, null, listener);
+    }
+
+    FramingAnalysis(@NonNull CameraView view, @NonNull ICameraModule module,
+            @Suggestion.Kind int kinds, @Nullable CodeReader codes, @Nullable TextReader texts,
+            @NonNull Listener listener) {
         mView = view;
         mModule = module;
         mKinds = kinds;
         mCodes = codes;
+        mTexts = texts;
         mListener = listener;
     }
 
@@ -164,7 +252,7 @@ final class FramingAnalysis {
         return true;
     }
 
-    /** Stops looking at frames, and lets the code reader go. Findings in flight are dropped. */
+    /** Stops looking at frames, and lets the readers go. Findings in flight are dropped. */
     @MainThread
     void stop() {
         if (!mRunning) {
@@ -185,6 +273,18 @@ final class FramingAnalysis {
         if (mCodes != null) {
             mCodes.close();
         }
+        if (mTexts != null) {
+            mTexts.close();
+        }
+    }
+
+    /**
+     * Forgets the text last read, so none is carried onto what the camera sees next, as when the
+     * lens changes.
+     */
+    @AnyThread
+    void forgetText() {
+        mForgetText = true;
     }
 
     /** Whether frames are being looked at. */
@@ -229,10 +329,12 @@ final class FramingAnalysis {
         Image image = frame.getImage();
         Image.Plane luma = image.getPlanes()[0];
         CodeReader codes = mCodes;
+        TextReader texts = mTexts;
         int rotation = frame.getRotationDegrees();
         List<Finding> findings = analyze(luma.getBuffer(), frame.getWidth(), frame.getHeight(),
                 luma.getRowStride(), rotation, frame.isMirrored(),
-                codes == null ? null : () -> codes.read(image, rotation));
+                codes == null ? null : () -> codes.read(image, rotation),
+                texts == null ? null : () -> texts.read(image, rotation));
         mPacer.onAnalyzed(start, SystemClock.uptimeMillis());
         deliver(findings);
     }
@@ -280,10 +382,13 @@ final class FramingAnalysis {
             return;
         }
         CodeReader codes = mCodes;
+        TextReader texts = mTexts;
         // NV21 starts with its brightness plane, a byte per pixel.
         List<Finding> findings = analyze(ByteBuffer.wrap(nv21), width, height, width,
                 rotationDegrees, frontFacing,
                 codes == null ? null : () -> codes.readNv21(nv21, width, height,
+                        rotationDegrees),
+                texts == null ? null : () -> texts.readNv21(nv21, width, height,
                         rotationDegrees));
         mPacer.onAnalyzed(start, SystemClock.uptimeMillis());
         deliver(findings);
@@ -315,6 +420,26 @@ final class FramingAnalysis {
         List<Code> read();
     }
 
+    /** Reads a frame's text, when asked to. */
+    interface Texts {
+        /**
+         * The frame's text, with corners in the frame turned upright, or null where it could not
+         * be read.
+         */
+        @WorkerThread
+        @Nullable
+        RecognizedText read();
+    }
+
+    /** What one frame holds, with corners on the view, reading no text. */
+    @VisibleForTesting
+    @WorkerThread
+    @NonNull
+    List<Finding> analyze(@NonNull ByteBuffer luma, int width, int height, int rowStride,
+            int sensorOrientation, boolean mirrored, @Nullable Codes codes) {
+        return analyze(luma, width, height, rowStride, sensorOrientation, mirrored, codes, null);
+    }
+
     /**
      * What one frame holds, with corners on the view.
      *
@@ -323,22 +448,37 @@ final class FramingAnalysis {
      *     the device's natural orientation
      * @param mirrored whether the frame came from a user-facing lens, shown mirrored
      * @param codes reads the frame's codes, or null when codes aren't looked for
+     * @param texts reads the frame's text, or null when text isn't looked for
      */
     @VisibleForTesting
     @WorkerThread
     @NonNull
     List<Finding> analyze(@NonNull ByteBuffer luma, int width, int height, int rowStride,
-            int sensorOrientation, boolean mirrored, @Nullable Codes codes) {
+            int sensorOrientation, boolean mirrored, @Nullable Codes codes,
+            @Nullable Texts texts) {
         SubjectTracking.FrameShape shape =
                 new SubjectTracking.FrameShape(width, height, sensorOrientation, mirrored);
         Matrix toView = SubjectTracking.frameToView(shape, mGeometry);
         List<Finding> findings = new ArrayList<>();
-        if ((mKinds & Suggestion.DOCUMENT) != 0) {
+        if (mForgetText) {
+            mForgetText = false;
+            forgetLastText();
+        }
+        boolean readsText = (mKinds & Suggestion.TEXT) != 0 && texts != null;
+        // Text looked for alone is read wherever it is. Beside anything else it is read only off
+        // a page, which is looked for then whether documents are offered or not.
+        boolean textAnywhere = mKinds == Suggestion.TEXT;
+        float[] page = null;
+        @Suggestion.DocumentType int pageType = Suggestion.DOCUMENT_NONE;
+        if ((mKinds & Suggestion.DOCUMENT) != 0 || (readsText && !textAnywhere)) {
             DocumentFinder.Document document = mDocuments.find(luma, width, height, rowStride);
             if (document != null) {
-                findings.add(new Finding(Suggestion.DOCUMENT, DOCUMENT_KEY,
-                        onView(document.corners, toView), document.confidence, null,
-                        documentType(document.shape)));
+                page = onView(document.corners, toView);
+                pageType = documentType(document.shape);
+                if ((mKinds & Suggestion.DOCUMENT) != 0) {
+                    findings.add(new Finding(Suggestion.DOCUMENT, DOCUMENT_KEY, page,
+                            document.confidence, null, pageType));
+                }
             }
         }
         if ((mKinds & Suggestion.BARCODE) != 0 && codes != null) {
@@ -350,7 +490,284 @@ final class FramingAnalysis {
                         Suggestion.DOCUMENT_NONE));
             }
         }
+        if (readsText) {
+            Finding text = text(texts, textAnywhere, page, pageType, width, height,
+                    sensorOrientation, toView);
+            if (text != null) {
+                findings.add(text);
+            }
+        }
         return findings.isEmpty() ? Collections.<Finding>emptyList() : findings;
+    }
+
+    /**
+     * A frame's text: read afresh where a read is due and there is somewhere to read it, and
+     * otherwise the text last read, carried to where its page is now. Null for none.
+     *
+     * @param anywhere whether text is read wherever it is, rather than only off a page
+     * @param page the page in view, its corners on the view, or null for none
+     * @param pageType what shape of document the page is
+     * @param rotation the clockwise turn that stands the frame upright
+     */
+    @WorkerThread
+    @Nullable
+    private Finding text(@NonNull Texts texts, boolean anywhere, @Nullable float[] page,
+            @Suggestion.DocumentType int pageType, int width, int height, int rotation,
+            @NonNull Matrix toView) {
+        long start = SystemClock.uptimeMillis();
+        // A capture that began while codes and pages were being looked at holds the read off
+        // too: it is the slowest part, a tenth of a second or more on a phone.
+        if ((anywhere || page != null) && start >= mNextTextMillis && !mPacer.isHeld(start)) {
+            RecognizedText upright = texts.read();
+            long took = SystemClock.uptimeMillis() - start;
+            mNextTextMillis = start
+                    + Math.max(MIN_TEXT_INTERVAL_MILLIS, took * INTERVALS_PER_TEXT_READ);
+            // One that couldn't be read leaves the text last read in place.
+            if (upright != null) {
+                Matrix uprightToView = uprightToFrame(width, height, rotation);
+                uprightToView.postConcat(toView);
+                RecognizedText read = upright.transform(uprightToView);
+                if (page != null) {
+                    read = within(read, page);
+                }
+                if (read.isEmpty()) {
+                    forgetLastText();
+                    return null;
+                }
+                mLastText = read;
+                mLastWifi = WifiNetwork.find(read);
+                mLastTextPage = page;
+                mPageMisses = 0;
+                return textFinding(read, mLastWifi, pageType, true);
+            }
+        }
+        RecognizedText last = mLastText;
+        if (last == null) {
+            return null;
+        }
+        float[] readOn = mLastTextPage;
+        if (readOn == null) {
+            // Text read wherever it was stays where it was read until the next read.
+            return textFinding(last, mLastWifi, Suggestion.DOCUMENT_NONE, false);
+        }
+        if (page == null) {
+            // The page has gone, and its text with it, unless it is back in a frame or two.
+            if (++mPageMisses >= SuggestionTracker.MISSES_TO_FORGET) {
+                forgetLastText();
+            }
+            return null;
+        }
+        mPageMisses = 0;
+        return textFinding(last.transform(follow(readOn, page)), mLastWifi, pageType, false);
+    }
+
+    /** Forgets the text last read, so that none is carried until the next read. */
+    @WorkerThread
+    private void forgetLastText() {
+        mLastText = null;
+        mLastWifi = null;
+        mLastTextPage = null;
+        mPageMisses = 0;
+    }
+
+    /**
+     * Text's finding: one for all of it, its corners a box round every block, turned the way the
+     * text runs.
+     *
+     * @param fresh whether it was read in this frame, rather than carried from an earlier one
+     */
+    @NonNull
+    private static Finding textFinding(@NonNull RecognizedText text, @Nullable WifiNetwork wifi,
+            @Suggestion.DocumentType int documentType, boolean fresh) {
+        float confidence = 0;
+        for (RecognizedText.Block block : text.getBlocks()) {
+            confidence += block.getConfidence() / text.getBlocks().size();
+        }
+        return new Finding(Suggestion.TEXT, TEXT_KEY, clockwiseFromTopLeft(textBounds(text)),
+                Math.max(0f, Math.min(1f, confidence)), null, documentType, text, wifi, fresh);
+    }
+
+    /**
+     * The smallest box round every block of text, turned the way the first block's text runs,
+     * its corners each x then y.
+     */
+    @VisibleForTesting
+    @NonNull
+    static float[] textBounds(@NonNull RecognizedText text) {
+        float[] first = text.getBlocks().get(0).getCornerPoints();
+        double angle = Math.atan2(first[3] - first[1], first[2] - first[0]);
+        float cos = (float) Math.cos(angle);
+        float sin = (float) Math.sin(angle);
+        float minAlong = Float.MAX_VALUE;
+        float maxAlong = -Float.MAX_VALUE;
+        float minAcross = Float.MAX_VALUE;
+        float maxAcross = -Float.MAX_VALUE;
+        for (RecognizedText.Block block : text.getBlocks()) {
+            float[] corners = block.getCornerPoints();
+            for (int i = 0; i < 8; i += 2) {
+                // Into the text's own axes: along its lines, and down across them.
+                float along = corners[i] * cos + corners[i + 1] * sin;
+                float across = corners[i + 1] * cos - corners[i] * sin;
+                minAlong = Math.min(minAlong, along);
+                maxAlong = Math.max(maxAlong, along);
+                minAcross = Math.min(minAcross, across);
+                maxAcross = Math.max(maxAcross, across);
+            }
+        }
+        float[] box = {minAlong, minAcross, maxAlong, minAcross, maxAlong, maxAcross,
+                minAlong, maxAcross};
+        for (int i = 0; i < 8; i += 2) {
+            float along = box[i];
+            float across = box[i + 1];
+            box[i] = along * cos - across * sin;
+            box[i + 1] = along * sin + across * cos;
+        }
+        return box;
+    }
+
+    /** The blocks of text whose middles are on the page, leaving out what's beside it. */
+    @NonNull
+    private static RecognizedText within(@NonNull RecognizedText text, @NonNull float[] page) {
+        List<RecognizedText.Block> kept = new ArrayList<>();
+        for (RecognizedText.Block block : text.getBlocks()) {
+            float[] corners = block.getCornerPoints();
+            float x = (corners[0] + corners[2] + corners[4] + corners[6]) / 4;
+            float y = (corners[1] + corners[3] + corners[5] + corners[7]) / 4;
+            if (inside(page, x, y)) {
+                kept.add(block);
+            }
+        }
+        return kept.size() == text.getBlocks().size() ? text : new RecognizedText(kept);
+    }
+
+    /** Whether a point is inside a convex quadrilateral, whichever way its corners go round. */
+    @VisibleForTesting
+    static boolean inside(@NonNull float[] quad, float x, float y) {
+        boolean anyLeft = false;
+        boolean anyRight = false;
+        for (int i = 0; i < 4; i++) {
+            int j = (i + 1) % 4;
+            float cross = (quad[j * 2] - quad[i * 2]) * (y - quad[i * 2 + 1])
+                    - (quad[j * 2 + 1] - quad[i * 2 + 1]) * (x - quad[i * 2]);
+            anyLeft |= cross < 0;
+            anyRight |= cross > 0;
+        }
+        return !(anyLeft && anyRight);
+    }
+
+    /**
+     * The map that carries what was on a page where it was to where it is now: the affine map
+     * that takes its corners nearest their new places, by least squares. Its corners are matched
+     * up by whichever turn of them moves them least, since the one counted first changes as a
+     * page turns past an eighth of a turn.
+     */
+    @VisibleForTesting
+    @NonNull
+    static Matrix follow(@NonNull float[] from, @NonNull float[] to) {
+        int shift = 0;
+        double nearest = Double.MAX_VALUE;
+        for (int k = 0; k < 4; k++) {
+            double moved = 0;
+            for (int i = 0; i < 4; i++) {
+                int j = (i + k) % 4;
+                moved += Math.hypot(to[j * 2] - from[i * 2], to[j * 2 + 1] - from[i * 2 + 1]);
+            }
+            if (moved < nearest) {
+                nearest = moved;
+                shift = k;
+            }
+        }
+        // The normal equations of x' = a x + b y + c, and of y' = d x + e y + f, which share
+        // their left side.
+        double sxx = 0;
+        double sxy = 0;
+        double syy = 0;
+        double sx = 0;
+        double sy = 0;
+        double[] sumsX = new double[3];
+        double[] sumsY = new double[3];
+        for (int i = 0; i < 4; i++) {
+            int j = (i + shift) % 4;
+            double x = from[i * 2];
+            double y = from[i * 2 + 1];
+            double u = to[j * 2];
+            double v = to[j * 2 + 1];
+            sxx += x * x;
+            sxy += x * y;
+            syy += y * y;
+            sx += x;
+            sy += y;
+            sumsX[0] += x * u;
+            sumsX[1] += y * u;
+            sumsX[2] += u;
+            sumsY[0] += x * v;
+            sumsY[1] += y * v;
+            sumsY[2] += v;
+        }
+        double[][] normal = {{sxx, sxy, sx}, {sxy, syy, sy}, {sx, sy, 4}};
+        double[] rowX = solve(normal, sumsX);
+        double[] rowY = solve(normal, sumsY);
+        Matrix matrix = new Matrix();
+        if (rowX == null || rowY == null) {
+            // Corners all in a line are no page; what was on it stays put.
+            return matrix;
+        }
+        matrix.setValues(new float[] {(float) rowX[0], (float) rowX[1], (float) rowX[2],
+                (float) rowY[0], (float) rowY[1], (float) rowY[2], 0, 0, 1});
+        return matrix;
+    }
+
+    /** Solves three linear equations by Cramer's rule, or returns null where they don't settle. */
+    @Nullable
+    private static double[] solve(@NonNull double[][] a, @NonNull double[] b) {
+        double det = det(a[0][0], a[0][1], a[0][2], a[1][0], a[1][1], a[1][2],
+                a[2][0], a[2][1], a[2][2]);
+        if (Math.abs(det) < 1e-9) {
+            return null;
+        }
+        double[] x = new double[3];
+        for (int column = 0; column < 3; column++) {
+            double[][] m = {a[0].clone(), a[1].clone(), a[2].clone()};
+            for (int row = 0; row < 3; row++) {
+                m[row][column] = b[row];
+            }
+            x[column] = det(m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2],
+                    m[2][0], m[2][1], m[2][2]) / det;
+        }
+        return x;
+    }
+
+    /** The determinant of a 3 by 3 matrix, row by row. */
+    private static double det(double a, double b, double c, double d, double e, double f,
+            double g, double h, double i) {
+        return a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    }
+
+    /**
+     * The map from a frame turned upright, as ML Kit reports what it reads, back to the frame as
+     * the camera wrote it: {@link #uprightToFrame(float[], int, int, int)} as a matrix.
+     *
+     * @param rotation the clockwise turn that stood the frame upright
+     */
+    @VisibleForTesting
+    @NonNull
+    static Matrix uprightToFrame(int width, int height, int rotation) {
+        Matrix matrix = new Matrix();
+        switch (TransformMath.within360(rotation)) {
+            case 90:
+                // Upright (x, y) came from (y, height - x).
+                matrix.setValues(new float[] {0, 1, 0, -1, 0, height, 0, 0, 1});
+                break;
+            case 180:
+                matrix.setValues(new float[] {-1, 0, width, 0, -1, height, 0, 0, 1});
+                break;
+            case 270:
+                matrix.setValues(new float[] {0, -1, width, 1, 0, 0, 0, 0, 1});
+                break;
+            default:
+                break;
+        }
+        return matrix;
     }
 
     /** Snapshots the view's size and rotation for the frame thread. */
@@ -499,23 +916,50 @@ final class FramingAnalysis {
         /** How cleanly it stood out, from 0 to 1. */
         final float confidence;
 
-        /** What a code holds, or null for a document. */
+        /** What a code holds, or null for anything else. */
         @Nullable
         final Barcode barcode;
 
-        /** What a document is, or {@link Suggestion#DOCUMENT_NONE} for a code. */
+        /**
+         * What a document is, or the one text was read off, or
+         * {@link Suggestion#DOCUMENT_NONE}.
+         */
         @Suggestion.DocumentType
         final int documentType;
+
+        /** What text reads, its corners on the view, or null for anything else. */
+        @Nullable
+        final RecognizedText text;
+
+        /** The Wi-Fi network text names, or null. */
+        @Nullable
+        final WifiNetwork wifi;
+
+        /**
+         * Whether text was read in this frame, rather than carried from an earlier read. True
+         * for anything else, which each frame finds afresh.
+         */
+        final boolean fresh;
 
         Finding(@Suggestion.Kind int kind, @NonNull String key, @NonNull float[] corners,
                 float confidence, @Nullable Barcode barcode,
                 @Suggestion.DocumentType int documentType) {
+            this(kind, key, corners, confidence, barcode, documentType, null, null, true);
+        }
+
+        Finding(@Suggestion.Kind int kind, @NonNull String key, @NonNull float[] corners,
+                float confidence, @Nullable Barcode barcode,
+                @Suggestion.DocumentType int documentType, @Nullable RecognizedText text,
+                @Nullable WifiNetwork wifi, boolean fresh) {
             this.kind = kind;
             this.key = key;
             this.corners = corners;
             this.confidence = confidence;
             this.barcode = barcode;
             this.documentType = documentType;
+            this.text = text;
+            this.wifi = wifi;
+            this.fresh = fresh;
         }
     }
 }
