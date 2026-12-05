@@ -199,4 +199,8 @@
     <string name="chat_camera_capture">Take a photo, or hold to record a video</string>
     <string name="chat_camera_send">Send</string>
     <string name="chat_camera_cancel">Throw away</string>
+
+    <!-- The scanner -->
+    <string name="scan_hint">Point at a code</string>
+    <string name="scan_close">Put the code back</string>
 </resources>
