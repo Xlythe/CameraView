@@ -13,7 +13,9 @@ Beyond the camera itself, the library can show, edit, tag, stream and caption wh
 takes. Each section below says what a feature is for, then shows how to use it.
 
 Version 3.0 adds Compose camera controls, frame analysis and effects, and picture and video
-editing. See the [3.0.0 release notes](https://github.com/Xlythe/CameraView/releases/tag/3.0.0).
+editing. The picture editor can convert formats and adjust quality. The video editor supports
+trimming, scaling, rotation and audio edits. See the
+[3.0.0 release notes](https://github.com/Xlythe/CameraView/releases/tag/3.0.0).
 
 - [Getting started](#getting-started)
 - [Compose](#compose)
@@ -142,7 +144,7 @@ public class MainFragment extends CameraFragment {
 ```
 
 Your layout MUST contain @id/layout_camera [Any], @id/layout_permissions [Any],
-@id/camera [CameraView], id/capture [Any], and @id/request_permissions [Any].
+@id/camera [CameraView], and @id/request_permissions [Any].
 ```xml
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:camera="http://schemas.android.com/apk/res-auto"
@@ -192,8 +194,9 @@ Your layout MUST contain @id/layout_camera [Any], @id/layout_permissions [Any],
 
 </FrameLayout>
 ```
-Optionally, you may also include @id/duration [TextView], @id/progress [ProgressBar],
-@id/toggle [CompoundButton], id/confirm [Any], and @id/cancel [Any]
+Optionally, you may also include @id/capture [Any] inside @id/layout_camera, @id/duration
+[TextView], @id/progress [ProgressBar], @id/toggle [CompoundButton], id/confirm [Any], and
+@id/cancel [Any]
 
 
 Compose
@@ -236,8 +239,9 @@ cancelCapture() or a tap cancels it], gridEnabled [boolean], levelEnabled [boole
 [auto, daylight, cloudy, shade, twilight, tungsten, fluorescent, warmFluorescent], colorTemperature
 [kelvin from minColorTemperature to maxColorTemperature, or null for the preset], colorTint [-50 to
 50], iso [0 for auto, or minIso to maxIso], exposureTime [a Duration from minExposureTime to
-maxExposureTime, or null for auto], exposureLocked [boolean], whiteBalanceLocked [boolean],
-focusLocked [boolean], metering [matrix, centerWeighted, spot], audioInput [one of audioInputs, or
+maxExposureTime, or null for auto], focusDistance [diopters from 0 to minimumFocusDistance, or null
+for autofocus], focusPeakingEnabled [boolean], focusPeakingColor [a colour, or Color.Unspecified for
+the theme's accent], exposureLocked [boolean], whiteBalanceLocked [boolean], focusLocked [boolean], metering [matrix, centerWeighted, spot], audioInput [one of audioInputs, or
 null for the camera's microphone], audioGain [-60 to 30 dB], audioMuted [boolean],
 windNoiseReductionEnabled [boolean], zebraEnabled [boolean], zebraThreshold [0 to 1, 0.95 by
 default], zebraColor [Color, or Unspecified for the theme's], falseColorEnabled [boolean],
@@ -269,7 +273,8 @@ horizontalFieldOfView, verticalFieldOfView, isRecording, isRecordingPaused, isRe
 isAnalyzingFrames, isFrameEffectSupported, isReplacingBackground, isCapturingPanorama,
 supportedSlowMotionFrameRates, supportedWhiteBalances, isColorTemperatureSupported,
 minColorTemperature, maxColorTemperature, isManualExposureSupported, minIso, maxIso,
-minExposureTime, maxExposureTime, audioInputs, isWindNoiseReductionSupported,
+minExposureTime, maxExposureTime, isManualFocusSupported, minimumFocusDistance,
+isFocusDistanceCalibrated, audioInputs, isWindNoiseReductionSupported,
 supportedStabilizationModes, supportedNoiseReductions, supportedSharpenings, supportedVideoFrameRates
 and supportedVideoCodecs.
 
@@ -291,6 +296,8 @@ cameraController.toggleCamera()
 cameraController.focus(focusArea, meteringArea)
 cameraController.startFrameAnalysis { frame -> ... }
 cameraController.stopFrameAnalysis()
+cameraController.startMotionStream { sample -> ... }
+cameraController.stopMotionStream()
 cameraController.setFaceDetectionListener { faces, faceToView -> ... }
 cameraController.setSubjectTrackingListener(onTracked = { bounds -> ... }, onLost = { ... })
 cameraController.startPanorama(PanoramaMode.PHOTOSPHERE, onSaved = { uri -> ... })
@@ -695,6 +702,20 @@ See FocusReticleView in the sample app for one of these drawn. focus(Rect, Rect)
 exposes for an area of the preview, in coordinates from -1000 to 1000, and is reported the same
 way.
 
+Focuses by hand at a distance in diopters (one over the distance in metres), from 0, infinity, to
+getMinimumFocusDistance(), the closest the lens focuses, as a pro camera's focus ring does. Focus
+peaking marks the edges in focus over the preview, in the theme's colorAccent or the
+focusPeakingColor attribute, on every camera and with autofocus too. In Compose,
+CameraSettings.focusPeakingColor names the colour.
+```java
+if (mCameraView.isManualFocusSupported()) {
+  mCameraView.setFocusDistance(mCameraView.getMinimumFocusDistance() / 2);
+}
+mCameraView.setFocusPeakingEnabled(true);
+// Back to autofocus
+mCameraView.setFocusDistance(CameraView.FOCUS_DISTANCE_AUTO);
+```
+
 ### Exposure and white balance
 exposureCompensation is an index rather than a number of stops, from
 getMinExposureCompensation() to getMaxExposureCompensation(). Each step is worth
@@ -898,9 +919,9 @@ Look look = new Look.Builder()
 mCameraView.setFrameRenderer(new LookFilter(look));
 ```
 For a mask rather than a filter, enterBackgroundReplacement segments the subject out of each frame
-and draws it over a colour or an image, in place of any frame renderer. It takes the frames an
-analyzer would, so it returns false while startFrameAnalysis or the barcode scanner is running,
-and they return false while it is.
+and draws it over a colour or an image, in place of any frame renderer. It returns false on a
+camera that can't. It takes the frames an analyzer would, so it also returns false while
+startFrameAnalysis or the barcode scanner is running, and they return false while it is.
 ```java
 BackgroundReplacer replacer = new BackgroundReplacer();
 replacer.setBackgroundImage(bitmap); // or setBackgroundColor(Color.BLUE)
@@ -1015,6 +1036,61 @@ in the bitmap's pixels. Map them to where the picture is shown with RecognizedTe
 ```java
 TextRecognizer.recognize(bitmap, TextRecognizer.SCRIPT_LATIN, callback);
 ```
+TextEntities finds the phone numbers, email and postal addresses, web addresses, and dates and
+times in the text, and TextIntents turns them into intents for your app to offer: a business card
+as a new contact, filled in, with the card as its photo; a number as a call; a date as an event.
+It needs `com.google.mlkit:entity-extraction` in your own dependencies, and the first extraction
+in a language downloads that language's model.
+```java
+TextEntities.extract(text.getText(), new TextEntities.Callback() {
+  @Override public void onEntitiesFound(List<TextEntity> entities) {
+    Intent contact = TextIntents.newContact(text, entities, bitmap);
+    // Or TextIntents.forEntity(entity) for each, or TextIntents.share(text.getText())
+  }
+
+  @Override public void onFailure() {}
+});
+```
+Without entity-extraction, `TextEntities.extract(context, text, callback)` asks the system's own
+text classifier instead, from API 28, which downloads nothing.
+
+In a TextSelectionView, a tap on a phone number, address, email address, link or date the system
+finds selects all of it, and the system's actions on it, such as calling the number, grow out beside
+it as round buttons with the system's icons. Add your own, or take any away:
+```java
+textSelectionView.setEntityActionCallback((entity, menu) -> {
+  if (menu.size() == 0) {
+    menu.add(Menu.NONE, R.id.open, 0, R.string.open).setIcon(R.drawable.ic_open)
+        .setIntent(TextIntents.forEntity(entity));
+  }
+});
+```
+To show a picture's text in another language, Google Lens style, translate each block yourself,
+with ML Kit's on-device translator or any service, and build a TranslatedText from the picture the
+text was read from. Each block is filled with the colour around it, and your text is drawn in the
+colour of its ink, sized to the block and turned with it. A TranslatedTextView draws it over the
+camera view; for the camera, the builder reads the preview as the view shows it.
+```java
+TranslatedText.Builder builder = new TranslatedText.Builder(text, mCameraView.asTextureView());
+for (RecognizedText.Block block : text.getBlocks()) {
+  builder.setText(block, translations.get(block));
+}
+mTranslationView.setText(builder.build());
+```
+MediaView takes text in a picture's own pixels, upright and at its full size, and keeps it on the
+picture as it is zoomed: the user selects and copies with a long press, and a translation is drawn
+in place of what the picture says.
+```java
+mMediaView.setRecognizedText(text);
+mMediaView.setTranslatedText(translated);
+```
+To burn a translation into an edited picture, draw it into a bitmap the size of the upright
+picture and give that to the edit as its overlay.
+```java
+Bitmap overlay = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+translated.draw(new Canvas(overlay));
+PictureEdits edits = new PictureEdits.Builder().setOverlay(overlay).build();
+```
 
 ### Faces
 The camera finds faces on its own, to decide what to focus and expose for. setFaceDetectionListener
@@ -1113,6 +1189,23 @@ mCameraView.startFrameAnalysis(frame -> {
   // ... and frame.getFrameToViewTransform() maps a result onto the view
 }, new FrameStream.Params().setMaxSize(new Size(640, 480)));
 mCameraView.stopFrameAnalysis();
+```
+For visual-inertial odometry, scanning or steadying of your own, startMotionStream hands out the
+gyroscope and accelerometer as they read, on a thread of their own. Each sample's timestamp is on
+the clock the frames' images are stamped with, and its values are in the frames' axes as
+delivered: x to the right, y down and z out of the lens. Each frame's lens calibration has its
+intrinsics, distortion and pose in its own pixels, crop and zoom included, and how long its rows
+were exposed and read out.
+```java
+mCameraView.startMotionStream(sample -> {
+  long timestampNs = sample.getTimestamp(TimeUnit.NANOSECONDS);   // as frame.getImage()'s
+  float[] values = sample.getValues();
+});
+mCameraView.startFrameAnalysis(frame -> {
+  LensCalibration lens = frame.getLensCalibration();   // null where the camera says nothing
+  float[] k = lens == null ? null : lens.getIntrinsics();   // fx, fy, cx, cy, skew
+});
+mCameraView.stopMotionStream();
 ```
 
 
@@ -1221,7 +1314,7 @@ What shows depends on what the device decodes:
 | Animated WebP, HEIF and HEIC | Android 9 and newer |
 | AVIF, and animated AVIF | Android 12 and newer |
 | DNG | Android 7.0 and newer; before that, the preview it carries, if any |
-| DNG 1.7 whose raw image is JPEG XL, as ProRAW and Expert RAW can write | as the largest preview it carries: a JPEG XL one with the [JPEG XL add-on](#jpeg-xl), a JPEG one without; not shown if it has neither |
+| DNG 1.7 whose raw image is JPEG XL, as ProRAW and Expert RAW can write | with the [JPEG XL add-on](#jpeg-xl), developed from the raw where it is larger than the previews the file carries, and otherwise as the largest preview, a JPEG XL one included; without it, as the largest JPEG preview; not shown if it has neither |
 | Other camera raws (CR2, CR3, NEF, ARW, RAF, ORF, RW2) | every version, as the largest JPEG the camera embedded, which for some cameras is smaller than the photo |
 | Ultra HDR and other gain maps, in HDR | Android 14 and newer; before that, as an ordinary picture |
 | HDR pictures without a gain map (10-bit HEIF and AVIF in HLG or PQ, PNG with cICP), in HDR | Android 14 and newer; before that, tone-mapped |
@@ -1243,6 +1336,11 @@ dependencies {
 ```
 There is nothing to call. The picture shows upright, in HDR where the device can, and its
 metadata reads and writes through MediaTags as any other format's. The add-on needs minSdk 21.
+
+It also develops a DNG whose raw image is JPEG XL, as Apple ProRAW and Samsung Expert RAW can
+write, where the raw is larger than the previews the file carries. The lens shading, distortion,
+vignetting and hot pixels the file describes are corrected, the colours come out with the camera
+profile's look, and LargeImageView pans and zooms it at full resolution, a piece at a time.
 
 It adds one native library for each ABI the app ships. An app bundle delivers each device only
 its own:
@@ -1593,7 +1691,7 @@ tags.setXmp("http://purl.org/dc/elements/1.1/", "source", "Scanned print");
 Streaming
 -----------------
 A stream is the camera's audio and video as bytes, for you to send to another device however your
-app talks to it. VideoView plays them on the other end.
+app talks to it. VideoView plays them on the other end, and so does Video in Compose.
 
 Returns a stream of bytes for both audio and video channels. These bytes can then be played with VideoView.
 ```java
