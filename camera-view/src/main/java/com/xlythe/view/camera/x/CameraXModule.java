@@ -61,6 +61,7 @@ import androidx.camera.core.CameraInfo;
 import androidx.camera.core.ExperimentalLensFacing;
 import androidx.camera.core.ExtendableBuilder;
 import androidx.camera.core.ExperimentalZeroShutterLag;
+import androidx.camera.core.ExtendableBuilder;
 import androidx.camera.core.DynamicRange;
 import androidx.camera.core.ExposureState;
 import androidx.camera.core.CameraInfoUnavailableException;
@@ -112,6 +113,7 @@ import androidx.lifecycle.ViewTreeLifecycleOwner;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraErrors;
+import com.xlythe.view.camera.CameraLens;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.DngWriter;
 import com.xlythe.view.camera.Exif;
@@ -756,6 +758,19 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private float mSnapshotMaxZoomRatio = 1f;
     /** Snapshot of the bound camera's zoom presets guarded by mSnapshotLock. */
     @NonNull private float[] mSnapshotZoomPresets = {1f};
+    /**
+     * The physical camera the bind under way draws its streams from, or null for the camera as a
+     * whole. Main thread only.
+     */
+    @Nullable private String mBindingLensId;
+    /** Snapshot of the bound camera's physical lenses guarded by mSnapshotLock. */
+    @NonNull private List<CameraLens> mSnapshotLenses = Collections.emptyList();
+    /** Guards {@link #mLensesCameraId} and {@link #mLenses}. */
+    private final Object mLensLock = new Object();
+    /** The camera {@link #mLenses} were read from, or null before any were. */
+    @Nullable private String mLensesCameraId;
+    /** The physical lenses behind {@link #mLensesCameraId}, read once per camera. */
+    @NonNull private List<CameraLens> mLenses = Collections.emptyList();
     /** Snapshot of front-camera availability guarded by mSnapshotLock. */
     private boolean mSnapshotHasFrontCamera;
     /** Snapshot of flash availability guarded by mSnapshotLock. */
@@ -849,6 +864,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         float minZoomRatio = 1f;
         float maxZoomRatio = 1f;
         float[] zoomPresets = {1f};
+        List<CameraLens> lenses = Collections.emptyList();
         boolean hdrSupported = false;
         boolean previewStabilizationSupported = false;
         boolean videoStabilizationSupported = false;
@@ -878,6 +894,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             float max = maxZoomRatio;
             zoomPresets = query(cameraInfo, "zoom presets",
                     info -> zoomPresets(info, min, max), zoomPresets);
+            lenses = query(cameraInfo, "lenses", this::lensesOf, lenses);
+            CameraLens lens = getLens();
+            if (lens != null && lenses.contains(lens)) {
+                // Held at the lens picked, which the camera would otherwise leave as it zooms.
+                minZoomRatio = lens.getZoomRatio();
+                maxZoomRatio = lens.getZoomRatio();
+                zoomPresets = new float[] {lens.getZoomRatio()};
+                mZoomRatio = lens.getZoomRatio();
+            }
             hdrSupported = query(cameraInfo, "HDR", CameraXModule::supportsHdr, false);
             previewStabilizationSupported = query(cameraInfo, "preview stabilization",
                     info -> Preview.getPreviewCapabilities(info).isStabilizationSupported(), false);
@@ -922,6 +947,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mSnapshotMinZoomRatio = minZoomRatio;
             mSnapshotMaxZoomRatio = maxZoomRatio;
             mSnapshotZoomPresets = zoomPresets;
+            mSnapshotLenses = lenses;
             mSnapshotHasFrontCamera = hasFrontCamera;
             mSnapshotHasFlash = hasFlash;
             mSnapshotHdrSupported = hdrSupported;
@@ -1695,6 +1721,17 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     private void applyZoomOnMainThread() {
         Camera camera = mActiveCamera;
+        CameraLens lens = activeLens();
+        if (lens != null) {
+            // Every stream shows all of the lens picked; the logical camera's zoom stays at 1,
+            // where it neither crops nor asks for a lens of its own.
+            mZoomRatio = lens.getZoomRatio();
+            reportZoomRatio(mZoomRatio);
+            if (camera != null) {
+                camera.getCameraControl().setZoomRatio(1f);
+            }
+            return;
+        }
         ZoomState zoom = camera == null ? null : camera.getCameraInfo().getZoomState().getValue();
         if (zoom != null) {
             mZoomRatio = ZoomMath.clamp(
@@ -1737,27 +1774,130 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     @Override public float getZoomRatio() {
+        // Answered at once for a lens just picked, ahead of the rebind that publishes it.
+        CameraLens lens = activeLens();
+        if (lens != null) return lens.getZoomRatio();
         synchronized (mSnapshotLock) {
             return mSnapshotZoomRatio;
         }
     }
 
     @Override public float getMinZoomRatio() {
+        CameraLens lens = activeLens();
+        if (lens != null) return lens.getZoomRatio();
         synchronized (mSnapshotLock) {
             return mSnapshotMinZoomRatio;
         }
     }
 
     @Override public float getMaxZoomRatio() {
+        CameraLens lens = activeLens();
+        if (lens != null) return lens.getZoomRatio();
         synchronized (mSnapshotLock) {
             return mSnapshotMaxZoomRatio;
         }
     }
 
     @NonNull @Override public float[] getZoomPresets() {
+        CameraLens lens = activeLens();
+        if (lens != null) return new float[] {lens.getZoomRatio()};
         synchronized (mSnapshotLock) {
             return mSnapshotZoomPresets.clone();
         }
+    }
+
+    @NonNull @Override public List<CameraLens> getLenses() {
+        synchronized (mSnapshotLock) {
+            return mSnapshotLenses;
+        }
+    }
+
+    @Override public void setLens(@Nullable CameraLens lens) {
+        CameraLens before = activeLens();
+        super.setLens(lens);
+        CameraLens after = activeLens();
+        // Unchanged, a rebind would only stall the preview.
+        if (before == null ? after == null : before.equals(after)) return;
+        rebindConfiguration();
+    }
+
+    /** The physical lenses behind a camera, read as the camera2 backend reads them. */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @NonNull
+    private List<CameraLens> lensesOf(@NonNull CameraInfo cameraInfo) {
+        String cameraId = Camera2CameraInfo.from(cameraInfo).getCameraId();
+        synchronized (mLensLock) {
+            if (!cameraId.equals(mLensesCameraId)) {
+                try {
+                    CameraManager cameraManager =
+                            (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
+                    CameraCharacteristics camera =
+                            cameraManager.getCameraCharacteristics(cameraId);
+                    List<CameraLens> lenses = new ArrayList<>();
+                    for (CameraLens lens : Camera2Module.lenses(cameraManager, cameraId)) {
+                        if (streamsFromLens(camera, cameraManager.getCameraCharacteristics(
+                                lens.getPhysicalCameraId()))) {
+                            lenses.add(lens);
+                        }
+                    }
+                    // A choice of one is no choice.
+                    mLenses = lenses.size() < 2 ? Collections.emptyList()
+                            : Collections.unmodifiableList(lenses);
+                } catch (CameraAccessException | RuntimeException error) {
+                    Log.w(TAG, "Unable to read the lenses of camera " + cameraId, error);
+                    mLenses = Collections.emptyList();
+                }
+                mLensesCameraId = cameraId;
+            }
+            return mLenses;
+        }
+    }
+
+    /**
+     * The physical camera the lens picked streams from, where it is one of this camera's, or
+     * null for every stream to come from the camera as a whole.
+     */
+    @Nullable
+    private String lensIdFor(@Nullable CameraInfo cameraInfo) {
+        CameraLens lens = getLens();
+        if (lens == null || cameraInfo == null) {
+            return null;
+        }
+        return lensesOf(cameraInfo).contains(lens) ? lens.getPhysicalCameraId() : null;
+    }
+
+    /** Draws a use case's stream from one physical lens, where one is picked. */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private static void applyLens(@NonNull ExtendableBuilder<?> builder,
+            @Nullable String physicalCameraId) {
+        if (physicalCameraId != null && Build.VERSION.SDK_INT >= 28) {
+            new Camera2Interop.Extender<>(builder).setPhysicalCameraId(physicalCameraId);
+        }
+    }
+
+    /**
+     * Whether CameraX can stream from a lens. Where the camera lists stream use cases, CameraX
+     * gives each stream one, whatever the stream asks for, and a lens that lists none of its own
+     * refuses the session, as the API 37 emulator's do.
+     */
+    @VisibleForTesting
+    static boolean streamsFromLens(@NonNull CameraCharacteristics camera,
+            @NonNull CameraCharacteristics lens) {
+        if (Build.VERSION.SDK_INT < 33 || !contains(
+                camera.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES),
+                CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_STREAM_USE_CASE)) {
+            return true;
+        }
+        long[] useCases = lens.get(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES);
+        if (useCases == null) {
+            return false;
+        }
+        for (long useCase : useCases) {
+            if (useCase == CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -4290,6 +4430,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         try {
             if (!provider.hasCamera(selector)) throw new IllegalStateException("No camera matches the requested lens facing");
             CameraInfo cameraInfo = provider.getCameraInfo(selector);
+            mBindingLensId = lensIdFor(cameraInfo);
             claimCamera(provider, cameraInfo);
             if (isHeldByRecordingBeside()) {
                 // A first bind beside a view already recording, which has nothing to let go.
@@ -5352,6 +5493,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         Preview.Builder builder = new Preview.Builder()
                 .setResolutionSelector(createResolutionSelector())
                 .setTargetRotation(getTargetRotation());
+        applyLens(builder, lensIdFor(cameraInfo));
         if (hdrRange != null) {
             builder.setDynamicRange(hdrRange);
         }
@@ -5772,6 +5914,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 .setFlashMode(getFlashMode())
                 .setCaptureMode(captureMode)
                 .setJpegQuality(stillJpegQuality());
+        applyLens(builder, lensIdFor(cameraInfo));
         applyCaptureOptions(builder, cameraInfo);
         // Checked against this camera as well as on request, since the lens may have changed.
         if (format == CameraView.PictureFormat.ULTRA_HDR && writesUltraHdr(cameraInfo)) {
@@ -5841,7 +5984,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * which would need a stream of their own.
      */
     @NonNull private ImageCapture createConcurrentImageCapture() {
-        return new ImageCapture.Builder()
+        ImageCapture.Builder builder = new ImageCapture.Builder();
+        applyLens(builder, mBindingLensId);
+        return builder
                 .setResolutionSelector(new ResolutionSelector.Builder()
                         .setAspectRatioStrategy(getOutputAspectRatioStrategy())
                         .setResolutionStrategy(new ResolutionStrategy(CONCURRENT_STILL_SIZE,
@@ -5980,7 +6125,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             throw new IllegalStateException("Barcode analysis requested without an analyzer executor");
         }
         Size maxSize = analyzer.getMaxSize();
-        ImageAnalysis analysis = new ImageAnalysis.Builder()
+        ImageAnalysis.Builder analysisBuilder = new ImageAnalysis.Builder();
+        applyLens(analysisBuilder, mBindingLensId);
+        ImageAnalysis analysis = analysisBuilder
                 .setResolutionSelector(maxSize == null
                         ? createResolutionSelector()
                         : createStreamResolutionSelector(maxSize))
@@ -6089,6 +6236,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                             ? createResolutionSelector()
                             : createStreamResolutionSelector(maxSize))
                     .setTargetRotation(getTargetRotation());
+            applyLens(builder, mBindingLensId);
             if (sdr) {
                 builder.setDynamicRange(DynamicRange.SDR);
             }
@@ -6144,10 +6292,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable private Preview createMotionPreview(long generation) {
         MotionPhotoRecorder recorder = getMotionPhotoRecorder();
         if (recorder == null) return null;
-        Preview preview = new Preview.Builder()
+        Preview.Builder builder = new Preview.Builder()
                 .setResolutionSelector(createStreamResolutionSelector(recorder.getMaxSize()))
-                .setTargetRotation(getTargetRotation())
-                .build();
+                .setTargetRotation(getTargetRotation());
+        applyLens(builder, mBindingLensId);
+        Preview preview = builder.build();
         preview.setSurfaceProvider(mMainExecutor, request -> {
             if (generation != mGeneration || !mOpenRequested) {
                 request.willNotProvideSurface();
@@ -6550,6 +6699,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         VideoCapture.Builder<Recorder> videoBuilder = new VideoCapture.Builder<>(recorder)
                 .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
                 .setTargetRotation(getTargetRotation());
+        applyLens(videoBuilder, lensIdFor(cameraInfo));
         // A time-lapse keeps its own frame rate.
         int frameRate = mTimeLapse == null ? steadyFrameRate() : 0;
         if (frameRate > 0) {

@@ -18,6 +18,7 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.Bracket
 import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CameraLens
 import com.xlythe.view.camera.CameraReadings
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
@@ -148,6 +149,7 @@ class CameraSettingsTest {
             focusPeakingColor = Color(0xFFFF00FF)
             voice = CameraView.VOICE_ECHO
             pitch = 0.75f
+            lens = CameraLens.of("0", "6", 2.74f, 7.9f, 5.6f)
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -207,6 +209,7 @@ class CameraSettingsTest {
         assertEquals(StabilizationMode.OPTICAL, after.stabilizationMode)
         assertEquals(ProcessingLevel.OFF, after.noiseReduction)
         assertEquals(ProcessingLevel.FAST, after.sharpening)
+        assertEquals(CameraLens.of("0", "6", 2.74f, 7.9f, 5.6f), after.lens)
         assertEquals(WhiteBalance.TUNGSTEN, after.whiteBalance)
         assertEquals(5600, after.colorTemperature)
         assertEquals(-12, after.colorTint)
@@ -405,6 +408,7 @@ class CameraSettingsTest {
         assertNull(settings!!.focusDistance)
         assertEquals("the theme's colour unless asked for", Color.Unspecified,
             settings!!.focusPeakingColor)
+        assertNull("the camera switches lenses unless one is picked", settings!!.lens)
         assertNull(settings!!.colorTemperature)
         assertEquals(CameraView.ISO_AUTO, settings!!.iso)
         assertNull(settings!!.exposureTime)

@@ -326,6 +326,8 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_NOISE_REDUCTION = "noise_reduction";
     /** Saved-state key for the sharpening level, by name. */
     private static final String EXTRA_SHARPENING = "sharpening";
+    /** Saved-state key for the lens picked, absent where none was. */
+    private static final String EXTRA_LENS = "lens";
     /** Saved-state key for exposure compensation. */
     private static final String EXTRA_EXPOSURE_COMPENSATION = "exposure_compensation";
     /** Saved-state key for the white balance preset. */
@@ -1511,6 +1513,7 @@ public class CameraView extends FrameLayout {
         }
         state.putString(EXTRA_NOISE_REDUCTION, getNoiseReduction().name());
         state.putString(EXTRA_SHARPENING, getSharpening().name());
+        state.putParcelable(EXTRA_LENS, getLens());
         state.putInt(EXTRA_EXPOSURE_COMPENSATION, getExposureCompensation());
         state.putInt(EXTRA_WHITE_BALANCE, getWhiteBalance().id);
         state.putInt(EXTRA_COLOR_TEMPERATURE, getColorTemperature());
@@ -1564,6 +1567,9 @@ public class CameraView extends FrameLayout {
     protected void onRestoreInstanceState(Parcelable savedState) {
         if (savedState instanceof Bundle) {
             Bundle state = (Bundle) savedState;
+            // Before the first read: a lens is the library's own class, which the framework's
+            // loader may not know after the process was recreated.
+            state.setClassLoader(CameraLens.class.getClassLoader());
             super.onRestoreInstanceState(state.getParcelable(EXTRA_SUPER));
             mCameraModule.onRestoreInstanceState(state.getParcelable(EXTRA_MODULE));
             setQuality(Quality.fromId(state.getInt(EXTRA_QUALITY)));
@@ -1599,6 +1605,7 @@ public class CameraView extends FrameLayout {
                     state.getString(EXTRA_NOISE_REDUCTION), ProcessingLevel.AUTO));
             setSharpening(named(ProcessingLevel.class,
                     state.getString(EXTRA_SHARPENING), ProcessingLevel.AUTO));
+            setLens(state.getParcelable(EXTRA_LENS));
             setExposureCompensation(state.getInt(EXTRA_EXPOSURE_COMPENSATION));
             setWhiteBalance(WhiteBalance.fromId(
                     state.getInt(EXTRA_WHITE_BALANCE, WhiteBalance.AUTO.id)));
@@ -8010,6 +8017,41 @@ public class CameraView extends FrameLayout {
     @NonNull
     public List<ZoomPreset> getZoomPresets() {
         return ZoomPreset.of(mCameraModule.getZoomPresets(), Locale.getDefault());
+    }
+
+    /**
+     * The physical lenses behind the open camera, such as its ultra-wide, main and telephoto,
+     * widest first, for {@link #setLens}. Empty where there is no choice: a camera with one lens,
+     * one before Android 9, or the old camera API. They belong to the camera in use, so read them
+     * again after switching.
+     */
+    @MainThread
+    @NonNull
+    public List<CameraLens> getLenses() {
+        return mCameraModule.getLenses();
+    }
+
+    /**
+     * Draws the preview, pictures and recordings from one lens, or with null, the default, lets the
+     * camera switch lenses as it zooms. A lens picked stays put: the zoom is held at its
+     * {@link CameraLens#getZoomRatio()}, and {@link #isZoomSupported()} says false meanwhile.
+     *
+     * <p>Picking one reconfigures the camera. A lens of the other camera is kept, and applies when
+     * that camera is in use again; meanwhile this camera behaves as with null.</p>
+     */
+    @MainThread
+    public void setLens(@Nullable CameraLens lens) {
+        if (postedToMainThread("setLens", () -> setLens(lens))) {
+            return;
+        }
+        mCameraModule.setLens(lens);
+    }
+
+    /** The lens picked, whether or not it is the camera in use's, or null. */
+    @MainThread
+    @Nullable
+    public CameraLens getLens() {
+        return mCameraModule.getLens();
     }
 
     /**
