@@ -150,6 +150,24 @@ final class MotionRecorder implements SensorEventListener {
     /** How close a movie frame must land to a frame heard of to match it: 2 ms. */
     private static final long MATCH_TOLERANCE_NS = 2_000_000L;
 
+    /**
+     * How close, finest first, a movie frame may land to a frame heard of for a clear match. A
+     * movie keeps each frame's capture time to the microsecond, so the right start lands most of
+     * its frames within 30 us, where Camera2's frames on an emulator come so evenly that within
+     * {@link #MATCH_TOLERANCE_NS} every start a whole frame off lands all of them too.
+     */
+    private static final long[] CLEAR_TOLERANCES_NS = {30_000L, 300_000L};
+
+    /** The fewest of a movie's frames a clear match lands. */
+    private static final int MIN_CLEAR_FRAMES = 6;
+
+    /**
+     * How many of the movie's first frames each try every frame heard of near the count as
+     * theirs, for a clear match. Camera2's recorder on API 28 stamps the movie's first frame
+     * up to 16 ms from when it was captured, though it keeps the rest to their capture times.
+     */
+    private static final int MATCH_SEEDS = 8;
+
     /** The most of a movie's frames matched against those heard of, evenly picked. */
     private static final int MATCH_FRAMES = 2_000;
 
@@ -1642,10 +1660,12 @@ final class MotionRecorder implements SensorEventListener {
 
     /**
      * When the movie's first frame was captured, by matching its frames against those heard of
-     * near where counting put it: the frame heard of, from {@link #MATCH_REACH_NS} before the
-     * count to the latest start, from which the most of the movie's frames land on frames heard
-     * of, the nearest to the count where several do. The count stands where no frame heard of is
-     * near it.
+     * near where counting put it, from {@link #MATCH_REACH_NS} before the count to the latest
+     * start. The finest of {@link #CLEAR_TOLERANCES_NS} at which one start clearly lands the most
+     * of them decides, as {@link #clearMatch} finds it. Otherwise it is the frame heard of from
+     * which the most of the movie's frames land within {@link #MATCH_TOLERANCE_NS} on frames
+     * heard of, the nearest to the count where several do. The count stands where no frame heard
+     * of is near it.
      *
      * @param countedNs where counting put the first frame, on the elapsed-realtime clock
      * @param latestNs the latest the first frame can have been captured, as
@@ -1667,6 +1687,12 @@ final class MotionRecorder implements SensorEventListener {
                     : (int) ((long) i * (frameTimesUs.length - 1) / (count - 1));
             offsetsNs[i] = captureNs(frameTimesUs[at] - frameTimesUs[0], timeScale);
         }
+        for (long toleranceNs : CLEAR_TOLERANCES_NS) {
+            long clear = clearMatch(countedNs, latestNs, heardNs, offsetsNs, toleranceNs);
+            if (clear != NO_MATCH) {
+                return clear;
+            }
+        }
         long best = countedNs;
         int bestScore = -1;
         int from = lowerBound(heardNs, countedNs - MATCH_REACH_NS);
@@ -1685,6 +1711,79 @@ final class MotionRecorder implements SensorEventListener {
             }
         }
         return best;
+    }
+
+    /** What {@link #clearMatch} says when no start stands out. */
+    private static final long NO_MATCH = Long.MIN_VALUE;
+
+    /**
+     * Where the movie's first frame stands on the clock if one start lands the most of its frames
+     * within a tolerance of frames heard of: at least a third of them, and
+     * {@link #MIN_CLEAR_FRAMES}, and twice as many as any other start no later than the latest.
+     * Each of the movie's first {@link #MATCH_SEEDS} frames tries every frame heard of within
+     * {@link #MATCH_REACH_NS} of where counting puts it. Where the first frame lands on a frame
+     * heard of, that is when it
+     * was captured; where its time was stamped off its capture, the start the others put it at,
+     * moved by how far, in the middle, they miss the frames heard of. {@link #NO_MATCH} where no
+     * start stands out.
+     *
+     * @param latestNs the latest the first frame can have been captured, as
+     *     {@link #latestStartNs} finds it
+     * @param offsetsNs how long after the movie's first frame each of its frames was captured
+     */
+    private static long clearMatch(long countedNs, long latestNs, @NonNull long[] heardNs,
+            @NonNull long[] offsetsNs, long toleranceNs) {
+        long best = NO_MATCH;
+        int bestScore = 0;
+        int nextScore = 0;
+        for (int seed = 0; seed < Math.min(offsetsNs.length, MATCH_SEEDS); seed++) {
+            long seedNs = countedNs + offsetsNs[seed];
+            int from = lowerBound(heardNs, seedNs - MATCH_REACH_NS);
+            for (int j = from; j < heardNs.length && heardNs[j] <= seedNs + MATCH_REACH_NS;
+                    j++) {
+                long startNs = heardNs[j] - offsetsNs[seed];
+                if (startNs > latestNs + toleranceNs) {
+                    break;
+                }
+                int score = 0;
+                for (long offsetNs : offsetsNs) {
+                    if (isHeard(heardNs, startNs + offsetNs, toleranceNs)) {
+                        score++;
+                    }
+                }
+                boolean nearBest = best != NO_MATCH
+                        && Math.abs(startNs - best) <= 2 * toleranceNs;
+                if (score > bestScore) {
+                    if (!nearBest) {
+                        nextScore = bestScore;
+                    }
+                    bestScore = score;
+                    best = startNs;
+                } else if (!nearBest && score > nextScore) {
+                    nextScore = score;
+                }
+            }
+        }
+        if (bestScore < MIN_CLEAR_FRAMES || 3 * bestScore < offsetsNs.length
+                || 2 * nextScore > bestScore) {
+            return NO_MATCH;
+        }
+        int first = lowerBound(heardNs, best - toleranceNs);
+        if (first < heardNs.length && heardNs[first] <= best + toleranceNs) {
+            return heardNs[first];
+        }
+        long[] missesNs = new long[bestScore];
+        int misses = 0;
+        for (long offsetNs : offsetsNs) {
+            long timeNs = best + offsetNs;
+            int at = lowerBound(heardNs, timeNs - toleranceNs);
+            if (misses < missesNs.length && at < heardNs.length
+                    && heardNs[at] <= timeNs + toleranceNs) {
+                missesNs[misses++] = heardNs[at] - timeNs;
+            }
+        }
+        Arrays.sort(missesNs, 0, misses);
+        return best + missesNs[misses / 2];
     }
 
     /**
@@ -1928,8 +2027,13 @@ final class MotionRecorder implements SensorEventListener {
 
     /** Whether a frame heard of was captured within {@link #MATCH_TOLERANCE_NS} of a time. */
     private static boolean isHeard(@NonNull long[] heardNs, long timeNs) {
-        int at = lowerBound(heardNs, timeNs - MATCH_TOLERANCE_NS);
-        return at < heardNs.length && heardNs[at] <= timeNs + MATCH_TOLERANCE_NS;
+        return isHeard(heardNs, timeNs, MATCH_TOLERANCE_NS);
+    }
+
+    /** Whether a frame heard of was captured within a tolerance of a time. */
+    private static boolean isHeard(@NonNull long[] heardNs, long timeNs, long toleranceNs) {
+        int at = lowerBound(heardNs, timeNs - toleranceNs);
+        return at < heardNs.length && heardNs[at] <= timeNs + toleranceNs;
     }
 
     /** The first index whose value is at least the given one, or the length. */
