@@ -2,4 +2,8 @@
 <resources>
     <!-- The last capture's thumbnail, round, beside the shutter -->
     <dimen name="last_capture_size">48dp</dimen>
+
+    <!-- A picture sent in the chat -->
+    <dimen name="chat_picture_width">200dp</dimen>
+    <dimen name="chat_picture_height">267dp</dimen>
 </resources>

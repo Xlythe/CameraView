@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A conversation, and a box to write in, with the quick photo's camera button beside it. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    tools:context=".ChatFragment">
+
+    <androidx.core.widget.NestedScrollView
+        android:id="@+id/chat_scroll"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:id="@+id/messages"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                style="@style/ChatBubble.Received"
+                android:text="@string/chat_received_1" />
+
+            <TextView
+                style="@style/ChatBubble.Sent"
+                android:text="@string/chat_sent_1" />
+
+            <TextView
+                style="@style/ChatBubble.Received"
+                android:text="@string/chat_received_2" />
+
+        </LinearLayout>
+
+    </androidx.core.widget.NestedScrollView>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="8dp">
+
+        <ImageButton
+            android:id="@+id/quick_photo"
+            style="@style/ChatButton"
+            android:contentDescription="@string/chat_quick_photo"
+            android:src="@drawable/ic_photo_camera" />
+
+        <EditText
+            android:id="@+id/message"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_marginHorizontal="8dp"
+            android:layout_weight="1"
+            android:background="@drawable/chat_field_background"
+            android:hint="@string/chat_hint"
+            android:importantForAutofill="no"
+            android:inputType="textShortMessage|textCapSentences"
+            android:paddingHorizontal="16dp" />
+
+        <ImageButton
+            android:id="@+id/send_message"
+            style="@style/ChatButton"
+            android:contentDescription="@string/chat_send"
+            android:src="@drawable/ic_send" />
+
+    </LinearLayout>
+
+</LinearLayout>
