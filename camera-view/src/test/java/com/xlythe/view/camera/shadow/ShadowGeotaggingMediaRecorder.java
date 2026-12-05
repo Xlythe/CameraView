@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.shadow;
 
 import android.graphics.SurfaceTexture;
+import android.hardware.Camera;
 import android.media.MediaRecorder;
 import android.view.Surface;
 
@@ -9,6 +10,7 @@ import androidx.annotation.Nullable;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.RealObject;
+import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowMediaRecorder;
 
 /**
@@ -22,6 +24,9 @@ import org.robolectric.shadows.ShadowMediaRecorder;
  *
  * <p>Its input surface is a new Surface object on every call, as the platform's is, so code that
  * tells surfaces apart by the object it was given is tested against that.</p>
+ *
+ * <p>Starting locks a {@link ShadowUnlockedCamera} it was given for the app again, as
+ * {@code start()} does from API 14.</p>
  */
 @Implements(MediaRecorder.class)
 public class ShadowGeotaggingMediaRecorder extends ShadowMediaRecorder {
@@ -81,6 +86,16 @@ public class ShadowGeotaggingMediaRecorder extends ShadowMediaRecorder {
     protected Surface getSurface() {
         super.getSurface();
         return new Surface(new SurfaceTexture(0));
+    }
+
+    @Implementation
+    @Override
+    protected void start() {
+        super.start();
+        Camera camera = getCamera();
+        if (camera != null && Shadow.extract(camera) instanceof ShadowUnlockedCamera) {
+            ((ShadowUnlockedCamera) Shadow.extract(camera)).lockForRecorder();
+        }
     }
 
     @Implementation

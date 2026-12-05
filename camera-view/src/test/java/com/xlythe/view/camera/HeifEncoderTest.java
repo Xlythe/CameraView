@@ -1,5 +1,6 @@
-package com.xlythe.view.camera.edit;
+package com.xlythe.view.camera;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -7,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.media.Image;
 
@@ -16,7 +18,11 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
+import java.util.Random;
 
 /**
  * How a picture is cut into tiles and turned into YUV for the encoder. The encoding itself
@@ -134,5 +140,89 @@ public class HeifEncoderTest {
         assertEquals(0, grid.tileHeight % 2);
         assertTrue(grid.tileWidth <= HeifEncoder.TILE);
         assertTrue(grid.tileHeight <= HeifEncoder.TILE);
+    }
+
+    /**
+     * A JPEG read a band at a time gives the encoder the same tiles as the picture decoded
+     * whole, at the edges too, where a tile reaches past the picture.
+     */
+    @Test
+    public void aJpegReadInBandsGivesTheSameTiles() throws Exception {
+        int width = 700;
+        int height = 530;
+        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                bitmap.setPixel(x, y, Color.rgb(x % 256, y % 256, (x + y) % 256));
+            }
+        }
+        File jpeg = File.createTempFile("bands", ".jpg");
+        jpeg.deleteOnExit();
+        try (FileOutputStream out = new FileOutputStream(jpeg)) {
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 100, out));
+        }
+        Bitmap decoded = BitmapFactory.decodeFile(jpeg.getPath());
+
+        HeifEncoder.Grid grid = HeifEncoder.gridFor(width, height);
+        int[] whole = new int[grid.tileWidth * grid.tileHeight];
+        int[] banded = new int[whole.length];
+        try (HeifEncoder.JpegPixels pixels = new HeifEncoder.JpegPixels(jpeg)) {
+            assertEquals(width, pixels.width());
+            assertEquals(height, pixels.height());
+            for (int row = 0; row < grid.rows; row++) {
+                for (int column = 0; column < grid.columns; column++) {
+                    int left = column * grid.tileWidth;
+                    int top = row * grid.tileHeight;
+                    HeifEncoder.readTile(decoded, left, top, grid.tileWidth, grid.tileHeight,
+                            whole);
+                    HeifEncoder.readTile(pixels, left, top, grid.tileWidth, grid.tileHeight,
+                            banded);
+                    assertArrayEquals("tile " + column + ", " + row, whole, banded);
+                }
+            }
+        }
+    }
+
+    /**
+     * The JPEG size a HEIF is budgeted half of: measured on the middle band and scaled to the
+     * whole, it tracks the picture's detail and the quality, and lands near the JPEG's real size.
+     */
+    @Test
+    public void theJpegSizeIsMeasuredFromTheMiddleBand() throws Exception {
+        int width = 640;
+        int height = 1600;
+        Random random = new Random(7);
+        Bitmap detailed = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Bitmap flat = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                int grey = 96 + random.nextInt(64);
+                detailed.setPixel(x, y, Color.rgb(grey, grey, grey));
+                flat.setPixel(x, y, Color.rgb(128, 128, 128));
+            }
+        }
+        File detailedJpeg = jpeg(detailed);
+        File flatJpeg = jpeg(flat);
+        ByteArrayOutputStream whole = new ByteArrayOutputStream();
+        assertTrue(detailed.compress(Bitmap.CompressFormat.JPEG, 95, whole));
+
+        try (HeifEncoder.JpegPixels pixels = new HeifEncoder.JpegPixels(detailedJpeg);
+                HeifEncoder.JpegPixels plain = new HeifEncoder.JpegPixels(flatJpeg)) {
+            long measured = pixels.jpegBytesAt(95);
+            assertTrue("detail costs more than a flat grey",
+                    measured > 4 * plain.jpegBytesAt(95));
+            assertTrue("a lower quality costs less", measured > pixels.jpegBytesAt(50));
+            assertTrue("near the real size: " + measured + " against " + whole.size(),
+                    measured > whole.size() * 0.75 && measured < whole.size() * 1.33);
+        }
+    }
+
+    private static File jpeg(Bitmap bitmap) throws Exception {
+        File file = File.createTempFile("budget", ".jpg");
+        file.deleteOnExit();
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 100, out));
+        }
+        return file;
     }
 }

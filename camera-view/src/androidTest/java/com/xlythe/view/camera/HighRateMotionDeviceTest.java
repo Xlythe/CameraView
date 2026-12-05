@@ -132,7 +132,7 @@ public final class HighRateMotionDeviceTest {
         List<Long> times = new ArrayList<>();
         for (MediaTags.MotionSample sample : samples) {
             if (sample.getType() == type) {
-                times.add(sample.getTimeUs());
+                times.add(sample.getTime(TimeUnit.MICROSECONDS));
             }
         }
         if (times.size() < 2) {

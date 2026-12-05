@@ -6,6 +6,8 @@ import android.graphics.Rect;
 
 import androidx.exifinterface.media.ExifInterface;
 
+import com.xlythe.view.camera.JpegXl;
+
 import java.io.Closeable;
 import java.io.File;
 import java.io.FileInputStream;
@@ -144,10 +146,45 @@ public final class TiledRawProbe {
             if (raw == null || !raw.linearRaw) {
                 throw new IOException("No JPEG XL linear raw larger than the previews");
             }
-            return JxlTiles.developRegion(channel, raw, LinearRaws.recipe(channel, raw),
-                    LinearRaws.linearization(channel, raw), new Rect(left, top, right, bottom),
-                    sampleSize);
+            return JxlTiles.developRegion(channel, raw, LinearRaws.of(channel, raw),
+                    new Rect(left, top, right, bottom), sampleSize);
         }
+    }
+
+    /**
+     * The largest JPEG XL linear raw in a DNG developed whole as an add-on that doesn't correct
+     * would: optional opcodes skipped, rendered with the profile's look where this add-on renders
+     * looks, so it compares with a corrected development; or null where such an add-on refuses
+     * it, as for interleaving.
+     */
+    public static Bitmap developLinearUncorrected(File dng, int sampleSize) throws IOException {
+        try (FileInputStream in = new FileInputStream(dng)) {
+            FileChannel channel = in.getChannel();
+            RawPreview.Found raw = linearRaw(channel);
+            LinearRaws.Recipe recipe;
+            try {
+                recipe = LinearRaws.of(channel, raw, true, false, JpegXl.canRenderLooks());
+            } catch (IOException refused) {
+                return null;
+            }
+            return JxlTiles.develop(channel, raw, recipe, sampleSize);
+        }
+    }
+
+    /** Whether the largest JPEG XL linear raw in a DNG develops with corrections. */
+    public static boolean isLinearCorrected(File dng) throws IOException {
+        try (FileInputStream in = new FileInputStream(dng)) {
+            FileChannel channel = in.getChannel();
+            return LinearRaws.of(channel, linearRaw(channel)).corrections != null;
+        }
+    }
+
+    private static RawPreview.Found linearRaw(FileChannel channel) throws IOException {
+        RawPreview.Found raw = RawPreview.find(channel, true, true, false);
+        if (raw == null || !raw.linearRaw) {
+            throw new IOException("No JPEG XL linear raw larger than the previews");
+        }
+        return raw;
     }
 
     /**

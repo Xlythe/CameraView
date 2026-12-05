@@ -477,8 +477,8 @@ public class FaceMaskCameraViewTest {
 
         @NonNull
         @Override
-        public List<float[]> detect(@NonNull Bitmap upright, long timestampMillis) {
-            return Collections.emptyList();
+        public FaceTracker.Found detect(@NonNull Bitmap upright, long timestampMillis) {
+            return new FaceTracker.Found(Collections.emptyList(), null);
         }
 
         @Override
