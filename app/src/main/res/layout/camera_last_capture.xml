@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The last capture, which opens the viewer; while a video records, pause takes its place. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="56dp"
+    android:layout_height="56dp">
+
+    <com.google.android.material.imageview.ShapeableImageView
+        android:id="@+id/last_capture"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_gravity="center"
+        android:background="@color/camera_control"
+        android:contentDescription="@string/camera_last_capture"
+        android:enabled="false"
+        android:foreground="?attr/selectableItemBackgroundBorderless"
+        android:padding="1dp"
+        android:scaleType="centerCrop"
+        app:shapeAppearance="@style/ShapeAppearance.App.Circle"
+        app:strokeColor="@android:color/white"
+        app:strokeWidth="2dp" />
+
+    <ImageButton
+        android:id="@+id/pause"
+        style="@style/CameraBarButton"
+        android:layout_width="56dp"
+        android:layout_height="56dp"
+        android:background="@drawable/camera_control_background"
+        android:contentDescription="@string/camera_pause"
+        android:src="@drawable/ic_pause"
+        android:visibility="gone" />
+
+</FrameLayout>
