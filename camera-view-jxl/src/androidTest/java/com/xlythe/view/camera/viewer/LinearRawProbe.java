@@ -48,13 +48,15 @@ public final class LinearRawProbe {
         }
     }
 
-    /** That linear raw, developed by its recipe at a sample size, as MediaView develops it. */
+    /**
+     * That linear raw, developed by its recipe at a sample size, with its corrections where it
+     * has them, as MediaView develops it.
+     */
     public static Bitmap develop(File dng, int sampleSize) throws IOException {
         try (FileInputStream in = new FileInputStream(dng)) {
             FileChannel channel = in.getChannel();
             RawPreview.Found raw = find(channel);
-            return JxlTiles.develop(channel, raw, LinearRaws.recipe(channel, raw),
-                    LinearRaws.linearization(channel, raw), sampleSize);
+            return JxlTiles.develop(channel, raw, LinearRaws.of(channel, raw), sampleSize);
         }
     }
 

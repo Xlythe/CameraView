@@ -34,6 +34,8 @@ import com.xlythe.view.camera.DrawnPictures;
 import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifNoRoomException;
+import com.xlythe.view.camera.HeifPictures;
+import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.PendingPicture;
 import com.xlythe.view.camera.RawCapturePairer;
 import com.xlythe.view.camera.gl.FrameRenderThread;
@@ -726,6 +728,7 @@ class PictureSession extends PreviewSession {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
         builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
         applyExposureCompensation(builder);
+        applyManualFocus(builder);
         applyWhiteBalance(builder);
         MeteringRectangle metering = mMeteringRectangle;
         Rect cropRegion = mCropRegion;
@@ -736,12 +739,22 @@ class PictureSession extends PreviewSession {
             cropRegion = toMaximumResolution(cropRegion);
         }
         if (metering != null) {
-            builder.set(CaptureRequest.CONTROL_AE_REGIONS, new MeteringRectangle[]{metering});
             builder.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{metering});
+        }
+        MeteringRectangle[] exposure = getModule().meteringRegions(mMeteringRectangle);
+        if (exposure != null && Build.VERSION.SDK_INT >= 31
+                && mPictureSurface.isMaximumResolution()) {
+            exposure = toMaximumResolution(exposure);
+        }
+        if (exposure != null) {
+            builder.set(CaptureRequest.CONTROL_AE_REGIONS, exposure);
         }
         applyZoom(builder, cropRegion);
         applyStabilization(builder);
-        builder.set(CaptureRequest.JPEG_QUALITY, (byte) getPictureQuality());
+        applyProcessing(builder);
+        // The camera compresses its own HEIC at this quality too.
+        builder.set(CaptureRequest.JPEG_QUALITY, (byte) (mPictureSurface.isHeic()
+                ? getPictureQuality() : getModule().stillJpegQuality()));
         if (Build.VERSION.SDK_INT >= 26 && isZeroShutterLagSupported()) {
             // Set either way, since some still templates turn it on themselves. A RAW frame
             // taken from the buffer carries that frame's timestamp, and so does its result,
@@ -1353,7 +1366,8 @@ class PictureSession extends PreviewSession {
             // Read now rather than on the writer's thread, because the camera can close before
             // the writer runs and the fix it was following goes with it.
             Location location = getModule().getLocation();
-            new DrawnImageSaver(getContext(), location, bitmap, file, getPictureQuality(),
+            new DrawnImageSaver(getContext(), location, bitmap, file,
+                    getModule().stillJpegQuality(),
                     mExifParameters) {
                 @UiThread
                 @Override
@@ -1422,6 +1436,20 @@ class PictureSession extends PreviewSession {
             return DrawnPictures.write(mContext, mBitmap, mFile, mQuality, mExifParameters,
                     mLocation);
         }
+    }
+
+    /** Metering regions moved onto the unbinned sensor, leaving out any that cannot be. */
+    @RequiresApi(31)
+    @NonNull
+    private MeteringRectangle[] toMaximumResolution(@NonNull MeteringRectangle[] regions) {
+        List<MeteringRectangle> converted = new ArrayList<>();
+        for (MeteringRectangle region : regions) {
+            MeteringRectangle maximum = toMaximumResolution(region);
+            if (maximum != null) {
+                converted.add(maximum);
+            }
+        }
+        return converted.toArray(new MeteringRectangle[0]);
     }
 
     /**
@@ -1534,19 +1562,15 @@ class PictureSession extends PreviewSession {
             }
 
             try {
-                Exif exif = new Exif(mFile);
-                exif.attachTimestamp();
-                exif.attachCaptureDevice(mContext);
-                exif.attachThumbnail();
-                mExifParameters.applyTo(exif);
-                exif.rotate(mOrientation);
-                if (mIsReversed) {
-                    exif.flipHorizontally();
+                if (MediaTags.open(mFile).getFormat() == MediaTags.FORMAT_HEIF) {
+                    // The camera's own HEIC, tagged as its JPEG would be. A HEIF's thumbnail is
+                    // an item of its own, which the camera writes or not.
+                    HeifPictures.editExif(mFile, exif -> tag(exif, false /* thumbnail */));
+                } else {
+                    Exif exif = new Exif(mFile);
+                    tag(exif, true /* thumbnail */);
+                    exif.save();
                 }
-                if (mLocation != null) {
-                    exif.attachLocation(mLocation);
-                }
-                exif.save();
             } catch (ExifNoRoomException e) {
                 // The picture keeps everything else, and is never failed over its metadata.
                 Log.w(TAG, "Saved the picture without some of its Exif tags", e);
@@ -1557,11 +1581,29 @@ class PictureSession extends PreviewSession {
             return true;
         }
 
+        /** Adds what the camera's own Exif leaves out. */
+        private void tag(@NonNull Exif exif, boolean thumbnail) {
+            exif.attachTimestamp();
+            exif.attachCaptureDevice(mContext);
+            if (thumbnail) {
+                exif.attachThumbnail();
+            }
+            mExifParameters.applyTo(exif);
+            exif.rotate(mOrientation);
+            if (mIsReversed) {
+                exif.flipHorizontally();
+            }
+            if (mLocation != null) {
+                exif.attachLocation(mLocation);
+            }
+        }
+
         @Nullable
         private static byte[] toByteArray(Image image) {
             byte[] data = null;
             if (image.getFormat() == ImageFormat.JPEG
-                    || (Build.VERSION.SDK_INT >= 34 && image.getFormat() == ImageFormat.JPEG_R)) {
+                    || (Build.VERSION.SDK_INT >= 34 && image.getFormat() == ImageFormat.JPEG_R)
+                    || (Build.VERSION.SDK_INT >= 29 && image.getFormat() == ImageFormat.HEIC)) {
                 Image.Plane[] planes = image.getPlanes();
                 ByteBuffer buffer = planes[0].getBuffer();
                 data = new byte[buffer.capacity()];
@@ -1786,7 +1828,10 @@ class PictureSession extends PreviewSession {
         @Nullable
         private Runnable mOnBurstFrame;
 
-        /** What {@link #mImageReader} was made for: JPEG, or JPEG_R for Ultra HDR. */
+        /**
+         * What {@link #mImageReader} was made for: JPEG, JPEG_R for Ultra HDR, or the camera's
+         * own HEIC for HEIF.
+         */
         private int mImageFormat = IMAGE_FORMAT_DEFAULT;
 
         /**
@@ -1832,8 +1877,9 @@ class PictureSession extends PreviewSession {
         }
 
         /**
-         * JPEG_R where Ultra HDR is asked for and this camera writes it. Asked again each time,
-         * because a lens or colour space that changed since the request may not support it.
+         * JPEG_R where Ultra HDR is asked for and this camera writes it, and HEIC where HEIF is
+         * and this camera writes its own. Asked again each time, because a lens or colour space
+         * that changed since the request may not support it.
          */
         private int chooseImageFormat(boolean ultraHdrAllowed) {
             if (ultraHdrAllowed && Build.VERSION.SDK_INT >= 34
@@ -1841,7 +1887,15 @@ class PictureSession extends PreviewSession {
                     && mCameraView.isPictureFormatSupported(CameraView.PictureFormat.ULTRA_HDR)) {
                 return ImageFormat.JPEG_R;
             }
+            if (Build.VERSION.SDK_INT >= 29 && mCameraView.writesOwnHeic()) {
+                return ImageFormat.HEIC;
+            }
             return getImageFormat(getQuality());
+        }
+
+        /** Whether the reader takes the camera's own HEIC. */
+        boolean isHeic() {
+            return Build.VERSION.SDK_INT >= 29 && mImageFormat == ImageFormat.HEIC;
         }
 
         void initializePicture(File file, ExifCaptureParameters exifParameters,

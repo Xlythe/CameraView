@@ -12,6 +12,7 @@ import android.util.Log;
 import android.util.Size;
 import android.view.Surface;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
@@ -282,6 +283,20 @@ public final class FrameRenderThread {
     @Nullable private Texture2dProgram mToneMapProgram;
     /** Draws an HLG frame for {@link GlFrame#drawCameraFrame}. Made with {@link #mHdrInput}. */
     @Nullable private Texture2dProgram mHlgFrameProgram;
+    /**
+     * Whether an HLG stream is recorded in log: the encoder is shown the canvas encoded with
+     * {@link LogCurve}, and every other output the same log through {@link LogCurve#look}.
+     */
+    private volatile boolean mLogEncoding;
+    /** Encodes a 10-bit HLG canvas in log, for the encoder. Made with {@link #mHdrInput}. */
+    @Nullable private Texture2dProgram mLogProgram;
+    /**
+     * Shows a 10-bit HLG canvas on an SDR output as the log LUT shows the recording: encoded in
+     * log, then looked up in the LUT. Made the first time a log recording draws.
+     */
+    @Nullable private Texture2dProgram mLogPreviewProgram;
+    /** Uploads the log LUT for {@link #mLogPreviewProgram} and binds it. Render thread only. */
+    @Nullable private LookShader mLogLookShader;
     /** Whether the thread came up able to draw an HLG stream. */
     private volatile boolean mHdrInputReady;
     /** Whether the thread came up able to draw that stream onto an HLG window as well. */
@@ -374,6 +389,23 @@ public final class FrameRenderThread {
     /** Whether {@link #setHdrInputAllowed} asked for an HLG stream to be drawable. */
     public boolean isHdrInputAllowed() {
         return mHdrInputAllowed;
+    }
+
+    /**
+     * Records an HLG stream in log ({@link LogCurve}): encoder outputs are shown the canvas
+     * encoded in log, and every other output the log through its LUT, so the preview shows what
+     * the LUT makes of the recording. HLG windows other than encoders are not for a log
+     * recording, which the backend shows on SDR outputs. Takes effect from the next frame.
+     */
+    @AnyThread
+    public void setLogEncoding(boolean log) {
+        mLogEncoding = log;
+    }
+
+    /** Whether {@link #setLogEncoding} asked for log. */
+    @AnyThread
+    public boolean isLogEncoding() {
+        return mLogEncoding;
     }
 
     /**
@@ -1016,6 +1048,48 @@ public final class FrameRenderThread {
     }
 
     /**
+     * Stops the renderer and lets it go, leaving the thread, the context and the camera's texture
+     * up: frames are drawn unchanged from then on.
+     *
+     * <p>Blocks until {@link FrameRenderer#onRendererStopped} has returned, so that the same
+     * renderer can be started on another thread next. A renderer keeps what it made in fields,
+     * and stopping it after another thread had started it would throw away what that thread
+     * made. Work posted before this, such as outputs being removed, has run by then too.</p>
+     */
+    public void stopFrameRenderer() {
+        Handler handler = mHandler;
+        if (handler == null) {
+            return;
+        }
+        CountDownLatch stopped = new CountDownLatch(1);
+        handler.post(() -> {
+            try {
+                // Drawn while the renderer is still up, rather than lost or drawn without it.
+                drawMaskedStillNow();
+                FrameRenderer renderer = mRenderer;
+                mRenderer = null;
+                EglCore egl = mEgl;
+                if (renderer != null && egl != null && mProgram != null) {
+                    egl.makeCurrent();
+                    renderer.onRendererStopped();
+                }
+            } catch (RuntimeException error) {
+                Log.w(TAG, "A frame renderer threw on the way out", error);
+            } finally {
+                stopped.countDown();
+            }
+        });
+        try {
+            if (!stopped.await(START_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                Log.w(TAG, "Timed out stopping the frame renderer");
+            }
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            Log.w(TAG, "Interrupted stopping the frame renderer", error);
+        }
+    }
+
+    /**
      * Shuts the thread down and gives the context, the texture and every output back.
      *
      * <p>Blocks until the GL thread has finished, because what comes next is usually the camera
@@ -1128,6 +1202,7 @@ public final class FrameRenderThread {
                 probe.release();
             }
             mToneMapProgram = new Texture2dProgram(TONE_MAP_SHADER);
+            mLogProgram = new Texture2dProgram(LOG_SHADER);
             mHlgFrameProgram = new Texture2dProgram();
             if (mFrame != null) {
                 mFrame.setProgram2d(mHlgFrameProgram);
@@ -1154,6 +1229,71 @@ public final class FrameRenderThread {
             + "void main() {\n"
             + "  gl_FragColor = vec4(hlgToSdr(texture2D(uTexture, vTextureCoordinate).rgb), 1.0);\n"
             + "}\n";
+
+    /** Encodes an HLG canvas in log, as a log recording's encoder is shown it. */
+    static final String LOG_SHADER =
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+            + "precision highp float;\n"
+            + "#else\n"
+            + "precision mediump float;\n"
+            + "#endif\n"
+            + "uniform sampler2D uTexture;\n"
+            + "varying vec2 vTextureCoordinate;\n"
+            + LogCurve.TO_LOG
+            + "void main() {\n"
+            + "  gl_FragColor = vec4(hlgToLog(texture2D(uTexture, vTextureCoordinate).rgb), 1.0);\n"
+            + "}\n";
+
+    /**
+     * Shows an HLG canvas as a log recording's LUT shows it: encoded in log, then looked up in
+     * the LUT, which {@link LookShader} binds.
+     */
+    static final String LOG_PREVIEW_SHADER =
+            LookShader.PRECISION
+            + "uniform sampler2D uTexture;\n"
+            + "varying vec2 vTextureCoordinate;\n"
+            + LogCurve.TO_LOG
+            + LookShader.FUNCTIONS
+            + "void main() {\n"
+            + "  vec3 encoded = hlgToLog(texture2D(uTexture, vTextureCoordinate).rgb);\n"
+            + "  gl_FragColor = vec4(lookUpTable(encoded), 1.0);\n"
+            + "}\n";
+
+    /**
+     * The program that shows an HLG canvas on an SDR output: through the log LUT while
+     * {@link #mLogEncoding}, and otherwise tone-mapped. Null where neither can be made.
+     */
+    @Nullable
+    private Texture2dProgram sdrProgram() {
+        if (!mLogEncoding) {
+            return mToneMapProgram;
+        }
+        if (mLogPreviewProgram == null) {
+            try {
+                Look look = LogCurve.look();
+                LookShader shader = new LookShader();
+                mLogPreviewProgram = new Texture2dProgram(LOG_PREVIEW_SHADER,
+                        new Texture2dProgram.Uniforms() {
+                            @Override
+                            public void start(int program) {
+                                shader.start(program);
+                            }
+
+                            @Override
+                            public void bind() {
+                                shader.bind(look, 1, 1, 1, 0f);
+                            }
+                        });
+                mLogLookShader = shader;
+            } catch (RuntimeException error) {
+                Log.w(TAG, "The log LUT can't be drawn here, so the preview is tone-mapped",
+                        error);
+                mLogEncoding = false;
+                return mToneMapProgram;
+            }
+        }
+        return mLogPreviewProgram;
+    }
 
     /**
      * Converts the preview frame just consumed, if it is HLG, setting {@link #mHlgFrameTexture}.
@@ -1445,12 +1585,17 @@ public final class FrameRenderThread {
         GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
         GLES20.glDisable(GLES20.GL_BLEND);
         if (output.mHlg) {
-            showOnHlgWindow(output, canvas.getTexture(), asShown);
+            showOnHlgWindow(output, canvas.getTexture(), asShown,
+                    mLogEncoding && output.mEncoder ? mLogProgram : mCanvasProgram);
+            return;
+        }
+        Texture2dProgram sdr = sdrProgram();
+        if (sdr == null) {
             return;
         }
         GLES20.glClearColor(0f, 0f, 0f, 1f);
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-        toneMap.draw(canvas.getTexture(), asShown,
+        sdr.draw(canvas.getTexture(), asShown,
                 new int[] {0, 0, output.mSize.getWidth(), output.mSize.getHeight()});
     }
 
@@ -1477,9 +1622,8 @@ public final class FrameRenderThread {
      * drawing only once it has finished.
      */
     private void showOnHlgWindow(@NonNull Output output, int canvasTexture,
-            @NonNull float[] asShown) {
+            @NonNull float[] asShown, @Nullable Texture2dProgram program) {
         EglCore egl = mEgl;
-        Texture2dProgram program = mCanvasProgram;
         EGLSurface surface = output.mEglSurface;
         if (egl == null || program == null || surface == null) {
             return;
@@ -1610,6 +1754,18 @@ public final class FrameRenderThread {
         if (mToneMapProgram != null) {
             mToneMapProgram.release();
             mToneMapProgram = null;
+        }
+        if (mLogProgram != null) {
+            mLogProgram.release();
+            mLogProgram = null;
+        }
+        if (mLogPreviewProgram != null) {
+            mLogPreviewProgram.release();
+            mLogPreviewProgram = null;
+        }
+        if (mLogLookShader != null) {
+            mLogLookShader.stop();
+            mLogLookShader = null;
         }
         if (mHlgFrameProgram != null) {
             mHlgFrameProgram.release();
