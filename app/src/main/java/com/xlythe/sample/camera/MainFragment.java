@@ -57,6 +57,9 @@ import java.util.concurrent.Executors;
  * sheet ({@link CameraSettingsSheet}), and the last capture, which opens the viewer.</p>
  */
 public class MainFragment extends CameraFragment implements CameraSettingsSheet.Host {
+    /** How faint a control is while it can't be used. */
+    private static final float DISABLED_ALPHA = 0.38f;
+
     /** How long the preview takes to come back after blinking for a picture. */
     private static final long SHUTTER_BLINK_MILLIS = 150;
 
@@ -650,7 +653,10 @@ public class MainFragment extends CameraFragment implements CameraSettingsSheet.
         }
         View view = getView();
         if (view != null) {
-            view.findViewById(com.xlythe.view.camera.R.id.toggle).setEnabled(allowed);
+            View toggle = view.findViewById(com.xlythe.view.camera.R.id.toggle);
+            toggle.setEnabled(allowed);
+            // Its icon is its background, which has no disabled look of its own.
+            toggle.setAlpha(allowed ? 1f : DISABLED_ALPHA);
             view.findViewById(R.id.settings).setEnabled(allowed);
         }
     }
