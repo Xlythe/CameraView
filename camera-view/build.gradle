@@ -301,6 +301,12 @@ dependencies {
     // detector reports itself unavailable without one.
     compileOnly 'com.google.mlkit:face-detection:[16.1.7,)'
     testImplementation 'com.google.mlkit:face-detection:[16.1.7,)'
+    // ObjectSelector's subject segmentation, which finds every foreground subject without a tap,
+    // is the app's to add in either build, and selection falls back to the selfie segmenter
+    // without it. Left out of rangedModules like segmentation-selfie: it has only ever shipped
+    // betas. compileOnly, so no app resolves it through this library.
+    compileOnly 'com.google.android.gms:play-services-mlkit-subject-segmentation:[16.0.0-beta1,)'
+    testImplementation 'com.google.android.gms:play-services-mlkit-subject-segmentation:[16.0.0-beta1,)'
     // MediaPipe's vision tasks drive PalmDetector's gesture recognizer. Optional in both builds,
     // as ML Kit is in the core one: the app adds it, with the model, and the API that needs it
     // reports itself unavailable without it. Nothing of MediaPipe's appears in this library's own
@@ -311,6 +317,9 @@ dependencies {
         // The device tests load the real model, which is pushed to the device rather than kept
         // here. Not in the core build, whose test app's minSdk MediaPipe's is above.
         androidTestImplementation 'com.google.mediapipe:tasks-vision:[1.2.3,)'
+        // SubjectSelectionDeviceTest runs the real subject segmenter; Play services brings its
+        // model.
+        androidTestImplementation 'com.google.android.gms:play-services-mlkit-subject-segmentation:[16.0.0-beta1,)'
     }
     // Text recognition is optional in every build: each script is a model of several megabytes,
     // so the app adds the ones it reads, and TextRecognizer#isAvailable says which it has. Both
