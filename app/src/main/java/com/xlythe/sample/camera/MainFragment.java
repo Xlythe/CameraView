@@ -656,6 +656,10 @@ public class MainFragment extends CameraFragment {
         wind.setChecked(cameraView.isWindNoiseReductionEnabled());
         wind.setOnCheckedChangeListener(
                 (button, checked) -> cameraView.setWindNoiseReductionEnabled(checked));
+        CheckBox robot = view.findViewById(R.id.robot_recording_voice);
+        robot.setChecked(cameraView.getVoice() == CameraView.VOICE_ROBOT);
+        robot.setOnCheckedChangeListener((button, checked) -> cameraView.setVoice(
+                checked ? CameraView.VOICE_ROBOT : CameraView.VOICE_NONE));
         if (mAudioLevel != null) {
             cameraView.setOnAudioLevelListener(mAudioLevel::show);
         }

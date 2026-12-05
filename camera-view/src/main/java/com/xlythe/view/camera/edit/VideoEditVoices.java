@@ -10,6 +10,7 @@ import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.audio.BaseAudioProcessor;
 import androidx.media3.common.util.UnstableApi;
 
+import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.stream.VoiceEffects;
 
 import java.nio.ByteBuffer;
@@ -47,17 +48,17 @@ final class VideoEditVoices {
 
     private VideoEditVoices() {}
 
-    /** The processor for a voice, or null for {@link VideoEdits#VOICE_NONE}. */
+    /** The processor for a voice, or null for {@link CameraView#VOICE_NONE}. */
     @Nullable
-    static AudioProcessor of(@VideoEdits.Voice int voice) {
+    static AudioProcessor of(@CameraView.Voice int voice) {
         switch (voice) {
-            case VideoEdits.VOICE_ROBOT:
+            case CameraView.VOICE_ROBOT:
                 return new Robot();
-            case VideoEdits.VOICE_ECHO:
+            case CameraView.VOICE_ECHO:
                 return new Echo();
-            case VideoEdits.VOICE_PHONE:
+            case CameraView.VOICE_PHONE:
                 return new Phone();
-            case VideoEdits.VOICE_NONE:
+            case CameraView.VOICE_NONE:
             default:
                 return null;
         }
