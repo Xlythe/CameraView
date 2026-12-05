@@ -645,7 +645,7 @@ private fun RecordingTime(paused: Boolean, modifier: Modifier = Modifier) {
     }
     val seconds = elapsed / 1000
     Text(
-        "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}",
+        "${(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}",
         color = Color.White,
         style = MaterialTheme.typography.labelLarge,
         modifier = modifier.clip(RoundedCornerShape(14.dp)).background(RecordRed)
