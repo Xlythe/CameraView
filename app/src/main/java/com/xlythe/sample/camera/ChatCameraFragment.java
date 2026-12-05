@@ -47,6 +47,16 @@ public class ChatCameraFragment extends CameraFragment {
         setMaxVideoDuration(MAX_VIDEO_DURATION_MILLIS);
     }
 
+    @Override
+    protected void onRecordStart() {
+        showRecording(true);
+    }
+
+    @Override
+    protected void onRecordStop() {
+        showRecording(false);
+    }
+
     /** Called once a sent photo is filed in the gallery. */
     @Override
     public void onImageSaved(@NonNull Uri uri) {
@@ -63,6 +73,15 @@ public class ChatCameraFragment extends CameraFragment {
     public void onFailure() {
         if (getContext() != null) {
             Toast.makeText(getContext(), R.string.camera_failed, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** Turns the shutter red while a hold records, and white again once it's let go. */
+    @MainThread
+    private void showRecording(boolean recording) {
+        View view = getView();
+        if (view != null) {
+            view.findViewById(com.xlythe.view.camera.R.id.capture).setActivated(recording);
         }
     }
 
