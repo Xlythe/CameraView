@@ -452,6 +452,33 @@ abstract class SessionImpl implements Camera2Module.Session {
     }
 
     /**
+     * A request for frames an encoder takes, built from the record template.
+     *
+     * <p>Some phones get that template wrong: they lag, stretch, freeze or underexpose the preview
+     * beside it, or record noise. CameraX sends those the preview's capture intent instead, or on
+     * a TCL the preview's template, and so do we.</p>
+     *
+     * @param namesRecordIntent whether the request names the record intent itself rather than
+     *     leaving it to the template, as a stream's does
+     */
+    @NonNull
+    CaptureRequest.Builder newRecordingRequestBuilder(@NonNull CameraDevice device,
+            boolean namesRecordIntent) throws CameraAccessException {
+        CameraCharacteristics characteristics = mCamera2Module.getCameraCharacteristics();
+        CaptureRequest.Builder builder = device.createCaptureRequest(
+                Camera2Quirks.RECORD_TEMPLATE_UNDEREXPOSES.matches(characteristics)
+                        ? CameraDevice.TEMPLATE_PREVIEW : CameraDevice.TEMPLATE_RECORD);
+        if (Camera2Quirks.recordsWithPreviewIntent(characteristics)) {
+            builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,
+                    CaptureRequest.CONTROL_CAPTURE_INTENT_PREVIEW);
+        } else if (namesRecordIntent) {
+            builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,
+                    CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD);
+        }
+        return builder;
+    }
+
+    /**
      * The repeating request as this session builds it, for a one-off request such as a focus
      * trigger to start from, or null for a session that sends none.
      */
