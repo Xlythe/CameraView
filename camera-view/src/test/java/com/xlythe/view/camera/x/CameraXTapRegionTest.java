@@ -90,6 +90,8 @@ public class CameraXTapRegionTest {
         ShadowConfigurableCameraDevice.reset();
         ShadowInjectableImageReader.reset();
         ShadowFrameSurfaceTexture.reset();
+        // A provider left by an earlier test class describes that test's cameras and display.
+        FakeCameraXHost.shutDownCameraX();
         shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.CAMERA);
         CameraView.setDefaultBackend(CameraView.Backend.CAMERA_X);
         host = new FakeCameraXHost();
