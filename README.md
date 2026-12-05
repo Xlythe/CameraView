@@ -78,7 +78,7 @@ videoConfirmationEnabled [boolean], matchPreviewAspectRatioEnabled [boolean], zo
 shutterSoundEnabled [boolean], shutterSound [raw resource], pictureQuality [1 to 100], colorSpace
 [srgb, displayP3], pictureFormat [jpeg, ultraHdr, raw, rawJpeg, heif], exposureCompensation
 [minExposureCompensation to maxExposureCompensation, in steps of exposureCompensationStep EV],
-torchEnabled [boolean], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch,
+torchEnabled [boolean], dynamicRange [sdr, hdr, log], extension [none, bokeh, hdr, night, faceRetouch,
 auto], stabilizationEnabled [boolean], stabilizationMode [off, standard, preview, optical, or null
 for the best available], noiseReduction and sharpening [auto, off, fast, highQuality],
 lowLightBoostEnabled [boolean], motionPhotoEnabled [boolean], timeLapseSpeed [1 or more],
@@ -324,7 +324,7 @@ CameraView includes the optional attributes quality [max, high, medium, low],
 flash [auto, on, off], lensFacing [back, front, external], maxVideoDuration [milliseconds],
 maxVideoSize [bytes], confirmImages [boolean], confirmVideos [boolean],
 pinchToZoomEnabled [boolean], matchPreviewAspectRatio [boolean], shutterSoundEnabled [boolean],
-shutterSound [raw resource], dynamicRange [sdr, hdr], extension [none, bokeh, hdr, night, faceRetouch, auto],
+shutterSound [raw resource], dynamicRange [sdr, hdr, log], extension [none, bokeh, hdr, night, faceRetouch, auto],
 stabilizationEnabled [boolean], exposureCompensation [integer], torchEnabled [boolean],
 lowLightBoostEnabled [boolean] and motionPhotoEnabled [boolean].
 ```xml
@@ -415,6 +415,21 @@ comes back when the HDR preview ends, the camera closes or the view is removed f
 The preview is drawn as an SDR one is, so the view and its parents clip, turn and mirror it as
 before. While the view or a parent is faded, or the window is translucent, the window keeps its
 own mode and the preview shows tone-mapped, exactly as before.
+
+dynamicRange set to LOG records a flat log recording for grading, in 10 bits: the camera's HLG
+encoded with Apple Log's published curve, in BT.2020's primaries, which grading tools read as
+Apple Log. The preview shows it through the LUT ColorLut.logLut(context) hands out, a 33-point
+.cube from the curve to sRGB, copied into the app's cache, so it looks as the graded recording
+will. Hand the LUT to an editor with the recording, or read it with ColorLut.fromCube. Pictures
+are taken as they would be in SDR.
+```java
+if (mCameraView.isDynamicRangeSupported(CameraView.DynamicRange.LOG)) {
+  mCameraView.setDynamicRange(CameraView.DynamicRange.LOG);
+}
+Uri lut = ColorLut.logLut(context); // off the main thread
+```
+In Compose, set settings.dynamicRange to DynamicRange.LOG, and ask the controller for the LUT with
+the suspending getLogLut().
 
 CameraView's methods are rather straight forward. Again, if you're using CameraFragment, it will
 handle binding the Views to the appropriate methods on CameraView.

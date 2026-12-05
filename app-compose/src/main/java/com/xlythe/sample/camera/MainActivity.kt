@@ -109,6 +109,7 @@ import com.xlythe.view.camera.CaptureResult
 import com.xlythe.compose.camera.Camera
 import com.xlythe.compose.camera.rememberCameraController
 import com.xlythe.compose.camera.rememberCameraSettings
+import com.xlythe.compose.camera.DynamicRange
 import com.xlythe.compose.camera.Gesture
 import com.xlythe.compose.camera.PanoramaMode
 import com.xlythe.compose.camera.PictureFormat
@@ -353,6 +354,8 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val heifSupported = cameraState?.supportedPictureFormats?.contains(PictureFormat.HEIF) == true
     // Pictures with the moments around the shutter, where the camera can take them.
     val motionPhotoSupported = cameraState?.isMotionPhotoSupported == true
+    // Flat log video for grading, where the camera can record it, and the LUT that grades it.
+    val logSupported = cameraState?.supportedDynamicRanges?.contains(DynamicRange.LOG) == true
     // The frame rates the next recording can be taken at for slow motion, where the camera can.
     val slowMotionFrameRates = cameraState?.supportedSlowMotionFrameRates.orEmpty()
     // A lens that cannot keep the rate records at normal speed. Asked only once a camera is open,
@@ -473,7 +476,17 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     // The shutter button reports its own pictures; this also hears the ones the
                     // volume keys take, so the viewer opens the newest either way.
                     onImageSaved = { uri -> lastSaved = uri },
-                    onVideoSaved = { uri -> uiStatusText = "Saved: $uri" },
+                    onVideoSaved = { uri ->
+                        uiStatusText = "Saved: $uri"
+                        if (settings.dynamicRange == DynamicRange.LOG) {
+                            // The LUT goes to the editor with the footage.
+                            scope.launch {
+                                cameraController.getLogLut()?.let { lut ->
+                                    uiStatusText = "Saved: $uri\nGrade with $lut"
+                                }
+                            }
+                        }
+                    },
                     onVideoCaptureFailed = { uiStatusText = "Recording Failed" },
                     onAudioLevel = { peak, rms -> audioLevel = Pair(peak, rms) },
                 )
@@ -565,9 +578,9 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // The picture formats, each turning the others off, on a row of their own so the
-            // controls below keep their room.
-            if (rawSupported || hdrSupported || heifSupported) {
+            // The picture formats, each turning the others off, and log video, on a row of their own
+            // so the controls below keep their room.
+            if (rawSupported || hdrSupported || heifSupported || logSupported) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly,
@@ -604,6 +617,16 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                                         if (it) PictureFormat.HEIF else PictureFormat.JPEG
                                 })
                             Text("HEIF", color = Color.White)
+                        }
+                    }
+                    if (logSupported) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = settings.dynamicRange == DynamicRange.LOG,
+                                onCheckedChange = {
+                                    settings.dynamicRange = if (it) DynamicRange.LOG else DynamicRange.SDR
+                                })
+                            Text("Log", color = Color.White)
                         }
                     }
                 }

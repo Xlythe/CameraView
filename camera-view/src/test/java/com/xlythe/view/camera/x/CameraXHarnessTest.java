@@ -637,6 +637,12 @@ public class CameraXHarnessTest {
         FakeCameraXHost.idle();
         assertEquals(CameraView.DynamicRange.SDR, module.getDynamicRange());
 
+        // Log is never offered here: CameraX's effects hand the library SDR frames.
+        assertFalse(module.isDynamicRangeSupported(CameraView.DynamicRange.LOG));
+        module.setDynamicRange(CameraView.DynamicRange.LOG);
+        FakeCameraXHost.idle();
+        assertEquals(CameraView.DynamicRange.SDR, module.getDynamicRange());
+
         // And so are Ultra HDR and RAW, leaving pictures as JPEG.
         for (CameraView.PictureFormat format : new CameraView.PictureFormat[] {
                 CameraView.PictureFormat.ULTRA_HDR, CameraView.PictureFormat.RAW,

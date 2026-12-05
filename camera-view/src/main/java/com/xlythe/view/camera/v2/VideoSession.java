@@ -1136,6 +1136,7 @@ class VideoSession extends PictureSession {
                     audioBitRate > 0 ? audioBitRate : profile.audioBitRate, mOrientationHint,
                     getLocation(), mCameraView.getMaxVideoDuration(),
                     mCameraView.getMaxVideoSize());
+            settings.log = mCameraView.recordsLog();
             HlgRecorder recorder = new HlgRecorder(mFile, settings, new HlgRecorder.Listener() {
                 @Override
                 public void onLimitReached() {

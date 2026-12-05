@@ -62,8 +62,10 @@ import androidx.core.content.ContextCompat;
 
 import com.xlythe.view.camera.gl.BackgroundReplacer;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
+import com.xlythe.view.camera.gl.ColorLut;
 import com.xlythe.view.camera.gl.FaceMask;
 import com.xlythe.view.camera.gl.FrameRenderer;
+import com.xlythe.view.camera.gl.LogCurve;
 import com.xlythe.view.camera.gl.SegmentationMask;
 import com.xlythe.view.camera.legacy.LegacyCameraModule;
 import com.xlythe.view.camera.pano.PanoramaFrame;
@@ -525,7 +527,15 @@ public class CameraView extends FrameLayout {
 
     /** Selects standard or high dynamic range video when supported by the active backend. */
     public enum DynamicRange {
-        SDR(0), HDR(1);
+        SDR(0), HDR(1),
+
+        /**
+         * A flat log recording for grading, in 10 bits: the camera's HLG encoded with Apple
+         * Log's published curve, in BT.2020's primaries, which grading tools read as Apple Log.
+         * The preview shows it through the LUT {@link ColorLut#logLut} hands out, so it
+         * looks as the graded recording will. Pictures are taken as they would be in SDR.
+         */
+        LOG(2);
 
         /** Stable XML and saved-state identifier. */
         private final int id;
