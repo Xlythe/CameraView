@@ -46,6 +46,7 @@ import androidx.annotation.RequiresPermission;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
+import androidx.camera.core.AspectRatio;
 import androidx.camera.core.Camera;
 import androidx.camera.core.CameraControl;
 import androidx.camera.camera2.interop.Camera2CameraControl;
@@ -2589,6 +2590,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         });
     }
 
+    @Override public void setAspectRatio(@NonNull CameraView.AspectRatio aspectRatio) {
+        // Unchanged, a rebind would only stall the preview.
+        if (aspectRatio == getAspectRatio()) return;
+        super.setAspectRatio(aspectRatio);
+        runOnMainThread(() -> {
+            if (mOpenRequested && mVideoRecording == null && !mPaused) reconcileUseCases(true);
+        });
+    }
+
     @Override public void setMatchPreviewAspectRatio(boolean enabled) {
         // Unchanged, a rebind would only stall the preview.
         if (enabled == isMatchPreviewAspectRatioEnabled()) return;
@@ -3537,48 +3547,23 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mVideoCapture = videoBuilder.build();
             mSlowMotion = slowMotion;
         } else {
-            // Beside another camera no larger than FHD, inside the s1440p the concurrent stream
-            // combinations promise.
-            Recorder.Builder recorderBuilder = newRecorderBuilder().setQualitySelector(mBesideOthers
-                    ? QualitySelector.from(Quality.FHD,
-                            FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
-                    : createQualitySelector());
-            // An HDR recording is left to CameraX's own codec, the HEVC HDR video is played in. A
-            // time-lapse, drawn in SDR, takes the codec asked for and keeps its own frame rate,
-            // as on every backend.
-            boolean hdr = cameraInfo != null && mTimeLapse == null
-                    && !DynamicRange.SDR.equals(selectedDynamicRange(cameraInfo));
-            CameraView.VideoCodec codec = hdr ? CameraView.VideoCodec.AUTO : videoCodec();
-            applyVideoFormat(recorderBuilder, codec,
-                    VideoFormats.clampBitRate(codec, getVideoBitRate()));
-            recorder = recorderBuilder.build();
-            VideoCapture.Builder<Recorder> videoBuilder = new VideoCapture.Builder<>(recorder)
-                    .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
-                    .setTargetRotation(getTargetRotation());
-            int frameRate = mTimeLapse == null ? steadyFrameRate() : 0;
-            if (frameRate > 0) {
-                // Held steady, rather than slowed in the dark, to the rate the file is written
-                // at.
-                videoBuilder.setTargetFrameRate(new Range<>(frameRate, frameRate));
-            }
-            if (cameraInfo != null) {
-                // A time-lapse is drawn through GL, which draws eight bits a channel.
-                videoBuilder.setDynamicRange(mTimeLapse == null
-                        ? recordingRange(cameraInfo) : DynamicRange.SDR);
-                if (wantsVideoStabilization(cameraInfo)
-                        && Recorder.getVideoCapabilities(cameraInfo).isStabilizationSupported()) {
-                    videoBuilder.setVideoStabilizationEnabled(true);
-                }
-                applyOisData(videoBuilder, cameraInfo);
-            }
-            applyCaptureOptions(videoBuilder, cameraInfo);
-            applyFrameTimes(videoBuilder);
-            mVideoCapture = videoBuilder.build();
+            recorder = createRecorder(recorderAspectRatio(), cameraInfo);
+            mVideoCapture = createVideoCapture(recorder, cameraInfo);
         }
         // The recording shares the preview's crop, which a 16:9 recording beside a 4:3 preview
         // narrows, so the preview is carried to the new crop rather than snapped to it.
         expectPreviewTransition();
         boolean bound = reconcileUseCases(false);
+        if (!bound && slowMotion == null && recorderAspectRatio() != AspectRatio.RATIO_DEFAULT) {
+            // Where CameraX shares one stream between the preview and the recording, as it did
+            // on the API 28 emulator, it has no size for a shape apart from the preview's. The
+            // recording goes ahead in CameraX's own shape rather than not at all.
+            Log.w(TAG, "CameraX cannot record in " + getAspectRatio() + " beside this preview;"
+                    + " recording in its own shape");
+            recorder = createRecorder(AspectRatio.RATIO_DEFAULT, cameraInfo);
+            mVideoCapture = createVideoCapture(recorder, cameraInfo);
+            bound = reconcileUseCases(false);
+        }
         // GL has to run for a time-lapse, and a device that will not give us a context is found
         // out while binding. A recording at the wrong speed is not what was asked for.
         boolean timeLapseRefused = bound && mTimeLapse != null && mGlUnavailable;
@@ -4539,7 +4524,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         int width = getWidth();
         int height = getHeight();
-        boolean hasViewPort = isMatchPreviewAspectRatioEnabled() && width > 0 && height > 0;
+        boolean hasViewPort = matchesViewShape() && width > 0 && height > 0;
         UseCaseGroup.Builder group = new UseCaseGroup.Builder();
         if (hasViewPort) group.setViewPort(createViewPort(width, height));
         for (UseCase useCase : useCases) group.addUseCase(useCase);
@@ -4568,7 +4553,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         SessionConfig.Builder builder = new SessionConfig.Builder(useCases);
         int width = getWidth();
         int height = getHeight();
-        if (isMatchPreviewAspectRatioEnabled() && width > 0 && height > 0) {
+        if (matchesViewShape() && width > 0 && height > 0) {
             builder.setViewPort(createViewPort(width, height));
         }
         for (CameraEffect effect : effects) builder.addEffect(effect);
@@ -5003,7 +4988,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         SessionConfig.Builder builder = new SessionConfig.Builder(useCases);
         int width = getWidth();
         int height = getHeight();
-        if (isMatchPreviewAspectRatioEnabled() && width > 0 && height > 0) {
+        if (matchesViewShape() && width > 0 && height > 0) {
             builder.setViewPort(createViewPort(width, height));
         }
         return builder.build();
@@ -5486,7 +5471,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @NonNull private ImageCapture createConcurrentImageCapture() {
         return new ImageCapture.Builder()
                 .setResolutionSelector(new ResolutionSelector.Builder()
-                        .setAspectRatioStrategy(getAspectRatioStrategy())
+                        .setAspectRatioStrategy(getOutputAspectRatioStrategy())
                         .setResolutionStrategy(new ResolutionStrategy(CONCURRENT_STILL_SIZE,
                                 ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
                         .build())
@@ -5921,7 +5906,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     /** @param heldTo the only sizes the still may take, or none to leave it to its quality */
     @NonNull private ResolutionSelector createImageResolutionSelector(@NonNull List<Size> heldTo) {
-        return imageResolutionSelector(getQuality(), getAspectRatioStrategy(), heldTo);
+        return imageResolutionSelector(getQuality(), getOutputAspectRatioStrategy(), heldTo);
     }
 
     /**
@@ -6144,6 +6129,85 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             case MEDIUM: return new Size(1280, 720);
             case LOW:
             default: return new Size(720, 480);
+        }
+    }
+
+    /**
+     * The shape a still or a recording is chosen in: the ratio asked for, or else the view's, as
+     * the preview's is.
+     */
+    @NonNull private AspectRatioStrategy getOutputAspectRatioStrategy() {
+        int ratio = recorderAspectRatio();
+        if (ratio == AspectRatio.RATIO_4_3) {
+            return AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY;
+        }
+        if (ratio == AspectRatio.RATIO_16_9) {
+            return AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY;
+        }
+        return getAspectRatioStrategy();
+    }
+
+    /**
+     * The Recorder for a recording, in a shape. Beside another camera no larger than FHD, inside
+     * the s1440p the concurrent stream combinations promise. An HDR recording is left to CameraX's
+     * own codec, the HEVC HDR video is played in. A time-lapse, drawn in SDR, takes the codec asked
+     * for, as on every backend.
+     */
+    @NonNull private Recorder createRecorder(int aspectRatio, @Nullable CameraInfo cameraInfo) {
+        Recorder.Builder recorderBuilder = newRecorderBuilder().setQualitySelector(mBesideOthers
+                ? QualitySelector.from(Quality.FHD,
+                        FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
+                : createQualitySelector()).setAspectRatio(aspectRatio);
+        boolean hdr = cameraInfo != null && mTimeLapse == null
+                && !DynamicRange.SDR.equals(selectedDynamicRange(cameraInfo));
+        CameraView.VideoCodec codec = hdr ? CameraView.VideoCodec.AUTO : videoCodec();
+        applyVideoFormat(recorderBuilder, codec,
+                VideoFormats.clampBitRate(codec, getVideoBitRate()));
+        return recorderBuilder.build();
+    }
+
+    /** The use case a Recorder records through, as this camera is set up. */
+    @NonNull private VideoCapture<Recorder> createVideoCapture(@NonNull Recorder recorder,
+            @Nullable CameraInfo cameraInfo) {
+        VideoCapture.Builder<Recorder> videoBuilder = new VideoCapture.Builder<>(recorder)
+                .setMirrorMode(MirrorMode.MIRROR_MODE_ON_FRONT_ONLY)
+                .setTargetRotation(getTargetRotation());
+        // A time-lapse keeps its own frame rate.
+        int frameRate = mTimeLapse == null ? steadyFrameRate() : 0;
+        if (frameRate > 0) {
+            // Held steady, rather than slowed in the dark, to the rate the file is written at.
+            videoBuilder.setTargetFrameRate(new Range<>(frameRate, frameRate));
+        }
+        if (cameraInfo != null) {
+            // A time-lapse is drawn through GL, which draws eight bits a channel.
+            videoBuilder.setDynamicRange(mTimeLapse == null
+                    ? recordingRange(cameraInfo) : DynamicRange.SDR);
+            if (wantsVideoStabilization(cameraInfo)
+                    && Recorder.getVideoCapabilities(cameraInfo).isStabilizationSupported()) {
+                videoBuilder.setVideoStabilizationEnabled(true);
+            }
+            applyOisData(videoBuilder, cameraInfo);
+        }
+        applyCaptureOptions(videoBuilder, cameraInfo);
+        applyFrameTimes(videoBuilder);
+        return videoBuilder.build();
+    }
+
+    /** CameraX's name for the ratio asked for, or its default where none was. */
+    private int recorderAspectRatio() {
+        return recorderAspectRatio(getAspectRatio());
+    }
+
+    /** CameraX's name for a ratio, or its default for AUTO and VIEW. */
+    @VisibleForTesting
+    static int recorderAspectRatio(@NonNull CameraView.AspectRatio aspectRatio) {
+        switch (aspectRatio) {
+            case RATIO_4_3:
+                return AspectRatio.RATIO_4_3;
+            case RATIO_16_9:
+                return AspectRatio.RATIO_16_9;
+            default:
+                return AspectRatio.RATIO_DEFAULT;
         }
     }
 

@@ -108,6 +108,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xlythe.view.camera.Barcode
+import com.xlythe.compose.camera.AspectRatio
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.Histogram
@@ -842,6 +843,29 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                             onClick = { settings.timecodeEnabled = !settings.timecodeEnabled; videoFormatOpen = false },
                             trailingIcon = { if (settings.timecodeEnabled) Icon(Icons.Default.Check, null) })
                     }
+                }
+            }
+
+            // The shape of pictures and recordings, on a row of its own so the controls above
+            // keep their room. A tap steps it.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = {
+                    val ratios = AspectRatio.entries
+                    settings.aspectRatio = ratios[(settings.aspectRatio.ordinal + 1) % ratios.size]
+                }) {
+                    Text(
+                        when (settings.aspectRatio) {
+                            AspectRatio.AUTO -> "Auto"
+                            AspectRatio.VIEW -> "View"
+                            AspectRatio.RATIO_4_3 -> "4:3"
+                            AspectRatio.RATIO_16_9 -> "16:9"
+                        },
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         } else {

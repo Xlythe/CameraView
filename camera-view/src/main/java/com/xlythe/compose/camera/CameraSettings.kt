@@ -83,6 +83,12 @@ class CameraSettings {
     var matchPreviewAspectRatioEnabled by mutableStateOf(true)
 
     /**
+     * The shape pictures and recordings are taken in, apart from the preview's. [AspectRatio.AUTO]
+     * leaves it to [matchPreviewAspectRatioEnabled]. See [CameraView.AspectRatio].
+     */
+    var aspectRatio by mutableStateOf(AspectRatio.AUTO)
+
+    /**
      * The zoom in the camera's own terms, where 1 is the main lens, from
      * [CameraState.minZoomRatio] to [CameraState.maxZoomRatio], or null to leave it to the camera.
      * A pinch writes the ratio it reaches here.
@@ -372,6 +378,7 @@ class CameraSettings {
                     if (it.zebraColor.isSpecified) it.zebraColor.toArgb() else null,
                     it.falseColorEnabled,
                     it.videoFrameRate, it.videoCodec.name, it.videoBitRate, it.timecodeEnabled,
+                    it.aspectRatio.name,
                 )
             },
             restore = { saved ->
@@ -431,6 +438,7 @@ class CameraSettings {
                     videoCodec = VideoCodec.valueOf(saved[51] as String)
                     videoBitRate = saved[52] as Int
                     timecodeEnabled = saved[53] as Boolean
+                    aspectRatio = AspectRatio.valueOf(saved[54] as String)
                 }
             },
         )

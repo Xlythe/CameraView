@@ -328,6 +328,24 @@ class CameraSettingsTest {
         assertFalse(requireCameraView().isFocusLocked)
     }
 
+    /** The aspect ratio, added after the other settings, is saved by name and reaches the view. */
+    @Test
+    fun theAspectRatioSurvivesRestorationAndReachesTheCamera() {
+        val restoration = StateRestorationTester(compose)
+        var settings: CameraSettings? = null
+        restoration.setContent {
+            settings = rememberCameraSettings()
+            Camera(settings = settings!!)
+        }
+        settings!!.aspectRatio = AspectRatio.RATIO_4_3
+        compose.waitForIdle()
+        assertEquals(CameraView.AspectRatio.RATIO_4_3, requireCameraView().aspectRatio)
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        assertEquals(AspectRatio.RATIO_4_3, settings!!.aspectRatio)
+    }
+
     /** Unset nullables are saved as unset, so a restored camera still leaves them to the camera. */
     @Test
     fun unsetSettingsStayUnset() {

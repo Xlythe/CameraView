@@ -71,6 +71,7 @@ public class CameraViewStateTest {
         cameraView.setImageConfirmationEnabled(true);
         cameraView.setVideoConfirmationEnabled(true);
         cameraView.setMatchPreviewAspectRatio(false);
+        cameraView.setAspectRatio(CameraView.AspectRatio.RATIO_16_9);
         cameraView.setDynamicRange(CameraView.DynamicRange.HDR);
         cameraView.setStabilizationEnabled(true);
         cameraView.setTimeLapseSpeed(30);
@@ -98,6 +99,7 @@ public class CameraViewStateTest {
         assertTrue(restored.isImageConfirmationEnabled());
         assertTrue(restored.isVideoConfirmationEnabled());
         assertFalse(restored.isMatchPreviewAspectRatioEnabled());
+        assertEquals(CameraView.AspectRatio.RATIO_16_9, restored.getAspectRatio());
         assertEquals(CameraView.DynamicRange.HDR, restored.getDynamicRange());
         assertTrue(restored.isStabilizationEnabled());
         assertEquals(30, restored.getTimeLapseSpeed());
