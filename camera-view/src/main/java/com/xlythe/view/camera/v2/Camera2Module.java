@@ -1323,10 +1323,14 @@ public class Camera2Module extends ICameraModule {
             boolean hasPreviousState = false;
             if (mCaptureSession != null) {
                 mCaptureSession.stopRepeating();
-                try {
-                    mCaptureSession.abortCaptures();
-                } catch (CameraAccessException | RuntimeException e) {
-                    Log.e(TAG, "Failed to abort captures", e);
+                // Aborting gets the next session configured sooner, but on a few phones it
+                // crashes the camera, so there the old session finishes its captures first.
+                if (!Camera2Quirks.ABORT_CAPTURES_CRASHES.matches(getCameraCharacteristics())) {
+                    try {
+                        mCaptureSession.abortCaptures();
+                    } catch (CameraAccessException | RuntimeException e) {
+                        Log.e(TAG, "Failed to abort captures", e);
+                    }
                 }
                 mCaptureSession.close();
                 mCaptureSession = null;
@@ -2653,6 +2657,33 @@ public class Camera2Module extends ICameraModule {
         return Collections.emptySet();
     }
 
+    /**
+     * Whether the active camera may be streaming from its ultra-wide lens: a physical camera that
+     * sits below 1 on the logical camera's zoom scale. Anything that can't be told, which includes
+     * a camera that hasn't said which lens it streams from, counts as may be, as CameraX counts
+     * it, since the answer only decides whether a workaround applies.
+     *
+     * @param physicalCameraId the lens the preview last said it streamed from, or null
+     */
+    boolean mayBeOnUltraWide(@Nullable String physicalCameraId) {
+        if (physicalCameraId == null) {
+            return true;
+        }
+        try {
+            CameraCharacteristics logical =
+                    mCameraManager.getCameraCharacteristics(getActiveCamera());
+            CameraCharacteristics physical =
+                    mCameraManager.getCameraCharacteristics(physicalCameraId);
+            float stop = ZoomMath.lensStop(defaultFocalLength(physical), sensorWidth(physical),
+                    defaultFocalLength(logical), sensorWidth(logical));
+            // A lens that publishes no optics sits at 0, which counts too.
+            return stop < 1f;
+        } catch (CameraAccessException | RuntimeException e) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its lens " + physicalCameraId, e);
+            return true;
+        }
+    }
+
     /** The lens a zoom ratio of 1 means, which is the first a camera lists. See fieldOfView. */
     private static float defaultFocalLength(@NonNull CameraCharacteristics characteristics) {
         float[] focalLengths =
@@ -2767,7 +2798,8 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
-     * The camera's usable zoom ratio range, or null when the control is unavailable.
+     * The camera's usable zoom ratio range, or null when the control is unavailable or the camera
+     * cannot report it.
      *
      * <p>CONTROL_ZOOM_RATIO_RANGE arrives in API 30. A lower bound below one means the logical
      * camera has a wider physical lens to switch to.</p>
@@ -2777,7 +2809,20 @@ public class Camera2Module extends ICameraModule {
         if (Build.VERSION.SDK_INT < 30) {
             return null;
         }
-        Range<Float> range = characteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+        Range<Float> range;
+        try {
+            range = characteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+        } catch (AssertionError error) {
+            // A few phones throw here instead of answering, and nothing that reads a
+            // characteristic expects an Error. We catch it on every phone, as CameraX does, and
+            // zoom by cropping instead; the quirk only says whether the phone is known to throw.
+            if (Camera2Quirks.ZOOM_RATIO_RANGE_THROWS.matches(characteristics)) {
+                if (DEBUG) Log.d(TAG, "This phone cannot report its zoom ratio range", error);
+            } else {
+                Log.w(TAG, "The camera failed to report its zoom ratio range", error);
+            }
+            return null;
+        }
         if (range == null || range.getUpper() <= range.getLower()) {
             return null;
         }
@@ -4293,7 +4338,8 @@ public class Camera2Module extends ICameraModule {
      * together from LIMITED hardware upwards - that combination is what a camera app's
      * video-snapshot button uses - with the still no larger than the recording. LEGACY hardware
      * guarantees nothing of the sort, and a session it cannot configure costs the recording as
-     * well as the picture, so there it records without one.</p>
+     * well as the picture, so there it records without one. So does a phone known to lose a
+     * picture taken beside a recording.</p>
      */
     @Override
     public boolean isSnapshotWhileRecordingSupported() {
@@ -4380,10 +4426,14 @@ public class Camera2Module extends ICameraModule {
 
     boolean isRecordingSnapshotSupported() {
         try {
-            Integer level = mCameraManager.getCameraCharacteristics(getActiveCamera())
-                    .get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+            CameraCharacteristics characteristics =
+                    mCameraManager.getCameraCharacteristics(getActiveCamera());
+            Integer level =
+                    characteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
             return level != null
-                    && level != CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY;
+                    && level != CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
+                    && !Camera2Quirks.STILL_FAILS_BESIDE_RECORDING.matches(characteristics)
+                    && !Camera2Quirks.STILL_FAILS_BESIDE_FRONT_RECORDING.matches(characteristics);
         } catch (CameraAccessException | RuntimeException error) {
             if (DEBUG) Log.d(TAG, "Camera cannot report its hardware level", error);
             return false;

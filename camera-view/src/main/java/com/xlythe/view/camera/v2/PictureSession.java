@@ -95,6 +95,19 @@ class PictureSession extends PreviewSession {
     private static final int METERING_START_FRAMES = 3;
 
     /**
+     * How long a picture lit by the torch, in place of a misbehaving flash, waits for exposure to
+     * settle under it before it is taken regardless. CameraX gives it the same.
+     */
+    @VisibleForTesting
+    static final long TORCH_SETTLE_TIMEOUT_MILLIS = 5_000;
+
+    /**
+     * Frames under the torch after which a camera that doesn't say what its flash is doing is
+     * taken to have lit it.
+     */
+    private static final int TORCH_LIT_FRAMES = 3;
+
+    /**
      * How many burst pictures of the camera's own frames are asked for at once: enough that the
      * next is always queued while the last is encoded, and few enough that little is still to
      * come once the burst is stopped. A drawn burst asks for one at a time, since the renderer
@@ -119,6 +132,13 @@ class PictureSession extends PreviewSession {
     /** A flash picture waiting on auto-exposure to meter, or null. */
     @Nullable
     private volatile Metering mMetering;
+
+    /** A picture waiting for exposure to settle under the torch lit for its flash, or null. */
+    @Nullable
+    private volatile TorchSettle mTorchSettle;
+
+    /** Whether the preview stopped repeating for a flash picture, and waits for it to be in. */
+    private boolean mPreviewStoppedForFlash;
 
     /**
      * The picture whose shutter has fired and which has not been reported yet, which a closing
@@ -383,6 +403,11 @@ class PictureSession extends PreviewSession {
             mMetering = null;
             getHandler().removeCallbacks(metering);
         }
+        TorchSettle settle = mTorchSettle;
+        if (settle != null) {
+            mTorchSettle = null;
+            getHandler().removeCallbacks(settle);
+        }
         mPictureSurface.close();
         mRawSurface.close();
         if (mMotionSurface != null) {
@@ -463,6 +488,10 @@ class PictureSession extends PreviewSession {
         if (metering != null && metering.mTriggered) {
             metering.onResult(result);
         }
+        TorchSettle settle = mTorchSettle;
+        if (settle != null) {
+            settle.onResult(result);
+        }
     }
 
     void takePicture(@NonNull File file, @NonNull CameraDevice device, @NonNull CameraCaptureSession session) {
@@ -472,7 +501,7 @@ class PictureSession extends PreviewSession {
                     "This camera cannot take a picture in its current configuration"));
             return;
         }
-        if (mMetering != null) {
+        if (mMetering != null || mTorchSettle != null) {
             Log.w(TAG, "Ignoring a picture asked for while another meters for its flash");
             onImageFailed(new CameraError.Cancelled("Another picture is being taken"));
             return;
@@ -536,7 +565,9 @@ class PictureSession extends PreviewSession {
         // The torch takes the flash strategy's place on every request, so nothing fires to meter
         // for.
         if (!isTorchLit() && flashWillFire(hasFlash(), getFlash(), getAeState())) {
-            if (metersForFlash()) {
+            if (metersForFlash() && usesTorchAsFlash()) {
+                lightTorchForFlash(device, session, targets);
+            } else if (metersForFlash()) {
                 meterForFlash(device, session, targets);
             } else {
                 captureStill(device, session, targets, false /* fromBuffer */, false /* metered */,
@@ -642,6 +673,15 @@ class PictureSession extends PreviewSession {
             CameraCaptureSession.CaptureCallback rawCallback =
                     targets.mRaw ? mRawSurface.captureCallback() : null;
             Shutter shutter = targets.mShutter;
+            // A Galaxy A71 5G never completes a picture that fires the flash in the dark while
+            // the preview repeats, so the preview stops for it, as CameraX stops it. Not while
+            // recording, which would lose the frames.
+            if (!burst && !feedsAnEncoder() && firesFlash(builder)
+                    && Camera2Quirks.FLASH_STILL_NEEDS_PREVIEW_STOPPED.matches(
+                            getModule().getCameraCharacteristics())) {
+                session.stopRepeating();
+                mPreviewStoppedForFlash = true;
+            }
             session.capture(builder.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override
                 public void onCaptureStarted(@NonNull CameraCaptureSession session,
@@ -665,6 +705,7 @@ class PictureSession extends PreviewSession {
                     if (metered) {
                         endMetering(device, session);
                     }
+                    afterFlashPicture(device, session, burst);
                     if (rawCallback != null) {
                         rawCallback.onCaptureCompleted(session, request, result);
                     }
@@ -676,6 +717,7 @@ class PictureSession extends PreviewSession {
                 @Override
                 public void onCaptureFailed(@NonNull CameraCaptureSession session,
                         @NonNull CaptureRequest request, @NonNull CaptureFailure failure) {
+                    afterFlashPicture(device, session, burst);
                     if (rawCallback != null) {
                         rawCallback.onCaptureFailed(session, request, failure);
                     }
@@ -711,6 +753,34 @@ class PictureSession extends PreviewSession {
             mPictureSurface.abandonPicture(error);
             mRawSurface.abandonPicture(error);
             abandonDrawnPicture(error);
+            afterFlashPicture(device, session, burst);
+        }
+    }
+
+    /** Whether a still request fires the flash, which the camera's auto-exposure decides. */
+    private static boolean firesFlash(@NonNull CaptureRequest.Builder builder) {
+        Integer aeMode = builder.get(CaptureRequest.CONTROL_AE_MODE);
+        return aeMode != null && (aeMode == CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
+                || aeMode == CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH);
+    }
+
+    /**
+     * Puts the preview back as it was once a picture is in: without the torch lit in the flash's
+     * place, and repeating again where it stopped for the picture. A burst's pictures never
+     * change either.
+     */
+    @MainThread
+    private void afterFlashPicture(@NonNull CameraDevice device,
+            @NonNull CameraCaptureSession session, boolean burst) {
+        if (burst || (!isTorchAsFlash() && !mPreviewStoppedForFlash)) {
+            return;
+        }
+        setTorchAsFlash(false);
+        mPreviewStoppedForFlash = false;
+        try {
+            onInvalidate(device, session);
+        } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+            Log.w(TAG, "Failed to restore the preview after a flash picture", e);
         }
     }
 
@@ -1016,6 +1086,137 @@ class PictureSession extends PreviewSession {
                 mBurst.onPictureFailed(file);
             }
         }
+    }
+
+    /**
+     * Whether the torch lights this picture in place of the flash: on the phones whose flash
+     * misbehaves, and on a Galaxy S24 while its ultra-wide may be the lens in use.
+     */
+    private boolean usesTorchAsFlash() {
+        CameraCharacteristics characteristics = getModule().getCameraCharacteristics();
+        return Camera2Quirks.usesTorchAsFlash(characteristics)
+                || (Camera2Quirks.ULTRA_WIDE_FLASH_UNDEREXPOSES.matches(characteristics)
+                        && getModule().mayBeOnUltraWide(getActivePhysicalCameraId()));
+    }
+
+    /**
+     * Takes a flash picture by the torch's light, on a phone whose flash misbehaves, as CameraX
+     * takes it there: the torch is lit on the preview, exposure is left to settle under it, and
+     * the picture is taken with it still lit. It goes out once the picture is in.
+     *
+     * <p>On the older quirks' phones the exposure settles on its own, since CameraX never tested
+     * auto-exposure's metering there. On the Galaxy S24 the metering runs as for any flash
+     * picture, with the torch lit instead of a pre-flash.</p>
+     */
+    @MainThread
+    private void lightTorchForFlash(@NonNull CameraDevice device,
+            @NonNull CameraCaptureSession session, @NonNull Targets targets) {
+        setTorchAsFlash(true);
+        try {
+            onInvalidate(device, session);
+        } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+            Log.e(TAG, "Failed to light the torch for the picture", e);
+            setTorchAsFlash(false);
+            CameraError error = CameraErrors.fromThrowable("Could not light the torch", e);
+            mPictureSurface.abandonPicture(error);
+            mRawSurface.abandonPicture(error);
+            abandonDrawnPicture(error);
+            return;
+        }
+        if (!Camera2Quirks.usesTorchAsFlash(getModule().getCameraCharacteristics())) {
+            meterForFlash(device, session, targets);
+            return;
+        }
+        TorchSettle settle = new TorchSettle(device, session, targets);
+        mTorchSettle = settle;
+        getHandler().postDelayed(settle, TORCH_SETTLE_TIMEOUT_MILLIS);
+    }
+
+    /**
+     * A picture waiting for exposure to settle under the torch lit in the flash's place.
+     *
+     * <p>Settled is what CameraX waits for: exposure converged, focus done or off, and white
+     * balance converged or unreported. Exposure must say so, since a camera may report a flash
+     * required for as long as the torch is lit. Runs as the timeout too, so the picture is taken
+     * late rather than never.</p>
+     */
+    private final class TorchSettle implements Runnable {
+        /** The camera the picture is taken on once exposure settles. */
+        private final CameraDevice mDevice;
+
+        /** The session the picture is taken in once exposure settles. */
+        private final CameraCaptureSession mSession;
+
+        /** The outputs the waiting picture writes to. */
+        private final Targets mTargets;
+
+        /**
+         * Frames since the torch was asked for, for a camera that doesn't report its flash mode,
+         * which is then taken to be lit after a few.
+         */
+        private int mFrames;
+
+        TorchSettle(@NonNull CameraDevice device, @NonNull CameraCaptureSession session,
+                @NonNull Targets targets) {
+            mDevice = device;
+            mSession = session;
+            mTargets = targets;
+        }
+
+        @MainThread
+        void onResult(@NonNull CaptureResult result) {
+            mFrames++;
+            Integer flashMode = result.get(CaptureResult.FLASH_MODE);
+            boolean lit = flashMode == null
+                    ? mFrames > TORCH_LIT_FRAMES
+                    : flashMode == CaptureResult.FLASH_MODE_TORCH;
+            if (lit && settled(result)) {
+                finish();
+            }
+        }
+
+        @MainThread
+        @Override
+        public void run() {
+            if (mTorchSettle == this) {
+                Log.w(TAG, "Exposure never settled under the torch; taking the picture anyway");
+                finish();
+            }
+        }
+
+        @MainThread
+        private void finish() {
+            if (mTorchSettle != this) {
+                return;
+            }
+            mTorchSettle = null;
+            getHandler().removeCallbacks(this);
+            captureStill(mDevice, mSession, mTargets, false /* fromBuffer */, false /* metered */,
+                    false /* burst */);
+        }
+    }
+
+    /** Whether a frame's exposure, focus and white balance have settled under the torch. */
+    @VisibleForTesting
+    static boolean settled(@NonNull CaptureResult result) {
+        Integer aeMode = result.get(CaptureResult.CONTROL_AE_MODE);
+        Integer aeState = result.get(CaptureResult.CONTROL_AE_STATE);
+        boolean exposure = (aeMode != null && aeMode == CaptureResult.CONTROL_AE_MODE_OFF)
+                || (aeState != null && aeState == CaptureResult.CONTROL_AE_STATE_CONVERGED);
+        Integer afMode = result.get(CaptureResult.CONTROL_AF_MODE);
+        Integer afState = result.get(CaptureResult.CONTROL_AF_STATE);
+        boolean focus = (afMode != null && afMode == CaptureResult.CONTROL_AF_MODE_OFF)
+                || afState == null
+                || afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED
+                || afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_UNFOCUSED
+                || afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+                || afState == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
+        Integer awbMode = result.get(CaptureResult.CONTROL_AWB_MODE);
+        Integer awbState = result.get(CaptureResult.CONTROL_AWB_STATE);
+        boolean whiteBalance = (awbMode != null && awbMode == CaptureResult.CONTROL_AWB_MODE_OFF)
+                || awbState == null
+                || awbState == CaptureResult.CONTROL_AWB_STATE_CONVERGED;
+        return exposure && focus && whiteBalance;
     }
 
     /**
