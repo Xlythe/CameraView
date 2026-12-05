@@ -2,6 +2,7 @@ package com.xlythe.view.camera.v2;
 
 import android.Manifest;
 import android.location.Location;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.AudioTimestamp;
@@ -25,9 +26,14 @@ import androidx.annotation.RequiresPermission;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
+import com.xlythe.view.camera.gl.LogCurve;
+import com.xlythe.view.camera.PcmProcessor;
+
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.ShortBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -135,6 +141,12 @@ final class HlgRecorder {
         final long maxDurationMillis;
         /** The largest the file may be, in bytes, or 0 or less for no limit. */
         final long maxFileSize;
+        /**
+         * Whether the effect draws log ({@link LogCurve}) rather than
+         * HLG, which the file is tagged as instead: BT.2020, with no transfer of HLG's, so a
+         * player shows it flat, as log footage is, and a grading tool decodes it.
+         */
+        boolean log;
 
         Settings(@NonNull Size size, int frameRate, int videoBitRate, int level,
                 int audioSampleRate, int audioChannels, int audioBitRate, int orientationHint,
@@ -249,11 +261,30 @@ final class HlgRecorder {
     private volatile long mStopUs = Long.MAX_VALUE;
     /** Set once a drain thread failed, which loses the recording. */
     private volatile boolean mFailed;
+    /**
+     * Changes the sound between the microphone and the encoder, as the app asked: gain, mute,
+     * wind reduction and the level meter. Null to leave it as the microphone gives it.
+     */
+    @Nullable private PcmProcessor mProcessor;
+    /** The sound input the app chose, or null for the camera's own. */
+    @Nullable private AudioDeviceInfo mInput;
+    /** The samples read, as shorts for {@link #mProcessor}, reused. Audio thread. */
+    @NonNull private short[] mSamples = new short[0];
 
     HlgRecorder(@NonNull File file, @NonNull Settings settings, @NonNull Listener listener) {
         mFile = file;
         mSettings = settings;
         mListener = listener;
+    }
+
+    /**
+     * Records the sound through processors, or from an input, the app asked for. Called before
+     * {@link #prepare}.
+     */
+    @MainThread
+    void setSound(@Nullable PcmProcessor processor, @Nullable AudioDeviceInfo input) {
+        mProcessor = processor;
+        mInput = input;
     }
 
     /** The format the video encoder is configured with: HEVC Main 10 in BT.2020 HLG. */
@@ -273,7 +304,8 @@ final class HlgRecorder {
             format.setInteger(MediaFormat.KEY_LEVEL, settings.level);
         }
         format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020);
-        format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_HLG);
+        format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, settings.log
+                ? MediaFormat.COLOR_TRANSFER_SDR_VIDEO : MediaFormat.COLOR_TRANSFER_HLG);
         format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
         // Suspended until the recording starts, so what the effect draws before it is dropped.
         format.setInteger(MediaFormat.KEY_CREATE_INPUT_SURFACE_SUSPENDED, 1);
@@ -326,6 +358,12 @@ final class HlgRecorder {
             mAudioRecord = record;
             if (record.getState() != AudioRecord.STATE_INITIALIZED) {
                 throw new IOException("The microphone would not open");
+            }
+            if (mInput != null && !record.setPreferredDevice(mInput)) {
+                Log.w(TAG, "The audio input " + mInput.getProductName() + " was refused");
+            }
+            if (mProcessor != null) {
+                mProcessor.configure(mSettings.audioSampleRate, mSettings.audioChannels);
             }
 
             MediaMuxer muxer = new MediaMuxer(mFile.getAbsolutePath(),
@@ -616,6 +654,9 @@ final class HlgRecorder {
                             buffer.clear();
                             int read = record.read(buffer, buffer.remaining());
                             int bytes = Math.max(read, 0);
+                            if (mProcessor != null && bytes > 0) {
+                                process(buffer, bytes - bytes % frameBytes);
+                            }
                             encoder.queueInputBuffer(input, 0, bytes, nextUs, 0);
                             framesRead += bytes / frameBytes;
                         }
@@ -640,6 +681,24 @@ final class HlgRecorder {
         } catch (RuntimeException error) {
             fail("The audio encoder failed", error);
         }
+    }
+
+    /** Runs the processors over the first {@code bytes} of PCM read into a buffer, in place. */
+    @WorkerThread
+    private void process(@NonNull ByteBuffer buffer, int bytes) {
+        PcmProcessor processor = mProcessor;
+        if (processor == null) {
+            return;
+        }
+        int count = bytes / BYTES_PER_SAMPLE;
+        if (mSamples.length < count) {
+            mSamples = new short[count];
+        }
+        ShortBuffer samples = buffer.duplicate().order(ByteOrder.nativeOrder()).asShortBuffer();
+        samples.get(mSamples, 0, count);
+        processor.process(mSamples, 0, count);
+        samples.clear();
+        samples.put(mSamples, 0, count);
     }
 
     /**

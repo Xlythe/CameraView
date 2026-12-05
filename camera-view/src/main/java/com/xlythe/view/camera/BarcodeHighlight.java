@@ -16,7 +16,6 @@ import static com.xlythe.view.camera.ui.Motion.SWEEP_DELAY_MILLIS;
 import static com.xlythe.view.camera.ui.Motion.SWEEP_MILLIS;
 
 import android.content.Context;
-import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
@@ -29,9 +28,7 @@ import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
-import android.graphics.drawable.Drawable;
 import android.media.Image;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -39,12 +36,9 @@ import android.os.SystemClock;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.MotionEvent;
-import android.view.SoundEffectConstants;
 import android.view.View;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.animation.AnimationUtils;
-import android.widget.Button;
-import android.widget.PopupMenu;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.IntDef;
@@ -54,13 +48,12 @@ import androidx.annotation.RequiresApi;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
-import androidx.core.graphics.Insets;
-import androidx.core.graphics.drawable.DrawableCompat;
 import androidx.core.view.ViewCompat;
-import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 import androidx.customview.widget.ExploreByTouchHelper;
 
+import com.xlythe.view.camera.ui.ActionButtons;
+import com.xlythe.view.camera.ui.ActionLayout;
 import com.xlythe.view.camera.ui.Haptics;
 import com.xlythe.view.camera.ui.LightLine;
 import com.xlythe.view.camera.ui.LightWash;
@@ -99,18 +92,6 @@ final class BarcodeHighlight extends View {
     static final int MAX_CODES = 4;
     /** The lifted code's longer side, against the view's shorter side. */
     static final float CARD_SIZE = 0.6f;
-    /** The most actions offered beside a chosen code. */
-    static final int MAX_ACTIONS = 6;
-    /** How wide an action's button is, in dp. */
-    static final float ACTION_SIZE_DP = 40f;
-    /** The space between two action buttons, in dp. */
-    static final float ACTION_GAP_DP = 12f;
-    /** The space between the chosen code and its actions, in dp. */
-    static final float ACTION_MARGIN_DP = 16f;
-    /** The space kept between the actions and the edges of the view and the screen, in dp. */
-    static final float ACTION_INSET_DP = 16f;
-    /** How long after one action starts growing out of the code the next one does, in ms. */
-    static final long ACTION_STAGGER_MILLIS = 50;
 
     /** No code is chosen: brackets follow every code found. */
     static final int TRACKING = 0;
@@ -167,20 +148,6 @@ final class BarcodeHighlight extends View {
     private static final float LANDING_GLOW = 0.6f;
     /** The corners of the unit square, in order round a code from its top left. */
     private static final float[] UNIT_SQUARE = {0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f};
-    /** How wide an action's icon is, in dp. */
-    private static final float ACTION_ICON_DP = 24f;
-    /** How far from an action's middle a tap still presses it, in dp: a 48 dp target. */
-    private static final float ACTION_TOUCH_DP = 24f;
-    /** How opaque a disabled action's icon and light are, as a disabled control's are. */
-    private static final float DISABLED_ALPHA = 0.38f;
-    /** How grown and opaque an action must be before a tap presses it. */
-    private static final float PRESSABLE = 0.5f;
-    /** How many pieces each action's ring of light is drawn in. */
-    private static final int RING_POINTS = 32;
-    /** An icon's state while its action can be pressed. */
-    private static final int[] ENABLED_STATE = {android.R.attr.state_enabled};
-    /** An icon's state while its action cannot. */
-    private static final int[] DISABLED_STATE = {};
 
     /** What the highlight needs from the CameraView it's in. */
     interface Host {
@@ -198,20 +165,6 @@ final class BarcodeHighlight extends View {
 
         /** Called as one of the actions beside the chosen code is pressed. */
         default void onBarcodeActionClicked(@NonNull Barcode barcode, @NonNull MenuItem item) {}
-    }
-
-    /** An action offered beside the chosen code: one of the app's menu items. */
-    @VisibleForTesting
-    static final class Action {
-        /** The app's item. */
-        final MenuItem item;
-        /** Its icon, tinted for the button. */
-        final Drawable icon;
-
-        Action(@NonNull MenuItem item, @NonNull Drawable icon) {
-            this.item = item;
-            this.icon = icon;
-        }
     }
 
     /** A code being highlighted. */
@@ -622,26 +575,10 @@ final class BarcodeHighlight extends View {
     private final Runnable mTick = this::tick;
     /** Schedules the tick, whether or not the view is attached yet. */
     private final Handler mMain = new Handler(Looper.getMainLooper());
-    /** The actions offered beside the chosen code, in order; empty unless the app offers some. */
-    private final List<Action> mActions = new ArrayList<>();
-    /** Where each action's button is, x then y, as last laid out. */
-    private final float[] mActionAt = new float[MAX_ACTIONS * 2];
-    /** How far each action's button has grown out of the code, as last laid out. */
-    private final float[] mActionGrowth = new float[MAX_ACTIONS];
-    /** How opaque each action's button is, as last laid out. */
-    private final float[] mActionOpacity = new float[MAX_ACTIONS];
-    /** Where each action's button goes once it is out, x then y, as last laid out. */
-    private final float[] mActionTargets = new float[MAX_ACTIONS * 2];
+    /** The actions offered beside the chosen code; none unless the app offers some. */
+    private final ActionButtons mButtons;
     /** The chosen code's bounds as drawn; reused. */
     private final RectF mCodeBounds = new RectF();
-    /** Where actions may go: the view, less the system's bars over it and a margin. */
-    private final RectF mSafe = new RectF();
-    /** Where this view is in its window; reused. */
-    private final int[] mInWindow = new int[2];
-    /** Fills each action's button with a pool of the scrim's dark, so its icon reads. */
-    private final Paint mActionPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    /** An action's round shape, for the light through it; reused. */
-    private final Path mActionPath = new Path();
     /** Reads the actions out to accessibility services, and presses them for them. */
     private final ActionAccessibility mAccessibility;
 
@@ -689,17 +626,6 @@ final class BarcodeHighlight extends View {
     /** The feed bringing frames, told whether codes' pixels are still wanted. */
     @Nullable
     private Feed mFeed;
-    /** Which side of the chosen code its actions are on, as last laid out. */
-    @BarcodeActionLayout.Side
-    private int mActionSide = BarcodeActionLayout.ABOVE;
-    /** The action last pressed, or -1. */
-    private int mPressed = -1;
-    /** When it was pressed. */
-    private long mPressedAt;
-    /** Where it was pressed, across. */
-    private float mPressedX;
-    /** Where it was pressed, down. */
-    private float mPressedY;
 
     BarcodeHighlight(@NonNull Context context) {
         super(context);
@@ -713,7 +639,7 @@ final class BarcodeHighlight extends View {
         mShadePaint.setStrokeCap(Paint.Cap.ROUND);
         mShadePaint.setStrokeJoin(Paint.Join.ROUND);
         mShadePaint.setColor(Color.BLACK);
-        mActionPaint.setColor(Color.BLACK);
+        mButtons = new ActionButtons(this);
         mAccessibility = new ActionAccessibility();
         ViewCompat.setAccessibilityDelegate(this, mAccessibility);
     }
@@ -857,7 +783,7 @@ final class BarcodeHighlight extends View {
             int action = actionAt(now, x, y);
             if (action >= 0) {
                 // A disabled action takes the tap too, rather than letting it put the code back.
-                if (mActions.get(action).item.isEnabled()) {
+                if (mButtons.getActions().get(action).item.isEnabled()) {
                     press(action, x, y, now);
                 }
                 return true;
@@ -936,8 +862,8 @@ final class BarcodeHighlight extends View {
     /** The actions offered beside the chosen code. */
     @VisibleForTesting
     @NonNull
-    List<Action> getActions() {
-        return Collections.unmodifiableList(mActions);
+    List<ActionButtons.Action> getActions() {
+        return mButtons.getActions();
     }
 
     /**
@@ -945,19 +871,18 @@ final class BarcodeHighlight extends View {
      * each has grown out of the code; and which side of the code they are on.
      */
     @VisibleForTesting
-    @BarcodeActionLayout.Side
+    @ActionLayout.Side
     int actionsAt(long now, @NonNull float[] centres, @NonNull float[] growth) {
         layoutActions(now);
-        System.arraycopy(mActionAt, 0, centres, 0, mActions.size() * 2);
-        System.arraycopy(mActionGrowth, 0, growth, 0, mActions.size());
-        return mActionSide;
+        mButtons.getLayout(centres, growth);
+        return mButtons.getSide();
     }
 
     /** Where actions may go: the view, less the system's bars over it and a margin. */
     @VisibleForTesting
     @NonNull
     RectF getSafeArea() {
-        return mSafe;
+        return mButtons.getSafeArea();
     }
 
     /** Reads the actions out to accessibility services. */
@@ -1019,7 +944,7 @@ final class BarcodeHighlight extends View {
     @Override
     protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
         super.onSizeChanged(width, height, oldWidth, oldHeight);
-        updateSafeArea();
+        mButtons.updateSafeArea();
     }
 
     @Override
@@ -1295,61 +1220,19 @@ final class BarcodeHighlight extends View {
         if (mHost == null) {
             return;
         }
-        // The platform's own menu, so an app fills it as it fills any other: in code, or from a
-        // menu resource through a MenuInflater, with each item's icon, title and intent.
-        Menu menu = new PopupMenu(getContext(), this).getMenu();
+        Menu menu = mButtons.newMenu();
         mHost.onCreateBarcodeActions(barcode, menu);
-        updateSafeArea();
-        int room = Math.min(MAX_ACTIONS, BarcodeActionLayout.fit(mSafe.width(),
-                ACTION_SIZE_DP * mDensity, ACTION_GAP_DP * mDensity));
-        for (int i = 0; i < menu.size() && mActions.size() < room; i++) {
-            MenuItem item = menu.getItem(i);
-            Drawable icon = item.getIcon();
-            if (!item.isVisible() || icon == null) {
-                // The library draws no text, so an item without an icon has nothing to show.
-                continue;
-            }
-            icon = DrawableCompat.wrap(icon.mutate());
-            ColorStateList tint = Build.VERSION.SDK_INT >= 26 ? item.getIconTintList() : null;
-            // White on the button's dark pool unless the item names its own tint.
-            DrawableCompat.setTintList(icon,
-                    tint != null ? tint : ColorStateList.valueOf(Color.WHITE));
-            icon.setState(item.isEnabled() ? ENABLED_STATE : DISABLED_STATE);
-            mActions.add(new Action(item, icon));
-        }
-        mLine.ensureCapacity(MAX_ACTIONS * (RING_POINTS + 1));
+        mButtons.set(menu);
         mAccessibility.invalidateRoot();
     }
 
     /** Lets go of the chosen code's actions. */
     private void clearActions() {
-        if (mActions.isEmpty()) {
+        if (mButtons.isEmpty()) {
             return;
         }
-        mActions.clear();
-        mPressed = -1;
+        mButtons.clear();
         mAccessibility.invalidateRoot();
-    }
-
-    /**
-     * Where actions may go: the view, less the system's bars and cutouts where they lie over it,
-     * and a margin inside that.
-     */
-    private void updateSafeArea() {
-        mSafe.set(0, 0, getWidth(), getHeight());
-        WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(this);
-        View root = getRootView();
-        if (insets != null && root != null) {
-            Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars()
-                    | WindowInsetsCompat.Type.displayCutout());
-            getLocationInWindow(mInWindow);
-            mSafe.left = Math.max(mSafe.left, bars.left - mInWindow[0]);
-            mSafe.top = Math.max(mSafe.top, bars.top - mInWindow[1]);
-            mSafe.right = Math.min(mSafe.right, root.getWidth() - bars.right - mInWindow[0]);
-            mSafe.bottom = Math.min(mSafe.bottom, root.getHeight() - bars.bottom - mInWindow[1]);
-        }
-        float inset = ACTION_INSET_DP * mDensity;
-        mSafe.inset(inset, inset);
     }
 
     /**
@@ -1359,71 +1242,36 @@ final class BarcodeHighlight extends View {
      * @return whether any is still moving
      */
     private boolean layoutActions(long now) {
-        int count = mActions.size();
-        if (count == 0 || mChosen == null) {
+        if (mButtons.isEmpty() || mChosen == null) {
             return false;
         }
         chosenCorners(now, mCorners);
         quadBounds(mCorners, mCodeBounds);
-        mActionSide = BarcodeActionLayout.place(mCodeBounds, mSafe, count,
-                ACTION_SIZE_DP * mDensity, ACTION_GAP_DP * mDensity, ACTION_MARGIN_DP * mDensity,
-                ViewCompat.getLayoutDirection(this) == ViewCompat.LAYOUT_DIRECTION_RTL,
-                mActionTargets);
         float since = Motion.elapsed(now, mChosenAt, mScale) - ARRIVAL * MORPH_MILLIS;
         float letGo = mState == RETURNING
                 ? Math.min(1f, Motion.elapsed(now, mDismissedAt, mScale) / CLEAR_MILLIS) : 0f;
-        boolean moving = mState == RETURNING && letGo < 1f;
-        for (int i = 0; i < count; i++) {
-            float t = since - i * ACTION_STAGGER_MILLIS;
-            float growth = t <= 0f ? 0f : Motion.pull(t, letGo);
-            float opacity = Motion.smoothstep(0f, CARD_FADE_IN * MORPH_MILLIS, t)
-                    * (1f - letGo * letGo * letGo);
-            moving |= t < MORPH_MILLIS;
-            float x = mActionTargets[i * 2];
-            float y = mActionTargets[i * 2 + 1];
-            float fromX = Math.max(mCodeBounds.left, Math.min(mCodeBounds.right, x));
-            float fromY = Math.max(mCodeBounds.top, Math.min(mCodeBounds.bottom, y));
-            mActionAt[i * 2] = Motion.lerp(fromX, x, growth);
-            mActionAt[i * 2 + 1] = Motion.lerp(fromY, y, growth);
-            mActionGrowth[i] = growth;
-            mActionOpacity[i] = opacity;
-        }
-        return moving;
+        boolean moving = mButtons.layout(mCodeBounds, since, letGo);
+        return moving || (mState == RETURNING && letGo < 1f);
     }
 
     /** The action whose button a tap lands on, if it is out far enough to take it; else -1. */
     private int actionAt(long now, float x, float y) {
         layoutActions(now);
-        float reach = ACTION_TOUCH_DP * mDensity;
-        float radius = ACTION_SIZE_DP * mDensity / 2f;
-        for (int i = 0; i < mActions.size(); i++) {
-            if (mActionGrowth[i] < PRESSABLE || mActionOpacity[i] < PRESSABLE) {
-                continue;
-            }
-            float within = Math.max(reach, radius * mActionGrowth[i]);
-            if (Math.hypot(x - mActionAt[i * 2], y - mActionAt[i * 2 + 1]) <= within) {
-                return i;
-            }
-        }
-        return -1;
+        return mButtons.actionAt(x, y);
     }
 
     /** Presses an action: light spreads through it from the tap, and the app hears of it. */
     private void press(int action, float x, float y, long now) {
         Code chosen = mChosen;
-        if (chosen == null || chosen.barcode == null || action >= mActions.size()) {
+        if (chosen == null || chosen.barcode == null || action >= mButtons.size()) {
             return;
         }
-        mPressed = action;
-        mPressedAt = now;
-        mPressedX = x;
-        mPressedY = y;
+        MenuItem item = mButtons.press(action, x, y, now);
         startFlow(now);
         invalidate();
-        playSoundEffect(SoundEffectConstants.CLICK);
         mAccessibility.sendEventForVirtualView(action, AccessibilityEvent.TYPE_VIEW_CLICKED);
         if (mHost != null) {
-            mHost.onBarcodeActionClicked(chosen.barcode, mActions.get(action).item);
+            mHost.onBarcodeActionClicked(chosen.barcode, item);
         }
     }
 
@@ -1435,72 +1283,7 @@ final class BarcodeHighlight extends View {
      */
     private boolean drawActions(@NonNull Canvas canvas, long now, float flow) {
         boolean moving = layoutActions(now);
-        int count = mActions.size();
-        if (count == 0) {
-            return false;
-        }
-        float radius = ACTION_SIZE_DP * mDensity / 2f;
-        float iconRadius = ACTION_ICON_DP * mDensity / 2f;
-        float cycle = LightLine.COLOR_CYCLE_DP * mDensity;
-        float pitch = (ACTION_SIZE_DP + ACTION_GAP_DP) * mDensity;
-        float since = Motion.elapsed(now, mChosenAt, mScale) - ARRIVAL * MORPH_MILLIS;
-        float pressedFor = mPressed >= 0 ? Motion.elapsed(now, mPressedAt, mScale) : ENDED;
-        float[] points = mLine.points();
-        float[] widths = mLine.widths();
-        float[] alphas = mLine.alphas();
-        float[] heats = mLine.heats();
-        float[] phases = mLine.phases();
-        int at = 0;
-        int runs = 0;
-        float landing = 0f;
-        for (int i = 0; i < count; i++) {
-            float opacity = mActionOpacity[i];
-            if (opacity <= 0.004f) {
-                continue;
-            }
-            Action action = mActions.get(i);
-            float enabled = action.item.isEnabled() ? 1f : DISABLED_ALPHA;
-            float growth = Math.max(0f, mActionGrowth[i]);
-            float x = mActionAt[i * 2];
-            float y = mActionAt[i * 2 + 1];
-            float r = radius * growth;
-            mActionPaint.setAlpha(Math.round(255 * mScrim.dim() * opacity));
-            canvas.drawCircle(x, y, r, mActionPaint);
-            int half = Math.round(iconRadius * growth);
-            int cx = Math.round(x);
-            int cy = Math.round(y);
-            action.icon.setBounds(cx - half, cy - half, cx + half, cy + half);
-            action.icon.setAlpha(Math.round(255 * opacity * enabled));
-            action.icon.draw(canvas);
-            float heat = Motion.bloom(since - i * ACTION_STAGGER_MILLIS);
-            if (i == mPressed && pressedFor < RIPPLE_MILLIS) {
-                // Light spreads through it from the tap, and its ring flares as it does.
-                float u = pressedFor / RIPPLE_MILLIS;
-                mActionPath.rewind();
-                mActionPath.addCircle(x, y, r, Path.Direction.CW);
-                mWash.drawRing(canvas, mActionPath, mPressedX, mPressedY,
-                        Motion.easeOut(u) * 2f * radius, 1f - u);
-                heat = Math.max(heat, 1f - u);
-                moving = true;
-            }
-            landing = Math.max(landing, heat);
-            for (int k = 0; k <= RING_POINTS; k++) {
-                double angle = 2 * Math.PI * k / RING_POINTS - Math.PI / 2;
-                points[at * 2] = x + r * (float) Math.cos(angle);
-                points[at * 2 + 1] = y + r * (float) Math.sin(angle);
-                widths[at] = 1f;
-                alphas[at] = opacity * enabled;
-                heats[at] = heat;
-                // Colours run on from one button to the next, as they do round a code.
-                phases[at] = (i * pitch + r * (float) (angle + Math.PI / 2)) / cycle + flow;
-                at++;
-            }
-            mRunEnds[runs++] = at;
-        }
-        if (runs > 0) {
-            mLine.drawRuns(canvas, mRunEnds, runs, EDGE_DP * mDensity, EDGE_GLOW_DP * mDensity,
-                    EDGE_GLOW_ALPHA * (1f + LANDING_GLOW * landing));
-        }
+        moving |= mButtons.draw(canvas, mLine, mWash, mScrim.dim(), now, mScale, flow, 1f);
         return moving;
     }
 
@@ -1708,9 +1491,6 @@ final class BarcodeHighlight extends View {
      * touch and press.
      */
     private final class ActionAccessibility extends ExploreByTouchHelper {
-        /** Where a button is, for its node; reused. */
-        private final Rect mBounds = new Rect();
-
         ActionAccessibility() {
             super(BarcodeHighlight.this);
         }
@@ -1729,7 +1509,7 @@ final class BarcodeHighlight extends View {
             if (mState != CHOSEN) {
                 return;
             }
-            for (int i = 0; i < mActions.size(); i++) {
+            for (int i = 0; i < mButtons.size(); i++) {
                 virtualViewIds.add(i);
             }
         }
@@ -1737,44 +1517,23 @@ final class BarcodeHighlight extends View {
         @Override
         protected void onPopulateNodeForVirtualView(int virtualViewId,
                 @NonNull AccessibilityNodeInfoCompat node) {
-            if (virtualViewId < 0 || virtualViewId >= mActions.size()) {
-                // Gone since the service last looked; a node still needs somewhere to be.
-                node.setContentDescription("");
-                mBounds.set(0, 0, 1, 1);
-                node.setBoundsInParent(mBounds);
-                return;
-            }
-            MenuItem item = mActions.get(virtualViewId).item;
-            CharSequence description = Build.VERSION.SDK_INT >= 26
-                    ? item.getContentDescription() : null;
-            node.setContentDescription(description != null ? description : item.getTitle());
-            node.setClassName(Button.class.getName());
-            node.setEnabled(item.isEnabled());
-            if (item.isEnabled()) {
-                node.addAction(AccessibilityNodeInfoCompat.ACTION_CLICK);
-            }
             // Where it is once out, which is where a screen reader's user will find it.
             layoutActions(now());
-            float radius = Math.max(ACTION_TOUCH_DP, ACTION_SIZE_DP / 2f) * mDensity;
-            float x = mActionTargets[virtualViewId * 2];
-            float y = mActionTargets[virtualViewId * 2 + 1];
-            mBounds.set(Math.round(x - radius), Math.round(y - radius), Math.round(x + radius),
-                    Math.round(y + radius));
-            node.setBoundsInParent(mBounds);
+            mButtons.populateNode(virtualViewId, node);
         }
 
         @Override
         protected boolean onPerformActionForVirtualView(int virtualViewId, int action,
                 @Nullable Bundle arguments) {
             if (action != AccessibilityNodeInfoCompat.ACTION_CLICK || mState != CHOSEN
-                    || virtualViewId < 0 || virtualViewId >= mActions.size()
-                    || !mActions.get(virtualViewId).item.isEnabled()) {
+                    || virtualViewId < 0 || virtualViewId >= mButtons.size()
+                    || !mButtons.getActions().get(virtualViewId).item.isEnabled()) {
                 return false;
             }
             long now = now();
             layoutActions(now);
-            press(virtualViewId, mActionTargets[virtualViewId * 2],
-                    mActionTargets[virtualViewId * 2 + 1], now);
+            press(virtualViewId, mButtons.targetX(virtualViewId), mButtons.targetY(virtualViewId),
+                    now);
             return true;
         }
     }

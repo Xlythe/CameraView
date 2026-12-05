@@ -92,6 +92,21 @@ public class HlgRecorderTest {
                 null, maxDurationMillis, maxFileSize);
     }
 
+    /** A log recording is told BT.2020 with SDR's transfer, so it plays flat, as log does. */
+    @Test
+    public void aLogRecordingIsNotToldHlg() {
+        HlgRecorder.Settings log = settings(0, 0);
+        log.log = true;
+        MediaFormat format = HlgRecorder.videoFormat(log);
+
+        assertEquals(MediaFormat.COLOR_STANDARD_BT2020,
+                format.getInteger(MediaFormat.KEY_COLOR_STANDARD));
+        assertEquals(MediaFormat.COLOR_TRANSFER_SDR_VIDEO,
+                format.getInteger(MediaFormat.KEY_COLOR_TRANSFER));
+        assertEquals(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+                format.getInteger(MediaFormat.KEY_PROFILE));
+    }
+
     @Test
     public void theVideoIsHevcMain10ToldBt2020Hlg() {
         MediaFormat format = HlgRecorder.videoFormat(settings(0, 0));

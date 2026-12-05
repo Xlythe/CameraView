@@ -374,6 +374,26 @@ final class Xmp {
         setArray(namespace, name, value, "Seq");
     }
 
+    /** Sets a property as an ordered array of the given entries, or removes it for none. */
+    void setSeq(@NonNull String namespace, @NonNull String name, @NonNull List<String> values) {
+        Element description = prepare(namespace, name, values.isEmpty() ? null : "");
+        if (description == null) {
+            return;
+        }
+        Document document = description.getOwnerDocument();
+        String rdf = prefixFor(NS_RDF, description);
+        Element property = document.createElementNS(namespace,
+                prefixFor(namespace, description) + ":" + name);
+        Element array = document.createElementNS(NS_RDF, rdf + ":Seq");
+        for (String value : values) {
+            Element item = document.createElementNS(NS_RDF, rdf + ":li");
+            item.appendChild(document.createTextNode(value));
+            array.appendChild(item);
+        }
+        property.appendChild(array);
+        description.appendChild(property);
+    }
+
     private void setArray(@NonNull String namespace, @NonNull String name,
             @Nullable String value, @NonNull String kind) {
         Element description = prepare(namespace, name, value);
