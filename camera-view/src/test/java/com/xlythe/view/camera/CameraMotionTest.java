@@ -810,9 +810,10 @@ public class CameraMotionTest {
         assertEquals(0, Mp4Container.firstVideoFrameUs(video));
         List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
         assertEquals("the reading from the pause is left out", 3, samples.size());
-        assertEquals(movieUs[3] - movieUs[0], samples.get(0).getTimeUs());
-        assertEquals(movieUs[20] - movieUs[0], samples.get(1).getTimeUs());
-        assertEquals(movieUs[25] - movieUs[0] + 10_000, samples.get(2).getTimeUs());
+        assertEquals(movieUs[3] - movieUs[0], samples.get(0).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(movieUs[20] - movieUs[0], samples.get(1).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(movieUs[25] - movieUs[0] + 10_000,
+                samples.get(2).getTime(TimeUnit.MICROSECONDS));
     }
 
     /**
@@ -983,9 +984,10 @@ public class CameraMotionTest {
 
         List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
         assertEquals(3, samples.size());
-        assertEquals(0, samples.get(0).getTimeUs());
-        assertEquals(movieUs[2] - movieUs[0] + 10_000, samples.get(1).getTimeUs());
-        assertEquals(movieUs[20] - movieUs[0], samples.get(2).getTimeUs());
+        assertEquals(0, samples.get(0).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(movieUs[2] - movieUs[0] + 10_000,
+                samples.get(1).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(movieUs[20] - movieUs[0], samples.get(2).getTime(TimeUnit.MICROSECONDS));
 
         // A recorder that says it started as it starts keeps no frame from before then.
         recorder.start(0, false, 1, 0);
