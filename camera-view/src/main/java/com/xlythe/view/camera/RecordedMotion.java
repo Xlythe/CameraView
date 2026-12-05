@@ -152,7 +152,7 @@ public final class RecordedMotion {
         List<double[]> rates = new ArrayList<>();
         for (MediaTags.MotionSample sample : tags.getMotionSamples()) {
             if (sample.getType() == MediaTags.MotionSample.TYPE_GYROSCOPE) {
-                times.add(new long[] {sample.getTimeUs()});
+                times.add(new long[] {sample.getTime(TimeUnit.MICROSECONDS)});
                 rates.add(sample.getValues());
             }
         }

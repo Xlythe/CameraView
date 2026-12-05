@@ -14,12 +14,15 @@ import android.os.Looper;
 import android.provider.MediaStore;
 import android.util.Log;
 import android.view.LayoutInflater;
+import android.view.Menu;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.Button;
+import android.widget.PopupMenu;
+import android.widget.CheckBox;
+import android.widget.ImageButton;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -41,9 +44,11 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import androidx.annotation.AnyThread;
+import androidx.annotation.DrawableRes;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.StringRes;
 import androidx.annotation.VisibleForTesting;
 import androidx.navigation.fragment.NavHostFragment;
 
@@ -60,6 +65,24 @@ public class MainFragment extends CameraFragment {
     private static final long SHUTTER_BLINK_MILLIS = 150;
 
     /**
+     * The photo modes there are buttons for, in the order the row shows them. HDR has none of
+     * its own: it is part of the HDR switch.
+     */
+    private static final int[] PHOTO_MODES = {
+            CameraView.PhotoMode.BACKGROUND_BLUR,
+            CameraView.PhotoMode.NIGHT,
+            CameraView.PhotoMode.FACE_RETOUCH,
+            CameraView.PhotoMode.AUTO,
+    };
+
+    /** Saved-state key for the mode picked in the row. */
+    private static final String EXTRA_PICKED_PHOTO_MODE = "picked_photo_mode";
+
+    /** The mode picked in the row, or none; while none is, the HDR switch's mode applies. */
+    @CameraView.PhotoMode
+    private int mPickedPhotoMode = CameraView.PhotoMode.NONE;
+
+    /**
      * The time-lapse speeds the speed button steps through after a normal recording: a crowd at
      * ten times, clouds at thirty, a sunset at a hundred and twenty.
      */
@@ -68,11 +91,39 @@ public class MainFragment extends CameraFragment {
     /** The frame rate a slow-motion recording plays back at, which makes its rate a speed. */
     private static final int SLOW_MOTION_PLAYBACK_FRAME_RATE = 30;
 
+    /** The video format menu's groups: frame rates, codecs, bit rates and the timecode. */
+    private static final int MENU_FRAME_RATE = 1;
+    private static final int MENU_CODEC = 2;
+    private static final int MENU_BIT_RATE = 3;
+    private static final int MENU_TIMECODE = 4;
+
+    /** The bit rates the video format menu offers, in megabits a second; 0 is the camera's own. */
+    private static final int[] VIDEO_BIT_RATES_MBPS = {0, 10, 20, 50};
+
     /** The colour temperatures the white balance button offers after the presets: tungsten, sun. */
     private static final int[] TEMPERATURES = {3200, 5600};
 
     /** The gains the gain button steps through, in dB. */
     private static final int[] GAINS = {0, 6, 12, -12, -6};
+    /** Saved-state key for the exposure tool showing, as its ordinal. */
+    private static final String EXTRA_EXPOSURE_TOOL = "exposure_tool";
+
+    /** The exposure tools the button steps through, in order, with the label each shows. */
+    private enum ExposureTool {
+        OFF(R.string.exposure_tool_off),
+        HISTOGRAM(R.string.exposure_tool_histogram),
+        WAVEFORM(R.string.exposure_tool_waveform),
+        ZEBRAS(R.string.exposure_tool_zebras),
+        FALSE_COLOR(R.string.exposure_tool_false_color);
+
+        /** What the button says while this tool shows. */
+        @StringRes
+        final int label;
+
+        ExposureTool(@StringRes int label) {
+            this.label = label;
+        }
+    }
 
     /** The CameraView the zoom presets drive, held while the view exists. */
     @Nullable
@@ -81,6 +132,10 @@ public class MainFragment extends CameraFragment {
     /** The row the zoom preset buttons go in, once the camera says what they are. */
     @Nullable
     private ViewGroup mZoomPresets;
+
+    /** The row of photo mode buttons, one for each mode the camera has. */
+    @Nullable
+    private ViewGroup mPhotoModes;
 
     /** The exposure compensation row, shown only where the camera can compensate. */
     @Nullable
@@ -104,6 +159,18 @@ public class MainFragment extends CameraFragment {
     /** Shows what the picked index is worth, in EV. */
     @Nullable
     private TextView mExposureValue;
+
+    /** The manual focus row, shown only where the lens can be told where to focus. */
+    @Nullable
+    private View mFocusControl;
+
+    /** Focuses by hand, with peaking on, while checked. */
+    @Nullable
+    private CheckBox mManualFocus;
+
+    /** Picks the focus distance, from infinity at 0 to the closest at its maximum. */
+    @Nullable
+    private SeekBar mFocusSlider;
 
     /** Steps through white balance: auto, the camera's presets, then {@link #TEMPERATURES}. */
     @Nullable
@@ -145,6 +212,9 @@ public class MainFragment extends CameraFragment {
     /** Shows the speed the next recording plays at, and steps it on a tap. */
     @Nullable
     private Button mSpeed;
+    /** Opens the video format menu, showing the frame rate the next recording is taken at. */
+    @Nullable
+    private Button mVideoFormat;
 
     /** Names the stabilization mode in force, and steps through this lens's modes on a tap. */
     @Nullable
@@ -153,6 +223,10 @@ public class MainFragment extends CameraFragment {
     /** Turns noise reduction and sharpening off, shown where the camera can turn either off. */
     @Nullable
     private CheckBox mNatural;
+
+    /** Shows the shape pictures and recordings are taken in, and steps it on a tap. */
+    @Nullable
+    private Button mAspectRatio;
 
     /** Opens the last picture filed in the viewer. */
     @Nullable
@@ -173,6 +247,17 @@ public class MainFragment extends CameraFragment {
     /** Shows the level of the sound being recorded. */
     @Nullable
     private LevelMeterView mAudioLevel;
+    /** Steps through the exposure tools, saying which shows. */
+    @Nullable
+    private Button mExposureToolButton;
+
+    /** Draws the histogram or the waveform the camera reports. */
+    @Nullable
+    private ScopeView mScope;
+
+    /** The exposure tool showing. */
+    @NonNull
+    private ExposureTool mExposureTool = ExposureTool.OFF;
 
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container, @Nullable Bundle savedInstanceState) {
@@ -191,6 +276,10 @@ public class MainFragment extends CameraFragment {
     @Override
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
+        if (savedInstanceState != null) {
+            mPickedPhotoMode = savedInstanceState.getInt(
+                    EXTRA_PICKED_PHOTO_MODE, CameraView.PhotoMode.NONE);
+        }
         mCameraView = view.findViewById(R.id.camera);
         // The volume keys take pictures here, as in a phone's camera app, and held they record.
         // Keys reach the focused view, and nothing on this screen takes text, so the camera
@@ -199,6 +288,7 @@ public class MainFragment extends CameraFragment {
         mCameraView.setFocusableInTouchMode(true);
         mCameraView.requestFocus();
         mZoomPresets = view.findViewById(R.id.zoom_presets);
+        mPhotoModes = view.findViewById(R.id.photo_modes);
         mExposureControl = view.findViewById(R.id.exposure_control);
         mMetering = view.findViewById(R.id.metering);
         mLock = view.findViewById(R.id.lock);
@@ -234,6 +324,9 @@ public class MainFragment extends CameraFragment {
         });
         mExposureSlider = view.findViewById(R.id.exposure_slider);
         mExposureValue = view.findViewById(R.id.exposure_value);
+        mFocusControl = view.findViewById(R.id.focus_control);
+        mManualFocus = view.findViewById(R.id.manual_focus);
+        mFocusSlider = view.findViewById(R.id.focus_slider);
         mWhiteBalance = view.findViewById(R.id.white_balance);
         mRaw = view.findViewById(R.id.raw);
         mHdr = view.findViewById(R.id.hdr);
@@ -244,11 +337,34 @@ public class MainFragment extends CameraFragment {
         mSpeed = view.findViewById(R.id.speed);
         mStabilization = view.findViewById(R.id.stabilization);
         mNatural = view.findViewById(R.id.natural);
+        mVideoFormat = view.findViewById(R.id.video_format);
+        mVideoFormat.setOnClickListener(this::showVideoFormatMenu);
+        mAspectRatio = view.findViewById(R.id.aspect_ratio);
+        if (mAspectRatio != null) {
+            mAspectRatio.setOnClickListener(button -> {
+                CameraView cameraView = mCameraView;
+                if (cameraView != null) {
+                    CameraView.AspectRatio[] ratios = CameraView.AspectRatio.values();
+                    cameraView.setAspectRatio(
+                            ratios[(cameraView.getAspectRatio().ordinal() + 1) % ratios.length]);
+                    showAspectRatio();
+                }
+            });
+        }
         mViewLast = view.findViewById(R.id.view_last);
         mAudioInput = view.findViewById(R.id.audio_input);
         mAudioGain = view.findViewById(R.id.audio_gain);
         mAudioLevel = view.findViewById(R.id.audio_level);
         setUpAudioControls(view);
+        mExposureToolButton = view.findViewById(R.id.exposure_tool);
+        mScope = view.findViewById(R.id.scope);
+        if (savedInstanceState != null) {
+            mExposureTool = ExposureTool.values()[savedInstanceState.getInt(
+                    EXTRA_EXPOSURE_TOOL, ExposureTool.OFF.ordinal())];
+        }
+        mExposureToolButton.setOnClickListener(v -> showExposureTool(ExposureTool.values()[
+                (mExposureTool.ordinal() + 1) % ExposureTool.values().length]));
+        showExposureTool(mExposureTool);
         // HDR, RAW and HEIF are each a picture format, so turning one on turns the others off.
         // Log and HDR are each a dynamic range, likewise.
         if (mHdr != null) {
@@ -308,9 +424,20 @@ public class MainFragment extends CameraFragment {
             }
         });
         mPalmTimerToggle.setVisibility(PalmTimer.isOffered() ? View.VISIBLE : View.GONE);
+        // The timer reads the camera's frames, which a photo mode hands out to nothing, so the two
+        // take turns: turning the timer on sets the mode aside, and picking a mode turns it off.
         mPalmTimerToggle.setOnCheckedChangeListener((button, checked) -> {
+            CameraView cameraView = mCameraView;
+            if (checked && cameraView != null) {
+                mPickedPhotoMode = CameraView.PhotoMode.NONE;
+                highlightPhotoMode(mPickedPhotoMode);
+                cameraView.setPhotoMode(CameraView.PhotoMode.NONE);
+            }
             if (mPalmTimer != null) {
                 mPalmTimer.setEnabled(checked);
+            }
+            if (!checked && cameraView != null) {
+                cameraView.setPhotoMode(photoModeWanted(cameraView));
             }
         });
         // Holding capture records, so a time-lapse is made by holding it above 1x, and a
@@ -406,6 +533,34 @@ public class MainFragment extends CameraFragment {
                 cameraView.setWhiteBalanceLocked(checked);
                 cameraView.setFocusLocked(checked);
             }
+        });
+        mManualFocus.setOnCheckedChangeListener((button, checked) -> {
+            CameraView cameraView = mCameraView;
+            if (cameraView == null || mFocusSlider == null) {
+                return;
+            }
+            mFocusSlider.setVisibility(checked ? View.VISIBLE : View.GONE);
+            cameraView.setFocusPeakingEnabled(checked);
+            cameraView.setFocusDistance(checked
+                    ? focusDistance(mFocusSlider.getProgress(), mFocusSlider.getMax(),
+                            cameraView.getMinimumFocusDistance())
+                    : CameraView.FOCUS_DISTANCE_AUTO);
+        });
+        mFocusSlider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                CameraView cameraView = mCameraView;
+                if (fromUser && cameraView != null) {
+                    cameraView.setFocusDistance(focusDistance(progress, seekBar.getMax(),
+                            cameraView.getMinimumFocusDistance()));
+                }
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {}
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {}
         });
         mWhiteBalance.setOnClickListener(button -> {
             CameraView cameraView = mCameraView;
@@ -533,15 +688,51 @@ public class MainFragment extends CameraFragment {
     }
 
     @Override
+    public void onSaveInstanceState(@NonNull Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt(EXTRA_EXPOSURE_TOOL, mExposureTool.ordinal());
+        outState.putInt(EXTRA_PICKED_PHOTO_MODE, mPickedPhotoMode);
+    }
+
+    /**
+     * Shows one exposure tool: the camera's histogram or waveform drawn in the scope, or its
+     * zebras or false colour over the preview.
+     */
+    @MainThread
+    private void showExposureTool(@NonNull ExposureTool tool) {
+        mExposureTool = tool;
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mScope == null || mExposureToolButton == null) {
+            return;
+        }
+        ScopeView scope = mScope;
+        scope.clear();
+        cameraView.setOnHistogramListener(
+                tool == ExposureTool.HISTOGRAM ? scope::showHistogram : null);
+        cameraView.setOnWaveformListener(
+                tool == ExposureTool.WAVEFORM ? scope::showWaveform : null);
+        cameraView.setZebraEnabled(tool == ExposureTool.ZEBRAS);
+        cameraView.setFalseColorEnabled(tool == ExposureTool.FALSE_COLOR);
+        scope.setVisibility(tool == ExposureTool.HISTOGRAM || tool == ExposureTool.WAVEFORM
+                ? View.VISIBLE : View.GONE);
+        mExposureToolButton.setText(tool.label);
+    }
+
+    @Override
     public void onDestroyView() {
         if (mCameraView != null) {
             mCameraView.setOnAudioLevelListener(null);
+            mCameraView.setOnHistogramListener(null);
+            mCameraView.setOnWaveformListener(null);
         }
         mAudioInput = null;
         mAudioGain = null;
         mAudioLevel = null;
+        mExposureToolButton = null;
+        mScope = null;
         mCameraView = null;
         mZoomPresets = null;
+        mPhotoModes = null;
         mExposureControl = null;
         mMetering = null;
         mLock = null;
@@ -549,6 +740,9 @@ public class MainFragment extends CameraFragment {
         mShutter = null;
         mExposureSlider = null;
         mExposureValue = null;
+        mFocusControl = null;
+        mManualFocus = null;
+        mFocusSlider = null;
         mWhiteBalance = null;
         mRaw = null;
         mHdr = null;
@@ -563,6 +757,8 @@ public class MainFragment extends CameraFragment {
         mSpeed = null;
         mStabilization = null;
         mNatural = null;
+        mVideoFormat = null;
+        mAspectRatio = null;
         mViewLast = null;
         super.onDestroyView();
     }
@@ -575,35 +771,161 @@ public class MainFragment extends CameraFragment {
         }
         showZoomPresets();
         showExposureControl();
+        showFocusControl();
         showWhiteBalance();
-        showRaw();
-        showHdr();
-        showHeif();
-        showLog();
-        showMotionPhoto();
-        showSpeed();
+        showCaptureOptions();
         // A microphone may have been plugged in or paired since.
         showAudioInput();
-        showStabilization();
-        showNatural();
     }
 
     @Override
     protected void onToggle() {
         super.onToggle();
         // The presets belong to the lens, and the other one may have different stops. So may its
-        // exposure range and step, and its white balances.
+        // exposure range and step, its white balances, its photo modes, and whether its lens can be
+        // focused by hand.
         showZoomPresets();
         showExposureControl();
+        showFocusControl();
         showWhiteBalance();
+        showCaptureOptions();
+    }
+
+    /**
+     * Offers what this lens can capture, and captures as the switches and the row say.
+     *
+     * <p>What the camera writes is asked of it with no photo mode on, since a mode writes JPEGs,
+     * and the mode goes back on last.</p>
+     */
+    @MainThread
+    private void showCaptureOptions() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null) {
+            return;
+        }
+        cameraView.setPhotoMode(CameraView.PhotoMode.NONE);
         showRaw();
         showHdr();
         showHeif();
         showLog();
+        showAspectRatio();
         showMotionPhoto();
         showSpeed();
         showStabilization();
         showNatural();
+        showVideoFormat();
+        showPhotoModes();
+        applyCaptureFormat();
+    }
+
+    /**
+     * Fills the row with an icon for each photo mode the camera has. Tapping one turns its mode
+     * on, and tapping it again turns it off; the one that is on is highlighted.
+     */
+    @MainThread
+    private void showPhotoModes() {
+        CameraView cameraView = mCameraView;
+        ViewGroup row = mPhotoModes;
+        if (cameraView == null || row == null) {
+            return;
+        }
+        row.removeAllViews();
+        LayoutInflater inflater = getLayoutInflater();
+        List<Integer> supported = cameraView.getSupportedPhotoModes();
+        if (!supported.contains(mPickedPhotoMode)) {
+            mPickedPhotoMode = CameraView.PhotoMode.NONE;
+        }
+        for (int photoMode : PHOTO_MODES) {
+            if (!supported.contains(photoMode)) {
+                continue;
+            }
+            ImageButton button = (ImageButton) inflater.inflate(R.layout.photo_mode, row, false);
+            button.setImageResource(photoModeIcon(photoMode));
+            button.setContentDescription(getString(photoModeDescription(photoMode)));
+            button.setTag(photoMode);
+            button.setOnClickListener(v -> {
+                mPickedPhotoMode = mPickedPhotoMode == photoMode
+                        ? CameraView.PhotoMode.NONE : photoMode;
+                if (mPickedPhotoMode != CameraView.PhotoMode.NONE && isPalmTimerOn()) {
+                    // Its listener lets the frames go, so the mode is not refused.
+                    mPalmTimerToggle.setChecked(false);
+                }
+                cameraView.setPhotoMode(photoModeWanted(cameraView));
+                highlightPhotoMode(mPickedPhotoMode);
+            });
+            row.addView(button);
+        }
+        row.setVisibility(row.getChildCount() == 0 ? View.GONE : View.VISIBLE);
+        highlightPhotoMode(mPickedPhotoMode);
+    }
+
+    /**
+     * The photo mode to take pictures in: the one picked in the row, or, with none picked and
+     * HDR on, HDR, which runs through the phone maker's HDR where it has one, writing Ultra HDR
+     * beside it where the camera can. None while the palm timer reads the frames.
+     */
+    @CameraView.PhotoMode
+    private int photoModeWanted(@NonNull CameraView cameraView) {
+        if (mPickedPhotoMode != CameraView.PhotoMode.NONE) {
+            return mPickedPhotoMode;
+        }
+        if (isPalmTimerOn()) {
+            return CameraView.PhotoMode.NONE;
+        }
+        boolean hdr = mHdr != null && mHdr.isChecked();
+        return hdr && cameraView.isPhotoModeSupported(CameraView.PhotoMode.HDR)
+                ? CameraView.PhotoMode.HDR : CameraView.PhotoMode.NONE;
+    }
+
+    /** Whether the palm timer is turned on, and so reading the camera's frames. */
+    private boolean isPalmTimerOn() {
+        return mPalmTimerToggle != null && mPalmTimerToggle.isChecked();
+    }
+
+    /** Highlights the button for the mode that is on, if there is one. */
+    @MainThread
+    private void highlightPhotoMode(@CameraView.PhotoMode int photoMode) {
+        if (mPhotoModes == null) {
+            return;
+        }
+        for (int i = 0; i < mPhotoModes.getChildCount(); i++) {
+            View button = mPhotoModes.getChildAt(i);
+            button.setSelected(Integer.valueOf(photoMode).equals(button.getTag()));
+        }
+    }
+
+    /** The icon for a photo mode's button. */
+    @DrawableRes
+    @VisibleForTesting
+    static int photoModeIcon(@CameraView.PhotoMode int photoMode) {
+        switch (photoMode) {
+            case CameraView.PhotoMode.BACKGROUND_BLUR:
+                return R.drawable.ic_photo_mode_background_blur;
+            case CameraView.PhotoMode.NIGHT:
+                return R.drawable.ic_photo_mode_night;
+            case CameraView.PhotoMode.FACE_RETOUCH:
+                return R.drawable.ic_photo_mode_face_retouch;
+            case CameraView.PhotoMode.AUTO:
+            default:
+                return R.drawable.ic_photo_mode_auto;
+        }
+    }
+
+    /** What a photo mode's button turns on, for accessibility services. */
+    @StringRes
+    @VisibleForTesting
+    static int photoModeDescription(@CameraView.PhotoMode int photoMode) {
+        switch (photoMode) {
+            case CameraView.PhotoMode.BACKGROUND_BLUR:
+                return R.string.photo_mode_background_blur;
+            case CameraView.PhotoMode.NIGHT:
+                return R.string.photo_mode_night;
+            case CameraView.PhotoMode.FACE_RETOUCH:
+                return R.string.photo_mode_face_retouch;
+            case CameraView.PhotoMode.AUTO:
+            default:
+                return R.string.photo_mode_auto;
+        }
     }
 
     /**
@@ -618,6 +940,29 @@ public class MainFragment extends CameraFragment {
         }
         cameraView.takePicture();
         onTakePicture();
+    }
+
+    /** Names the shape pictures and recordings are taken in on its button. */
+    @MainThread
+    private void showAspectRatio() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mAspectRatio == null) {
+            return;
+        }
+        switch (cameraView.getAspectRatio()) {
+            case VIEW:
+                mAspectRatio.setText(R.string.aspect_ratio_view);
+                break;
+            case RATIO_4_3:
+                mAspectRatio.setText(R.string.aspect_ratio_4_3);
+                break;
+            case RATIO_16_9:
+                mAspectRatio.setText(R.string.aspect_ratio_16_9);
+                break;
+            default:
+                mAspectRatio.setText(R.string.aspect_ratio_auto);
+                break;
+        }
     }
 
     /**
@@ -711,6 +1056,80 @@ public class MainFragment extends CameraFragment {
     }
 
     /**
+     * Shows the frame rate the next recording is taken at, and goes back to the camera's own on
+     * a lens that doesn't hold the rate asked for.
+     */
+    @MainThread
+    private void showVideoFormat() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mVideoFormat == null) {
+            return;
+        }
+        int rate = cameraView.getVideoFrameRate();
+        if (rate != CameraView.VIDEO_FRAME_RATE_AUTO
+                && !cameraView.getSupportedVideoFrameRates().contains(rate)) {
+            rate = CameraView.VIDEO_FRAME_RATE_AUTO;
+            cameraView.setVideoFrameRate(rate);
+        }
+        mVideoFormat.setText(rate == CameraView.VIDEO_FRAME_RATE_AUTO
+                ? getString(R.string.video_format_auto) : getString(R.string.video_format_fps, rate));
+    }
+
+    /**
+     * Offers the frame rates this lens holds steady, the codecs this device encodes, a few bit
+     * rates, and a timecode, ticking the ones in use.
+     */
+    @MainThread
+    private void showVideoFormatMenu(@NonNull View anchor) {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null) {
+            return;
+        }
+        PopupMenu popup = new PopupMenu(requireContext(), anchor);
+        Menu menu = popup.getMenu();
+        List<Integer> rates = new ArrayList<>();
+        rates.add(CameraView.VIDEO_FRAME_RATE_AUTO);
+        rates.addAll(cameraView.getSupportedVideoFrameRates());
+        for (int rate : rates) {
+            menu.add(MENU_FRAME_RATE, rate, Menu.NONE, rate == CameraView.VIDEO_FRAME_RATE_AUTO
+                    ? getString(R.string.video_format_auto)
+                    : getString(R.string.video_format_fps, rate))
+                    .setChecked(rate == cameraView.getVideoFrameRate());
+        }
+        for (CameraView.VideoCodec codec : cameraView.getSupportedVideoCodecs()) {
+            menu.add(MENU_CODEC, codec.ordinal(), Menu.NONE,
+                    codec == CameraView.VideoCodec.AUTO ? getString(R.string.video_codec_auto)
+                            : getString(R.string.video_codec, codec.name()))
+                    .setChecked(codec == cameraView.getVideoCodec());
+        }
+        for (int megabits : VIDEO_BIT_RATES_MBPS) {
+            menu.add(MENU_BIT_RATE, megabits, Menu.NONE, megabits == 0
+                    ? getString(R.string.video_bit_rate_auto)
+                    : getString(R.string.video_bit_rate, megabits))
+                    .setChecked(megabits * 1_000_000 == cameraView.getVideoBitRate());
+        }
+        menu.add(MENU_TIMECODE, 0, Menu.NONE, R.string.timecode)
+                .setCheckable(true).setChecked(cameraView.isTimecodeEnabled());
+        menu.setGroupCheckable(MENU_FRAME_RATE, true, true);
+        menu.setGroupCheckable(MENU_CODEC, true, true);
+        menu.setGroupCheckable(MENU_BIT_RATE, true, true);
+        popup.setOnMenuItemClickListener(item -> {
+            if (item.getGroupId() == MENU_FRAME_RATE) {
+                cameraView.setVideoFrameRate(item.getItemId());
+            } else if (item.getGroupId() == MENU_CODEC) {
+                cameraView.setVideoCodec(CameraView.VideoCodec.values()[item.getItemId()]);
+            } else if (item.getGroupId() == MENU_BIT_RATE) {
+                cameraView.setVideoBitRate(item.getItemId() * 1_000_000);
+            } else if (item.getGroupId() == MENU_TIMECODE) {
+                cameraView.setTimecodeEnabled(!cameraView.isTimecodeEnabled());
+            }
+            showVideoFormat();
+            return true;
+        });
+        popup.show();
+    }
+
+    /**
      * The speed after this one, as a time-lapse speed and a slow-motion frame rate, one of which
      * is normal: from a normal recording up through the time-lapse speeds, then through the
      * slow-motion rates this lens records at, and back to normal.
@@ -730,8 +1149,9 @@ public class MainFragment extends CameraFragment {
     }
 
     /**
-     * Offers HDR where this lens can take Ultra HDR pictures or record HDR video, and turns it off
-     * where it can do neither. The preview follows on its own where the display shows HDR.
+     * Offers HDR where this lens can take HDR pictures, through Ultra HDR or an HDR photo mode,
+     * or record HDR video, and turns it off where it can do none of them. The preview follows on
+     * its own where the display shows HDR.
      */
     @MainThread
     private void showHdr() {
@@ -740,18 +1160,19 @@ public class MainFragment extends CameraFragment {
             return;
         }
         boolean supported = cameraView.isPictureFormatSupported(CameraView.PictureFormat.ULTRA_HDR)
-                || cameraView.isDynamicRangeSupported(CameraView.DynamicRange.HDR);
+                || cameraView.isDynamicRangeSupported(CameraView.DynamicRange.HDR)
+                || cameraView.isPhotoModeSupported(CameraView.PhotoMode.HDR);
         if (!supported) {
             mHdr.setChecked(false);
         }
         mHdr.setVisibility(supported ? View.VISIBLE : View.GONE);
-        applyCaptureFormat();
     }
 
     /**
-     * Captures as the toggles say, with what this lens can do: with HDR on, Ultra HDR pictures and
-     * HDR video; with RAW on, a DNG beside each JPEG; with HEIF on, HEIF pictures; otherwise JPEG
-     * and SDR video.
+     * Captures as the toggles say, with what this lens can do: with HDR on, Ultra HDR pictures,
+     * HDR video, and pictures through the HDR photo mode; with RAW on, a DNG beside each JPEG;
+     * with HEIF on, HEIF pictures; with log on, log video; otherwise JPEG and SDR video. A mode
+     * picked in the row goes on last.
      */
     @MainThread
     private void applyCaptureFormat() {
@@ -759,6 +1180,8 @@ public class MainFragment extends CameraFragment {
         if (cameraView == null) {
             return;
         }
+        // The formats are the camera's own, which a photo mode would hide behind its JPEGs.
+        cameraView.setPhotoMode(CameraView.PhotoMode.NONE);
         boolean hdr = mHdr != null && mHdr.isChecked();
         boolean raw = mRaw != null && mRaw.isChecked();
         boolean heif = mHeif != null && mHeif.isChecked();
@@ -778,6 +1201,7 @@ public class MainFragment extends CameraFragment {
         if (cameraView.getPictureFormat() != format) {
             cameraView.setPictureFormat(format);
         }
+        cameraView.setPhotoMode(photoModeWanted(cameraView));
     }
 
     /** Offers log video where this lens records it, and turns it off where it cannot. */
@@ -1012,6 +1436,31 @@ public class MainFragment extends CameraFragment {
         if (mExposureValue != null) {
             mExposureValue.setText(formatExposure(requireContext(), index, step));
         }
+    }
+
+    /** Shows the manual focus row where the lens can be focused by hand, and hides it elsewhere. */
+    @MainThread
+    private void showFocusControl() {
+        CameraView cameraView = mCameraView;
+        if (cameraView == null || mFocusControl == null || mManualFocus == null) {
+            return;
+        }
+        boolean supported = cameraView.isManualFocusSupported();
+        mFocusControl.setVisibility(supported ? View.VISIBLE : View.GONE);
+        if (!supported) {
+            // A lens that can't be focused by hand focuses itself, peaking and all.
+            mManualFocus.setChecked(false);
+        }
+    }
+
+    /**
+     * A slider's position as a focus distance in diopters: linear in diopters, which is how a lens
+     * moves, so the near end gets most of the travel as it does on a real focus ring.
+     */
+    @AnyThread
+    @VisibleForTesting
+    static float focusDistance(int progress, int max, float closest) {
+        return max <= 0 ? 0f : closest * progress / max;
     }
 
     /**

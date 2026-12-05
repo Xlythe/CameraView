@@ -34,6 +34,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The camera's motion, recorded with a video as Google's Camera Motion Metadata track: each
@@ -98,7 +99,7 @@ public class CameraMotionTest {
             MediaTags.MotionSample decoded = CameraMotionTrack.decode(sample, 1234);
             assertNotNull(decoded);
             assertEquals(type, decoded.getType());
-            assertEquals(1234, decoded.getTimeUs());
+            assertEquals(1234, decoded.getTime(TimeUnit.MICROSECONDS));
             assertArrayEquals("type " + type, values[type], decoded.getValues(), 1e-9);
         }
         // A gyroscope's z, as a little-endian float after the header.
@@ -199,11 +200,11 @@ public class CameraMotionTest {
         List<MediaTags.MotionSample> samples = tags.getMotionSamples();
         assertEquals(41, samples.size());
         // The first reading came 20 ms in, which an empty edit keeps.
-        assertEquals(20_000, samples.get(0).getTimeUs());
+        assertEquals(20_000, samples.get(0).getTime(TimeUnit.MICROSECONDS));
         assertEquals(MediaTags.MotionSample.TYPE_GYROSCOPE, samples.get(0).getType());
         assertArrayEquals(new double[] {0, 0, 0.5}, samples.get(0).getValues(), 0);
         for (int i = 1; i < samples.size(); i++) {
-            assertTrue(samples.get(i).getTimeUs() > samples.get(i - 1).getTimeUs());
+            assertTrue(samples.get(i).getTime(TimeUnit.MICROSECONDS) > samples.get(i - 1).getTime(TimeUnit.MICROSECONDS));
         }
         MediaTags.MotionSample gravity = null;
         for (MediaTags.MotionSample sample : samples) {
@@ -213,7 +214,7 @@ public class CameraMotionTest {
         }
         assertNotNull(gravity);
         assertArrayEquals(new double[] {0, 9.75, 0}, gravity.getValues(), 0);
-        assertEquals(40_000, gravity.getTimeUs(), 1);
+        assertEquals(40_000, gravity.getTime(TimeUnit.MICROSECONDS), 1);
 
         // A recording has one motion track.
         assertFalse(MotionRecorder.write(video, readings, start, 1, 0));
@@ -244,7 +245,7 @@ public class CameraMotionTest {
                 Arrays.copyOfRange(written, (int) mdat.offset, (int) mdat.end()));
         List<MediaTags.MotionSample> read = MediaTags.open(video).getMotionSamples();
         assertEquals(4, read.size());
-        assertEquals(0, read.get(0).getTimeUs());
+        assertEquals(0, read.get(0).getTime(TimeUnit.MICROSECONDS));
         assertEquals(MediaTags.MotionSample.TYPE_EXPOSURE, read.get(3).getType());
         assertArrayEquals(new double[] {8_000_000, 10_000}, read.get(3).getValues(), 0);
         assertEquals(MediaTags.TRANSFER_PQ, MediaTags.open(video).getVideoTransfer());
@@ -314,8 +315,8 @@ public class CameraMotionTest {
         assertTrue(MotionRecorder.write(video, readings, recorder.getStartNs(), 1, 0));
         List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
         assertEquals(2, samples.size());
-        assertEquals(0, samples.get(0).getTimeUs());
-        assertEquals(67_000, samples.get(1).getTimeUs());
+        assertEquals(0, samples.get(0).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(67_000, samples.get(1).getTime(TimeUnit.MICROSECONDS));
     }
 
     /**
@@ -364,8 +365,8 @@ public class CameraMotionTest {
         assertTrue(MotionRecorder.writeQuietly(video, readings, anchors));
         List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
         assertEquals(2, samples.size());
-        assertEquals(0, samples.get(0).getTimeUs());
-        assertEquals(40_000, samples.get(1).getTimeUs());
+        assertEquals(0, samples.get(0).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(40_000, samples.get(1).getTime(TimeUnit.MICROSECONDS));
         // A file with no video track has no span.
         assertEquals(-1, Mp4Container.videoSpanUs(copy("androidx_bbb_1ch_8kHz_aac_lc.m4a")));
     }
@@ -790,8 +791,8 @@ public class CameraMotionTest {
         // The first was read before the movie starts, and the last, two seconds in, after it
         // ends.
         assertEquals(2, samples.size());
-        assertEquals(0, samples.get(0).getTimeUs());
-        assertEquals(8_000, samples.get(1).getTimeUs());
+        assertEquals(0, samples.get(0).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(8_000, samples.get(1).getTime(TimeUnit.MICROSECONDS));
         // Its values are as the sensor read them.
         assertArrayEquals(new double[] {0.1, 0.2, 0.3}, samples.get(1).getValues(), 1e-6);
     }
@@ -906,9 +907,10 @@ public class CameraMotionTest {
         assertEquals(0, Mp4Container.firstVideoFrameUs(video));
         List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
         assertEquals("the reading from the pause is left out", 3, samples.size());
-        assertEquals(movieUs[3] - movieUs[0], samples.get(0).getTimeUs());
-        assertEquals(movieUs[20] - movieUs[0], samples.get(1).getTimeUs());
-        assertEquals(movieUs[25] - movieUs[0] + 10_000, samples.get(2).getTimeUs());
+        assertEquals(movieUs[3] - movieUs[0], samples.get(0).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(movieUs[20] - movieUs[0], samples.get(1).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(movieUs[25] - movieUs[0] + 10_000,
+                samples.get(2).getTime(TimeUnit.MICROSECONDS));
     }
 
     /**
@@ -1080,9 +1082,10 @@ public class CameraMotionTest {
 
         List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
         assertEquals(3, samples.size());
-        assertEquals(0, samples.get(0).getTimeUs());
-        assertEquals(movieUs[2] - movieUs[0] + 10_000, samples.get(1).getTimeUs());
-        assertEquals(movieUs[20] - movieUs[0], samples.get(2).getTimeUs());
+        assertEquals(0, samples.get(0).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(movieUs[2] - movieUs[0] + 10_000,
+                samples.get(1).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(movieUs[20] - movieUs[0], samples.get(2).getTime(TimeUnit.MICROSECONDS));
 
         // A recorder that says it started as it starts keeps no frame from before then.
         recorder.start(0, false, 1, 0);
@@ -1430,7 +1433,7 @@ public class CameraMotionTest {
 
         List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
         assertEquals(2, samples.size());
-        assertEquals(10_000, samples.get(0).getTimeUs());
+        assertEquals(10_000, samples.get(0).getTime(TimeUnit.MICROSECONDS));
         // In the camera's axes: the device's x is the back camera's -y.
         assertArrayEquals(new double[] {0, -1, 0}, samples.get(0).getValues(), 1e-6);
         assertArrayEquals(new double[] {-9.8, 0, 0}, samples.get(1).getValues(), 1e-5);
