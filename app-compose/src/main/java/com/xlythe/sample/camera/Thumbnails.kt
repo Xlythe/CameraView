@@ -3,12 +3,14 @@ package com.xlythe.sample.camera
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.util.Log
 import android.util.Size
 import androidx.annotation.WorkerThread
+import com.xlythe.view.camera.MediaTags
 import java.io.IOException
 
 /**
@@ -37,7 +39,9 @@ fun loadThumbnail(context: Context, uri: Uri, size: Int): Bitmap? = try {
                 sample *= 2
             }
             val options = BitmapFactory.Options().apply { inSampleSize = sample }
-            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+            context.contentResolver.openInputStream(uri)
+                ?.use { BitmapFactory.decodeStream(it, null, options) }
+                ?.let { upright(context, uri, it) }
         }
     }
 } catch (e: IOException) {
@@ -46,4 +50,23 @@ fun loadThumbnail(context: Context, uri: Uri, size: Int): Bitmap? = try {
 } catch (e: RuntimeException) {
     Log.w("CameraSample", "Couldn't make a thumbnail of $uri", e)
     null
+}
+
+/**
+ * Turns a decoded picture upright, as its metadata says; a decoder leaves it as the camera stored
+ * it.
+ */
+@WorkerThread
+private fun upright(context: Context, uri: Uri, picture: Bitmap): Bitmap {
+    val tags = MediaTags.open(context, uri)
+    if (tags.rotation == 0 && !tags.isMirrored) {
+        return picture
+    }
+    val matrix = Matrix().apply {
+        if (tags.isMirrored) {
+            postScale(-1f, 1f)
+        }
+        postRotate(tags.rotation.toFloat())
+    }
+    return Bitmap.createBitmap(picture, 0, 0, picture.width, picture.height, matrix, true)
 }

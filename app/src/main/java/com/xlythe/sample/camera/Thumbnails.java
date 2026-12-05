@@ -5,6 +5,7 @@ import static com.xlythe.sample.camera.MainActivity.TAG;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
@@ -14,6 +15,8 @@ import android.util.Size;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.WorkerThread;
+
+import com.xlythe.view.camera.MediaTags;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -52,11 +55,33 @@ final class Thumbnails {
             while (Math.min(bounds.outWidth, bounds.outHeight) / (options.inSampleSize * 2) >= size) {
                 options.inSampleSize *= 2;
             }
-            return decode(context, uri, options);
+            Bitmap picture = decode(context, uri, options);
+            return picture == null ? null : upright(context, uri, picture);
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "Couldn't make a thumbnail of " + uri, e);
             return null;
         }
+    }
+
+    /**
+     * Turns a decoded picture upright, as its metadata says; a decoder leaves it as the camera
+     * stored it.
+     */
+    @WorkerThread
+    @NonNull
+    private static Bitmap upright(@NonNull Context context, @NonNull Uri uri,
+            @NonNull Bitmap picture) throws IOException {
+        MediaTags tags = MediaTags.open(context, uri);
+        if (tags.getRotation() == 0 && !tags.isMirrored()) {
+            return picture;
+        }
+        Matrix matrix = new Matrix();
+        if (tags.isMirrored()) {
+            matrix.postScale(-1, 1);
+        }
+        matrix.postRotate(tags.getRotation());
+        return Bitmap.createBitmap(picture, 0, 0, picture.getWidth(), picture.getHeight(), matrix,
+                true);
     }
 
     @Nullable
