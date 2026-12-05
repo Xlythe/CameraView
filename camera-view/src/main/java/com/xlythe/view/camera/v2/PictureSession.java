@@ -2023,7 +2023,21 @@ class PictureSession extends PreviewSession {
                 }
             }
 
-            return Arrays.asList(sizes);
+            Camera2Quirks.Output output = output();
+            return Arrays.asList(output == null ? sizes : mCameraView.outputSizes(output, sizes));
+        }
+
+        /** The kind of output this still is to the device quirks, or null for one they skip. */
+        @Nullable
+        private Camera2Quirks.Output output() {
+            switch (mImageFormat) {
+                case ImageFormat.JPEG:
+                    return Camera2Quirks.Output.JPEG;
+                case ImageFormat.YUV_420_888:
+                    return Camera2Quirks.Output.YUV;
+                default:
+                    return null;
+            }
         }
 
         /**
@@ -2042,8 +2056,10 @@ class PictureSession extends PreviewSession {
                 return unbinned;
             }
             for (Size[] group : new Size[][] {
-                    map.getOutputSizes(ImageFormat.JPEG),
-                    map.getHighResolutionOutputSizes(ImageFormat.JPEG)}) {
+                    mCameraView.outputSizes(Camera2Quirks.Output.JPEG,
+                            map.getOutputSizes(ImageFormat.JPEG)),
+                    mCameraView.outputSizes(Camera2Quirks.Output.JPEG,
+                            map.getHighResolutionOutputSizes(ImageFormat.JPEG))}) {
                 if (group == null) {
                     continue;
                 }
@@ -2175,7 +2191,12 @@ class PictureSession extends PreviewSession {
                     ? getMaximumResolutionSizes(sizes) : new ArrayList<>();
             List<Size> choices = new ArrayList<>(sizes);
             choices.addAll(unbinned);
-            super.initialize(chooseSize(within(choices, maxSize), mPreviewSurface.mSize));
+            // A phone whose outputs are cropped at other sizes takes the one CameraX tested
+            // there, where the still may be that large.
+            Camera2Quirks.Output output = output();
+            Size verified = output == null ? null : mCameraView.verifiedSize(output);
+            super.initialize(verified != null && fits(verified, maxSize) ? verified
+                    : chooseSize(within(choices, maxSize), mPreviewSurface.mSize));
             mMaximumResolution = unbinned.contains(mSize);
             if (mImageReader != null) {
                 // Initialized again - a session can be, when the camera is reconfigured - and an

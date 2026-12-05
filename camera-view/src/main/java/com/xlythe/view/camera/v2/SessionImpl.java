@@ -1127,6 +1127,12 @@ abstract class SessionImpl implements Camera2Module.Session {
             return availableSizes;
         }
 
+        /** Whether a size fits within a bound, as {@link #filter} keeps it; any does, with none. */
+        static boolean fits(@NonNull Size size, @Nullable Size maxSize) {
+            return maxSize == null || (size.getWidth() <= maxSize.getWidth()
+                    && size.getHeight() <= maxSize.getHeight());
+        }
+
         static <T> T[] concat(T[] first, T[] second) {
             T[] result = Arrays.copyOf(first, first.length + second.length);
             System.arraycopy(second, 0, result, first.length, second.length);

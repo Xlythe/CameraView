@@ -3,12 +3,14 @@ package com.xlythe.view.camera.v2;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.util.Range;
+import android.util.Size;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -17,6 +19,9 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowBuild;
+
+import java.util.Arrays;
+import java.util.List;
 
 /**
  * Which phones each device quirk names: every phone CameraX names for it, and none of the phones
@@ -403,6 +408,160 @@ public class Camera2QuirksTest {
     public void aSamsungFrontCameraFocusesWhereAskedFromApi33() throws Exception {
         phone("samsung", "samsung", "SM-G991B");
         assertFalse(Camera2Quirks.FRONT_FOCUS_REGION_MIRRORED.matches(front()));
+    }
+
+    @Test
+    public void anUnlistedPhoneGetsExactlyTheSizesItOffers() {
+        Size[] sizes = {new Size(4000, 3000), new Size(1920, 1080), new Size(1280, 720)};
+        for (Camera2Quirks.Output output : Camera2Quirks.Output.values()) {
+            assertSame(output.name(), sizes, Camera2Quirks.outputSizes(back, "0", output, sizes));
+            assertNull(Camera2Quirks.verifiedSize(back, output));
+        }
+        assertSame(sizes, Camera2Quirks.recordingSizes(back, "0", sizes));
+    }
+
+    @Test
+    public void aOnePlus6LeavesOutTheJpegSizesItFramesWrong() throws Exception {
+        phone("OnePlus", "OnePlus", "ONEPLUS A6003", "OnePlus6");
+        Size[] sizes = {new Size(4160, 3120), new Size(4000, 3000), new Size(4000, 2250)};
+        assertEquals(Arrays.asList(new Size(4000, 2250)), Arrays.asList(
+                Camera2Quirks.outputSizes(back, "0", Camera2Quirks.Output.JPEG, sizes)));
+        assertSame("its front camera", sizes,
+                Camera2Quirks.outputSizes(front(), "1", Camera2Quirks.Output.JPEG, sizes));
+        assertSame("a preview", sizes,
+                Camera2Quirks.outputSizes(back, "0", Camera2Quirks.Output.PRIVATE, sizes));
+    }
+
+    @Test
+    public void aGalaxyJ7PrimeLeavesOutTheSizesItStretchesFromApi27() throws Exception {
+        phone("samsung", "samsung", "SM-G610F", "on7xelte");
+        Size[] sizes = {new Size(1920, 1080), new Size(1440, 1080), new Size(1280, 720)};
+        assertEquals(Arrays.asList(new Size(1440, 1080), new Size(1280, 720)), Arrays.asList(
+                Camera2Quirks.outputSizes(back, "0", Camera2Quirks.Output.PRIVATE, sizes)));
+        Size[] square = {new Size(1920, 1920), new Size(1440, 1080)};
+        assertEquals(Arrays.asList(new Size(1440, 1080)), Arrays.asList(
+                Camera2Quirks.outputSizes(front(), "1", Camera2Quirks.Output.YUV, square)));
+    }
+
+    @Test
+    @Config(sdk = 26)
+    public void aGalaxyJ7PrimeKeepsItsSizesBeforeApi27() {
+        phone("samsung", "samsung", "SM-G610F", "on7xelte");
+        Size[] sizes = {new Size(1920, 1080), new Size(1280, 720)};
+        assertSame(sizes,
+                Camera2Quirks.outputSizes(back, "0", Camera2Quirks.Output.PRIVATE, sizes));
+    }
+
+    @Test
+    public void theOtherPhonesLeaveOutTheirOwnSizes() throws Exception {
+        phone("Xiaomi", "Redmi", "Redmi Note 9 Pro", "joyeuse");
+        assertEquals(Arrays.asList(new Size(4000, 3000)), Arrays.asList(Camera2Quirks.outputSizes(
+                back, "0", Camera2Quirks.Output.JPEG,
+                new Size[] {new Size(9280, 6944), new Size(4000, 3000)})));
+        phone("HUAWEI", "HUAWEI", "ANE-LX1", "HWANE");
+        assertEquals(Arrays.asList(new Size(1280, 720)), Arrays.asList(Camera2Quirks.outputSizes(
+                back, "0", Camera2Quirks.Output.YUV,
+                new Size[] {new Size(720, 720), new Size(400, 400), new Size(1280, 720)})));
+        phone("samsung", "samsung", "SM-A057G", "a05s");
+        assertEquals(Arrays.asList(new Size(1920, 1080)), Arrays.asList(Camera2Quirks.outputSizes(
+                back, "0", Camera2Quirks.Output.YUV,
+                new Size[] {new Size(3840, 2160), new Size(1920, 1080)})));
+        phone("samsung", "samsung", "SM-E145F", "a05s");
+        assertEquals("the Galaxy F14, which shares its device name", 2,
+                Camera2Quirks.outputSizes(back, "0", Camera2Quirks.Output.YUV,
+                        new Size[] {new Size(3840, 2160), new Size(1920, 1080)}).length);
+        phone("HMD Global", "Nokia", "Nokia 7 plus", "B2N_sprout");
+        assertEquals(Arrays.asList(new Size(1920, 1080)), Arrays.asList(Camera2Quirks.outputSizes(
+                back, "0", Camera2Quirks.Output.YUV,
+                new Size[] {new Size(4032, 3024), new Size(1920, 1080)})));
+        phone("samsung", "samsung", "SM-F936B", "q4q");
+        assertEquals(Arrays.asList(new Size(640, 480)), Arrays.asList(Camera2Quirks.outputSizes(
+                front(), "1", Camera2Quirks.Output.YUV,
+                new Size[] {new Size(1920, 1080), new Size(1280, 720), new Size(640, 480)})));
+    }
+
+    @Test
+    public void aMotoE5PlayGetsBackTheSizesItLeavesOut() {
+        phone("motorola", "motorola", "moto e5 play");
+        Size[] sizes = {new Size(1920, 1080), new Size(1280, 720), new Size(640, 480)};
+        List<Size> preview = Arrays.asList(
+                Camera2Quirks.outputSizes(back, "0", Camera2Quirks.Output.PRIVATE, sizes));
+        assertTrue(preview.containsAll(Arrays.asList(new Size(1440, 1080), new Size(960, 720))));
+        assertSame("a JPEG", sizes,
+                Camera2Quirks.outputSizes(back, "0", Camera2Quirks.Output.JPEG, sizes));
+        assertEquals("and records at them in place of its profiles' sizes",
+                Arrays.asList(new Size(640, 480), new Size(1440, 1080), new Size(960, 720)),
+                Arrays.asList(Camera2Quirks.recordingSizes(back, "0", sizes)));
+    }
+
+    @Test
+    public void recordingsLeaveOutTheSizesEachPhoneRecordsWrong() throws Exception {
+        Size[] sizes = {new Size(3840, 2160), new Size(1920, 1080), new Size(1280, 720),
+                new Size(640, 480)};
+        phone("samsung", "samsung", "SM-J530F");
+        assertEquals("the Galaxy J5 (2017) at 1080p", Arrays.asList(new Size(3840, 2160),
+                new Size(1280, 720), new Size(640, 480)),
+                Arrays.asList(Camera2Quirks.recordingSizes(back, "0", sizes)));
+        phone("samsung", "samsung", "SM-J400G");
+        assertEquals("the Galaxy J4 at 4K too", Arrays.asList(new Size(1280, 720),
+                new Size(640, 480)), Arrays.asList(Camera2Quirks.recordingSizes(back, "0", sizes)));
+        phone("HUAWEI", "HUAWEI", "HMA-L29");
+        assertEquals("the Mate 20 at 4K", 3, Camera2Quirks.recordingSizes(back, "0", sizes).length);
+        phone("vivo", "vivo", "vivo 1820");
+        assertEquals("the Vivo Y91i at 720p and 1080p", Arrays.asList(new Size(3840, 2160),
+                new Size(640, 480)), Arrays.asList(Camera2Quirks.recordingSizes(back, "0", sizes)));
+        phone("HUAWEI", "HUAWEI", "JNY-LX1");
+        assertEquals("the P40 Lite's front camera", 2,
+                Camera2Quirks.recordingSizes(front(), "1", sizes).length);
+        assertSame("and not its back camera", sizes,
+                Camera2Quirks.recordingSizes(back, "0", sizes));
+        phone("OPPO", "OPPO", "PHT110");
+        assertEquals("the Oppo PHT110's back camera at 4K", 3,
+                Camera2Quirks.recordingSizes(back, "0", sizes).length);
+        assertSame("and not its front camera", sizes,
+                Camera2Quirks.recordingSizes(front(), "1", sizes));
+    }
+
+    @Test
+    @Config(sdk = 26)
+    public void aGalaxyJ7PrimeRecords1080pBeforeApi27() {
+        phone("samsung", "samsung", "SM-G610M", "on7xelte");
+        Size[] sizes = {new Size(1920, 1080), new Size(1280, 720)};
+        assertEquals(2, Camera2Quirks.recordingSizes(back, "0", sizes).length);
+    }
+
+    @Test
+    @Config(sdk = 26)
+    public void theCroppingPhonesTakeTheSizesCameraXTested() {
+        phone("samsung", "samsung", "SM-J710MN");
+        assertEquals(new Size(1920, 1080),
+                Camera2Quirks.verifiedSize(back, Camera2Quirks.Output.PRIVATE));
+        assertEquals(new Size(1280, 720),
+                Camera2Quirks.verifiedSize(back, Camera2Quirks.Output.YUV));
+        assertEquals(new Size(3264, 1836),
+                Camera2Quirks.verifiedSize(back, Camera2Quirks.Output.JPEG));
+    }
+
+    @Test
+    public void theCroppingPhonesWithAnApiBoundTakeTheirOwnSizesAfterIt() {
+        phone("samsung", "samsung", "SM-J710MN");
+        assertNull(Camera2Quirks.verifiedSize(back, Camera2Quirks.Output.PRIVATE));
+        phone("samsung", "samsung", "SM-T580");
+        assertEquals("one without a bound", new Size(1920, 1080),
+                Camera2Quirks.verifiedSize(back, Camera2Quirks.Output.PRIVATE));
+    }
+
+    @Test
+    public void rawIsBrokenOnTheOppoA5sBackCameraAndBesideAJpegOnTheReno10Pro()
+            throws Exception {
+        phone("OPPO", "OPPO", "CPH1931");
+        assertTrue(Camera2Quirks.RAW_IS_BROKEN.matches(back));
+        assertFalse("not its front camera", Camera2Quirks.RAW_IS_BROKEN.matches(front()));
+        phone("OPPO", "OPPO", "CPH2525", "OP56DBL1");
+        assertTrue(Camera2Quirks.RAW_BESIDE_JPEG_FAILS.matches(back));
+        assertFalse(Camera2Quirks.RAW_IS_BROKEN.matches(back));
+        phone("OPPO", "OPPO", "CPH2531");
+        assertFalse("the Reno10", Camera2Quirks.RAW_BESIDE_JPEG_FAILS.matches(back));
     }
 
     /** Has a camera report the LEGACY hardware level. */

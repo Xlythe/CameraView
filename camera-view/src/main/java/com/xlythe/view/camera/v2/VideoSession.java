@@ -874,7 +874,7 @@ class VideoSession extends PictureSession {
         }
 
         private List<Size> getSizes(StreamConfigurationMap map) {
-            Size[] sizes = map.getOutputSizes(MediaRecorder.class);
+            Size[] sizes = mCameraView.recordingSizes(map.getOutputSizes(MediaRecorder.class));
 
             // StreamConfigurationMap.getOutputSizes(MediaRecorder.class) only tells us if the
             // camera supports these sizes. It does not tell us if MediaRecorder supports these
@@ -1005,7 +1005,10 @@ class VideoSession extends PictureSession {
         @RequiresPermission(Manifest.permission.RECORD_AUDIO)
         void initialize(StreamConfigurationMap map) {
             if (DEBUG) Log.d(TAG, "Initializing VideoSession");
+            // A phone whose outputs are cropped at other sizes records at the one CameraX tested.
+            Size verified = mCameraView.verifiedSize(Camera2Quirks.Output.PRIVATE);
             super.initialize(mHighSpeed != null ? mHighSpeed.mSize
+                    : verified != null ? verified
                     : chooseSize(getSizes(map), mPreviewSurface.mSize));
 
             // A time-lapse records in SDR: its schedule of kept frames is proven only with the
