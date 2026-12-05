@@ -16,6 +16,8 @@ import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.hardware.display.DisplayManager;
 import android.location.Location;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -329,6 +331,17 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_GRID = "grid";
     /** Saved-state key for whether the level shows. */
     private static final String EXTRA_LEVEL = "level";
+    /** Saved-state key for the gain recordings are made at, in dB. */
+    private static final String EXTRA_AUDIO_GAIN = "audio_gain";
+    /** Saved-state key for whether recordings are silenced. */
+    private static final String EXTRA_AUDIO_MUTED = "audio_muted";
+    /** Saved-state key for whether wind's rumble is cut. */
+    private static final String EXTRA_WIND_NOISE_REDUCTION = "wind_noise_reduction";
+    /**
+     * Saved-state key for the chosen sound input's id, which finds it again while it stays
+     * connected, as it does across a rotation.
+     */
+    private static final String EXTRA_AUDIO_INPUT = "audio_input";
 
     /**
      * The lifecycle state of the camera and its preview surface.
@@ -797,6 +810,11 @@ public class CameraView extends FrameLayout {
     /** Shows a preview that streams HDR as HDR, on the TextureView, where the display can. */
     private final HdrStreams mHdrStreams = new HdrStreams(this);
     /**
+     * What the app asks of recordings' sound beyond what the camera does on its own, which the
+     * backend reads as each recording starts.
+     */
+    private final ProAudio mProAudio = new ProAudio();
+    /**
      * Shows the capture waiting to be confirmed, whatever it is, filling the view as the preview
      * did; hidden while nothing waits.
      */
@@ -1177,6 +1195,12 @@ public class CameraView extends FrameLayout {
         state.putLong(EXTRA_CAPTURE_DELAY, getCaptureDelay());
         state.putBoolean(EXTRA_GRID, isGridEnabled());
         state.putBoolean(EXTRA_LEVEL, isLevelEnabled());
+        state.putFloat(EXTRA_AUDIO_GAIN, getAudioGain());
+        state.putBoolean(EXTRA_AUDIO_MUTED, isAudioMuted());
+        state.putBoolean(EXTRA_WIND_NOISE_REDUCTION, isWindNoiseReductionEnabled());
+        if (Build.VERSION.SDK_INT >= 23 && getAudioInput() != null) {
+            state.putInt(EXTRA_AUDIO_INPUT, getAudioInput().getId());
+        }
         if (mImagePendingConfirmation != null) {
             state.putString(EXTRA_PENDING_IMAGE_FILE_PATH, mImagePendingConfirmation.getAbsolutePath());
             String[] paths = new String[mImagePendingFiles.size()];
@@ -1234,6 +1258,13 @@ public class CameraView extends FrameLayout {
             setCaptureDelay(state.getLong(EXTRA_CAPTURE_DELAY));
             setGridEnabled(state.getBoolean(EXTRA_GRID));
             setLevelEnabled(state.getBoolean(EXTRA_LEVEL));
+            setAudioGain(state.getFloat(EXTRA_AUDIO_GAIN));
+            setAudioMuted(state.getBoolean(EXTRA_AUDIO_MUTED));
+            setWindNoiseReductionEnabled(state.getBoolean(EXTRA_WIND_NOISE_REDUCTION));
+            if (Build.VERSION.SDK_INT >= 23 && state.containsKey(EXTRA_AUDIO_INPUT)) {
+                setAudioInput(AudioInputs.find(getContext(), state.getInt(EXTRA_AUDIO_INPUT)));
+            }
+
 
             if (state.containsKey(EXTRA_PENDING_IMAGE_FILE_PATH)) {
                 File file = new File(state.getString(EXTRA_PENDING_IMAGE_FILE_PATH));
@@ -2719,8 +2750,8 @@ public class CameraView extends FrameLayout {
         if (!mCameraModule.isRecording() || mCameraModule.isRecordingPaused()) {
             return;
         }
-        if (!mCameraModule.isRecordingPauseSupported()) {
-            Log.w(TAG, "This camera cannot pause a recording");
+        if (!isRecordingPauseSupported()) {
+            Log.w(TAG, "This camera cannot pause this recording");
             return;
         }
         mCameraModule.pauseRecording();
@@ -2753,13 +2784,15 @@ public class CameraView extends FrameLayout {
      * recording when asked to pause.
      *
      * <p>Nor does every recording pause: a time-lapse doesn't on any camera, nor, on some, does
-     * an HDR recording while frames are drawn. While one of those records this is false, and
+     * an HDR recording while frames are drawn, or one whose sound takes a gain, a mute, wind
+     * reduction or a level listener. While one of those records this is false, and
      * {@link #pauseRecording()} leaves it recording and {@link #isRecordingPaused()} false. While
      * nothing records, this answers for a recording started with the settings as they stand.</p>
      */
     @MainThread
     public boolean isRecordingPauseSupported() {
-        return mCameraModule.isRecordingPauseSupported();
+        // Sound recorded apart from the picture has no pause to keep the two in step.
+        return mCameraModule.isRecordingPauseSupported() && !mCameraModule.recordsSoundApart();
     }
 
     /**
@@ -4676,6 +4709,149 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * The sound inputs a recording can be made from: the built-in microphones, and whatever is
+     * plugged in or paired, such as a USB or wired microphone or a Bluetooth headset. Each has
+     * a product name and a type to show the user. Ask again when one is connected or removed,
+     * which {@link AudioManager#registerAudioDeviceCallback} hears.
+     */
+    @RequiresApi(23)
+    @MainThread
+    @NonNull
+    public List<AudioDeviceInfo> getAudioInputs() {
+        return AudioInputs.list(getContext());
+    }
+
+    /**
+     * Records from one of {@link #getAudioInputs()}, or with null, the default, from the
+     * microphone the camera chooses: the one facing the same way. Read as each recording starts.
+     * An input that goes away while one runs hands it back to the camera's choice.
+     */
+    @RequiresApi(23)
+    @MainThread
+    public void setAudioInput(@Nullable AudioDeviceInfo input) {
+        if (postedToMainThread("setAudioInput", () -> setAudioInput(input))) {
+            return;
+        }
+        mProAudio.setInput(input);
+    }
+
+    /** Returns the input recordings are made from, or null for the camera's choice. */
+    @RequiresApi(23)
+    @MainThread
+    @Nullable
+    public AudioDeviceInfo getAudioInput() {
+        return mProAudio.getInput();
+    }
+
+    /**
+     * Raises or lowers the level recordings are made at, in dB, from -60 to 30. 0, the default,
+     * records the sound as the microphone gives it; above 0, what is pushed past full scale
+     * clips. It changes the level of a recording that is running already, provided this, mute,
+     * wind reduction or a level listener was set before it started.
+     */
+    @MainThread
+    public void setAudioGain(@FloatRange(from = -60, to = 30) float gainDb) {
+        if (postedToMainThread("setAudioGain", () -> setAudioGain(gainDb))) {
+            return;
+        }
+        mProAudio.setGainDb(gainDb);
+    }
+
+    /** Returns the gain recordings are made at, in dB. See {@link #setAudioGain}. */
+    @MainThread
+    public float getAudioGain() {
+        return mProAudio.getGainDb();
+    }
+
+    /**
+     * Silences recordings while keeping their sound track, so the file plays like any other and
+     * an editor sees its sound. Off by default. Like {@link #setAudioGain}, it reaches a
+     * recording already running, provided one of these was in use when it started.
+     */
+    @MainThread
+    public void setAudioMuted(boolean muted) {
+        if (postedToMainThread("setAudioMuted", () -> setAudioMuted(muted))) {
+            return;
+        }
+        mProAudio.setMuted(muted);
+    }
+
+    /** Returns whether recordings are silenced. See {@link #setAudioMuted}. */
+    @MainThread
+    public boolean isAudioMuted() {
+        return mProAudio.isMuted();
+    }
+
+    /**
+     * Cuts the rumble wind makes on the microphone, as a camera's low-cut filter does: below
+     * about 100 Hz, where voices and music have little. Off by default.
+     * {@link #isWindNoiseReductionSupported()} says whether this device can.
+     */
+    @MainThread
+    public void setWindNoiseReductionEnabled(boolean enabled) {
+        if (postedToMainThread("setWindNoiseReductionEnabled",
+                () -> setWindNoiseReductionEnabled(enabled))) {
+            return;
+        }
+        mProAudio.setWindReductionEnabled(enabled);
+    }
+
+    /** Returns whether wind's rumble is cut. See {@link #setWindNoiseReductionEnabled}. */
+    @MainThread
+    public boolean isWindNoiseReductionEnabled() {
+        return mProAudio.isWindReductionEnabled();
+    }
+
+    /** Whether {@link #setWindNoiseReductionEnabled} can cut wind here: from Android 4.1. */
+    @MainThread
+    public boolean isWindNoiseReductionSupported() {
+        return Build.VERSION.SDK_INT >= 16;
+    }
+
+    /**
+     * Reports the level of the sound being recorded, twenty times a second while a recording
+     * runs, for a meter the app draws; or stops with null. Set it before the recording starts.
+     */
+    @MainThread
+    public void setOnAudioLevelListener(@Nullable OnAudioLevelListener listener) {
+        if (postedToMainThread("setOnAudioLevelListener",
+                () -> setOnAudioLevelListener(listener))) {
+            return;
+        }
+        mProAudio.setLevelListener(listener);
+    }
+
+    /** What the app asks of recordings' sound beyond what the camera does on its own. */
+    @NonNull
+    ProAudio getProAudio() {
+        return mProAudio;
+    }
+
+    /**
+     * Puts a processor between the microphone and the encoder of recordings that start from
+     * now, ahead of the gain, mute, wind reduction and the level meter. Recordings it reaches
+     * take the path that reads the microphone itself.
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void addSoundProcessor(@NonNull PcmProcessor processor) {
+        mProAudio.addProcessor(processor);
+    }
+
+    /**
+     * Takes a processor {@link #addSoundProcessor} put in back out.
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void removeSoundProcessor(@NonNull PcmProcessor processor) {
+        mProAudio.removeProcessor(processor);
+    }
+
+    /**
      * Plays a sound of the app's own in place of the platform's shutter click, or the click
      * again for 0. Recordings keep the platform's tones.
      *
@@ -6302,6 +6478,17 @@ public class CameraView extends FrameLayout {
         /** Called on the main thread, once per change. */
         @MainThread
         void onZoomChanged(float zoomRatio);
+    }
+
+    /** Hears the level of the sound being recorded. See {@link #setOnAudioLevelListener}. */
+    public interface OnAudioLevelListener {
+        /**
+         * Called on the main thread with the last 50 ms of sound's level, in dBFS: its loudest
+         * sample, 0 at full scale, and its RMS, where a full-scale sine wave reads -3. Both are
+         * negative infinity in silence, as while muted.
+         */
+        @MainThread
+        void onAudioLevel(float peakDbfs, float rmsDbfs);
     }
 
     private class PinchToZoomGestureDetector extends ScaleGestureDetector implements ScaleGestureDetector.OnScaleGestureListener {

@@ -3122,6 +3122,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 return;
             }
         }
+        // Before the recorder is built, which leaves out sound recorded apart.
+        boolean ownSound = slowMotion == null && prepareRecordingSound(file);
         long operationId = ++mVideoOperationId;
         mRecordedVideoDurationMillis = 0;
         mRecordingPaused = false;
@@ -3193,9 +3195,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
             PendingRecording pending = recorder.prepareRecording(getContext(), output.build());
             // A time-lapse or a slow-motion recording has no sound, since sound sped up or slowed
-            // that far is noise.
-            if (mTimeLapse == null && slowMotion == null && PermissionChecker.hasPermissions(
-                    getContext(), Manifest.permission.RECORD_AUDIO)) {
+            // that far is noise. Nor one whose sound is recorded apart, to be written into the
+            // finished movie.
+            if (mTimeLapse == null && slowMotion == null && !ownSound
+                    && PermissionChecker.hasPermissions(
+                            getContext(), Manifest.permission.RECORD_AUDIO)) {
                 pending = pending.withAudioEnabled();
             }
             mVideoFile = file;
@@ -3375,6 +3379,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                         error));
             }
         }
+    }
+
+    /**
+     * CameraX's recorder neither processes its sound for an app nor records from an input of
+     * the app's choosing, so a recording that asks for either has its sound recorded apart.
+     */
+    @Override
+    protected boolean recordsSoundItself(boolean processing, boolean input) {
+        return !processing && !input;
     }
 
     @Override public boolean isRecording() {
