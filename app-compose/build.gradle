@@ -59,9 +59,6 @@ dependencies {
     implementation 'androidx.compose.ui:ui-tooling-preview'
     implementation 'androidx.compose.material3:material3'
     implementation 'androidx.compose.material:material-icons-extended'
-    // MediaPipe finds the faces the sample's mask is drawn on, as the Java sample's palm timer
-    // finds hands.
-    implementation 'com.google.mediapipe:tasks-vision:+'
     // The camera reads text while framing with ML Kit's Latin model, bundled in the app, at the
     // version the library tests against.
     implementation 'com.google.mlkit:text-recognition:16.0.1'
