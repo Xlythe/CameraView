@@ -41,6 +41,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -147,7 +148,9 @@ fun ChatScreen(onView: (Uri) -> Unit) {
     }
     if (sheetShown && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
         == PackageManager.PERMISSION_GRANTED) {
-        ModalBottomSheet(onDismissRequest = { sheetShown = false }) {
+        // Open all the way, so the shutter shows at once.
+        ModalBottomSheet(onDismissRequest = { sheetShown = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             QuickPhoto(
                 onSend = { file ->
                     sent = sent + (PICTURE + file.absolutePath)

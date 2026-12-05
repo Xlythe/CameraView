@@ -377,9 +377,12 @@
         <item name="android:textColor">?attr/colorOnPrimaryContainer</item>
     </style>
 
-    <style name="ChatButton" parent="Widget.Material3.Button.IconButton">
+    <!-- An icon button beside the chat's message box -->
+    <style name="ChatButton">
         <item name="android:layout_width">48dp</item>
         <item name="android:layout_height">48dp</item>
+        <item name="android:background">?attr/selectableItemBackgroundBorderless</item>
+        <item name="tint">?attr/colorOnSurfaceVariant</item>
     </style>
 
     <style name="SheetButton">
