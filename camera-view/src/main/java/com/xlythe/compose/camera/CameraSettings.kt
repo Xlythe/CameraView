@@ -365,6 +365,22 @@ class CameraSettings {
      */
     var timecodeEnabled by mutableStateOf(false)
 
+    /**
+     * Where the lens focuses, in diopters (one over the distance in metres), from 0, infinity, to
+     * [CameraState.minimumFocusDistance], the closest; or null to leave focus to autofocus. A
+     * camera without [CameraState.isManualFocusSupported] ignores it.
+     */
+    var focusDistance by mutableStateOf<Float?>(null)
+
+    /** Whether the edges in focus are marked over the preview, on any camera. */
+    var focusPeakingEnabled by mutableStateOf(false)
+
+    /**
+     * The colour focus peaking marks edges in, or [Color.Unspecified] for the theme's
+     * `colorAccent`, or the `focusPeakingColor` the view's style names.
+     */
+    var focusPeakingColor by mutableStateOf(Color.Unspecified)
+
     companion object {
         /** Where zebra stripes start unless [zebraThreshold] says otherwise. */
         const val DEFAULT_ZEBRA_THRESHOLD = 0.95f
@@ -403,6 +419,8 @@ class CameraSettings {
                     it.videoFrameRate, it.videoCodec.name, it.videoBitRate, it.timecodeEnabled,
                     it.aspectRatio.name,
                     it.photoMode.name,
+                    it.focusDistance, it.focusPeakingEnabled,
+                    if (it.focusPeakingColor.isSpecified) it.focusPeakingColor.toArgb() else null,
                 )
             },
             restore = { saved ->
@@ -464,6 +482,9 @@ class CameraSettings {
                     timecodeEnabled = saved[53] as Boolean
                     aspectRatio = AspectRatio.valueOf(saved[54] as String)
                     photoMode = PhotoMode.valueOf(saved[55] as String)
+                    focusDistance = saved[56] as Float?
+                    focusPeakingEnabled = saved[57] as Boolean
+                    focusPeakingColor = (saved[58] as Int?)?.let { Color(it) } ?: Color.Unspecified
                 }
             },
         )

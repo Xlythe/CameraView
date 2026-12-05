@@ -1499,9 +1499,36 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mFocusedFocusArea = new Rect(focus);
         SurfaceOrientedMeteringPointFactory factory = new SurfaceOrientedMeteringPointFactory(width, height, preview);
         MeteringPoint focusPoint = meteringPoint(factory, focus, width, height);
+        CameraView.Metering chosen = getMetering();
+        if (isFocusManual()) {
+            // Focused by hand, a tap meters but the lens stays where the app put it, so there is
+            // no focus to report. The app's metering stands, as below.
+            FocusMeteringAction.Builder meterOnly = null;
+            if (chosen == CameraView.Metering.MATRIX) {
+                meterOnly = new FocusMeteringAction.Builder(
+                        meteringPoint(factory, metering, width, height),
+                        FocusMeteringAction.FLAG_AE | FocusMeteringAction.FLAG_AWB);
+            } else {
+                for (MeteringAreas.Area area : MeteringAreas.forMetering(chosen, mFocusedArea, 1)) {
+                    MeteringPoint point = meteringPoint(factory, area.rect, width, height);
+                    if (meterOnly == null) {
+                        meterOnly = new FocusMeteringAction.Builder(point,
+                                FocusMeteringAction.FLAG_AE);
+                    } else {
+                        meterOnly.addPoint(point, FocusMeteringAction.FLAG_AE);
+                    }
+                }
+            }
+            if (meterOnly != null) {
+                FocusMeteringAction action = meterOnly.build();
+                if (camera.getCameraInfo().isFocusMeteringSupported(action)) {
+                    camera.getCameraControl().startFocusAndMetering(action);
+                }
+            }
+            return;
+        }
         FocusMeteringAction.Builder builder =
                 new FocusMeteringAction.Builder(focusPoint, FocusMeteringAction.FLAG_AF);
-        CameraView.Metering chosen = getMetering();
         if (chosen == CameraView.Metering.MATRIX) {
             builder.addPoint(meteringPoint(factory, metering, width, height),
                     FocusMeteringAction.FLAG_AE | FocusMeteringAction.FLAG_AWB);
@@ -2348,15 +2375,69 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 : WhiteBalanceRequest.colorTemperatureRange(characteristics);
     }
 
+    @MainThread
+    @Override
+    protected void onFocusDistanceChanged() {
+        applyRequestOptionsOnMainThread();
+    }
+
     /**
-     * Whether a bind needs request options of the app's: a hold, a white balance, or an
-     * exposure.
+     * Whether the bound camera can be told a focus distance: it can turn autofocus off, and its
+     * lens moves.
+     */
+    @MainThread
+    @Override
+    public boolean isManualFocusSupported() {
+        CameraCharacteristics characteristics = cameraCharacteristics(mActiveCamera);
+        if (characteristics == null) {
+            return false;
+        }
+        int[] modes = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        boolean canTurnOff = false;
+        if (modes != null) {
+            for (int mode : modes) {
+                canTurnOff |= mode == CameraMetadata.CONTROL_AF_MODE_OFF;
+            }
+        }
+        return canTurnOff && minimumFocusDistance(characteristics) > 0;
+    }
+
+    @MainThread
+    @Override
+    public float getMinimumFocusDistance() {
+        CameraCharacteristics characteristics = cameraCharacteristics(mActiveCamera);
+        return characteristics == null ? 0f : minimumFocusDistance(characteristics);
+    }
+
+    @MainThread
+    @Override
+    public boolean isFocusDistanceCalibrated() {
+        CameraCharacteristics characteristics = cameraCharacteristics(mActiveCamera);
+        if (characteristics == null) {
+            return false;
+        }
+        Integer calibration = characteristics.get(
+                CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION);
+        return calibration != null && calibration
+                != CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED;
+    }
+
+    /** A camera's closest focus, in diopters, or 0 for a fixed focus. */
+    private static float minimumFocusDistance(@NonNull CameraCharacteristics characteristics) {
+        Float closest = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+        return closest == null ? 0f : closest;
+    }
+
+    /**
+     * Whether a bind needs request options of the app's: a hold, a white balance, an exposure, or
+     * a focus distance.
      */
     @MainThread
     private boolean needsRequestOptions() {
         return holdsAutoExposure() || holdsAutoWhiteBalance() || isExposureManual()
                 || getWhiteBalance() != CameraView.WhiteBalance.AUTO
-                || getColorTemperature() != CameraView.COLOR_TEMPERATURE_AUTO;
+                || getColorTemperature() != CameraView.COLOR_TEMPERATURE_AUTO
+                || isFocusManual();
     }
 
     @MainThread
@@ -2477,9 +2558,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     /**
      * Holds or frees auto-exposure and auto white balance on the bound camera, balances white as
-     * the app asked, and exposes as it asked, held to a preview frame. CameraX has none of these
-     * of its own, so they go through Camera2 interop as request options, which CameraX adds to
-     * every request; a rebind applies them again.
+     * the app asked, exposes as it asked, held to a preview frame, and focuses where it asked.
+     * CameraX has none of these of its own, so they go through Camera2 interop as request
+     * options, which CameraX adds to every request; a rebind applies them again.
      */
     @MainThread
     private void applyRequestOptionsOnMainThread() {
@@ -2490,9 +2571,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     /**
-     * Sets the bind's request options: the lock, the white balance, and an exposure of the app's
-     * where there is one. Returns what says when they reach the camera, or null where no camera
-     * is bound.
+     * Sets the bind's request options: the lock, the white balance, a focus distance, and an
+     * exposure of the app's where there is one. Returns what says when they reach the camera, or
+     * null where no camera is bound.
      */
     @MainThread
     @Nullable
@@ -2516,6 +2597,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (whiteBalance != null) {
             applyWhiteBalance(builder, whiteBalance);
         }
+        boolean manualFocus = isFocusManual();
+        if (manualFocus) {
+            builder.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE,
+                            CaptureRequest.CONTROL_AF_MODE_OFF)
+                    .setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE,
+                            Math.min(getFocusDistance(), getMinimumFocusDistance()));
+        }
         if (exposure != null) {
             // Every request of the bind, a picture's too: CameraX takes one set of options.
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE,
@@ -2536,7 +2624,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     result.get();
                     Log.i(TAG, (locked ? "The camera holds its exposure and white balance"
                             : "The camera's exposure and white balance run again")
-                            + (whiteBalance == null ? "" : ", balancing white as asked"));
+                            + (whiteBalance == null ? "" : ", balancing white as asked")
+                            + (manualFocus ? ", focused by hand" : ""));
                 } catch (CancellationException | ExecutionException error) {
                     // A rebind cancels it, and applies it again once bound.
                     if (DEBUG) Log.d(TAG, "Request options not applied", error);

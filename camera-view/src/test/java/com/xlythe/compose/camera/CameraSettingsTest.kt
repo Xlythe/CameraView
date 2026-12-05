@@ -142,6 +142,9 @@ class CameraSettingsTest {
             videoCodec = VideoCodec.HEVC
             videoBitRate = 20_000_000
             timecodeEnabled = true
+            focusDistance = 2.5f
+            focusPeakingEnabled = true
+            focusPeakingColor = Color(0xFFFF00FF)
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -193,6 +196,9 @@ class CameraSettingsTest {
         assertEquals(VideoCodec.HEVC, after.videoCodec)
         assertEquals(20_000_000, after.videoBitRate)
         assertEquals(true, after.timecodeEnabled)
+        assertEquals(2.5f, after.focusDistance)
+        assertEquals(true, after.focusPeakingEnabled)
+        assertEquals(Color(0xFFFF00FF), after.focusPeakingColor)
         assertEquals(30, after.timeLapseSpeed)
         assertEquals(true, after.barcodeHighlightEnabled)
         assertEquals(StabilizationMode.OPTICAL, after.stabilizationMode)
@@ -373,6 +379,9 @@ class CameraSettingsTest {
         assertEquals(VideoCodec.AUTO, settings!!.videoCodec)
         assertEquals("the camera's own bit rate", 0, settings!!.videoBitRate)
         assertFalse("no timecode unless asked for", settings!!.timecodeEnabled)
+        assertNull(settings!!.focusDistance)
+        assertEquals("the theme's colour unless asked for", Color.Unspecified,
+            settings!!.focusPeakingColor)
         assertNull(settings!!.colorTemperature)
         assertEquals(CameraView.ISO_AUTO, settings!!.iso)
         assertNull(settings!!.exposureTime)
@@ -561,6 +570,59 @@ class CameraSettingsTest {
         settings.extension = Extension.NONE
         compose.waitForIdle()
         assertEquals(CameraView.PhotoMode.NONE, requireCameraView().photoMode)
+    }
+
+    /**
+     * The peaking colour in the settings reaches the overlay that marks the edges, and unset
+     * gives it the theme's back. The view has no public colour setter: the settings reach it
+     * through the library's own call.
+     */
+    @Test
+    fun theFocusPeakingColorReachesTheOverlay() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        val themeColor = peakingColor()
+
+        settings.focusPeakingColor = Color(0xFF00FF00)
+        compose.waitForIdle()
+        assertEquals(0xFF00FF00.toInt(), peakingColor())
+
+        settings.focusPeakingColor = Color.Unspecified
+        compose.waitForIdle()
+        assertEquals(themeColor, peakingColor())
+    }
+
+    /** The colour the focus peaking overlay marks edges in, read from the overlay itself. */
+    private fun peakingColor(): Int {
+        val view = requireCameraView()
+        val peaking = (0 until view.childCount).map { view.getChildAt(it) }
+            .first { it.javaClass.simpleName == "FocusPeaking" }
+        val getter = peaking.javaClass.getDeclaredMethod("getColor")
+        getter.isAccessible = true
+        return getter.invoke(peaking) as Int
+    }
+
+    /** The focus distance and peaking reach the camera, and null hands focus back to it. */
+    @Test
+    fun theFocusReachesTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        assertEquals(CameraView.FOCUS_DISTANCE_AUTO, requireCameraView().focusDistance)
+        assertFalse(requireCameraView().isFocusPeakingEnabled)
+
+        settings.focusDistance = 3f
+        settings.focusPeakingEnabled = true
+        compose.waitForIdle()
+
+        assertEquals(3f, requireCameraView().focusDistance)
+        assertTrue(requireCameraView().isFocusPeakingEnabled)
+
+        settings.focusDistance = null
+        compose.waitForIdle()
+
+        assertEquals(CameraView.FOCUS_DISTANCE_AUTO, requireCameraView().focusDistance)
     }
 
     /** The grid and the level are off unless asked for, and reach the camera when they change. */

@@ -193,6 +193,8 @@ public class CameraView extends FrameLayout {
     /** Records at the encoder's own bit rate for the size. See {@link #setVideoBitRate}. */
     public static final int VIDEO_BIT_RATE_AUTO = 0;
 
+    /** The focus distance that leaves focus to autofocus. See {@link #setFocusDistance}. */
+    public static final float FOCUS_DISTANCE_AUTO = -1f;
     /**
      * The colour temperature that leaves white balance to the preset from
      * {@link #setWhiteBalance}. See {@link #setColorTemperature}.
@@ -378,6 +380,10 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_ZEBRA = "zebra";
     /** Saved-state key for whether false colour shows. */
     private static final String EXTRA_FALSE_COLOR = "false_color";
+    /** Saved-state key for the focus distance. */
+    private static final String EXTRA_FOCUS_DISTANCE = "focus_distance";
+    /** Saved-state key for whether focus peaking shows. */
+    private static final String EXTRA_FOCUS_PEAKING = "focus_peaking";
 
     /**
      * The lifecycle state of the camera and its preview surface.
@@ -790,6 +796,9 @@ public class CameraView extends FrameLayout {
             if (mExposureTools != null) {
                 mExposureTools.onPreviewFrame();
             }
+            if (mFocusPeaking != null) {
+                mFocusPeaking.onPreviewFrame();
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT
                     && mPanoramaSession != null) {
                 // The new frame is latched once this one is drawn, so its timestamp is read at
@@ -942,6 +951,24 @@ public class CameraView extends FrameLayout {
     /** Hears the preview's waveform, kept until the tools are built in the constructor. */
     @Nullable
     private OnWaveformListener mOnWaveformListener;
+
+    /** Marks the edges in focus while {@link #mFocusPeakingEnabled}. */
+    @Nullable
+    private FocusPeaking mFocusPeaking;
+    /** Whether focus peaking shows. Off by default. */
+    private boolean mFocusPeakingEnabled;
+    /** The focus peaking colour from the layout, or {@link #UNSET_COLOR} for the theme's. */
+    @ColorInt
+    private int mFocusPeakingColor = UNSET_COLOR;
+    /** The focus peaking colour from the theme, which the others fall back to. */
+    @ColorInt
+    private int mFocusPeakingThemeColor;
+    /**
+     * The focus peaking colour Compose's settings name, which comes before the layout's, or
+     * {@link #UNSET_COLOR} for none.
+     */
+    @ColorInt
+    private int mFocusPeakingSettingsColor = UNSET_COLOR;
 
     // For hardware and keyboard keys
     /** Whether the volume keys work the shutter. Off unless asked for, since it takes them away. */
@@ -1317,6 +1344,7 @@ public class CameraView extends FrameLayout {
             mZebraThreshold = a.getFraction(R.styleable.CameraView_zebraThreshold, 1, 1,
                     ExposureTools.DEFAULT_ZEBRA_THRESHOLD);
             mZebraColor = a.getColor(R.styleable.CameraView_zebraColor, UNSET_COLOR);
+            mFocusPeakingColor = a.getColor(R.styleable.CameraView_focusPeakingColor, UNSET_COLOR);
             a.recycle();
         }
 
@@ -1374,6 +1402,14 @@ public class CameraView extends FrameLayout {
             mLevel.setGuideColor(mLevelGuideColor);
         }
         mLevel.setVisibility(mLevelEnabled ? View.VISIBLE : View.GONE);
+        addView(mFocusPeaking = new FocusPeaking(getContext()));
+        mFocusPeaking.setPreview(mCameraView);
+        mFocusPeakingThemeColor = mFocusPeaking.getColor();
+        if (mFocusPeakingColor != UNSET_COLOR) {
+            mFocusPeaking.setColor(mFocusPeakingColor);
+        }
+        mFocusPeaking.setPeakingEnabled(mFocusPeakingEnabled);
+        mFocusPeaking.setVisibility(mFocusPeakingEnabled ? View.VISIBLE : View.GONE);
         addView(mConfirmationView = new MediaView(getContext()));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
             addView(mPanoramaGuide = new PanoramaGuideView(getContext()));
@@ -1463,6 +1499,8 @@ public class CameraView extends FrameLayout {
         }
         state.putBoolean(EXTRA_ZEBRA, isZebraEnabled());
         state.putBoolean(EXTRA_FALSE_COLOR, isFalseColorEnabled());
+        state.putFloat(EXTRA_FOCUS_DISTANCE, getFocusDistance());
+        state.putBoolean(EXTRA_FOCUS_PEAKING, isFocusPeakingEnabled());
         if (mImagePendingConfirmation != null) {
             state.putString(EXTRA_PENDING_IMAGE_FILE_PATH, mImagePendingConfirmation.getAbsolutePath());
             String[] paths = new String[mImagePendingFiles.size()];
@@ -1549,6 +1587,8 @@ public class CameraView extends FrameLayout {
             }
             setZebraEnabled(state.getBoolean(EXTRA_ZEBRA));
             setFalseColorEnabled(state.getBoolean(EXTRA_FALSE_COLOR));
+            setFocusDistance(state.getFloat(EXTRA_FOCUS_DISTANCE, FOCUS_DISTANCE_AUTO));
+            setFocusPeakingEnabled(state.getBoolean(EXTRA_FOCUS_PEAKING));
 
 
             if (state.containsKey(EXTRA_PENDING_IMAGE_FILE_PATH)) {
@@ -2568,6 +2608,9 @@ public class CameraView extends FrameLayout {
             mCameraView.setSurfaceTextureListener(mSurfaceTextureListener);
             if (mExposureTools != null) {
                 mExposureTools.setPreview(mCameraView);
+            }
+            if (mFocusPeaking != null) {
+                mFocusPeaking.setPreview(mCameraView);
             }
         }
 
@@ -4949,6 +4992,118 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isFocusReticleEnabled() {
         return mFocusReticleEnabled;
+    }
+
+    /**
+     * Focuses the lens at a distance, in diopters (one over the distance in metres), as a pro
+     * camera's manual focus does, or with {@link #FOCUS_DISTANCE_AUTO}, the default, leaves focus
+     * to autofocus. 0 is infinity, and {@link #getMinimumFocusDistance()} the closest the lens
+     * focuses; a distance past it is taken at the closest. It applies to the preview, to pictures
+     * and to recordings alike.
+     *
+     * <p>Autofocus is off while a distance is set, and a tap on the preview meters where it lands
+     * but doesn't refocus. Where {@link #isFocusDistanceCalibrated()} is false, the distances are
+     * only ordered, not in diopters. Focus peaking, from {@link #setFocusPeakingEnabled}, shows
+     * what is in focus.</p>
+     *
+     * <p>Where {@link #isManualFocusSupported()} is false, the camera keeps focusing itself, and
+     * the next camera that can applies the distance. It is kept from before the camera opens and
+     * across a lens switch, and saved with the view's state.</p>
+     *
+     * @param diopters where to focus, from 0 to {@link #getMinimumFocusDistance()}, or
+     *     {@link #FOCUS_DISTANCE_AUTO}
+     */
+    @MainThread
+    public void setFocusDistance(float diopters) {
+        if (postedToMainThread("setFocusDistance", () -> setFocusDistance(diopters))) {
+            return;
+        }
+        mCameraModule.setFocusDistance(diopters);
+    }
+
+    /**
+     * Returns the focus distance asked for, in diopters, as it was given, or
+     * {@link #FOCUS_DISTANCE_AUTO}. See {@link #setFocusDistance}.
+     */
+    @MainThread
+    public float getFocusDistance() {
+        return mCameraModule.getFocusDistance();
+    }
+
+    /**
+     * Returns the closest the active camera's lens focuses, in diopters: 10 is 10 cm. 0 for a
+     * fixed-focus camera, which most front cameras are, or with no camera open.
+     */
+    @MainThread
+    public float getMinimumFocusDistance() {
+        return mCameraModule.getMinimumFocusDistance();
+    }
+
+    /**
+     * Returns whether the active camera's lens can be told where to focus with
+     * {@link #setFocusDistance}. Cameras on one device can differ, so read it once the camera has
+     * opened, and again after a lens switch.
+     */
+    @MainThread
+    public boolean isManualFocusSupported() {
+        return mCameraModule.isManualFocusSupported();
+    }
+
+    /**
+     * Returns whether the active camera's focus distances are in diopters. Where it is false, they
+     * are only ordered, from 0, the farthest, to {@link #getMinimumFocusDistance()}, the closest,
+     * and can't be turned into metres.
+     */
+    @MainThread
+    public boolean isFocusDistanceCalibrated() {
+        return mCameraModule.isFocusDistanceCalibrated();
+    }
+
+    /**
+     * Whether to mark the edges in focus over the preview, as pro cameras do while focusing by
+     * hand. Off by default. It works with autofocus too, on every camera, and never reaches a
+     * picture or a recording.
+     *
+     * <p>The edges are marked in the theme's {@code colorAccent}; the {@code focusPeakingColor}
+     * attribute changes it. It is saved with the view's state.</p>
+     */
+    @MainThread
+    public void setFocusPeakingEnabled(boolean enabled) {
+        if (postedToMainThread("setFocusPeakingEnabled",
+                () -> setFocusPeakingEnabled(enabled))) {
+            return;
+        }
+        mFocusPeakingEnabled = enabled;
+        if (mFocusPeaking != null) {
+            mFocusPeaking.setPeakingEnabled(enabled);
+            mFocusPeaking.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    /** Returns whether focus peaking shows. See {@link #setFocusPeakingEnabled}. */
+    @MainThread
+    public boolean isFocusPeakingEnabled() {
+        return mFocusPeakingEnabled;
+    }
+
+    /**
+     * Marks focus peaking in the colour Compose's {@code CameraSettings.focusPeakingColor} names,
+     * or, for null, in the layout's {@code focusPeakingColor} or the theme's again. A View app
+     * sets the colour with the attribute.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void applyFocusPeakingColor(@Nullable @ColorInt Integer color) {
+        mFocusPeakingSettingsColor = color == null ? UNSET_COLOR : color;
+        if (mFocusPeaking == null) {
+            return;
+        }
+        int shown = mFocusPeakingSettingsColor != UNSET_COLOR ? mFocusPeakingSettingsColor
+                : mFocusPeakingColor != UNSET_COLOR ? mFocusPeakingColor
+                : mFocusPeakingThemeColor;
+        if (mFocusPeaking.getColor() != shown) {
+            mFocusPeaking.setColor(shown);
+        }
     }
 
     /**

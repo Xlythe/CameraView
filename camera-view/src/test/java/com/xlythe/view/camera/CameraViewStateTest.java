@@ -82,6 +82,8 @@ public class CameraViewStateTest {
         cameraView.setVideoBitRate(25_000_000);
         cameraView.setTimecodeEnabled(true);
         cameraView.setExposureCompensation(3);
+        cameraView.setFocusDistance(2.5f);
+        cameraView.setFocusPeakingEnabled(true);
         cameraView.setWhiteBalance(CameraView.WhiteBalance.SHADE);
         cameraView.setColorTemperature(4500);
         cameraView.setColorTint(-12);
@@ -110,6 +112,8 @@ public class CameraViewStateTest {
         assertEquals(25_000_000, restored.getVideoBitRate());
         assertTrue(restored.isTimecodeEnabled());
         assertEquals(3, restored.getExposureCompensation());
+        assertEquals(2.5f, restored.getFocusDistance(), 0f);
+        assertTrue(restored.isFocusPeakingEnabled());
         assertEquals(CameraView.WhiteBalance.SHADE, restored.getWhiteBalance());
         assertEquals(4500, restored.getColorTemperature());
         assertEquals(-12, restored.getColorTint());
@@ -384,8 +388,8 @@ public class CameraViewStateTest {
     @Test
     public void thePreviewViewsAreBuiltAndHiddenUntilNeeded() {
         // The preview, the exposure tools, the confirmation view, the sweep guide, the grid, the
-        // level, the countdown and the focus reticle.
-        assertEquals(8, cameraView.getChildCount());
+        // level, the countdown, focus peaking and the focus reticle.
+        assertEquals(9, cameraView.getChildCount());
         assertNotNull(cameraView.asTextureView());
         assertEquals(View.VISIBLE, cameraView.asTextureView().getVisibility());
     }

@@ -333,6 +333,7 @@ class VideoSession extends PictureSession {
         // A recording's frames are shown at 30 a second, so none is exposed for longer.
         applyManualExposure(builder, THIRTIETH_NANOS);
         applyExposureCompensation(builder);
+        applyManualFocus(builder);
         applyWhiteBalance(builder);
         applyExposureLock(builder);
         applyRegions(builder);
@@ -370,6 +371,7 @@ class VideoSession extends PictureSession {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, highSpeed.mFrameRateRange);
         applyExposureCompensation(builder);
+        applyManualFocus(builder);
         applyWhiteBalance(builder);
         applyExposureLock(builder);
         applyRegions(builder);

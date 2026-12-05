@@ -184,6 +184,10 @@
     <string name="photo_mode_night">Night</string>
     <string name="photo_mode_face_retouch">Face retouch</string>
     <string name="photo_mode_auto">Automatic photo mode</string>
+    <!-- Focuses by hand rather than automatically -->
+    <string name="manual_focus">MF</string>
+    <!-- What the focus slider is, for accessibility services -->
+    <string name="focus_distance_description">Focus distance</string>
     <string name="white_balance_auto">AWB</string>
     <string name="white_balance_daylight">Daylight</string>
     <string name="white_balance_cloudy">Cloudy</string>

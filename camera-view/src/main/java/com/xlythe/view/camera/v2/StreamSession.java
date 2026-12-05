@@ -140,6 +140,7 @@ class StreamSession extends PictureSession {
         applyAeMode(builder, false /* withFlashStrategy */);
         applyManualExposure(builder, THIRTIETH_NANOS);
         applyExposureCompensation(builder);
+        applyManualFocus(builder);
         applyWhiteBalance(builder);
         applyExposureLock(builder);
         applyRegions(builder);
