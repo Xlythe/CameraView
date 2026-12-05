@@ -270,6 +270,12 @@ public class CameraView extends FrameLayout {
     private static final long ZOOM_ANIMATION_MILLIS = 300;
 
     /**
+     * How long framing analysis waits as a recording starts: the encoders and the camera's new
+     * session are being set up, and a frame looked at then would compete with them.
+     */
+    private static final long RECORDING_START_HOLD_MILLIS = 1500;
+
+    /**
      * The cache directory {@link #takePicture()} and {@link #startRecording()} write to. A capture
      * that arrives from inside it is one of ours to file rather than a file the caller chose,
      * which is also how a pending confirmation is recognised again after state is restored.
@@ -1197,6 +1203,23 @@ public class CameraView extends FrameLayout {
     @Nullable
     private FrameStream mFrameStream;
 
+    /** The detections {@link #setDetections} turned on, as {@link Suggestion} kinds. */
+    @Suggestion.Kind
+    private int mDetections;
+
+    /**
+     * Looks at frames for {@link #mDetections} while the camera is open and nothing else reads
+     * its frames; null otherwise.
+     */
+    @Nullable
+    private FramingAnalysis mFramingAnalysis;
+
+    /** Steadies what framing analysis finds into suggestions. */
+    private final SuggestionTracker mSuggestionTracker = new SuggestionTracker();
+
+    /** Hear the suggestions as they change. */
+    private final List<SuggestionListener> mSuggestionListeners = new ArrayList<>();
+
     /** The caller's live motion stream, if one is running. */
     @Nullable
     private MotionStream mMotionStream;
@@ -1837,6 +1860,7 @@ public class CameraView extends FrameLayout {
             if (mSubjectTrackingListener != null) {
                 mSubjectTracking.prepare();
             }
+            updateDetections();
             if (mOnCameraStateChangedListener != null) {
                 mOnCameraStateChangedListener.onCameraOpened();
             }
@@ -2125,6 +2149,7 @@ public class CameraView extends FrameLayout {
     @MainThread
     private void showFinishedImage(File file, List<File> files) {
         Log.d(TAG, "Saved the picture to " + file);
+        releaseDetections();
         if (mBracketRun != null && mBracketRun.isTaking()) {
             // A bracket's pictures go to its callback, unconfirmed, as a burst's do.
             mBracketRun.onTaken(file, reportedFirst(file, files));
@@ -2277,6 +2302,7 @@ public class CameraView extends FrameLayout {
      */
     @SuppressWarnings("deprecation")
     void onImageFailed(@NonNull CameraError error) {
+        releaseDetections();
         runOnMainThread(() -> {
             Log.d(TAG, "Failed to take a picture", error);
             if (mBracketRun != null && mBracketRun.isTaking()) {
@@ -2312,6 +2338,7 @@ public class CameraView extends FrameLayout {
             if (getOnVideoCapturedListener() != null) {
                 getOnVideoCapturedListener().onVideoConfirmation();
             }
+            mCameraModule.onVideoReported();
         } else {
             deliverVideo(file);
         }
@@ -2329,6 +2356,7 @@ public class CameraView extends FrameLayout {
             getOnVideoCapturedListener().onVideoCaptured(file);
         }
         succeed(request, Collections.singletonList(Uri.fromFile(file)), file);
+        CaptureResults.afterReported(mCameraModule::onVideoReported);
     }
 
     /** Whether a capture was written by {@link #takePicture()} or {@link #startRecording()}. */
@@ -2355,6 +2383,7 @@ public class CameraView extends FrameLayout {
                 succeed(request, uris, null);
             }
             if (isVideo) {
+                CaptureResults.afterReported(mCameraModule::onVideoReported);
                 OnVideoCapturedListener listener = getOnVideoCapturedListener();
                 if (listener == null) {
                     return;
@@ -2436,6 +2465,7 @@ public class CameraView extends FrameLayout {
             if (getOnVideoCapturedListener() != null) {
                 getOnVideoCapturedListener().onFailure();
             }
+            mCameraModule.onVideoReported();
         });
     }
 
@@ -2652,6 +2682,7 @@ public class CameraView extends FrameLayout {
         releaseLongPressLock();
         stopMotionStream();
         mSubjectTracking.release();
+        stopDetections();
         mLocationTracker.stop();
         mAmbientSensors.stop();
         mCameraAttitude.stop();
@@ -2805,6 +2836,8 @@ public class CameraView extends FrameLayout {
             }
             return;
         }
+        // Framing analysis waits until the picture is saved, so it takes nothing from the shot.
+        holdDetections(AnalysisPacer.MAX_HOLD_MILLIS);
         // Recorded before the backend is asked, since a camera refusing the picture says so
         // during the call.
         CaptureRequests.Request request = mPictureRequests.begin(file, listener);
@@ -2822,7 +2855,7 @@ public class CameraView extends FrameLayout {
             }
 
             mCameraModule.noteCaptureStarting(file);
-            mCameraModule.capturePicture(file);
+            mCameraModule.requestPicture(file);
         } finally {
             mPictureRequests.end(request);
         }
@@ -2903,6 +2936,8 @@ public class CameraView extends FrameLayout {
         Burst burst = new Burst(directory, name, count, heif, getPictureQuality(), delivery);
         delivery.mBurst = burst;
         mBurst = burst;
+        // Framing analysis waits until the burst ends; each picture keeps it waiting.
+        holdDetections(AnalysisPacer.MAX_HOLD_MILLIS);
         mCameraModule.takeBurst(burst);
     }
 
@@ -3249,6 +3284,8 @@ public class CameraView extends FrameLayout {
 
         @Override
         public void onPictureTaken(@NonNull File file) {
+            holdDetections(AnalysisPacer.MAX_HOLD_MILLIS);
+            releaseDetections();
             if (getAspectRatio() == AspectRatio.RATIO_1_1
                     && SquareCrop.applies(file, getPictureFormat(), isMotionPhotoEnabled())) {
                 // Counted as filing, so the end waits for it, and handed over once square.
@@ -3295,6 +3332,7 @@ public class CameraView extends FrameLayout {
             if (CameraView.this.mBurst == mBurst) {
                 CameraView.this.mBurst = null;
             }
+            releaseDetections();
             mBurstFinished = true;
             reportIfDone();
         }
@@ -3507,6 +3545,7 @@ public class CameraView extends FrameLayout {
         // Not every camera can feed the tracker its frames while it also feeds an encoder, so a
         // recording ends tracking on all of them alike.
         mSubjectTracking.stop();
+        holdDetections(RECORDING_START_HOLD_MILLIS);
         CaptureRequests.Request request = mRecordingRequests.begin(file, listener);
         try {
             mCameraModule.noteCaptureStarting(file);
@@ -3711,6 +3750,210 @@ public class CameraView extends FrameLayout {
                 .build();
     }
 
+    /**
+     * Hears what the camera notices while a shot is framed.
+     *
+     * @see #setDetections
+     */
+    public interface SuggestionListener {
+        /**
+         * Called on the main thread whenever something comes into view or leaves it, or moves or
+         * changes enough to matter.
+         *
+         * @param suggestions everything in view now, in the order first seen; empty once nothing
+         *     is, or once detections stop
+         */
+        @MainThread
+        void onSuggestionsChanged(@NonNull List<Suggestion> suggestions);
+    }
+
+    /**
+     * Notices codes and documents while a shot is framed, so the app can offer an action on
+     * them: opening a link, joining a Wi-Fi network, scanning a receipt. What's in view goes to
+     * each {@link SuggestionListener}, one {@link Suggestion} a thing, with its corners on this
+     * view: steady, so a passing glimpse is not offered, and once, so a code held in view is one
+     * suggestion however many frames read it. Off by default.
+     *
+     * <p>Two to five frames a second are looked at, at a size well below the preview's, and none
+     * while a picture, a burst or the start of a recording is being taken, so detections take
+     * nothing from the shot. They run while the camera is open, through a lens switch and the
+     * camera closing and opening again. They share the camera's frames with nothing: while
+     * {@link #startFrameAnalysis frame analysis}, the barcode scanner, a panorama, a replaced
+     * background, a {@link #applyFaceMask face mask} or a
+     * {@link #setSubjectTrackingListener subject tracking listener} reads them, or while a
+     * {@link #setPhotoMode photo mode} is on, whose camera hands out none, detections wait, and
+     * carry on after. A photo mode is never refused because detections run.</p>
+     *
+     * @param detections what to notice: {@link Suggestion#BARCODE}, {@link Suggestion#DOCUMENT},
+     *     both, or 0 for nothing
+     * @return those of the detections asked for that this device can make.
+     *     {@link Suggestion#BARCODE} needs API 21 and ML Kit's
+     *     {@code com.google.mlkit:barcode-scanning}, which the app adds.
+     */
+    @MainThread
+    @Suggestion.Kind
+    public int setDetections(@Suggestion.Kind int detections) {
+        int supported = supportedDetections(detections);
+        if (postedToMainThread("setDetections", () -> setDetections(detections))) {
+            return supported;
+        }
+        if (mDetections != detections) {
+            mDetections = detections;
+            // Started afresh, so the analysis looks for what's asked now.
+            stopDetections();
+            updateDetections();
+        }
+        return supported;
+    }
+
+    /** What {@link #setDetections} asked to notice. */
+    @MainThread
+    @Suggestion.Kind
+    public int getDetections() {
+        return mDetections;
+    }
+
+    /** Everything noticed in view now, as the last {@link SuggestionListener} call said. */
+    @MainThread
+    @NonNull
+    public List<Suggestion> getSuggestions() {
+        return mSuggestionTracker.getSuggestions();
+    }
+
+    /** Has a listener hear what's in view from now on, until it is removed. */
+    @MainThread
+    public void addSuggestionListener(@NonNull SuggestionListener listener) {
+        if (postedToMainThread("addSuggestionListener", () -> addSuggestionListener(listener))) {
+            return;
+        }
+        if (!mSuggestionListeners.contains(listener)) {
+            mSuggestionListeners.add(listener);
+        }
+    }
+
+    /** Stops a listener {@link #addSuggestionListener} added from hearing anything more. */
+    @MainThread
+    public void removeSuggestionListener(@NonNull SuggestionListener listener) {
+        if (postedToMainThread("removeSuggestionListener",
+                () -> removeSuggestionListener(listener))) {
+            return;
+        }
+        mSuggestionListeners.remove(listener);
+    }
+
+    /** The detections asked for that this device can make. */
+    @Suggestion.Kind
+    private static int supportedDetections(@Suggestion.Kind int detections) {
+        int supported = detections & (Suggestion.BARCODE | Suggestion.DOCUMENT);
+        if (Build.VERSION.SDK_INT < 21 || !BarcodeScanner.isAvailable()) {
+            supported &= ~Suggestion.BARCODE;
+        }
+        return supported;
+    }
+
+    /**
+     * Starts framing analysis if detections are asked for, the camera is open, no photo mode is
+     * on and nothing else reads its frames, or stops it if not.
+     */
+    @MainThread
+    void updateDetections() {
+        int detections = supportedDetections(mDetections);
+        boolean wanted = detections != 0 && isOpen() && !isReadingFrames()
+                && mPanoramaFrames == null && !mReplacingBackground && mFaceMask == null
+                && !mSubjectTracking.isReadingFrames() && !mCameraModule.isPhotoModeOn();
+        if (!wanted) {
+            stopDetections();
+            return;
+        }
+        if (mFramingAnalysis != null) {
+            return;
+        }
+        FramingAnalysis analysis = new FramingAnalysis(this, mCameraModule, detections,
+                (detections & Suggestion.BARCODE) != 0 ? newCodeReader() : null,
+                this::onFramingAnalyzed);
+        if (analysis.start()) {
+            mFramingAnalysis = analysis;
+        } else {
+            analysis.stop();
+            Log.w(TAG, "The " + getBackend() + " backend has no frames to look at");
+        }
+    }
+
+    /** Stops framing analysis for something about to take the camera's frames. */
+    @MainThread
+    void suspendDetections() {
+        stopDetections();
+    }
+
+    /** Stops framing analysis and forgets what it found, telling the listeners. */
+    @MainThread
+    private void stopDetections() {
+        FramingAnalysis analysis = mFramingAnalysis;
+        mFramingAnalysis = null;
+        if (analysis != null) {
+            analysis.stop();
+        }
+        forgetSuggestions();
+    }
+
+    /** Forgets what is in view, as when the lens changes, telling the listeners if anything was. */
+    @MainThread
+    private void forgetSuggestions() {
+        if (mSuggestionTracker.clear()) {
+            notifySuggestions();
+        }
+    }
+
+    /** Takes a frame's findings, and tells the listeners if what's in view changed. */
+    @MainThread
+    private void onFramingAnalyzed(@NonNull List<FramingAnalysis.Finding> findings) {
+        if (mSuggestionTracker.update(findings, Math.min(getWidth(), getHeight()))) {
+            notifySuggestions();
+        }
+    }
+
+    @MainThread
+    private void notifySuggestions() {
+        List<Suggestion> suggestions = mSuggestionTracker.getSuggestions();
+        // A listener may remove itself as it hears.
+        for (SuggestionListener listener : new ArrayList<>(mSuggestionListeners)) {
+            listener.onSuggestionsChanged(suggestions);
+        }
+    }
+
+    /** Holds framing analysis off while a capture runs, until released or for this long. */
+    @AnyThread
+    private void holdDetections(long maxMillis) {
+        FramingAnalysis analysis = mFramingAnalysis;
+        if (analysis != null) {
+            analysis.hold(maxMillis);
+        }
+    }
+
+    /** Gives back a hold {@link #holdDetections} took. */
+    @AnyThread
+    private void releaseDetections() {
+        FramingAnalysis analysis = mFramingAnalysis;
+        if (analysis != null) {
+            analysis.release();
+        }
+    }
+
+    /** ML Kit's code reader, or null where it can't be built. */
+    @Nullable
+    private static FramingAnalysis.CodeReader newCodeReader() {
+        if (Build.VERSION.SDK_INT < 21 || !BarcodeScanner.isAvailable()) {
+            return null;
+        }
+        try {
+            return new FramingBarcodes();
+        } catch (RuntimeException | LinkageError error) {
+            // Building the client is what reaches for the model.
+            Log.w(TAG, "Codes cannot be read on this device", error);
+            return null;
+        }
+    }
+
     public interface BarcodeDetectorListener {
         void onBarcodeFound(List<Barcode> barcodes);
 
@@ -3768,7 +4011,11 @@ public class CameraView extends FrameLayout {
      *     replaced or a {@link #setPhotoMode photo mode} is on, when the app does not include ML
      *     Kit's {@code com.google.mlkit:barcode-scanning}, or when its barcode model is not
      *     available on this device.
+     * @deprecated Use {@link #setDetections} with {@link Suggestion#BARCODE} and a
+     *     {@link SuggestionListener}, which offer each code in view once, with its corners on
+     *     this view, without the camera's every frame.
      */
+    @Deprecated
     @MainThread
     @RequiresPermission(Manifest.permission.CAMERA)
     public boolean enterBarcodeScanner(BarcodeDetectorListener listener, @Barcode.Format int format, @Barcode.Format int... formats) {
@@ -3810,8 +4057,9 @@ public class CameraView extends FrameLayout {
                 () -> enterBarcodeScanner(listener, format, formats))) {
             return true;
         }
-        // The scanner takes the frames tracking was reading.
+        // The scanner takes the frames tracking and framing analysis were reading.
         mSubjectTracking.release();
+        suspendDetections();
         if (mBarcodeFeed == null) {
             mBarcodeFeed = new BarcodeHighlight.Feed(mHandler);
             mBarcodeFeed.attach(mBarcodeHighlightEnabled ? mBarcodeHighlight : null);
@@ -3826,6 +4074,7 @@ public class CameraView extends FrameLayout {
         if (!mCameraModule.isFrameAnalysisSupported()) {
             // The shared scanner reads frames from a surface, which this camera can only paint.
             Log.w(TAG, "The " + getBackend() + " backend cannot scan barcodes on this device");
+            updateDetections();
             return false;
         }
         try {
@@ -3836,6 +4085,7 @@ public class CameraView extends FrameLayout {
             // returning anything when ML Kit was never initialised.
             Log.w(TAG, "Barcode scanning is unavailable on this device", error);
             mBarcodeScanner = null;
+            updateDetections();
             return false;
         }
         mBarcodeScanner.start();
@@ -3996,11 +4246,13 @@ public class CameraView extends FrameLayout {
                 () -> enterBackgroundReplacement(replacer))) {
             return true;
         }
-        // The segmenter takes the frames tracking was reading.
+        // The segmenter takes the frames tracking and framing analysis were reading.
         mSubjectTracking.release();
+        suspendDetections();
         setFrameRenderer(replacer);
         if (!mCameraModule.startSegmentation(replacer::setMask)) {
             setFrameRenderer(null);
+            updateDetections();
             return false;
         }
         mReplacingBackground = true;
@@ -4051,6 +4303,7 @@ public class CameraView extends FrameLayout {
         mBackgroundReplacer = null;
         mCameraModule.stopSegmentation();
         setFrameRenderer(null);
+        updateDetections();
     }
 
     /** Whether a background is currently being replaced. */
@@ -4118,9 +4371,10 @@ public class CameraView extends FrameLayout {
         if (postedToMainThread("applyFaceMask", () -> applyFaceMask(mask))) {
             return true;
         }
-        clearFaceMask();
-        // The face tracker takes the frames tracking was reading.
+        takeOffFaceMask();
+        // The face tracker takes the frames tracking and framing analysis were reading.
         mSubjectTracking.release();
+        suspendDetections();
         setFrameRenderer(mask);
         mFaceMask = mask;
         // Comes and goes in the library's motion, which the system's animation scale times.
@@ -4207,9 +4461,21 @@ public class CameraView extends FrameLayout {
 
     /** Stops showing the face mask, if one is shown, and shows the camera's own frames again. */
     private void clearFaceMask() {
+        if (takeOffFaceMask()) {
+            updateDetections();
+        }
+    }
+
+    /**
+     * Stops showing the face mask and finding faces, leaving the frames to whatever takes them
+     * next.
+     *
+     * @return whether a mask was shown
+     */
+    private boolean takeOffFaceMask() {
         FaceMask mask = mFaceMask;
         if (mask == null) {
-            return;
+            return false;
         }
         mFaceMask = null;
         mFaceMaskGeneration++;
@@ -4217,6 +4483,7 @@ public class CameraView extends FrameLayout {
         closeFaceTracker();
         mask.setTrackedByCamera(false);
         setFrameRenderer(null);
+        return true;
     }
 
     /** Whether a face mask is on, its model loaded or still loading. */
@@ -4260,6 +4527,7 @@ public class CameraView extends FrameLayout {
         if (mBarcodeHighlight == null || !mBarcodeHighlight.isHolding()) {
             mBarcodeListener = null;
         }
+        updateDetections();
     }
 
     /**
@@ -4431,8 +4699,9 @@ public class CameraView extends FrameLayout {
         if (postedToMainThread("startFrameAnalysis", () -> startFrameAnalysis(analyzer, params))) {
             return true;
         }
-        // The app's analyzer takes the frames tracking was reading.
+        // The app's analyzer takes the frames tracking and framing analysis were reading.
         mSubjectTracking.release();
+        suspendDetections();
         mFrameStream = new FrameStream(mCameraModule.getCanvas(), this, params, analyzer);
         mFrameStream.start();
         return true;
@@ -4472,6 +4741,7 @@ public class CameraView extends FrameLayout {
             mFrameStream.close();
             mFrameStream = null;
         }
+        updateDetections();
     }
 
     /** Whether an analyzer is receiving frames. */
@@ -4650,8 +4920,9 @@ public class CameraView extends FrameLayout {
                 () -> startPanorama(file, mode, listener, gallery))) {
             return true;
         }
-        // The sweep takes the frames tracking was reading.
+        // The sweep takes the frames tracking and framing analysis were reading.
         mSubjectTracking.release();
+        suspendDetections();
         PanoramaCallback callback = new PanoramaCallback(listener, gallery);
         PanoramaSession session = new PanoramaSession(getContext(),
                 mode == PanoramaMode.PHOTOSPHERE, file, getPictureQuality(),
@@ -4659,6 +4930,7 @@ public class CameraView extends FrameLayout {
         callback.mSession = session;
         if (!session.start()) {
             Log.w(TAG, "This device cannot report the rotation or the optics a sweep needs");
+            updateDetections();
             return false;
         }
         if (Build.VERSION.SDK_INT >= 21 && mCameraModule.isFrameAnalysisSupported()) {
@@ -4679,6 +4951,7 @@ public class CameraView extends FrameLayout {
                                 frontFacing, SystemClock.elapsedRealtimeNanos())))) {
             session.cancel();
             Log.w(TAG, "The " + getBackend() + " backend cannot deliver frames to a sweep");
+            updateDetections();
             return false;
         }
         mPanoramaSession = session;
@@ -4744,6 +5017,7 @@ public class CameraView extends FrameLayout {
             mPanoramaGuide.setSession(null);
             mPanoramaGuide.setVisibility(View.GONE);
         }
+        updateDetections();
     }
 
     /** Connects a sweep to the frames it is fed and the listener it reports to. */
@@ -4961,6 +5235,8 @@ public class CameraView extends FrameLayout {
             return;
         }
         mCameraModule.setPictureFormat(format);
+        // Whether a photo mode is on can turn on the format, which detections wait for.
+        updateDetections();
     }
 
     @MainThread
@@ -5250,6 +5526,7 @@ public class CameraView extends FrameLayout {
         // A subject seen through one lens is not in the other's frames, and the frames are sized
         // for the old lens, so both go; the next tap starts them again.
         mSubjectTracking.release();
+        forgetSuggestions();
         mCameraModule.toggleCamera();
     }
 
@@ -5630,6 +5907,7 @@ public class CameraView extends FrameLayout {
         mSubjectTrackingListener = listener;
         if (listener == null) {
             mSubjectTracking.release();
+            updateDetections();
         } else if (isOpen()) {
             mSubjectTracking.prepare();
         }
@@ -6342,8 +6620,11 @@ public class CameraView extends FrameLayout {
             }
             // Tracking reads frames, which a photo mode's camera does not hand out.
             mSubjectTracking.release();
+            // Nor detections, which let the frames go before the camera takes up the mode.
+            suspendDetections();
         }
         mCameraModule.setExtension(extension);
+        updateDetections();
     }
 
     /**
@@ -6445,8 +6726,12 @@ public class CameraView extends FrameLayout {
             }
             // Tracking reads frames, which a photo mode's camera does not hand out.
             mSubjectTracking.release();
+            // Nor detections, which let the frames go before the camera takes up the mode.
+            suspendDetections();
         }
         mCameraModule.setPhotoMode(photoMode);
+        // Detections wait while a mode is on, and carry on once it is off.
+        updateDetections();
     }
 
     /**

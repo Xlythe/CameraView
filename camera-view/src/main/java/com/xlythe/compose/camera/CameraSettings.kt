@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.toArgb
 import com.xlythe.view.camera.CameraLens
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.ICameraModule
+import com.xlythe.view.camera.Suggestion
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.nanoseconds
 
@@ -406,6 +407,15 @@ class CameraSettings {
      */
     var lens by mutableStateOf<CameraLens?>(null)
 
+    /**
+     * What the camera notices while a shot is framed, for [Camera]'s onSuggestions:
+     * [Suggestion.BARCODE], [Suggestion.DOCUMENT], both, or 0 for nothing. See
+     * [CameraView.setDetections].
+     */
+    @get:Suggestion.Kind
+    @setparam:Suggestion.Kind
+    var detections by mutableIntStateOf(0)
+
     companion object {
         /** Where zebra stripes start unless [zebraThreshold] says otherwise. */
         const val DEFAULT_ZEBRA_THRESHOLD = 0.95f
@@ -448,6 +458,7 @@ class CameraSettings {
                     if (it.focusPeakingColor.isSpecified) it.focusPeakingColor.toArgb() else null,
                     it.voice, it.pitch,
                     it.lens,
+                    it.detections,
                 )
             },
             restore = { saved ->
@@ -515,6 +526,7 @@ class CameraSettings {
                     voice = saved[59] as Int
                     pitch = saved[60] as Float
                     lens = saved[61] as CameraLens?
+                    detections = saved[62] as Int
                 }
             },
         )
