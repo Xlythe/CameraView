@@ -17,14 +17,12 @@ class ViewerTest {
     }
 
     /**
-     * The viewer is reached from the camera's last capture and the editor from the viewer, so the
-     * drawer leaves both out; the viewer keeps its bar, with a way back, and the editor has its own.
+     * Home lists the use cases; the viewer opens from a capture and the editor from the viewer,
+     * so home leaves both out.
      */
     @Test
-    fun theDrawerLeavesOutTheViewerAndTheEditor() {
-        assertEquals(DemoScreen.entries - DemoScreen.VIEWER - DemoScreen.EDITOR,
-            DemoScreen.entries.filter { it.inDrawer })
-        assertEquals(DemoScreen.entries - DemoScreen.EDITOR,
-            DemoScreen.entries.filter { it.hasBar })
+    fun homeListsEveryScreenButTheViewerAndTheEditor() {
+        assertEquals(Screen.entries - Screen.HOME - Screen.VIEWER - Screen.EDITOR,
+            USE_CASES.map { it.screen })
     }
 }
