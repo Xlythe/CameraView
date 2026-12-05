@@ -7,10 +7,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Camera
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.HdrOn
 import androidx.compose.material.icons.filled.MotionPhotosOn
 import androidx.compose.material.icons.filled.RawOn
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.VideoSettings
 import androidx.compose.material.icons.filled.VideoStable
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -34,6 +36,7 @@ import com.xlythe.compose.camera.CameraSettings
 import com.xlythe.compose.camera.CameraState
 import com.xlythe.compose.camera.DynamicRange
 import com.xlythe.compose.camera.PictureFormat
+import com.xlythe.view.camera.CameraLens
 import com.xlythe.view.camera.CameraView
 
 /** The frame rates offered beside Auto, those the camera records at. */
@@ -60,10 +63,19 @@ fun CameraSettingsSheet(settings: CameraSettings, state: CameraState, onDismiss:
             // Auto takes the view's shape: full screen.
             Choices(
                 listOf(AspectRatio.RATIO_4_3 to "4:3", AspectRatio.RATIO_16_9 to "16:9",
-                    AspectRatio.VIEW to "Full"),
+                    AspectRatio.RATIO_1_1 to "1:1", AspectRatio.VIEW to "Full"),
                 chosen = if (settings.aspectRatio == AspectRatio.AUTO) AspectRatio.VIEW
                     else settings.aspectRatio,
             ) { settings.aspectRatio = it }
+
+            if (state.lenses.isNotEmpty()) {
+                // Auto, then each of the camera's lenses, widest first. A lens of the other camera
+                // is kept for when it's back, and shows as Auto meanwhile.
+                TitleRow(Icons.Default.Camera, "Lens")
+                Choices(listOf<Pair<CameraLens?, String>>(null to "Auto")
+                        + state.lenses.map { it to lensLabel(it) },
+                    chosen = settings.lens?.takeIf { it in state.lenses }) { settings.lens = it }
+            }
 
             // HDR and RAW are each a picture format, so turning one on turns the other off. HDR is
             // Ultra HDR pictures and HDR video, each where this lens can.
@@ -106,12 +118,22 @@ fun CameraSettingsSheet(settings: CameraSettings, state: CameraState, onDismiss:
                 SwitchRow(Icons.Default.VideoStable, "Stabilization",
                     settings.stabilizationEnabled) { settings.stabilizationEnabled = it }
             }
+            // Records the voices in a video as a robot's.
+            SwitchRow(Icons.Default.SmartToy, "Robot voice",
+                settings.voice == CameraView.VOICE_ROBOT) {
+                settings.voice = if (it) CameraView.VOICE_ROBOT else CameraView.VOICE_NONE
+            }
             SwitchRow(Icons.Default.GridOn, "Grid", settings.gridEnabled) {
                 settings.gridEnabled = it
             }
         }
     }
 }
+
+/** A lens by its 35 mm-equivalent focal length, such as 24 mm, or else its zoom ratio. */
+private fun lensLabel(lens: CameraLens): String =
+    if (lens.equivalentFocalLength > 0) "${lens.equivalentFocalLength} mm"
+    else "%.1fx".format(lens.zoomRatio)
 
 /** A setting's name, with its icon, over its choices. */
 @Composable

@@ -15,6 +15,7 @@ import androidx.annotation.VisibleForTesting;
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.button.MaterialButtonToggleGroup;
+import com.xlythe.view.camera.CameraLens;
 import com.xlythe.view.camera.CameraView;
 
 import java.util.ArrayList;
@@ -31,6 +32,9 @@ public class CameraSettingsSheet extends BottomSheetDialogFragment {
         /** The camera the settings apply to, or null while there is no view. */
         @Nullable
         CameraView getCameraView();
+
+        /** Called once a lens is picked, which holds the zoom at its own. */
+        void onLensChanged();
     }
 
     /** The frame rates offered beside Auto, those the camera records at. */
@@ -61,6 +65,7 @@ public class CameraSettingsSheet extends BottomSheetDialogFragment {
             return;
         }
         showAspectRatio(view, camera);
+        showLenses(view, camera);
         showCaptureFormat(view, camera);
         showSwitch(view, R.id.settings_motion_photo_row, R.id.settings_motion_photo,
                 camera.isMotionPhotoSupported(), camera.isMotionPhotoEnabled(),
@@ -69,6 +74,9 @@ public class CameraSettingsSheet extends BottomSheetDialogFragment {
         showSwitch(view, R.id.settings_stabilization_row, R.id.settings_stabilization,
                 camera.isStabilizationSupported(), camera.isStabilizationEnabled(),
                 camera::setStabilizationEnabled);
+        showSwitch(view, R.id.settings_robot_voice_row, R.id.settings_robot_voice, true,
+                camera.getVoice() == CameraView.VOICE_ROBOT,
+                on -> camera.setVoice(on ? CameraView.VOICE_ROBOT : CameraView.VOICE_NONE));
         showSwitch(view, R.id.settings_grid_row, R.id.settings_grid, true,
                 camera.isGridEnabled(), camera::setGridEnabled);
     }
@@ -84,6 +92,9 @@ public class CameraSettingsSheet extends BottomSheetDialogFragment {
             case RATIO_16_9:
                 group.check(R.id.settings_ratio_16_9);
                 break;
+            case RATIO_1_1:
+                group.check(R.id.settings_ratio_1_1);
+                break;
             default:
                 group.check(R.id.settings_ratio_full);
                 break;
@@ -94,6 +105,7 @@ public class CameraSettingsSheet extends BottomSheetDialogFragment {
             }
             camera.setAspectRatio(id == R.id.settings_ratio_4_3 ? CameraView.AspectRatio.RATIO_4_3
                     : id == R.id.settings_ratio_16_9 ? CameraView.AspectRatio.RATIO_16_9
+                    : id == R.id.settings_ratio_1_1 ? CameraView.AspectRatio.RATIO_1_1
                     : CameraView.AspectRatio.VIEW);
         });
     }
@@ -143,6 +155,45 @@ public class CameraSettingsSheet extends BottomSheetDialogFragment {
                         : raw ? CameraView.PictureFormat.RAW_JPEG
                         : CameraView.PictureFormat.JPEG);
         camera.setPhotoMode(photoMode);
+    }
+
+    /**
+     * Fills the lens row with Auto and each of the camera's lenses, widest first, where it has a
+     * choice. A lens of the other camera is kept for when it's back, and shows as Auto meanwhile.
+     */
+    private void showLenses(@NonNull View view, @NonNull CameraView camera) {
+        List<CameraLens> lenses = camera.getLenses();
+        view.findViewById(R.id.settings_lens_row)
+                .setVisibility(lenses.isEmpty() ? View.GONE : View.VISIBLE);
+        MaterialButtonToggleGroup group = view.findViewById(R.id.settings_lens);
+        group.setVisibility(lenses.isEmpty() ? View.GONE : View.VISIBLE);
+        group.clearOnButtonCheckedListeners();
+        group.removeAllViews();
+        List<CameraLens> choices = new ArrayList<>();
+        choices.add(null);
+        choices.addAll(lenses);
+        LayoutInflater inflater = getLayoutInflater();
+        for (CameraLens lens : choices) {
+            MaterialButton button = (MaterialButton) inflater.inflate(
+                    R.layout.settings_choice, group, false);
+            button.setId(View.generateViewId());
+            button.setTag(lens);
+            button.setText(lens == null ? getString(R.string.settings_lens_auto)
+                    : lens.getEquivalentFocalLength() > 0
+                            ? getString(R.string.settings_lens_equivalent,
+                                    lens.getEquivalentFocalLength())
+                            : getString(R.string.settings_lens_ratio, lens.getZoomRatio()));
+            group.addView(button);
+        }
+        CameraLens picked = camera.getLens();
+        group.check(group.getChildAt(lenses.contains(picked) ? lenses.indexOf(picked) + 1 : 0)
+                .getId());
+        group.addOnButtonCheckedListener((g, id, checked) -> {
+            if (checked) {
+                camera.setLens((CameraLens) g.findViewById(id).getTag());
+                ((Host) requireParentFragment()).onLensChanged();
+            }
+        });
     }
 
     /** Fills the frame rate row with Auto and the rates this camera records at. */

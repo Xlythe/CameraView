@@ -53,6 +53,15 @@ final class CaptureResults {
         });
     }
 
+    /**
+     * Runs an action on the main thread once every result {@link #succeed} has been given so far
+     * has reached its listener: each is read on one thread, in turn, and posted from there.
+     */
+    static void afterReported(@NonNull Runnable action) {
+        Handler mainHandler = new Handler(Looper.getMainLooper());
+        EXECUTOR.execute(() -> mainHandler.post(action));
+    }
+
     /** The capture's metadata, or null if it cannot be read back. */
     @WorkerThread
     @Nullable
