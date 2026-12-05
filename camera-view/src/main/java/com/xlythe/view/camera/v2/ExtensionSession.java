@@ -343,7 +343,8 @@ class ExtensionSession extends SessionImpl {
         if (mMeteringRectangle != null) {
             MeteringRectangle[] regions = {mMeteringRectangle};
             if (reads(CaptureRequest.CONTROL_AF_REGIONS)) {
-                builder.set(CaptureRequest.CONTROL_AF_REGIONS, regions);
+                builder.set(CaptureRequest.CONTROL_AF_REGIONS,
+                        new MeteringRectangle[] {focusRegion(mMeteringRectangle)});
             }
             if (reads(CaptureRequest.CONTROL_AE_REGIONS)) {
                 builder.set(CaptureRequest.CONTROL_AE_REGIONS, regions);
