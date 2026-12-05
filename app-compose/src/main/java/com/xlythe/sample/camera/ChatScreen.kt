@@ -141,9 +141,9 @@ fun ChatScreen(onView: (Uri) -> Unit) {
     val keyboardHeight = rememberKeyboardHeight()
     // A tap on the box brings the keyboard back, which takes the camera's place once it has slid
     // all the way up over it, so the box stays where it is.
-    val keyboard = WindowInsets.ime.exclude(WindowInsets.navigationBars)
+    val keyboardBottom = WindowInsets.ime.exclude(WindowInsets.navigationBars)
         .getBottom(LocalDensity.current)
-    val keyboardUp = keyboard > 0 && keyboard >= with(LocalDensity.current) {
+    val keyboardUp = keyboardBottom > 0 && keyboardBottom >= with(LocalDensity.current) {
         keyboardHeight.roundToPx()
     }
     LaunchedEffect(keyboardUp) {
