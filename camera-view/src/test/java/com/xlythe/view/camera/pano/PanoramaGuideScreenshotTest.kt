@@ -1,8 +1,10 @@
 package com.xlythe.view.camera.pano
 
+import android.animation.ValueAnimator
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -12,12 +14,16 @@ import com.github.takahirom.roborazzi.ThresholdValidator
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import com.xlythe.view.camera.ui.Haptics
+import java.time.Duration
 
 /**
  * What the sweep guide looks like over the viewfinder, at the start of a sweep, partway and at the
@@ -129,6 +135,111 @@ class PanoramaGuideScreenshotTest {
     fun beforeTheFirstFrame_drawsNothing() {
         val bitmap = render(null, facing = 0f to 0f)
         assertEquals(BACKGROUND, bitmap.getPixel(SIZE_W / 2, SIZE_H / 2))
+    }
+
+    @Test
+    fun aPhotosphereFrameTakenTicksOnceButTheFirstDoesNot() {
+        val first = sweep(photosphere = true, painted = listOf(0f to 0f))
+        val second = sweep(photosphere = true, painted = listOf(0f to 0f, 30f to 0f))
+        var state = first
+        val guide = live({ state }, facing = 30f to 0f)
+        val bitmap = Bitmap.createBitmap(SIZE_W, SIZE_H, Bitmap.Config.ARGB_8888)
+        val container = layOut(guide)
+
+        container.draw(Canvas(bitmap))
+        assertNotEquals("the sweep's start isn't a capture to be told about",
+            Haptics.foundFeedback(), shadowOf(guide).lastHapticFeedbackPerformed())
+
+        state = second
+        container.draw(Canvas(bitmap))
+        assertEquals(Haptics.foundFeedback(), shadowOf(guide).lastHapticFeedbackPerformed())
+    }
+
+    @Test
+    fun aPanoramaTicksOnceAsItComesAllTheWayRound() {
+        var state = sweep(photosphere = false, painted = (0..150 step 15).map { it.toFloat() to 0f })
+        val guide = Ticking()
+        live({ state }, facing = 160f to 0f, guide)
+        val bitmap = Bitmap.createBitmap(SIZE_W, SIZE_H, Bitmap.Config.ARGB_8888)
+        val container = layOut(guide)
+
+        container.draw(Canvas(bitmap))
+        assertEquals("partway round isn't a landing", 0, guide.ticks)
+
+        state = sweep(photosphere = false, painted = (0..345 step 15).map { it.toFloat() to 0f })
+            .withStatus(GuideState.COMPLETE)
+        container.draw(Canvas(bitmap))
+        container.draw(Canvas(bitmap))
+        assertEquals("once, however often it's drawn", 1, guide.ticks)
+    }
+
+    @Test
+    fun aPhotosphereCompletingTicksOnlyForItsLastFrame() {
+        var state = sweep(photosphere = true, painted = listOf(0f to 0f))
+        val guide = Ticking()
+        live({ state }, facing = 30f to 0f, guide)
+        val bitmap = Bitmap.createBitmap(SIZE_W, SIZE_H, Bitmap.Config.ARGB_8888)
+        val container = layOut(guide)
+        container.draw(Canvas(bitmap))
+
+        state = sweep(photosphere = true, painted = listOf(0f to 0f, 30f to 0f))
+            .withStatus(GuideState.COMPLETE)
+        container.draw(Canvas(bitmap))
+        container.draw(Canvas(bitmap))
+
+        assertEquals(1, guide.ticks)
+    }
+
+    @Test
+    fun withAnimationsOffNothingSpins() {
+        ValueAnimator::class.java.getMethod("setDurationScale", Float::class.javaPrimitiveType)
+            .invoke(null, 0f)
+        try {
+            val settling = GuideState(false, GuideState.SETTLING, 0f, FRAME_W, FRAME_H, 90, false,
+                FOCAL, 0f, 0f, FloatArray(0), FloatArray(0), BooleanArray(0), -1, null, 0, 0, 0f,
+                0f, 0f, 0f)
+            val guide = live({ settling }, facing = 0f to 0f)
+            val container = layOut(guide)
+            val before = Bitmap.createBitmap(SIZE_W, SIZE_H, Bitmap.Config.ARGB_8888)
+            container.draw(Canvas(before))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400))
+            val after = Bitmap.createBitmap(SIZE_W, SIZE_H, Bitmap.Config.ARGB_8888)
+            container.draw(Canvas(after))
+
+            assertTrue("the same a moment later", before.sameAs(after))
+        } finally {
+            ValueAnimator::class.java.getMethod("setDurationScale", Float::class.javaPrimitiveType)
+                .invoke(null, 1f)
+        }
+    }
+
+    /** A guide that counts the ticks it sends. */
+    private class Ticking : PanoramaGuideView(RuntimeEnvironment.getApplication()) {
+        /** How many times it has ticked for something found. */
+        var ticks = 0
+
+        override fun performHapticFeedback(feedbackConstant: Int): Boolean {
+            if (feedbackConstant == Haptics.foundFeedback()) {
+                ticks++
+            }
+            return super.performHapticFeedback(feedbackConstant)
+        }
+    }
+
+    /** A guide following the clock rather than frozen, reading its state as it draws. */
+    private fun live(state: () -> GuideState?, facing: Pair<Float, Float>,
+                     guide: PanoramaGuideView = PanoramaGuideView(RuntimeEnvironment.getApplication())
+    ): PanoramaGuideView {
+        val rotation = SphereMathTest.matrixOf(SphereMathTest.uprightFacing(facing.first, facing.second))
+        guide.setSource(object : GuideState.Source {
+            override fun getGuideState(): GuideState? = state()
+
+            override fun getDisplayRotation(matrix: FloatArray): Boolean {
+                rotation.copyInto(matrix)
+                return true
+            }
+        })
+        return guide
     }
 
     /** Lays the guide out over a dark background, gives it a state, and captures it. */
