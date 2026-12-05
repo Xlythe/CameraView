@@ -60,7 +60,6 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Panorama
-import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Timelapse
@@ -115,9 +114,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.xlythe.view.camera.Barcode
 import com.xlythe.view.camera.Bracket
+import com.xlythe.view.camera.Suggestion
 import com.xlythe.compose.camera.AspectRatio
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraView
@@ -125,7 +123,6 @@ import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.Histogram
 import com.xlythe.view.camera.Waveform
 import com.xlythe.compose.camera.Camera
-import com.xlythe.compose.camera.barcodes
 import com.xlythe.compose.camera.rememberCameraController
 import com.xlythe.compose.camera.rememberCameraSettings
 import com.xlythe.compose.camera.DynamicRange
@@ -161,7 +158,6 @@ enum class DemoScreen(val title: String, val inDrawer: Boolean = true) {
     STREAM("Stream Demo"),
     RESIZING("Resizing Demo"),
     PANORAMA("Panorama Demo"),
-    QR_CODE("QR Code Demo"),
     VIEWER("Media Demo"),
     EDITOR("Edit", inDrawer = false)
 }
@@ -222,7 +218,6 @@ class MainActivity : ComponentActivity() {
                                             DemoScreen.STREAM -> Icon(Icons.Default.Videocam, contentDescription = null)
                                             DemoScreen.RESIZING -> Icon(Icons.Default.Transform, contentDescription = null)
                                             DemoScreen.PANORAMA -> Icon(Icons.Default.Panorama, contentDescription = null)
-                                            DemoScreen.QR_CODE -> Icon(Icons.Default.QrCode, contentDescription = null)
                                             DemoScreen.VIEWER -> Icon(Icons.Default.PhotoLibrary, contentDescription = null)
                                             DemoScreen.EDITOR -> {}
                                         }
@@ -287,7 +282,6 @@ class MainActivity : ComponentActivity() {
                                 DemoScreen.STREAM -> StreamDemoScreen()
                                 DemoScreen.RESIZING -> ResizingDemoScreen()
                                 DemoScreen.PANORAMA -> PanoramaDemoScreen()
-                                DemoScreen.QR_CODE -> QrCodeDemoScreen()
                                 DemoScreen.VIEWER -> ViewerDemoScreen(
                                     initialUri = viewerUri,
                                     onEditable = { editableUri = it },
@@ -365,6 +359,8 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
     val settings = rememberCameraSettings {
         // A swipe up or down, or two taps, switches cameras, as in Samsung's camera and Instagram.
         gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP)
+        // Codes and documents are noticed while framing, with actions offered beside them.
+        detections = Suggestion.BARCODE or Suggestion.DOCUMENT
         // Zebras from 90% of white, a little before clipping, to leave room to pull back.
         zebraThreshold = 0.9f
     }
@@ -554,6 +550,25 @@ fun SimpleDemoScreen(onView: (Uri) -> Unit = {}) {
                     onAudioLevel = { peak, rms -> audioLevel = Pair(peak, rms) },
                     onHistogram = if (scopeMode == ScopeMode.HISTOGRAM) ({ histogram = it }) else null,
                     onWaveform = if (scopeMode == ScopeMode.WAVEFORM) ({ waveform = it }) else null,
+                    // What the camera notices gets its actions drawn beside it.
+                    onCreateSuggestionActions = { suggestion, menu ->
+                        addSuggestionActions(suggestion, menu)
+                    },
+                    onSuggestionActionClicked = { suggestion, item ->
+                        onSuggestionAction(context, suggestion, item, onScan = {
+                            // A document's picture opens where it can be cropped square.
+                            scope.launch {
+                                when (val result = cameraController.capturePicture()) {
+                                    is CaptureResult.Success -> {
+                                        lastSaved = result.uris.last()
+                                        onView(result.uri)
+                                    }
+                                    is CaptureResult.Failure ->
+                                        uiStatusText = describe(result.error) ?: ""
+                                }
+                            }
+                        })
+                    },
                 )
                 if (recording) {
                     LevelMeter(audioLevel.first, audioLevel.second,
@@ -1280,117 +1295,6 @@ fun PanoramaDemoScreen() {
             }
         } else {
             Button(onClick = { permissionLauncher.launch(Permissions.REQUIRED_PERMISSIONS) }) {
-                Text("Request Permission")
-            }
-        }
-    }
-}
-
-@RequiresPermission(Manifest.permission.CAMERA)
-@Composable
-fun QrCodeDemoScreen() {
-    val context = LocalContext.current
-    val cameraController = rememberCameraController()
-    // Scans while this screen is shown and the camera is open, entering the scanner again each
-    // time the camera reopens.
-    val barcodes = remember(cameraController) {
-        cameraController.barcodes(Barcode.Format.ALL_FORMATS)
-    }
-    val detectedBarcodes by barcodes.collectAsStateWithLifecycle(initialValue = emptyList())
-    var hasRequiredPermissions by remember { mutableStateOf(false) }
-
-    val allPermissions = remember { (Permissions.REQUIRED_PERMISSIONS + Permissions.OPTIONAL_PERMISSIONS).distinct().toTypedArray() }
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissionsMap ->
-        hasRequiredPermissions = Permissions.REQUIRED_PERMISSIONS.all { permissionsMap[it] == true }
-    }
-
-    LaunchedEffect(Unit) { permissionLauncher.launch(allPermissions) }
-
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                text = "Barcodes detected: ${detectedBarcodes.size}",
-                modifier = Modifier.padding(16.dp).align(Alignment.CenterHorizontally),
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium, color = Color.White)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        if (hasRequiredPermissions) {
-            Box(modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(24.dp))) {
-                Camera(
-                    controller = cameraController,
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                if (detectedBarcodes.isNotEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(16.dp)
-                            .fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        detectedBarcodes.forEach { barcode ->
-                            val url = barcode.url
-                            val wifi = barcode.wifi
-                            val phone = barcode.phone
-                            val email = barcode.email
-                            val sms = barcode.sms
-                            val geo = barcode.geoPoint
-                            val text = barcode.displayValue ?: barcode.rawValue
-
-                            val (title, action) = when {
-                                url != null && url.url != null -> "Open URL: ${url.url}" to {
-                                    try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url.url))) } catch (_: Exception) {}
-                                }
-                                wifi != null && wifi.ssid != null -> "Connect Wi-Fi: ${wifi.ssid}" to {
-                                    // The system's own panel saves the network, filled in.
-                                    try { wifi.createJoinIntent()?.let { context.startActivity(it) } } catch (_: Exception) {}
-                                }
-                                phone != null && phone.number != null -> "Call: ${phone.number}" to {
-                                    try { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${phone.number}"))) } catch (_: Exception) {}
-                                }
-                                email != null && email.address != null -> "Email: ${email.address}" to {
-                                    try { context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${email.address}"))) } catch (_: Exception) {}
-                                }
-                                sms != null && sms.phoneNumber != null -> "SMS: ${sms.phoneNumber}" to {
-                                    try { context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${sms.phoneNumber}"))) } catch (_: Exception) {}
-                                }
-                                geo != null -> "Location: ${geo.lat}, ${geo.lng}" to {
-                                    try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:${geo.lat},${geo.lng}"))) } catch (_: Exception) {}
-                                }
-                                text != null -> "Search: $text" to {
-                                    try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=${Uri.encode(text)}"))) } catch (_: Exception) {}
-                                }
-                                else -> "Barcode detected" to {}
-                            }
-
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { action() },
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                                shape = RoundedCornerShape(16.dp),
-                                elevation = CardDefaults.cardElevation(6.dp)
-                            ) {
-                                Text(
-                                    text = title,
-                                    modifier = Modifier.padding(16.dp),
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            Button(onClick = { permissionLauncher.launch(allPermissions) }) {
                 Text("Request Permission")
             }
         }

@@ -9,14 +9,21 @@ import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
 import android.content.Context;
+import android.content.Intent;
+import android.graphics.Color;
 import android.graphics.ImageFormat;
 import android.graphics.PointF;
+import android.graphics.drawable.ColorDrawable;
 import android.hardware.Camera;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.media.FakeImage;
 import android.media.ImageReader;
 import android.os.Looper;
+import android.view.Menu;
+import android.view.MenuItem;
+import android.view.MotionEvent;
+import android.view.animation.AnimationUtils;
 
 import androidx.annotation.NonNull;
 
@@ -317,6 +324,83 @@ public class FramingSuggestionsTest {
     }
 
     @Test
+    public void theCallbacksActionsAreDrawnBesideWhatIsSuggestedAndATapPressesThem()
+            throws Exception {
+        Legacy legacy = openLegacy();
+        cameraView.setDetections(Suggestion.DOCUMENT);
+        List<Suggestion> offeredFor = new ArrayList<>();
+        List<MenuItem> pressed = new ArrayList<>();
+        cameraView.setSuggestionActionCallback(new CameraView.SuggestionActionCallback() {
+            @Override
+            public void onCreateSuggestionActions(@NonNull Suggestion suggestion,
+                    @NonNull Menu menu) {
+                offeredFor.add(suggestion);
+                menu.add(Menu.NONE, 7, 0, "scan").setIcon(new ColorDrawable(Color.BLACK));
+            }
+
+            @Override
+            public boolean onSuggestionActionClicked(@NonNull Suggestion suggestion,
+                    @NonNull MenuItem item) {
+                pressed.add(item);
+                return true;
+            }
+        });
+        legacy.deliver(legacy.page());
+        legacy.deliver(legacy.page());
+        assertEquals(1, offeredFor.size());
+        relayout();
+        SuggestionHighlight highlight = ReflectionHelpers.getField(cameraView,
+                "mSuggestionHighlight");
+        assertSame(cameraView, highlight.getParent());
+        assertEquals(cameraView.getSuggestions(), highlight.getSubject());
+
+        // Once out, the button is pressed by a tap on the preview where it is.
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3));
+        float[] centre = new float[2];
+        highlight.actionsAt(AnimationUtils.currentAnimationTimeMillis(), centre, new float[1]);
+        tap(centre[0], centre[1]);
+
+        assertEquals(1, pressed.size());
+        assertEquals(7, pressed.get(0).getItemId());
+        legacy.deliver(legacy.page());
+        assertEquals("asked once while it stays", 1, offeredFor.size());
+    }
+
+    @Test
+    public void anActionTheAppLeavesStartsItsIntentAndNoCallbackDrawsNothing()
+            throws Exception {
+        Legacy legacy = openLegacy();
+        cameraView.setDetections(Suggestion.DOCUMENT);
+        legacy.deliver(legacy.page());
+        legacy.deliver(legacy.page());
+        assertNull("nothing drawn without a callback",
+                ReflectionHelpers.getField(cameraView, "mSuggestionHighlight"));
+        // The view here has the application's context, not an activity's.
+        Intent open = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://example.com"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+
+        cameraView.setSuggestionActionCallback((suggestion, menu) -> menu.add("open")
+                .setIcon(new ColorDrawable(Color.BLACK)).setIntent(open));
+        relayout();
+        SuggestionHighlight highlight = ReflectionHelpers.getField(cameraView,
+                "mSuggestionHighlight");
+        assertEquals("what's already in view is offered at once", cameraView.getSuggestions(),
+                highlight.getSubject());
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(3));
+        float[] centre = new float[2];
+        highlight.actionsAt(AnimationUtils.currentAnimationTimeMillis(), centre, new float[1]);
+        tap(centre[0], centre[1]);
+
+        Intent started = Shadows.shadowOf((android.app.Application) context)
+                .getNextStartedActivity();
+        assertNotNull(started);
+        assertEquals(open.getData(), started.getData());
+
+        cameraView.setSuggestionActionCallback(null);
+        assertTrue("taken away with the callback", highlight.getSubject().isEmpty());
+    }
+
+    @Test
     public void unknownDetectionsAreLeftOut() {
         FakeCamera2.addBackAndFrontCameras(context);
         cameraView = FakeCamera2.laidOutCameraView(context, VIEW_WIDTH, VIEW_HEIGHT);
@@ -465,5 +549,25 @@ public class FramingSuggestionsTest {
 
     private static void idle() {
         Shadows.shadowOf(Looper.getMainLooper()).idle();
+    }
+
+    /** Lays the camera view out again, as the next frame would once a view is added to it. */
+    private void relayout() {
+        cameraView.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(VIEW_WIDTH,
+                        android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(VIEW_HEIGHT,
+                        android.view.View.MeasureSpec.EXACTLY));
+        cameraView.layout(0, 0, VIEW_WIDTH, VIEW_HEIGHT);
+    }
+
+    /** Taps the camera view here, as a finger does. */
+    private void tap(float x, float y) {
+        long down = android.os.SystemClock.uptimeMillis();
+        cameraView.dispatchTouchEvent(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN,
+                x, y, 0));
+        cameraView.dispatchTouchEvent(MotionEvent.obtain(down, down + 50, MotionEvent.ACTION_UP,
+                x, y, 0));
+        idle();
     }
 }
