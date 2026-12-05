@@ -130,6 +130,26 @@ public class ProAudioCameraViewTest {
         assertFalse(camera.getProAudio().needsProcessing());
     }
 
+    /**
+     * Sound recorded apart from the picture has no pause to keep the two in step, so a recording
+     * whose sound is processed doesn't pause, and one asking nothing of its sound does again.
+     */
+    @Test
+    public void processedSoundRefusesAPause() {
+        CameraView camera = new CameraView(activity);
+        assertTrue(camera.isRecordingPauseSupported());
+
+        camera.setAudioGain(6f);
+        assertFalse(camera.isRecordingPauseSupported());
+
+        camera.setAudioGain(0f);
+        camera.setOnAudioLevelListener((peak, rms) -> { });
+        assertFalse(camera.isRecordingPauseSupported());
+
+        camera.setOnAudioLevelListener(null);
+        assertTrue(camera.isRecordingPauseSupported());
+    }
+
     private static AudioDeviceInfo input(int type) {
         return AudioDeviceInfoBuilder.newBuilder().setType(type).build();
     }
