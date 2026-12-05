@@ -1064,6 +1064,20 @@ public class Camera2Module extends ICameraModule {
     };
 
     /**
+     * The device {@link #closeCameraResources} or a finished picture last let go of, until it
+     * reports onClosed; null once it has. Before API 23 an open waits for it.
+     */
+    @Nullable
+    private CameraDevice mClosingDevice;
+
+    /**
+     * How long an open before API 23 waits for the device before it to close. A little over the
+     * 4 s a LEGACY camera's close spends waiting for requests that never finish, the longest a
+     * close takes short of a stalled HAL.
+     */
+    private static final long CLOSE_WAIT_TIMEOUT_MILLIS = 5000;
+
+    /**
      * Generation to open after the previous Camera2 device reports that it has fully closed, or
      * zero when no lens switch is waiting for device release.
      */
@@ -1147,6 +1161,9 @@ public class Camera2Module extends ICameraModule {
 
             @Override
             public void onClosed(@NonNull CameraDevice cameraDevice) {
+                if (cameraDevice == mClosingDevice) {
+                    mClosingDevice = null;
+                }
                 int pendingGeneration = mPendingOpenGeneration;
                 if (pendingGeneration == 0 || cameraDevice != mPendingCloseDevice) {
                     return;
@@ -2076,6 +2093,9 @@ public class Camera2Module extends ICameraModule {
         mCameraDevice = null;
 
         if (captureSession != null) {
+            if (cameraDevice != null && isLegacy(cameraDevice)) {
+                abortCapturesBeforeClosing(captureSession);
+            }
             try {
                 captureSession.close();
             } catch (RuntimeException e) {
@@ -2089,10 +2109,48 @@ public class Camera2Module extends ICameraModule {
         if (cameraDevice != null) {
             // Off the main thread, and not waited for: closing returns only once the HAL has torn
             // the device down, which a stalled one never does. A lens switch waits for onClosed.
+            mClosingDevice = cameraDevice;
             DeviceCloser.close(cameraDevice);
         }
         mIsPaused = false;
         mIsRecording = false;
+    }
+
+    /**
+     * Whether a camera is LEGACY: the old camera HAL behind the framework's shim, which draws each
+     * frame into the session's surfaces itself, on a GL thread of its own.
+     */
+    @AnyThread
+    private boolean isLegacy(@NonNull CameraDevice device) {
+        try {
+            Integer level = mCameraManager.getCameraCharacteristics(device.getId())
+                    .get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+            return level != null
+                    && level == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY;
+        } catch (CameraAccessException | RuntimeException e) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its hardware level", e);
+            return false;
+        }
+    }
+
+    /**
+     * Stops a LEGACY camera's session drawing before its surfaces are released, as a session swap
+     * does.
+     *
+     * <p>A closed session still finishes the requests it has queued, and the shim draws each into
+     * surfaces released straight after. The shim then puts the device in error, and its close
+     * waits 4 s for those requests. Aborted, they are neither drawn nor waited for. The shim's
+     * abort is the framework's own code rather than the HAL's flush, so it is safe on every
+     * LEGACY camera.</p>
+     */
+    @MainThread
+    private static void abortCapturesBeforeClosing(@NonNull CameraCaptureSession session) {
+        try {
+            session.stopRepeating();
+            session.abortCaptures();
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.w(TAG, "Failed to abort the captures of a closing session", e);
+        }
     }
 
     /**
@@ -2161,9 +2219,35 @@ public class Camera2Module extends ICameraModule {
             // that one to close, as a lens switch does.
             mPendingOpenGeneration = generation;
             mPendingCloseDevice = mPictureDrain.mDevice;
+        } else if (Build.VERSION.SDK_INT < 23 && mClosingDevice != null) {
+            openOnceClosed(generation, mClosingDevice);
         } else {
             openCamera(generation);
         }
+    }
+
+    /**
+     * Opens the camera once a device still closing reports onClosed.
+     *
+     * <p>Before API 23 the camera service turns away a second client of a camera that still has
+     * one, where later versions evict the first, so an open straight after a close is refused
+     * until that close ends. If onClosed never comes, as from a stalled HAL, the camera opens
+     * anyway after {@link #CLOSE_WAIT_TIMEOUT_MILLIS}, and is refused and tried again as it was
+     * before it waited, rather than left opening with no end.</p>
+     */
+    @MainThread
+    private void openOnceClosed(int generation, @NonNull CameraDevice closing) {
+        mPendingOpenGeneration = generation;
+        mPendingCloseDevice = closing;
+        mHandler.postDelayed(() -> {
+            if (mIsOpen && generation == mGeneration && mPendingOpenGeneration == generation
+                    && mPendingCloseDevice == closing) {
+                Log.w(TAG, "The camera before never reported closing; opening anyway");
+                mPendingOpenGeneration = 0;
+                mPendingCloseDevice = null;
+                openCamera(generation);
+            }
+        }, CLOSE_WAIT_TIMEOUT_MILLIS);
     }
 
     @Override
@@ -5353,6 +5437,7 @@ public class Camera2Module extends ICameraModule {
             closeSession(mSession);
             // Off the main thread, as every close is: a lens switch or an open waiting on this
             // device hears of it through onClosed.
+            mClosingDevice = mDevice;
             DeviceCloser.close(mDevice);
         }
     }
