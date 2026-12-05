@@ -171,6 +171,9 @@ public abstract class ICameraModule {
      * See {@link CameraView.ProcessingLevel}.
      */
     private volatile CameraView.ProcessingLevel mSharpening = CameraView.ProcessingLevel.AUTO;
+    /** The lens picked, or null for the camera to switch lenses as it zooms. Guarded by this. */
+    @Nullable
+    private CameraLens mLens;
     /** Requested exposure compensation index. */
     private int mExposureCompensation;
     /**
@@ -2529,6 +2532,37 @@ public abstract class ICameraModule {
      */
     @NonNull
     public abstract float[] getZoomPresets();
+
+    /**
+     * The physical lenses behind the open camera, widest first, or none where there is no choice:
+     * a camera with one lens, or a backend that cannot pick one.
+     */
+    @NonNull
+    public List<CameraLens> getLenses() {
+        return Collections.emptyList();
+    }
+
+    /**
+     * Picks the lens every stream comes from, or null for the camera to switch lenses as it zooms.
+     * A lens of another camera is kept, and applies once that camera is open again. Backends that
+     * apply it override this to reconfigure.
+     */
+    public synchronized void setLens(@Nullable CameraLens lens) {
+        mLens = lens;
+    }
+
+    /** The lens picked, whether or not it is the open camera's, or null. */
+    @Nullable
+    public synchronized CameraLens getLens() {
+        return mLens;
+    }
+
+    /** The lens picked, where it is one of the open camera's, which is when it applies. */
+    @Nullable
+    protected final CameraLens activeLens() {
+        CameraLens lens = getLens();
+        return lens != null && getLenses().contains(lens) ? lens : null;
+    }
 
     /**
      * Zooms to a position in the camera's range, from 0 to {@link #getMaxZoomLevel}.
