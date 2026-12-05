@@ -29,14 +29,9 @@ final class StreamBridge implements VideoRecorder.Bridge {
     @NonNull private final FrameRenderThread mRenderer;
     /** The surface the camera writes into, over the renderer's texture. */
     @NonNull private final Surface mSurface;
-    /** The camera frames this bridge was made for. */
-    @NonNull private final VideoRecorder.Geometry mCamera;
-
-    private StreamBridge(@NonNull FrameRenderThread renderer, @NonNull Surface surface,
-            @NonNull VideoRecorder.Geometry camera) {
+    private StreamBridge(@NonNull FrameRenderThread renderer, @NonNull Surface surface) {
         mRenderer = renderer;
         mSurface = surface;
-        mCamera = camera;
     }
 
     /** Starts bridges with the renderer GL gives, or none where it won't run. */
@@ -66,7 +61,7 @@ final class StreamBridge implements VideoRecorder.Bridge {
         Size cameraSize = new Size(camera.width, camera.height);
         renderer.setInputBufferSize(cameraSize);
         float[] toCamera = streamToCamera(stream, camera);
-        StreamBridge bridge = new StreamBridge(renderer, new Surface(texture), camera);
+        StreamBridge bridge = new StreamBridge(renderer, new Surface(texture));
         renderer.addEncoderOutput(bridge, encoder, new Size(stream.width, stream.height),
                 (surfaceTextureMatrix, into) -> System.arraycopy(GlMath.multiply(
                         GlMath.withoutCameraTransform(surfaceTextureMatrix), toCamera),
@@ -117,8 +112,8 @@ final class StreamBridge implements VideoRecorder.Bridge {
     }
 
     @Override
-    public boolean isFor(@NonNull VideoRecorder.Geometry camera) {
-        return mCamera.equals(camera);
+    public void resize(int width, int height) {
+        mRenderer.setInputBufferSize(new Size(width, height));
     }
 
     @Override

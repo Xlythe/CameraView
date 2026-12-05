@@ -57,9 +57,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * A stream through a lens switch, on every backend: the stream carries on, its one encoder and
- * one header with it, and the new lens's frames arrive at the stream's size from a key frame at
- * the switch. The video is decoded with the platform's software decoder, frame by frame, and the
+ * A stream through a lens switch, on every backend: the stream carries on under its one header,
+ * and the new lens's frames arrive at the stream's size from a key frame at the switch, shown as
+ * the new lens shows them in a stream of its own. The video is decoded with the platform's software decoder, frame by frame, and the
  * frames after the switch have to be the stream's size and carry a picture rather than black.
  *
  * <p>On an emulator, a frame from before the switch and one from after are kept in the app's
@@ -168,7 +168,8 @@ public final class StreamLensSwitchDeviceTest {
         }
 
         assertEquals(result, 1, reader.headers);
-        assertEquals("one encoder for the whole stream: " + result, 1, reader.configurations);
+        // An encoder for each lens whose frames differ, each opening with its configuration.
+        assertTrue(result, reader.configurations >= 1 && reader.configurations <= 2);
         assertTrue(result, before.size() >= 10);
         assertTrue("the video carries on after the switch: " + result, after.size() >= 15);
         assertTrue("the frames after the switch decode: " + result, decodedAfter >= 10);
@@ -203,12 +204,6 @@ public final class StreamLensSwitchDeviceTest {
         Log.i(TAG, shownResult);
         assertTrue(shownResult, same > 0.8);
 
-        if (keyFramesAfter == 0 && DeviceState.isEmulator() && Build.VERSION.SDK_INT < 29) {
-            // The API 28 emulator's software H.264 encoder can let every request go while it is
-            // loaded; the library asks again every half second, which the log shows.
-            Assume.assumeTrue("this emulator's encoder sent no key frame for the switch: "
-                    + result, false);
-        }
         assertTrue("a key frame at the switch: " + result, keyFramesAfter >= 1);
     }
 

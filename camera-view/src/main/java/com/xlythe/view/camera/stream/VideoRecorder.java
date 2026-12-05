@@ -65,7 +65,11 @@ public class VideoRecorder {
   private static final int MAX_BACKLOG_BYTES = 512 * 1024;
 
   private static final int INFO_SUCCESS = 0;
-  private static final int NO_TIMEOUT = -1;
+  /**
+   * How long the drain waits for the encoder, in microseconds, before it looks again: short
+   * enough that a session another lens has to replace ends promptly, even with nothing coming out.
+   */
+  private static final long DRAIN_TIMEOUT_US = 100_000;
   /** Maximum time allowed for the camera/encoder surface handshake. */
   private static final long SURFACE_TIMEOUT_SECONDS = 10;
 
@@ -420,7 +424,16 @@ public class VideoRecorder {
 
       MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
       while (isRecording() && !restart) {
-        int statusOrIndex = encoder.dequeueOutputBuffer(info, NO_TIMEOUT);
+        int statusOrIndex = encoder.dequeueOutputBuffer(info, DRAIN_TIMEOUT_US);
+        if (input.isRestartWanted()) {
+          // Another lens's frames, which the next session sets an encoder up for: what this one
+          // put out since is not sent.
+          if (statusOrIndex >= 0) {
+            encoder.releaseOutputBuffer(statusOrIndex, false);
+          }
+          restart = true;
+          break;
+        }
         int status = getStatus(statusOrIndex);
         int index = getIndex(statusOrIndex);
 
@@ -448,8 +461,7 @@ public class VideoRecorder {
             restart = adapt(encoder);
             break;
           case INFO_TRY_AGAIN_LATER:
-            Log.d(TAG, "Video not ready yet. Trying again later.");
-            Thread.sleep(100);
+            // Nothing came out within the wait, which is how a restart above is seen in time.
             continue;
           case INFO_OUTPUT_FORMAT_CHANGED:
             Log.d(TAG, "Video encoder output format changed: " + encoder.getOutputFormat());
@@ -1037,8 +1049,8 @@ public class VideoRecorder {
     @NonNull
     Surface getSurface();
 
-    /** Whether it was made for a camera's frames of this geometry. */
-    boolean isFor(@NonNull Geometry camera);
+    /** Takes the camera's frames at another size from now, until a new session replaces it. */
+    void resize(int width, int height);
 
     /** Stops drawing into the encoder, letting go of it, and of the camera's surface. */
     void release();
@@ -1062,20 +1074,29 @@ public class VideoRecorder {
    * What one session hands the camera each time a backend asks it for a surface.
    *
    * <p>A backend asks once for each camera session it builds, and again after a lens switch or a
-   * recording starts beside the stream. The first ask sets the encoder up. Each later one is a
-   * camera starting afresh, perhaps on another lens, so the encoder sends a key frame for the
-   * receiver to pick the new picture up from. Frames of the encoder's own geometry are written
-   * into it straight; others go through a bridge.</p>
+   * recording starts beside the stream. The first ask sets the encoder up: frames of the
+   * encoder's own geometry are written into it straight, and others go through a bridge, which
+   * draws them in the stream's geometry. An encoder keeps the input it started with: a hardware
+   * encoder fed a camera's frames and then a renderer's, of another pixel format, stops encoding,
+   * as a phone's did. So a later ask for the same frames is a camera starting afresh on
+   * the same lens, which gets the same surface and a key frame; and a later ask for frames of
+   * another geometry, as after a lens switch, ends the session, and the next one sets an encoder
+   * up for them, starting with its own configuration and key frame. Until it does, the camera
+   * writes into what it had, at its own size, and nothing of that is sent.</p>
    */
   final class SessionInput {
     /** Starts the bridges, or null where none can be made. */
     @Nullable private final BridgeFactory mFactory;
     /** What the encoder was set up for, once it has been. */
     @Nullable private Geometry mEncoded;
-    /** The bridge drawing into the encoder now, or null while the camera writes into it. */
+    /** What the first ask was for, which the session's input is made for. */
+    @Nullable private Geometry mFirst;
+    /** What the first ask was handed: the encoder's surface or a bridge's. */
+    @Nullable private Surface mFirstSurface;
+    /** The bridge drawing into the encoder, or null while the camera writes into it. */
     @Nullable private Bridge mBridge;
-    /** How many times a backend has asked. */
-    private int mAsks;
+    /** Whether a camera asked for frames of another geometry, which ends the session. */
+    private volatile boolean mRestartWanted;
     /** Whether the session has ended, after which nothing more is bridged. */
     private boolean mReleased;
 
@@ -1088,26 +1109,37 @@ public class VideoRecorder {
       mEncoded = encoded;
     }
 
-    /**
-     * The surface to give a backend that asked for one for frames of a geometry: the encoder's
-     * own for frames it was set up for, and otherwise a bridge's. The bridge before is let go
-     * first, so that only one thing ever draws into the encoder.
-     */
+    /** The surface to give a backend that asked for one for frames of a geometry. */
     synchronized Surface surfaceFor(@NonNull Geometry asked, @NonNull Surface encoder) {
-      if (mAsks++ > 0) {
-        mKeyFrameWanted.set(true);
+      if (mFirst == null || mReleased) {
+        mFirst = asked;
+        mFirstSurface = firstSurfaceFor(asked, encoder);
+        return mFirstSurface;
       }
+      if (asked.equals(mFirst)) {
+        mKeyFrameWanted.set(true);
+        return mFirstSurface;
+      }
+      Log.d(TAG, "A camera asked for " + asked + " in a session made for " + mFirst
+              + ", so the stream sets up an encoder for it");
+      mRestartWanted = true;
+      Bridge bridge = mBridge;
+      if (bridge != null) {
+        bridge.resize(asked.width, asked.height);
+      }
+      return mFirstSurface;
+    }
+
+    /**
+     * The surface for the session's first ask: the encoder's own for frames it was set up for,
+     * and otherwise a bridge's.
+     */
+    private Surface firstSurfaceFor(@NonNull Geometry asked, @NonNull Surface encoder) {
       Geometry encoded = mEncoded;
       if (encoded == null || mReleased || asked.equals(encoded)) {
-        releaseBridge();
         return encoder;
       }
-      Bridge bridge = mBridge;
-      if (bridge != null && bridge.isFor(asked)) {
-        return bridge.getSurface();
-      }
-      releaseBridge();
-      bridge = mFactory == null ? null : mFactory.start(encoder, encoded, asked);
+      Bridge bridge = mFactory == null ? null : mFactory.start(encoder, encoded, asked);
       if (bridge == null) {
         Log.w(TAG, "Unable to draw " + asked + " into a stream of " + encoded
                 + ", so its frames go to the encoder as they are");
@@ -1116,6 +1148,11 @@ public class VideoRecorder {
       Log.d(TAG, "Drawing " + asked + " into a stream of " + encoded);
       mBridge = bridge;
       return bridge.getSurface();
+    }
+
+    /** Whether a camera asked for frames of another geometry, which ends the session. */
+    boolean isRestartWanted() {
+      return mRestartWanted;
     }
 
     /** The bridge drawing into the encoder now, or null for none. */
@@ -1127,10 +1164,6 @@ public class VideoRecorder {
     /** Lets go of the bridge, once the camera has let go of its surface. */
     synchronized void release() {
       mReleased = true;
-      releaseBridge();
-    }
-
-    private void releaseBridge() {
       Bridge bridge = mBridge;
       mBridge = null;
       if (bridge != null) {
