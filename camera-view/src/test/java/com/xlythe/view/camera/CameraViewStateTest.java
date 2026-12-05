@@ -71,11 +71,16 @@ public class CameraViewStateTest {
         cameraView.setImageConfirmationEnabled(true);
         cameraView.setVideoConfirmationEnabled(true);
         cameraView.setMatchPreviewAspectRatio(false);
+        cameraView.setAspectRatio(CameraView.AspectRatio.RATIO_16_9);
         cameraView.setDynamicRange(CameraView.DynamicRange.HDR);
         cameraView.setStabilizationEnabled(true);
         cameraView.setTimeLapseSpeed(30);
         cameraView.setMotionPhotoEnabled(true);
         cameraView.setSlowMotionFrameRate(240);
+        cameraView.setVideoFrameRate(24);
+        cameraView.setVideoCodec(CameraView.VideoCodec.HEVC);
+        cameraView.setVideoBitRate(25_000_000);
+        cameraView.setTimecodeEnabled(true);
         cameraView.setExposureCompensation(3);
         cameraView.setFocusDistance(2.5f);
         cameraView.setFocusPeakingEnabled(true);
@@ -96,11 +101,16 @@ public class CameraViewStateTest {
         assertTrue(restored.isImageConfirmationEnabled());
         assertTrue(restored.isVideoConfirmationEnabled());
         assertFalse(restored.isMatchPreviewAspectRatioEnabled());
+        assertEquals(CameraView.AspectRatio.RATIO_16_9, restored.getAspectRatio());
         assertEquals(CameraView.DynamicRange.HDR, restored.getDynamicRange());
         assertTrue(restored.isStabilizationEnabled());
         assertEquals(30, restored.getTimeLapseSpeed());
         assertTrue(restored.isMotionPhotoEnabled());
         assertEquals(240, restored.getSlowMotionFrameRate());
+        assertEquals(24, restored.getVideoFrameRate());
+        assertEquals(CameraView.VideoCodec.HEVC, restored.getVideoCodec());
+        assertEquals(25_000_000, restored.getVideoBitRate());
+        assertTrue(restored.isTimecodeEnabled());
         assertEquals(3, restored.getExposureCompensation());
         assertEquals(2.5f, restored.getFocusDistance(), 0f);
         assertTrue(restored.isFocusPeakingEnabled());
@@ -110,6 +120,35 @@ public class CameraViewStateTest {
         assertTrue(restored.isTorchEnabled());
         assertFalse(restored.isShutterSoundEnabled());
         assertEquals(0x7f120001, restored.getShutterSound());
+    }
+
+    /** A stabilization mode picked and the processing levels come back with the view. */
+    @Test
+    public void processingAndAPickedStabilizationModeSurviveSaveAndRestore() {
+        cameraView.setStabilizationMode(CameraView.StabilizationMode.OPTICAL);
+        cameraView.setNoiseReduction(CameraView.ProcessingLevel.OFF);
+        cameraView.setSharpening(CameraView.ProcessingLevel.HIGH_QUALITY);
+
+        CameraView restored = saveAndRestore(cameraView);
+
+        assertEquals(CameraView.StabilizationMode.OPTICAL, restored.getStabilizationMode());
+        assertTrue(restored.isStabilizationEnabled());
+        assertEquals(CameraView.ProcessingLevel.OFF, restored.getNoiseReduction());
+        assertEquals(CameraView.ProcessingLevel.HIGH_QUALITY, restored.getSharpening());
+    }
+
+    /** With no mode picked, the switch alone comes back, and the levels as AUTO. */
+    @Test
+    public void noPickComesBackAsNoPick() {
+        cameraView.setStabilizationMode(CameraView.StabilizationMode.OPTICAL);
+        cameraView.setStabilizationEnabled(false);
+
+        CameraView restored = saveAndRestore(cameraView);
+
+        assertFalse(restored.isStabilizationEnabled());
+        assertEquals(CameraView.StabilizationMode.OFF, restored.getStabilizationMode());
+        assertEquals(CameraView.ProcessingLevel.AUTO, restored.getNoiseReduction());
+        assertEquals(CameraView.ProcessingLevel.AUTO, restored.getSharpening());
     }
 
     /** A capture waiting to be confirmed has to still be waiting on the other side. */
@@ -348,9 +387,9 @@ public class CameraViewStateTest {
 
     @Test
     public void thePreviewViewsAreBuiltAndHiddenUntilNeeded() {
-        // The preview, the confirmation view, the sweep guide, the grid, the level, the countdown,
-        // focus peaking and the focus reticle.
-        assertEquals(8, cameraView.getChildCount());
+        // The preview, the exposure tools, the confirmation view, the sweep guide, the grid, the
+        // level, the countdown, focus peaking and the focus reticle.
+        assertEquals(9, cameraView.getChildCount());
         assertNotNull(cameraView.asTextureView());
         assertEquals(View.VISIBLE, cameraView.asTextureView().getVisibility());
     }

@@ -11,7 +11,9 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -34,6 +36,15 @@ import java.util.Map;
  * used where there is one. The profile's hue and saturation map,
  * look table and tone curve aren't applied, so colour and contrast differ a little from the
  * camera's own rendering.</p>
+ *
+ * <p>Where the add-on corrects linear raws, the development also follows the raw's stored rows and
+ * columns interleaved, and its opcodes: OpcodeList2's MapPolynomial and GainMap on each of their
+ * planes, in its order, and OpcodeList3's WarpRectilinear or WarpRectilinear2 and
+ * FixVignetteRadial, in its order. These are handed over as corrections, as {@link CfaRaws} hands
+ * a CFA raw's; a raw with none develops without. FixBadPixelsConstant and FixBadPixelsList are
+ * defined for a Bayer CFA alone, and the DNG SDK refuses them on an image of three planes, so a
+ * linear raw's are opcodes not applied: skipped where they may be, and otherwise the raw gives
+ * way. Where the add-on doesn't correct, an interleaved linear raw gives way.</p>
  *
  * <p>{@link CfaRaws} builds a CFA raw's recipe from the same colour matrix and tone table.</p>
  */
@@ -138,6 +149,16 @@ final class LinearRaws {
     /** The DNG tag of the opcodes applied after demosaicing. */
     private static final int TAG_OPCODE_LIST_3 = 51022;
 
+    /** The DNG tag of how many fields the rows are stored interleaved in. */
+    private static final int TAG_ROW_INTERLEAVE_FACTOR = 50975;
+
+    /** DNG 1.7's tag of how many fields the columns are stored interleaved in. */
+    private static final int TAG_COLUMN_INTERLEAVE_FACTOR = 52547;
+
+    /** How long a corrected linear raw's layout is: a CFA layout up to the part shown. */
+    @VisibleForTesting
+    static final int LAYOUT_SIZE = CfaRaws.LAYOUT_PLANES;
+
     /** The DNG tag of the profile's own change to BaselineExposure. */
     private static final int TAG_BASELINE_EXPOSURE_OFFSET = 51110;
 
@@ -209,14 +230,107 @@ final class LinearRaws {
             -0.9692660, 1.8760108, 0.0415560,
             0.0556434, -0.2040259, 1.0572252};
 
+    /** A linear raw's recipe, table, corrections and layout, as the add-on reads them. */
+    static final class Recipe {
+        /** The levels, polynomials, matrix and tone table. */
+        @NonNull
+        final float[] numbers;
+
+        /** The LinearizationTable as the add-on follows it, or null for none. */
+        @Nullable
+        final float[] linearization;
+
+        /**
+         * The interleaving and opcodes the add-on corrects, as it reads them; or null for a raw
+         * with none, which develops a tile at a time without.
+         */
+        @Nullable
+        final float[] corrections;
+
+        /**
+         * Where the raw lies and how it is tiled, as {@link CfaRaws#LAYOUT_CROP} and the rest
+         * lay a CFA raw's, of {@link #LAYOUT_SIZE} values; the part shown is the raw's crop.
+         */
+        @NonNull
+        final int[] layout;
+
+        Recipe(@NonNull float[] numbers, @Nullable float[] linearization,
+                @Nullable float[] corrections, @NonNull int[] layout) {
+            this.numbers = numbers;
+            this.linearization = linearization;
+            this.corrections = corrections;
+            this.layout = layout;
+        }
+    }
+
     private LinearRaws() {}
 
     /**
-     * The recipe that develops a JPEG XL linear raw.
+     * How to develop a JPEG XL linear raw, with what the add-on follows: its LinearizationTable
+     * and corrections.
      *
      * @throws IOException if its tags cannot be read, or it needs something this doesn't do: a
      *     linearization table the add-on doesn't follow, a varying black level, a missing colour
-     *     matrix, or an opcode that may not be skipped
+     *     matrix, an opcode that may not be skipped, or interleaving the add-on doesn't follow
+     */
+    @WorkerThread
+    @NonNull
+    static Recipe of(@NonNull FileChannel channel, @NonNull RawPreview.Found raw)
+            throws IOException {
+        return of(channel, raw, JpegXl.canLinearizeLinearRaws(), JpegXl.canCorrectLinearRaws());
+    }
+
+    /**
+     * How to develop a JPEG XL linear raw, where the add-on does or doesn't follow a
+     * LinearizationTable, and does or doesn't correct linear raws: with corrections, the
+     * recipe's polynomials are the identity and the corrections carry OpcodeList2's.
+     */
+    @VisibleForTesting
+    @WorkerThread
+    @NonNull
+    static Recipe of(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
+            boolean tables, boolean correct) throws IOException {
+        Ifd[] ifds = ifds(channel, raw.ifd);
+        Ifd image = ifds[1];
+        float[] recipe = new float[RECIPE_TONE + TONE_SIZE];
+        levels(image, recipe, tables);
+        int[] active = activeArea(image, raw);
+        float[] corrections = correct ? corrections(image, active) : null;
+        if (!correct && (interleave(image, TAG_ROW_INTERLEAVE_FACTOR) != 1
+                || interleave(image, TAG_COLUMN_INTERLEAVE_FACTOR) != 1)) {
+            throw new IOException("Interleaved rows or columns aren't developed");
+        }
+        if (corrections == null) {
+            polynomials(image, 3, active[3] - active[1], active[2] - active[0], recipe,
+                    RECIPE_POLYNOMIALS);
+        } else {
+            for (int plane = 0; plane < 3; plane++) {
+                recipe[RECIPE_POLYNOMIALS + plane * POLYNOMIAL_TERMS + 1] = 1;
+            }
+        }
+        double[] matrix = colourMatrix(ifds[0], null);
+        for (int i = 0; i < 9; i++) {
+            recipe[RECIPE_MATRIX + i] = (float) matrix[i];
+        }
+        toneTable(recipe, RECIPE_TONE);
+        int[] layout = new int[LAYOUT_SIZE];
+        layout[CfaRaws.LAYOUT_WIDTH] = raw.imageWidth;
+        layout[CfaRaws.LAYOUT_WIDTH + 1] = raw.imageHeight;
+        layout[CfaRaws.LAYOUT_TILE_WIDTH] = raw.pieceWidth;
+        layout[CfaRaws.LAYOUT_TILE_WIDTH + 1] = raw.pieceHeight;
+        System.arraycopy(active, 0, layout, CfaRaws.LAYOUT_ACTIVE, 4);
+        layout[CfaRaws.LAYOUT_CROP] = raw.top;
+        layout[CfaRaws.LAYOUT_CROP + 1] = raw.left;
+        layout[CfaRaws.LAYOUT_CROP + 2] = raw.top + raw.height;
+        layout[CfaRaws.LAYOUT_CROP + 3] = raw.left + raw.width;
+        return new Recipe(recipe, tables ? linearization(channel, raw) : null, corrections,
+                layout);
+    }
+
+    /**
+     * The recipe that develops a JPEG XL linear raw a tile at a time, without corrections.
+     *
+     * @throws IOException as {@link #of} does where the add-on doesn't correct
      */
     @WorkerThread
     @NonNull
@@ -226,26 +340,160 @@ final class LinearRaws {
     }
 
     /**
-     * The recipe that develops a JPEG XL linear raw, where the add-on does or doesn't follow a
-     * LinearizationTable: with one, the levels map the table's values.
+     * The recipe that develops a JPEG XL linear raw a tile at a time, where the add-on does or
+     * doesn't follow a LinearizationTable: with one, the levels map the table's values.
      */
     @VisibleForTesting
     @WorkerThread
     @NonNull
     static float[] recipe(@NonNull FileChannel channel, @NonNull RawPreview.Found raw,
             boolean tables) throws IOException {
-        Ifd[] ifds = ifds(channel, raw.ifd);
-        Ifd image = ifds[1];
-        float[] recipe = new float[RECIPE_TONE + TONE_SIZE];
-        levels(image, recipe, tables);
-        long[] active = activeSize(image, raw);
-        polynomials(image, 3, active[0], active[1], recipe, RECIPE_POLYNOMIALS);
-        double[] matrix = colourMatrix(ifds[0], null);
-        for (int i = 0; i < 9; i++) {
-            recipe[RECIPE_MATRIX + i] = (float) matrix[i];
+        return of(channel, raw, tables, false).numbers;
+    }
+
+    /**
+     * The corrections a linear raw needs, as the add-on reads them: its interleaving and the
+     * opcodes it applies, each list's in its order; or null if it needs none beyond one
+     * polynomial a plane over the whole active area, which the recipe holds.
+     *
+     * @param active the ActiveArea's top, left, bottom and right
+     * @throws IOException if an opcode that isn't applied may not be skipped, or one is damaged
+     */
+    @Nullable
+    private static float[] corrections(@NonNull Ifd image, @NonNull int[] active)
+            throws IOException {
+        List<Float> out = new ArrayList<>();
+        boolean needed = false;
+        double rowFactor = interleave(image, TAG_ROW_INTERLEAVE_FACTOR);
+        double columnFactor = interleave(image, TAG_COLUMN_INTERLEAVE_FACTOR);
+        if (rowFactor != 1 || columnFactor != 1) {
+            CfaRaws.add(out, CfaRaws.CORRECT_INTERLEAVE, (float) rowFactor, (float) columnFactor);
+            needed = true;
         }
-        toneTable(recipe, RECIPE_TONE);
-        return recipe;
+        long width = active[3] - active[1];
+        long height = active[2] - active[0];
+        boolean warped = false;
+        int[] lists = {TAG_OPCODE_LIST_1, TAG_OPCODE_LIST_2, TAG_OPCODE_LIST_3};
+        try {
+            for (int l = 0; l < lists.length; l++) {
+                byte[] bytes = image.bytes(lists[l]);
+                if (bytes == null) {
+                    continue;
+                }
+                // Opcode lists are big-endian whatever the file's byte order.
+                ByteBuffer opcodes = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN);
+                int count = opcodes.getInt();
+                for (int i = 0; i < count; i++) {
+                    int id = opcodes.getInt();
+                    opcodes.getInt();
+                    int flags = opcodes.getInt();
+                    int size = opcodes.getInt();
+                    if (size < 0 || size > opcodes.remaining()) {
+                        throw new IOException("An opcode runs past its list");
+                    }
+                    int end = opcodes.position() + size;
+                    ByteBuffer parameters = opcodes.slice().order(ByteOrder.BIG_ENDIAN);
+                    parameters.limit(size);
+                    int list = l + 1;
+                    boolean applied = false;
+                    if (list == 2 && id == CfaRaws.OPCODE_MAP_POLYNOMIAL) {
+                        applied = polynomial(parameters, width, height, out);
+                    } else if (list == 2 && id == CfaRaws.OPCODE_GAIN_MAP) {
+                        applied = CfaRaws.gainMap(parameters, 3, out);
+                    } else if (list == 3 && id == CfaRaws.OPCODE_WARP_RECTILINEAR && !warped) {
+                        applied = warped = CfaRaws.warp(parameters, out);
+                    } else if (list == 3 && id == CfaRaws.OPCODE_WARP_RECTILINEAR_2
+                            && !warped) {
+                        applied = warped = CfaRaws.warp2(parameters, out);
+                    } else if (list == 3 && id == CfaRaws.OPCODE_FIX_VIGNETTE_RADIAL) {
+                        applied = CfaRaws.vignette(parameters, out);
+                    }
+                    needed |= applied && id != CfaRaws.OPCODE_MAP_POLYNOMIAL;
+                    if (!applied && (flags & (OPCODE_OPTIONAL | OPCODE_PREVIEW_SKIPPABLE)) == 0) {
+                        throw new IOException("Opcode " + id + " in list " + list
+                                + " isn't developed");
+                    }
+                    opcodes.position(end);
+                }
+            }
+        } catch (RuntimeException e) {
+            // A list shorter than it says: BufferUnderflowException, or a position past the end.
+            throw new IOException("An opcode list ends early", e);
+        }
+        if (!needed) {
+            return null;
+        }
+        float[] corrections = new float[out.size()];
+        for (int i = 0; i < corrections.length; i++) {
+            corrections[i] = out.get(i);
+        }
+        return corrections;
+    }
+
+    /**
+     * A MapPolynomial over the whole active area a pixel at a time: its first plane, number of
+     * planes and nine coefficients, the constant first.
+     */
+    private static boolean polynomial(@NonNull ByteBuffer p, long width, long height,
+            @NonNull List<Float> out) {
+        if (p.remaining() < 36) {
+            return false;
+        }
+        long top = p.getInt() & 0xFFFFFFFFL;
+        long left = p.getInt() & 0xFFFFFFFFL;
+        long bottom = p.getInt() & 0xFFFFFFFFL;
+        long right = p.getInt() & 0xFFFFFFFFL;
+        long plane = p.getInt() & 0xFFFFFFFFL;
+        long planes = p.getInt() & 0xFFFFFFFFL;
+        long rowPitch = p.getInt() & 0xFFFFFFFFL;
+        long columnPitch = p.getInt() & 0xFFFFFFFFL;
+        long degree = p.getInt() & 0xFFFFFFFFL;
+        if (top != 0 || left != 0 || bottom < height || right < width || plane >= 3
+                || planes < 1 || rowPitch != 1 || columnPitch != 1
+                || degree >= POLYNOMIAL_TERMS || p.remaining() < 8 * (degree + 1)) {
+            return false;
+        }
+        float[] numbers = new float[2 + POLYNOMIAL_TERMS];
+        numbers[0] = plane;
+        numbers[1] = Math.min(planes, 3 - plane);
+        for (int k = 0; k <= degree; k++) {
+            numbers[2 + k] = (float) p.getDouble();
+        }
+        CfaRaws.add(out, CfaRaws.CORRECT_POLYNOMIAL, numbers);
+        return true;
+    }
+
+    /** An interleave factor, 1 without one. */
+    private static double interleave(@NonNull Ifd image, int tag) throws IOException {
+        double[] values = image.numbers(tag);
+        if (values == null) {
+            return 1;
+        }
+        if (values.length != 1 || !(values[0] >= 1) || values[0] > 0xFFFF) {
+            throw new IOException("An interleave factor that can't be followed");
+        }
+        return values[0];
+    }
+
+    /** The ActiveArea's top, left, bottom and right, or the whole image without one. */
+    @NonNull
+    private static int[] activeArea(@NonNull Ifd image, @NonNull RawPreview.Found raw)
+            throws IOException {
+        double[] area = image.numbers(TAG_ACTIVE_AREA);
+        if (area == null) {
+            area = new double[] {0, 0, raw.imageHeight, raw.imageWidth};
+        }
+        if (area.length != 4 || !(area[0] >= 0) || !(area[1] >= 0)
+                || area[2] > raw.imageHeight || area[3] > raw.imageWidth
+                || !(area[2] > area[0]) || !(area[3] > area[1])) {
+            throw new IOException("An active area outside the image");
+        }
+        int[] active = {(int) area[0], (int) area[1], (int) area[2], (int) area[3]};
+        if (raw.top < active[0] || raw.left < active[1] || raw.top + raw.height > active[2]
+                || raw.left + raw.width > active[3]) {
+            throw new IOException("A crop outside the active area");
+        }
+        return active;
     }
 
     /**
@@ -298,21 +546,6 @@ final class LinearRaws {
         boolean little = head[0] == 'I';
         return new Ifd[] {new Ifd(channel, little, u32(head, 4, little)),
                 new Ifd(channel, little, offset)};
-    }
-
-    /**
-     * The width and height of a raw's ActiveArea, the stage its OpcodeList2 is applied at, or
-     * of the whole image without one.
-     */
-    @WorkerThread
-    @NonNull
-    static long[] activeSize(@NonNull Ifd image, @NonNull RawPreview.Found raw)
-            throws IOException {
-        double[] active = image.numbers(TAG_ACTIVE_AREA);
-        if (active == null || active.length != 4) {
-            return new long[] {raw.imageWidth, raw.imageHeight};
-        }
-        return new long[] {(long) (active[3] - active[1]), (long) (active[2] - active[0])};
     }
 
     /**

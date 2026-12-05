@@ -82,9 +82,18 @@ public final class JpegXl {
         @Nullable
         final Method developCorrectedCfaRaw;
 
+        /**
+         * JxlCodec.developLinearRaw(List, int[], float[], float[], float[], int), or null for an
+         * add-on from before it corrected linear raws, which then skips the opcodes it may and
+         * refuses the rest.
+         */
+        @Nullable
+        final Method developCorrectedLinearRaw;
+
         Codec(@NonNull Method getInfo, @NonNull Method decode, @NonNull Method decompress,
                 @Nullable Method developLinearRaw, @Nullable Method developLinearRawWithTable,
-                @Nullable Method developCfaRaw, @Nullable Method developCorrectedCfaRaw) {
+                @Nullable Method developCfaRaw, @Nullable Method developCorrectedCfaRaw,
+                @Nullable Method developCorrectedLinearRaw) {
             this.getInfo = getInfo;
             this.decode = decode;
             this.decompress = decompress;
@@ -92,6 +101,7 @@ public final class JpegXl {
             this.developLinearRawWithTable = developLinearRawWithTable;
             this.developCfaRaw = developCfaRaw;
             this.developCorrectedCfaRaw = developCorrectedCfaRaw;
+            this.developCorrectedLinearRaw = developCorrectedLinearRaw;
         }
     }
 
@@ -133,7 +143,9 @@ public final class JpegXl {
                             optionalMethod(codec, "developCfaRaw", List.class, int[].class,
                                     float[].class, int.class),
                             optionalMethod(codec, "developCfaRaw", List.class, int[].class,
-                                    float[].class, float[].class, int.class));
+                                    float[].class, float[].class, int.class),
+                            optionalMethod(codec, "developLinearRaw", List.class, int[].class,
+                                    float[].class, float[].class, float[].class, int.class));
                 }
             } catch (Exception | LinkageError missing) {
                 // Not ReflectiveOperationException, which is API 19: a handler for a class the
@@ -237,6 +249,40 @@ public final class JpegXl {
         return codec == null || codec.developLinearRawWithTable == null ? null
                 : (Bitmap) call(codec.developLinearRawWithTable, tile, recipe, linearization,
                         sampleSize);
+    }
+
+    /**
+     * Whether the add-on is here and develops a DNG's JPEG XL linear raws with corrections: their
+     * interleaving and opcodes.
+     */
+    @AnyThread
+    public static boolean canCorrectLinearRaws() {
+        Codec codec = codec();
+        return codec != null && codec.developCorrectedLinearRaw != null;
+    }
+
+    /**
+     * Develops the part of a DNG's JPEG XL linear raw its layout shows, with corrections: its
+     * interleaving and opcodes, as the add-on lays them out. Each pixel is the mean of the
+     * sampleSize-square block it stands for, counted from that part's top left.
+     *
+     * @param tiles each strip or tile's codestream, left to right and then top to bottom, each
+     *     read when the add-on asks for it
+     * @param layout where the raw lies and how it is tiled, as the add-on lays it out
+     * @param linearization the codestream's largest stored integer and then the
+     *     LinearizationTable, or null for none
+     * @return the developed picture, or null if it cannot be developed or the add-on does not
+     *     correct linear raws
+     */
+    @WorkerThread
+    @Nullable
+    public static Bitmap developLinearRaw(@NonNull List<byte[]> tiles, @NonNull int[] layout,
+            @NonNull float[] recipe, @Nullable float[] linearization,
+            @NonNull float[] corrections, int sampleSize) {
+        Codec codec = codec();
+        return codec == null || codec.developCorrectedLinearRaw == null ? null
+                : (Bitmap) call(codec.developCorrectedLinearRaw, tiles, layout, recipe,
+                        linearization, corrections, sampleSize);
     }
 
     /** Whether the add-on is here and develops a DNG's JPEG XL CFA raws. */

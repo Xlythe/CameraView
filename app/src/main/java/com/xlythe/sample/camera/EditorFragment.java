@@ -7,6 +7,8 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.PointF;
+import android.graphics.Rect;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -43,14 +45,18 @@ import com.xlythe.view.camera.edit.CropView;
 import com.xlythe.view.camera.edit.DrawingView;
 import com.xlythe.view.camera.edit.EditHistory;
 import com.xlythe.view.camera.edit.FilterStripView;
+import com.xlythe.view.camera.edit.ObjectSelector;
 import com.xlythe.view.camera.edit.Overlay;
 import com.xlythe.view.camera.edit.OverlayView;
 import com.xlythe.view.camera.edit.PictureEditor;
 import com.xlythe.view.camera.edit.PictureEdits;
+import com.xlythe.view.camera.edit.Selection;
+import com.xlythe.view.camera.edit.SelectionView;
 import com.xlythe.view.camera.gl.ColorMatrix;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -61,8 +67,9 @@ import java.util.concurrent.Executors;
 /**
  * EditorFragment edits a picture the viewer opened, with the library's pieces laid out as an app
  * would: CropView to crop, turn and square up, FilterStripView for filters, DrawingView and
- * BrushPanelView to draw, OverlayView for stickers and text, and one EditHistory to undo across
- * them. PictureEditor writes the result, which is filed in the gallery and opened in the viewer.
+ * BrushPanelView to draw, OverlayView for stickers and text, SelectionView and ObjectSelector to
+ * pick an object out and lift it onto a sticker, and one EditHistory to undo across them.
+ * PictureEditor writes the result, which is filed in the gallery and opened in the viewer.
  *
  * <p>The drawing and the stickers lie over the whole picture, as PictureEdits lays an overlay,
  * so cropping crops them with it.</p>
@@ -85,6 +92,7 @@ public class EditorFragment extends Fragment {
     private static final int TOOL_FILTER = 1;
     private static final int TOOL_DRAW = 2;
     private static final int TOOL_STICKERS = 3;
+    private static final int TOOL_SELECT = 4;
 
     /** Decodes and files pictures off the main thread. */
     private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
@@ -111,6 +119,14 @@ public class EditorFragment extends Fragment {
     @Nullable private BrushPanelView mBrushes;
     /** The stickers and text over the drawing. */
     @Nullable private OverlayView mOverlays;
+    /** Hears a tap or a loop with the select tool, and shows what was picked. */
+    @Nullable private SelectionView mSelectionView;
+    /** Lifts what was picked onto a sticker; enabled while something is. */
+    @Nullable private View mLift;
+    /** Picks objects out of the picture, made on the first selection; used off the main thread. */
+    @Nullable private ObjectSelector mSelector;
+    /** What is picked, or null. */
+    @Nullable private Selection mSelection;
     /** Spins while the picture loads or saves. */
     @Nullable private View mProgress;
     /** Each tool's controls, in the order of the tools. */
@@ -142,8 +158,11 @@ public class EditorFragment extends Fragment {
         mBrushes = view.findViewById(R.id.editor_brushes);
         mOverlays = view.findViewById(R.id.editor_overlays);
         mProgress = view.findViewById(R.id.editor_progress);
+        mSelectionView = view.findViewById(R.id.editor_selection);
+        mLift = view.findViewById(R.id.editor_lift);
         mPanels = new View[] {view.findViewById(R.id.editor_crop_tools), mFilters, mBrushes,
-                view.findViewById(R.id.editor_sticker_tools)};
+                view.findViewById(R.id.editor_sticker_tools),
+                view.findViewById(R.id.editor_select_tools)};
 
         mHistory.attach(mCrop);
         mHistory.attach(mFilters);
@@ -155,6 +174,7 @@ public class EditorFragment extends Fragment {
                 mPicture.setColorFilter(ColorMatrix.toColorFilter(matrix)));
         setUpCropTools(view);
         setUpStickers(view);
+        setUpSelection(view);
         setUpTabs(view.findViewById(R.id.editor_tools));
         requireActivity().addMenuProvider(new EditorMenu(), getViewLifecycleOwner(),
                 Lifecycle.State.RESUMED);
@@ -175,6 +195,8 @@ public class EditorFragment extends Fragment {
         mDrawing = null;
         mBrushes = null;
         mOverlays = null;
+        mSelectionView = null;
+        mLift = null;
         mProgress = null;
         mPanels = null;
         super.onDestroyView();
@@ -182,7 +204,12 @@ public class EditorFragment extends Fragment {
 
     @Override
     public void onDestroy() {
+        ObjectSelector selector = mSelector;
+        mSelector = null;
         mExecutor.shutdownNow();
+        if (selector != null) {
+            selector.close();
+        }
         super.onDestroy();
     }
 
@@ -233,6 +260,7 @@ public class EditorFragment extends Fragment {
         // The drawing and stickers are kept in the picture's own pixels, here the preview's.
         mDrawing.setDrawingSize(preview.getWidth(), preview.getHeight());
         mOverlays.setCanvasSize(preview.getWidth(), preview.getHeight());
+        mSelectionView.setCanvasSize(preview.getWidth(), preview.getHeight());
         requireActivity().invalidateMenu();
     }
 
@@ -240,10 +268,13 @@ public class EditorFragment extends Fragment {
 
     private void setUpTabs(@NonNull TabLayout tabs) {
         int[] icons = {R.drawable.ic_crop_rotate, R.drawable.ic_tune, R.drawable.ic_brush,
-                R.drawable.ic_emoji};
+                R.drawable.ic_emoji, R.drawable.ic_highlight_alt};
         int[] labels = {R.string.editor_tool_crop, R.string.editor_tool_filter,
-                R.string.editor_tool_draw, R.string.editor_tool_stickers};
-        for (int i = 0; i < icons.length; i++) {
+                R.string.editor_tool_draw, R.string.editor_tool_stickers,
+                R.string.editor_tool_select};
+        // Selecting needs a segmenter, which the core build's sample goes without.
+        int count = ObjectSelector.isAvailable() ? icons.length : TOOL_SELECT;
+        for (int i = 0; i < count; i++) {
             tabs.addTab(tabs.newTab().setIcon(icons[i]).setText(labels[i]), i == TOOL_DRAW);
         }
         tabs.addOnTabSelectedListener(new TabLayout.OnTabSelectedListener() {
@@ -278,6 +309,10 @@ public class EditorFragment extends Fragment {
         // A finger draws only with the drawing tool; with the stickers it moves them alone.
         mDrawing.setEnabled(tool == TOOL_DRAW);
         mOverlays.setEnabled(tool == TOOL_DRAW || tool == TOOL_STICKERS);
+        mSelectionView.setVisibility(tool == TOOL_SELECT ? View.VISIBLE : View.GONE);
+        if (tool != TOOL_SELECT) {
+            showSelection(null);
+        }
     }
 
     private void setUpCropTools(@NonNull View root) {
@@ -350,6 +385,103 @@ public class EditorFragment extends Fragment {
             public void onSelectionChanged(@Nullable Overlay overlay) {
                 deleteZone.setVisibility(overlay != null ? View.VISIBLE : View.GONE);
             }
+        });
+    }
+
+    private void setUpSelection(@NonNull View root) {
+        mSelectionView.setOnSelectListener(new SelectionView.OnSelectListener() {
+            @Override
+            public void onTap(float x, float y) {
+                select(selector -> selector.selectAt(x, y));
+            }
+
+            @Override
+            public void onLoop(@NonNull float[] loop) {
+                select(selector -> selector.selectWithin(loop));
+            }
+        });
+        root.findViewById(R.id.editor_subjects).setOnClickListener(
+                v -> select(ObjectSelector::selectSubjects));
+        mLift.setOnClickListener(v -> lift());
+    }
+
+    /** How a selection is asked of the selector. */
+    private interface Pick {
+        @WorkerThread
+        @Nullable
+        Selection from(@NonNull ObjectSelector selector);
+    }
+
+    /** Picks something out off the main thread, and shows it. */
+    @MainThread
+    private void select(@NonNull Pick pick) {
+        Bitmap preview = mPreview;
+        if (preview == null) {
+            return;
+        }
+        Context context = requireContext().getApplicationContext();
+        mExecutor.execute(() -> {
+            if (mSelector == null) {
+                // Any object where the app has MediaPipe's interactive segmenter and its model,
+                // every subject where it has ML Kit's subject segmentation, and people otherwise.
+                mSelector = new ObjectSelector(context, preview);
+            }
+            Selection selection = pick.from(mSelector);
+            mHandler.post(() -> {
+                showSelection(selection);
+                if (selection == null && isAdded()) {
+                    Toast.makeText(requireContext(), R.string.editor_nothing_selected,
+                            Toast.LENGTH_SHORT).show();
+                }
+            });
+        });
+    }
+
+    @MainThread
+    private void showSelection(@Nullable Selection selection) {
+        mSelection = selection;
+        if (mSelectionView != null) {
+            mSelectionView.setSelection(selection);
+            mLift.setEnabled(selection != null);
+        }
+    }
+
+    /**
+     * Lifts what was picked onto a sticker where it lies, and moves to the stickers to place it.
+     * What it leaves behind stays in the picture: filling that is a job for the app's own tools.
+     */
+    @MainThread
+    private void lift() {
+        Selection selection = mSelection;
+        if (selection == null || mOverlays == null) {
+            return;
+        }
+        Bitmap cutout = selection.getCutout();
+        Rect bounds = selection.getBounds();
+        Context context = requireContext().getApplicationContext();
+        mExecutor.execute(() -> {
+            File file = new File(context.getCacheDir(),
+                    "lifted-" + System.currentTimeMillis() + ".png");
+            try (OutputStream out = new FileOutputStream(file)) {
+                cutout.compress(Bitmap.CompressFormat.PNG, 100, out);
+            } catch (IOException e) {
+                Log.w(TAG, "Could not keep the cutout", e);
+                return;
+            }
+            mHandler.post(() -> {
+                if (mOverlays == null) {
+                    return;
+                }
+                Overlay sticker = mOverlays.addImage(Uri.fromFile(file), "image/png",
+                        new PointF(bounds.exactCenterX(), bounds.exactCenterY()));
+                if (sticker != null) {
+                    mOverlays.updateOverlay(new Overlay.Builder(sticker)
+                            .setSize(bounds.width(), bounds.height()).build());
+                    mOverlays.select(sticker.getId());
+                }
+                TabLayout tabs = requireView().findViewById(R.id.editor_tools);
+                tabs.selectTab(tabs.getTabAt(TOOL_STICKERS));
+            });
         });
     }
 
