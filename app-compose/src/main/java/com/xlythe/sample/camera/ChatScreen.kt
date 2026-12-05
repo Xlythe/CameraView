@@ -59,6 +59,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.xlythe.compose.camera.Camera
@@ -138,7 +141,7 @@ fun ChatScreen(onView: (Uri) -> Unit) {
                     draft = ""
                 }
             }) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send")
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message")
             }
         }
     }
@@ -246,7 +249,8 @@ private fun QuickPhoto(onSend: (File) -> Unit, onClose: () -> Unit) {
                 Box(
                     Modifier.size(72.dp).border(4.dp, primary, CircleShape).padding(8.dp)
                         .clip(CircleShape).background(primary)
-                        .clickable(onClickLabel = "Take a picture") {
+                        .semantics { contentDescription = "Take a picture" }
+                        .clickable(role = Role.Button) {
                             val file = File(context.cacheDir,
                                 "quick-photo-${System.currentTimeMillis()}.jpg")
                             scope.launch {

@@ -192,7 +192,7 @@
     <string name="chat_sent_1">Just got here</string>
     <string name="chat_received_2">Send me a picture of the flowers!</string>
     <string name="chat_hint">Message</string>
-    <string name="chat_send">Send</string>
+    <string name="chat_send">Send message</string>
     <string name="chat_quick_photo">Take a photo</string>
     <string name="chat_picture">A picture you sent</string>
     <string name="quick_photo_title">Photo</string>
