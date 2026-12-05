@@ -511,6 +511,17 @@ public final class GlMathTest {
                 GlMath.outputAsShown(toBuffer, 0, false)));
     }
 
+    /** A centre crop reads the middle of the frame into the whole output. */
+    @Test
+    public void aCenterCropReadsTheMiddleOfTheFrame() {
+        float[] crop = GlMath.centerCrop(0.25f, 0.5f);
+
+        assertPoint(new float[] {0.375f, 0.25f}, apply(crop, new float[] {0f, 0f}));
+        assertPoint(new float[] {0.625f, 0.75f}, apply(crop, new float[] {1f, 1f}));
+        assertPoint(new float[] {0.5f, 0.5f}, apply(crop, new float[] {0.5f, 0.5f}));
+        assertTrue("keeping it all is no crop", GlMath.isIdentity(GlMath.centerCrop(1f, 1f)));
+    }
+
     @NonNull
     private static float[] apply(@NonNull float[] matrix, @NonNull float[] point) {
         return new float[] {
