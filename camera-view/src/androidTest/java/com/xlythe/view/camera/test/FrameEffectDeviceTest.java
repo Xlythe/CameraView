@@ -110,6 +110,11 @@ public final class FrameEffectDeviceTest {
     private static final int COLOUR_SPREAD = 30;
     /** How near to 255 a clamped channel has to land, allowing for JPEG. */
     private static final int WHITE_FLOOR = 243;
+    /**
+     * The luma a look's halation glows from, as its shader takes it: only what is brighter spreads
+     * a glow, and what is no brighter has the room to be warmed by one.
+     */
+    private static final float HALATION_THRESHOLD = 0.8f;
     /** How far apart two aspect ratios may be and still count as one crop, after rounding. */
     private static final float ASPECT_TOLERANCE = 0.01f;
     private static final String FILTER_TAG = "FrameEffect";
@@ -1048,25 +1053,32 @@ public final class FrameEffectDeviceTest {
 
     /**
      * A look's halation reaches the saved picture: where the scene has highlights, a warm glow
-     * spreads round them, so the picture comes out redder against its blue than without it.
-     * Both pictures are kept in the test app's files, under halation-out, for the proof.
+     * spreads round them, so what is round them comes out redder against its blue than without
+     * it. Both pictures are kept in the test app's files, under halation-out, for the proof.
+     *
+     * <p>The picture without it is drawn by the renderer too, through a look with nothing in it.
+     * The camera's own JPEG is not the same colour as a frame the renderer draws, and on an
+     * emulator the two differ by more than the glow adds. The warmth is measured outside the
+     * highlights: a highlight's red is already at the top, so a glow over it adds only green and
+     * blue, and the emulators' scenes are more than half highlight.</p>
      */
     @Test
     public void aLooksHalationWarmsTheSavedPicture() throws Exception {
-        Bitmap plain = captureThrough(null, temporaryFile(".jpg"));
+        Bitmap plain = captureThrough(new LookFilter(new Look.Builder().build()),
+                temporaryFile(".jpg"));
         Bitmap glowing = captureThrough(new LookFilter(new Look.Builder()
                 .setHalation(1f, 0.05f).build()), temporaryFile(".jpg"));
         try {
             keepForProof(plain, "plain.jpg");
             keepForProof(glowing, "halation.jpg");
             float highlights = shareBrighterThan(plain, 0.85f);
-            float warmth = warmth(glowing) - warmth(plain);
+            float warmth = warmthGained(plain, glowing, HALATION_THRESHOLD);
             Log.i(FILTER_TAG, String.format(Locale.US,
-                    "halation: %.2f%% of the scene is highlight; red over blue rose by %.2f",
-                    highlights * 100, warmth));
+                    "halation: %.2f%% of the scene is highlight; red over blue rose by %.2f"
+                            + " round it", highlights * 100, warmth));
             if (highlights > 0.001f) {
-                assertTrue("a glow round the highlights should warm the picture, and moved red"
-                        + " over blue by " + warmth, warmth > 0.5f);
+                assertTrue("a glow round the highlights should warm what is round them, and"
+                        + " moved red over blue there by " + warmth, warmth > 0.5f);
             } else {
                 Log.i(FILTER_TAG, "the scene had no highlights to glow, so this proves little");
             }
@@ -1094,18 +1106,31 @@ public final class FrameEffectDeviceTest {
         return count / (float) total;
     }
 
-    /** How much redder than blue a picture is on average, in 8-bit levels. */
-    private static float warmth(@NonNull Bitmap bitmap) {
+    /**
+     * How much redder than blue a picture came out than the same scene without an effect, on
+     * average in 8-bit levels, over the pixels the plain picture has no brighter than a luma.
+     */
+    private static float warmthGained(@NonNull Bitmap plain, @NonNull Bitmap glowing,
+            float luma) {
         double sum = 0;
         int total = 0;
-        for (int y = 0; y < bitmap.getHeight(); y += 4) {
-            for (int x = 0; x < bitmap.getWidth(); x += 4) {
-                int pixel = bitmap.getPixel(x, y);
-                sum += Color.red(pixel) - Color.blue(pixel);
+        int width = Math.min(plain.getWidth(), glowing.getWidth());
+        int height = Math.min(plain.getHeight(), glowing.getHeight());
+        for (int y = 0; y < height; y += 4) {
+            for (int x = 0; x < width; x += 4) {
+                int before = plain.getPixel(x, y);
+                float l = (0.299f * Color.red(before) + 0.587f * Color.green(before)
+                        + 0.114f * Color.blue(before)) / 255f;
+                if (l > luma) {
+                    continue;
+                }
+                int after = glowing.getPixel(x, y);
+                sum += (Color.red(after) - Color.blue(after))
+                        - (Color.red(before) - Color.blue(before));
                 total++;
             }
         }
-        return (float) (sum / total);
+        return total == 0 ? 0 : (float) (sum / total);
     }
 
     /** Keeps a picture in the test app's files, for a proof to pull off the device. */
