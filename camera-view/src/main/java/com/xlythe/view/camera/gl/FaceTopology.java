@@ -84,6 +84,11 @@ public final class FaceTopology {
     /** Each vertex's u and v, from 0 to 1, v growing downwards as an image's rows do. */
     private final float[] mTextureCoordinates;
     /**
+     * Each vertex's x, y and z on the canonical face, in centimetres, y up and z out of the
+     * face, which a {@link FaceProp} hides behind; empty for a mesh made without them.
+     */
+    private final float[] mPositions;
+    /**
      * Which way round each triangle goes when the face looks straight at the camera: 1 when
      * clockwise on the texture, which reads top row first, and -1 when anticlockwise. A triangle
      * that turns the other way in a frame is facing away.
@@ -92,9 +97,22 @@ public final class FaceTopology {
 
     @VisibleForTesting
     FaceTopology(@NonNull short[] triangles, @NonNull float[] textureCoordinates) {
-        if (triangles.length % TRIANGLE != 0 || textureCoordinates.length % 2 != 0) {
+        this(triangles, textureCoordinates, new float[0]);
+    }
+
+    /**
+     * @param positions each vertex's x, y and z on the canonical face, or empty for none
+     */
+    @VisibleForTesting
+    FaceTopology(@NonNull short[] triangles, @NonNull float[] textureCoordinates,
+            @NonNull float[] positions) {
+        boolean positioned = positions.length == 0
+                || positions.length == textureCoordinates.length / 2 * 3;
+        if (triangles.length % TRIANGLE != 0 || textureCoordinates.length % 2 != 0
+                || !positioned) {
             throw new IllegalArgumentException("Not a triangle mesh");
         }
+        mPositions = positions;
         mVertexCount = textureCoordinates.length / 2;
         for (short index : triangles) {
             if (index < 0 || index >= mVertexCount) {
@@ -167,6 +185,20 @@ public final class FaceTopology {
         return mTextureCoordinates[vertex * 2 + 1];
     }
 
+    /** Whether the mesh has its vertices' places on the canonical face. */
+    public boolean hasPositions() {
+        return mPositions.length != 0;
+    }
+
+    /**
+     * Each vertex's x, y and z on the canonical face, in centimetres, as {@link FaceProp}'s
+     * space has them; empty when {@link #hasPositions} is false. Read it; do not write to it.
+     */
+    @NonNull
+    public float[] getPositions() {
+        return mPositions;
+    }
+
     /**
      * Whether a triangle whose corners lie at these points, in a frame read top row first and
      * unmirrored, faces the camera. A face turned away from the camera shows the back of the
@@ -233,7 +265,11 @@ public final class FaceTopology {
         }
         int vertexCount = vertices.size / FLOATS_PER_VERTEX;
         float[] textureCoordinates = new float[vertexCount * 2];
+        float[] positions = new float[vertexCount * 3];
         for (int v = 0; v < vertexCount; v++) {
+            positions[v * 3] = vertices.values[v * FLOATS_PER_VERTEX];
+            positions[v * 3 + 1] = vertices.values[v * FLOATS_PER_VERTEX + 1];
+            positions[v * 3 + 2] = vertices.values[v * FLOATS_PER_VERTEX + 2];
             textureCoordinates[v * 2] = vertices.values[v * FLOATS_PER_VERTEX + 3];
             textureCoordinates[v * 2 + 1] = vertices.values[v * FLOATS_PER_VERTEX + 4];
         }
@@ -244,7 +280,7 @@ public final class FaceTopology {
             }
             triangles[i] = (short) indices.values[i];
         }
-        return new FaceTopology(triangles, textureCoordinates);
+        return new FaceTopology(triangles, textureCoordinates, positions);
     }
 
     /** The signed area of a triangle on the texture, positive when clockwise as rows read down. */

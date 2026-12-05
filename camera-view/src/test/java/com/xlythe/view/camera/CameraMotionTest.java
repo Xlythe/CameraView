@@ -3,6 +3,7 @@ package com.xlythe.view.camera;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -31,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The camera's motion, recorded with a video as Google's Camera Motion Metadata track: each
@@ -95,7 +97,7 @@ public class CameraMotionTest {
             MediaTags.MotionSample decoded = CameraMotionTrack.decode(sample, 1234);
             assertNotNull(decoded);
             assertEquals(type, decoded.getType());
-            assertEquals(1234, decoded.getTimeUs());
+            assertEquals(1234, decoded.getTime(TimeUnit.MICROSECONDS));
             assertArrayEquals("type " + type, values[type], decoded.getValues(), 1e-9);
         }
         // A gyroscope's z, as a little-endian float after the header.
@@ -196,11 +198,11 @@ public class CameraMotionTest {
         List<MediaTags.MotionSample> samples = tags.getMotionSamples();
         assertEquals(41, samples.size());
         // The first reading came 20 ms in, which an empty edit keeps.
-        assertEquals(20_000, samples.get(0).getTimeUs());
+        assertEquals(20_000, samples.get(0).getTime(TimeUnit.MICROSECONDS));
         assertEquals(MediaTags.MotionSample.TYPE_GYROSCOPE, samples.get(0).getType());
         assertArrayEquals(new double[] {0, 0, 0.5}, samples.get(0).getValues(), 0);
         for (int i = 1; i < samples.size(); i++) {
-            assertTrue(samples.get(i).getTimeUs() > samples.get(i - 1).getTimeUs());
+            assertTrue(samples.get(i).getTime(TimeUnit.MICROSECONDS) > samples.get(i - 1).getTime(TimeUnit.MICROSECONDS));
         }
         MediaTags.MotionSample gravity = null;
         for (MediaTags.MotionSample sample : samples) {
@@ -210,7 +212,7 @@ public class CameraMotionTest {
         }
         assertNotNull(gravity);
         assertArrayEquals(new double[] {0, 9.75, 0}, gravity.getValues(), 0);
-        assertEquals(40_000, gravity.getTimeUs(), 1);
+        assertEquals(40_000, gravity.getTime(TimeUnit.MICROSECONDS), 1);
 
         // A recording has one motion track.
         assertFalse(MotionRecorder.write(video, readings, start, 1, 0));
@@ -241,7 +243,7 @@ public class CameraMotionTest {
                 Arrays.copyOfRange(written, (int) mdat.offset, (int) mdat.end()));
         List<MediaTags.MotionSample> read = MediaTags.open(video).getMotionSamples();
         assertEquals(4, read.size());
-        assertEquals(0, read.get(0).getTimeUs());
+        assertEquals(0, read.get(0).getTime(TimeUnit.MICROSECONDS));
         assertEquals(MediaTags.MotionSample.TYPE_EXPOSURE, read.get(3).getType());
         assertArrayEquals(new double[] {8_000_000, 10_000}, read.get(3).getValues(), 0);
         assertEquals(MediaTags.TRANSFER_PQ, MediaTags.open(video).getVideoTransfer());
@@ -311,8 +313,8 @@ public class CameraMotionTest {
         assertTrue(MotionRecorder.write(video, readings, recorder.getStartNs(), 1, 0));
         List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
         assertEquals(2, samples.size());
-        assertEquals(0, samples.get(0).getTimeUs());
-        assertEquals(67_000, samples.get(1).getTimeUs());
+        assertEquals(0, samples.get(0).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(67_000, samples.get(1).getTime(TimeUnit.MICROSECONDS));
     }
 
     /**
@@ -361,8 +363,8 @@ public class CameraMotionTest {
         assertTrue(MotionRecorder.writeQuietly(video, readings, anchors));
         List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
         assertEquals(2, samples.size());
-        assertEquals(0, samples.get(0).getTimeUs());
-        assertEquals(40_000, samples.get(1).getTimeUs());
+        assertEquals(0, samples.get(0).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(40_000, samples.get(1).getTime(TimeUnit.MICROSECONDS));
         // A file with no video track has no span.
         assertEquals(-1, Mp4Container.videoSpanUs(copy("androidx_bbb_1ch_8kHz_aac_lc.m4a")));
     }
@@ -619,7 +621,7 @@ public class CameraMotionTest {
             movieUs[i] = (heard[5 + i] - heard[5]) / 1000;
         }
         long counted = heard[104] - movieUs[movieUs.length - 1] * 1000;
-        assertEquals(heard[5], MotionRecorder.matchFrames(counted, heard, movieUs, 1));
+        assertEquals(heard[5], MotionRecorder.matchFrames(counted, counted, heard, movieUs, 1));
 
         // Even frames fit every start alike, so the count stands, on its nearest frame.
         long[] even = new long[120];
@@ -630,16 +632,110 @@ public class CameraMotionTest {
         for (int i = 0; i < evenMovieUs.length; i++) {
             evenMovieUs[i] = (even[i] - even[0]) / 1000;
         }
-        assertEquals(even[12],
-                MotionRecorder.matchFrames(even[12] + 4_000_000L, even, evenMovieUs, 1));
+        assertEquals(even[12], MotionRecorder.matchFrames(even[12] + 4_000_000L,
+                even[12] + 4_000_000L, even, evenMovieUs, 1));
         // With no frame heard of, the count is all there is.
-        assertEquals(counted, MotionRecorder.matchFrames(counted, new long[0], movieUs, 1));
+        assertEquals(counted,
+                MotionRecorder.matchFrames(counted, counted, new long[0], movieUs, 1));
         // A slow-motion movie's frames are spread over more of its clock than they took.
         long[] slowUs = new long[movieUs.length];
         for (int i = 0; i < slowUs.length; i++) {
             slowUs[i] = movieUs[i] * 8;
         }
-        assertEquals(heard[5], MotionRecorder.matchFrames(counted, heard, slowUs, 8));
+        assertEquals(heard[5], MotionRecorder.matchFrames(counted, counted, heard, slowUs, 8));
+    }
+
+    /**
+     * The movie's last frame was captured before its recorder stopped, so its first can't be
+     * later than where its last lands on the stop, give or take a frame or two: frames that fit
+     * only a start 600 ms later, which would have the movie end after the stop, aren't taken.
+     */
+    @Test
+    public void aMatchNeverHasTheMovieOutrunTheStop() {
+        java.util.Random random = new java.util.Random(265);
+        long[] heard = new long[150];
+        heard[0] = 10 * SECOND_NS;
+        for (int i = 1; i < heard.length; i++) {
+            heard[i] = heard[i - 1] + 30_000_000L + random.nextInt(25_000_000);
+        }
+        long[] movieUs = new long[80];
+        for (int i = 0; i < movieUs.length; i++) {
+            movieUs[i] = (heard[30 + i] - heard[30]) / 1000;
+        }
+        long spanNs = movieUs[movieUs.length - 1] * 1000;
+        long counted = heard[30] - 600_000_000L;
+        // The last frame heard of before the stop, 10 ms ahead of it, put the count there.
+        long stop = counted + spanNs + 10_000_000L;
+        MotionRecorder.Anchors anchors = new MotionRecorder.Anchors(heard[0], counted + spanNs,
+                stop, false, heard[0], 1, 0, false, heard);
+
+        long latest = MotionRecorder.latestStartNs(anchors, counted, spanNs / 1000,
+                MotionRecorder.endFrameIntervalUs(movieUs));
+        long matched = MotionRecorder.firstFrameNs(anchors, movieUs);
+
+        assertNotEquals(heard[30], matched);
+        assertTrue("latest " + (latest - counted) + " ns after the count",
+                latest <= counted + 10_000_000L + 2 * 55_000_000L);
+        assertTrue("matched " + (matched - counted) + " ns after the count",
+                matched <= latest + 2_000_000L);
+    }
+
+    /**
+     * Frames captured before the stop can go unheard, which leaves the last one heard of, and so
+     * the count, early. The movie's start is then past the count by as much, which the stop
+     * still allows.
+     */
+    @Test
+    public void framesUnheardBeforeTheStopLeaveTheMatchItsReach() {
+        java.util.Random random = new java.util.Random(294);
+        long[] captured = new long[150];
+        captured[0] = 10 * SECOND_NS;
+        for (int i = 1; i < captured.length; i++) {
+            captured[i] = captured[i - 1] + 30_000_000L + random.nextInt(25_000_000);
+        }
+        // The movie holds frames 10 to 113, and the stop came just after 113; the four before
+        // it, 110 to 113, were never heard of.
+        long[] movieUs = new long[104];
+        for (int i = 0; i < movieUs.length; i++) {
+            movieUs[i] = (captured[10 + i] - captured[10]) / 1000;
+        }
+        long[] heard = new long[captured.length - 4];
+        System.arraycopy(captured, 0, heard, 0, 110);
+        System.arraycopy(captured, 114, heard, 110, captured.length - 114);
+        long stop = captured[113] + 1_000_000L;
+        MotionRecorder.Anchors anchors = new MotionRecorder.Anchors(captured[0], captured[109],
+                stop, false, captured[0], 1, 0, false, heard);
+        long frameNs = MotionRecorder.endFrameIntervalUs(movieUs) * 1000;
+        long counted = MotionRecorder.firstFrameNs(anchors, movieUs[movieUs.length - 1],
+                frameNs / 1000);
+        assertTrue("the count is " + (captured[10] - counted) + " ns early, more than two"
+                + " frames", captured[10] - counted > 2 * frameNs + 2_000_000L);
+
+        assertEquals(captured[10], MotionRecorder.firstFrameNs(anchors, movieUs));
+    }
+
+    /**
+     * Where the recorder ended on its own, its stop says nothing, and the count is the first
+     * frame captured once it started. Its encoder drops the frames captured while it starts, so
+     * the movie's first frame is matched past that by more than a frame or two.
+     */
+    @Test
+    public void withoutAStopTheMatchReachesPastTheRecordersStart() {
+        java.util.Random random = new java.util.Random(128);
+        long[] heard = new long[150];
+        heard[0] = 10 * SECOND_NS;
+        for (int i = 1; i < heard.length; i++) {
+            heard[i] = heard[i - 1] + 30_000_000L + random.nextInt(25_000_000);
+        }
+        // The encoder dropped the first four frames, about 170 ms of them.
+        long[] movieUs = new long[120];
+        for (int i = 0; i < movieUs.length; i++) {
+            movieUs[i] = (heard[4 + i] - heard[4]) / 1000;
+        }
+        MotionRecorder.Anchors anchors = new MotionRecorder.Anchors(heard[0], -1, -1, false,
+                heard[0], 1, 0, false, heard);
+
+        assertEquals(heard[4], MotionRecorder.firstFrameNs(anchors, movieUs));
     }
 
     /** A dropped frame or two near the end leaves the movie's frame interval as it is. */
@@ -693,8 +789,8 @@ public class CameraMotionTest {
         // The first was read before the movie starts, and the last, two seconds in, after it
         // ends.
         assertEquals(2, samples.size());
-        assertEquals(0, samples.get(0).getTimeUs());
-        assertEquals(8_000, samples.get(1).getTimeUs());
+        assertEquals(0, samples.get(0).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(8_000, samples.get(1).getTime(TimeUnit.MICROSECONDS));
         // Its values are as the sensor read them.
         assertArrayEquals(new double[] {0.1, 0.2, 0.3}, samples.get(1).getValues(), 1e-6);
     }
@@ -809,9 +905,10 @@ public class CameraMotionTest {
         assertEquals(0, Mp4Container.firstVideoFrameUs(video));
         List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
         assertEquals("the reading from the pause is left out", 3, samples.size());
-        assertEquals(movieUs[3] - movieUs[0], samples.get(0).getTimeUs());
-        assertEquals(movieUs[20] - movieUs[0], samples.get(1).getTimeUs());
-        assertEquals(movieUs[25] - movieUs[0] + 10_000, samples.get(2).getTimeUs());
+        assertEquals(movieUs[3] - movieUs[0], samples.get(0).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(movieUs[20] - movieUs[0], samples.get(1).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(movieUs[25] - movieUs[0] + 10_000,
+                samples.get(2).getTime(TimeUnit.MICROSECONDS));
     }
 
     /**
@@ -852,8 +949,9 @@ public class CameraMotionTest {
         long counted = heard[heard.length - 1] - movieUs[movieUs.length - 1] * 1000;
 
         assertEquals("every frame matched, the stretch after the pause picks a later start",
-                first + 50_000_000L, MotionRecorder.matchFrames(counted, heard, movieUs, 1));
-        assertEquals(first, MotionRecorder.matchFrames(counted, heard,
+                first + 50_000_000L,
+                MotionRecorder.matchFrames(counted, counted + SECOND_NS, heard, movieUs, 1));
+        assertEquals(first, MotionRecorder.matchFrames(counted, counted + SECOND_NS, heard,
                 MotionRecorder.framesBeforePause(movieUs, counted, paused, 1), 1));
         // Without a pause, every frame is matched.
         assertTrue(movieUs == MotionRecorder.framesBeforePause(movieUs, counted, Long.MAX_VALUE,
@@ -982,9 +1080,10 @@ public class CameraMotionTest {
 
         List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
         assertEquals(3, samples.size());
-        assertEquals(0, samples.get(0).getTimeUs());
-        assertEquals(movieUs[2] - movieUs[0] + 10_000, samples.get(1).getTimeUs());
-        assertEquals(movieUs[20] - movieUs[0], samples.get(2).getTimeUs());
+        assertEquals(0, samples.get(0).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(movieUs[2] - movieUs[0] + 10_000,
+                samples.get(1).getTime(TimeUnit.MICROSECONDS));
+        assertEquals(movieUs[20] - movieUs[0], samples.get(2).getTime(TimeUnit.MICROSECONDS));
 
         // A recorder that says it started as it starts keeps no frame from before then.
         recorder.start(0, false, 1, 0);
@@ -1038,7 +1137,8 @@ public class CameraMotionTest {
         long spanUs = MotionRecorder.spanUs(movieUs);
         long counted = MotionRecorder.firstFrameNs(anchors, spanUs, -1) + 8_000_000L;
         assertEquals(captured[first],
-                MotionRecorder.matchFrames(counted, anchors.frames, movieUs, 1));
+                MotionRecorder.matchFrames(counted, counted + SECOND_NS, anchors.frames,
+                        movieUs, 1));
     }
 
     /**
@@ -1116,7 +1216,7 @@ public class CameraMotionTest {
 
         List<MediaTags.MotionSample> samples = MediaTags.open(video).getMotionSamples();
         assertEquals(2, samples.size());
-        assertEquals(10_000, samples.get(0).getTimeUs());
+        assertEquals(10_000, samples.get(0).getTime(TimeUnit.MICROSECONDS));
         // In the camera's axes: the device's x is the back camera's -y.
         assertArrayEquals(new double[] {0, -1, 0}, samples.get(0).getValues(), 1e-6);
         assertArrayEquals(new double[] {-9.8, 0, 0}, samples.get(1).getValues(), 1e-5);
