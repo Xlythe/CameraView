@@ -116,6 +116,139 @@ final class JxlDngFiles {
         return file;
     }
 
+    /**
+     * The CFA fixture with entries added to its CFA raw's IFD, or put in place of its own: the
+     * IFD is written again at the file's end, sorted, with each value too long to hold inline
+     * after it, and IFD0's first SubIFD points at it.
+     *
+     * @param entries each a tag, a TIFF type, a count and the value's bytes, little-endian as
+     *     the file is (an opcode list is big-endian inside, as it always is)
+     */
+    static byte[] cfaWith(Object[]... entries) throws IOException {
+        return with(cfa(), 0, entries);
+    }
+
+    /**
+     * The real fixture with entries added to its 2048x1365 JPEG XL linear raw's IFD (SubIFD3), or
+     * put in place of its own, as {@link #cfaWith} adds them.
+     */
+    static byte[] linearWith(Object[]... entries) throws IOException {
+        return with(real(), 3, entries);
+    }
+
+    /**
+     * A file with entries added to one of IFD0's SubIFDs, or put in place of its own, as
+     * {@link #cfaWith} adds them.
+     *
+     * @param sub which SubIFD, as {@link #SUB_IFDS} orders them
+     */
+    private static byte[] with(byte[] file, int sub, Object[]... entries) throws IOException {
+        java.util.TreeMap<Integer, byte[]> ifd = new java.util.TreeMap<>();
+        int count = u16(file, SUB_IFDS[sub]);
+        for (int i = 0; i < count; i++) {
+            int at = SUB_IFDS[sub] + 2 + 12 * i;
+            ifd.put(u16(file, at), java.util.Arrays.copyOfRange(file, at, at + 12));
+        }
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        out.write(file);
+        for (Object[] entry : entries) {
+            int tag = (Integer) entry[0];
+            int type = (Integer) entry[1];
+            int values = (Integer) entry[2];
+            byte[] value = (byte[]) entry[3];
+            byte[] field = new byte[12];
+            field[0] = (byte) tag;
+            field[1] = (byte) (tag >> 8);
+            field[2] = (byte) type;
+            field[3] = (byte) (type >> 8);
+            put32(field, 4, values);
+            if (value.length <= 4) {
+                System.arraycopy(value, 0, field, 8, value.length);
+            } else {
+                if (out.size() % 2 != 0) {
+                    out.write(0);
+                }
+                put32(field, 8, out.size());
+                out.write(value);
+            }
+            ifd.put(tag, field);
+        }
+        if (out.size() % 2 != 0) {
+            out.write(0);
+        }
+        int at = out.size();
+        out.write(ifd.size() & 0xFF);
+        out.write(ifd.size() >> 8);
+        for (byte[] field : ifd.values()) {
+            out.write(field);
+        }
+        out.write(new byte[4]);
+        byte[] result = out.toByteArray();
+        int subIfds = entry(result, IFD0, SUB_IFDS_TAG);
+        put32(result, u32(result, subIfds + 8) + 4 * sub, at);
+        return result;
+    }
+
+    /**
+     * A file with entries added to its IFD0, which holds the camera profile, put in place of its
+     * own, or taken out: IFD0 is written again at the file's end, sorted, with each value too long
+     * to hold inline after it, and the header points at it.
+     *
+     * @param entries each a tag, a TIFF type, a count and the value's bytes, little-endian as the
+     *     file is; or a tag and a null type, which takes the tag out
+     */
+    static byte[] withIfd0(byte[] file, Object[]... entries) throws IOException {
+        java.util.TreeMap<Integer, byte[]> ifd = new java.util.TreeMap<>();
+        int first = u32(file, 4);
+        int count = u16(file, first);
+        for (int i = 0; i < count; i++) {
+            int at = first + 2 + 12 * i;
+            ifd.put(u16(file, at), java.util.Arrays.copyOfRange(file, at, at + 12));
+        }
+        byte[] next = java.util.Arrays.copyOfRange(file, first + 2 + 12 * count,
+                first + 6 + 12 * count);
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        out.write(file);
+        for (Object[] entry : entries) {
+            int tag = (Integer) entry[0];
+            if (entry[1] == null) {
+                ifd.remove(tag);
+                continue;
+            }
+            int type = (Integer) entry[1];
+            byte[] value = (byte[]) entry[3];
+            byte[] field = new byte[12];
+            field[0] = (byte) tag;
+            field[1] = (byte) (tag >> 8);
+            field[2] = (byte) type;
+            field[3] = (byte) (type >> 8);
+            put32(field, 4, (Integer) entry[2]);
+            if (value.length <= 4) {
+                System.arraycopy(value, 0, field, 8, value.length);
+            } else {
+                if (out.size() % 2 != 0) {
+                    out.write(0);
+                }
+                put32(field, 8, out.size());
+                out.write(value);
+            }
+            ifd.put(tag, field);
+        }
+        if (out.size() % 2 != 0) {
+            out.write(0);
+        }
+        int at = out.size();
+        out.write(ifd.size() & 0xFF);
+        out.write(ifd.size() >> 8);
+        for (byte[] field : ifd.values()) {
+            out.write(field);
+        }
+        out.write(next);
+        byte[] result = out.toByteArray();
+        put32(result, 4, at);
+        return result;
+    }
+
     /** Makes an IFD entry another tag of two SHORTs, held inline. */
     private static void retag(byte[] file, int ifd, int tag, int newTag, int first, int second) {
         int entry = entry(file, ifd, tag);

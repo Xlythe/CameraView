@@ -112,6 +112,36 @@ public class TimeLapseRecordingTest {
         assertFalse("a back recording is not mirrored", module.isFrontVideoMirrored());
     }
 
+    /**
+     * A time-lapse doesn't pause, whoever keeps its frames: asking leaves it recording, unpaused,
+     * and its recorder is never paused. The speed it started at answers while it records.
+     */
+    @Test
+    @Config(sdk = 37)
+    public void aTimeLapseDoesNotPause() {
+        module.setTimeLapseSpeed(SPEED);
+        module.open();
+        FakeCamera2.idleMainLooper();
+        assertFalse("the next recording is a time-lapse", module.isRecordingPauseSupported());
+
+        module.startRecording(output);
+        FakeCamera2.idleMainLooper();
+        module.setTimeLapseSpeed(1);
+        assertFalse("the running time-lapse answers", module.isRecordingPauseSupported());
+        module.pauseRecording();
+        FakeCamera2.idleMainLooper();
+
+        assertTrue(module.isRecording());
+        assertFalse(module.isRecordingPaused());
+        ShadowGeotaggingMediaRecorder recorder =
+                Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
+        assertEquals(0, recorder.getPauseCount());
+        module.stopRecording();
+        FakeCamera2.idleMainLooper();
+        assertTrue("the next recording, at normal speed, pauses",
+                module.isRecordingPauseSupported());
+    }
+
     /** Where GL will not run, the recorder keeps a time-lapse's frames itself. */
     @Test
     @Config(shadows = {ShadowUnavailableEgl.class})
