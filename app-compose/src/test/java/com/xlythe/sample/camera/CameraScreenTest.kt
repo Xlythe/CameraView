@@ -8,13 +8,23 @@ import java.util.Locale
 
 /** The camera's modes, timer, pro panel and settings sheet, as the View sample's tests have them. */
 class CameraScreenTest {
-    /** Photo, Video and Panorama are on every lens; Night and Portrait where it has them. */
+    /**
+     * Photo, Bracket, Video and Panorama are on every lens; Night and Portrait where it has them.
+     */
     @Test
     fun eachLensOffersTheModesItHas() {
-        assertEquals(listOf(CameraMode.PHOTO, CameraMode.VIDEO, CameraMode.PANORAMA),
+        assertEquals(listOf(CameraMode.PHOTO, CameraMode.BRACKET, CameraMode.VIDEO,
+                CameraMode.PANORAMA),
             offeredModes(setOf(PhotoMode.NONE)))
         assertEquals(CameraMode.entries.toList(),
             offeredModes(setOf(PhotoMode.NONE, PhotoMode.NIGHT, PhotoMode.BACKGROUND_BLUR)))
+    }
+
+    /** The timer counts the photo modes down; Video, Panorama and Bracket start at the tap. */
+    @Test
+    fun onlyThePhotoModesCountDown() {
+        assertEquals(listOf(CameraMode.NIGHT, CameraMode.PORTRAIT, CameraMode.PHOTO),
+            CameraMode.entries.filter { it.countsDown })
     }
 
     /** The timer steps off, 3 seconds, 10 seconds and round to off, and anything else to off. */

@@ -1281,7 +1281,8 @@ public final class FrameRenderThread {
 
                             @Override
                             public void bind() {
-                                shader.bind(look, 1, 1, 1, 0f);
+                                // No highlight map, so no halation: only the LUT is drawn.
+                                shader.bind(look, 1, 2, 0, 1, 1, 0f);
                             }
                         });
                 mLogLookShader = shader;

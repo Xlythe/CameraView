@@ -20,6 +20,7 @@ import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
+import com.xlythe.view.camera.CameraView;
 
 /**
  * The voice effects on synthetic sound, measured by frequency and level: a tone's strength at a
@@ -35,10 +36,10 @@ public class VideoEditVoicesTest {
 
     @Test
     public void eachVoiceHasItsProcessor() {
-        assertNull(VideoEditVoices.of(VideoEdits.VOICE_NONE));
-        assertTrue(VideoEditVoices.of(VideoEdits.VOICE_ROBOT) instanceof VideoEditVoices.Robot);
-        assertTrue(VideoEditVoices.of(VideoEdits.VOICE_ECHO) instanceof VideoEditVoices.Echo);
-        assertTrue(VideoEditVoices.of(VideoEdits.VOICE_PHONE) instanceof VideoEditVoices.Phone);
+        assertNull(VideoEditVoices.of(CameraView.VOICE_NONE));
+        assertTrue(VideoEditVoices.of(CameraView.VOICE_ROBOT) instanceof VideoEditVoices.Robot);
+        assertTrue(VideoEditVoices.of(CameraView.VOICE_ECHO) instanceof VideoEditVoices.Echo);
+        assertTrue(VideoEditVoices.of(CameraView.VOICE_PHONE) instanceof VideoEditVoices.Phone);
     }
 
     @Test

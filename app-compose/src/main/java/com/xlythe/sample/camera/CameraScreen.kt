@@ -105,7 +105,10 @@ import com.xlythe.compose.camera.Permissions
 import com.xlythe.compose.camera.PhotoMode
 import com.xlythe.compose.camera.rememberCameraController
 import com.xlythe.compose.camera.rememberCameraSettings
+import com.xlythe.view.camera.Bracket
 import com.xlythe.view.camera.CameraReadings
+import com.xlythe.view.camera.CaptureResult
+import com.xlythe.view.camera.Suggestion
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -118,16 +121,20 @@ enum class CameraMode(val label: String, val photoMode: PhotoMode) {
     NIGHT("Night", PhotoMode.NIGHT),
     PORTRAIT("Portrait", PhotoMode.BACKGROUND_BLUR),
     PHOTO("Photo", PhotoMode.NONE),
+    BRACKET("Bracket", PhotoMode.NONE),
     VIDEO("Video", PhotoMode.NONE),
     PANORAMA("Panorama", PhotoMode.NONE);
 
-    /** Whether the shutter takes pictures in this mode, rather than recording or sweeping. */
-    val takesPictures: Boolean get() = this != VIDEO && this != PANORAMA
+    /**
+     * Whether the timer counts this mode's pictures down. A recording or a sweep starts at the
+     * tap, and the camera takes a bracket at once.
+     */
+    val countsDown: Boolean get() = this != VIDEO && this != PANORAMA && this != BRACKET
 }
 
 /**
- * The modes a lens offers: Night and Portrait where it has their photo modes, and Photo, Video and
- * Panorama on every lens.
+ * The modes a lens offers: Night and Portrait where it has their photo modes, and Photo, Bracket,
+ * Video and Panorama on every lens.
  */
 fun offeredModes(supportedPhotoModes: Set<PhotoMode>): List<CameraMode> =
     CameraMode.entries.filter {
@@ -218,6 +225,9 @@ private fun CameraContent(onView: (Uri) -> Unit) {
         // A swipe up or down, or two taps, switches lenses; a long press holds exposure and focus.
         gestures = setOf(Gesture.SWIPE_VERTICAL, Gesture.DOUBLE_TAP, Gesture.LONG_PRESS_LOCK)
         animateZoom = true
+        // Documents and text are noticed while framing, with actions offered beside them. Codes
+        // are the scanner's.
+        detections = Suggestion.DOCUMENT or Suggestion.TEXT
     }
     val controller = rememberCameraController()
     val state = controller.state
@@ -225,8 +235,9 @@ private fun CameraContent(onView: (Uri) -> Unit) {
     var proWanted by rememberSaveable { mutableStateOf(false) }
     var settingsShown by rememberSaveable { mutableStateOf(false) }
     var lastCapture by rememberSaveable { mutableStateOf<Uri?>(null) }
-    // While a night picture or a panorama is processed, the shutter rings.
+    // While a night picture, a panorama or a bracket is processed, the shutter rings.
     var busy by remember { mutableStateOf(false) }
+    var bracketing by remember { mutableStateOf(false) }
     var readings by remember { mutableStateOf<CameraReadings?>(null) }
     val blink = remember { Animatable(0f) }
 
@@ -239,8 +250,8 @@ private fun CameraContent(onView: (Uri) -> Unit) {
     }
     LaunchedEffect(mode) {
         settings.photoMode = mode.photoMode
-        // The timer counts pictures down; a recording or a sweep starts at the tap.
-        if (!mode.takesPictures) {
+        // The timer counts pictures down; a recording, a sweep or a bracket starts at the tap.
+        if (!mode.countsDown) {
             settings.captureDelayMillis = 0
         }
         if (mode != CameraMode.VIDEO) {
@@ -252,6 +263,8 @@ private fun CameraContent(onView: (Uri) -> Unit) {
         && (mode == CameraMode.PHOTO || mode == CameraMode.VIDEO)
     val recording = state?.isRecording == true
     val sweeping = state?.isCapturingPanorama == true
+    // Nothing else may change while a recording, a sweep or a bracket runs.
+    val changesAllowed = !recording && !sweeping && !bracketing
     KeepStillWhile(sweeping)
 
     val onShutter: () -> Unit = {
@@ -268,6 +281,20 @@ private fun CameraContent(onView: (Uri) -> Unit) {
                 if (!started) {
                     toast(context, "This phone can't sweep a panorama")
                 }
+            }
+            // Three pictures two stops apart, for an HDR merge, each filed in the gallery; the
+            // metered one becomes the last capture.
+            CameraMode.BRACKET -> if (!bracketing) {
+                bracketing = true
+                busy = true
+                controller.takeBracket(Bracket.exposure(-2f, 0f, 2f),
+                    onImageSaved = { uri, step -> if (abs(step) < 0.1f) lastCapture = uri },
+                    onFinished = { count ->
+                        bracketing = false
+                        busy = false
+                        toast(context, if (count > 0) "Bracketed $count pictures"
+                            else "Couldn't save that")
+                    })
             }
             else -> scope.launch { controller.capturePicture() }
         }
@@ -295,11 +322,27 @@ private fun CameraContent(onView: (Uri) -> Unit) {
             onVideoCaptureFailed = { toast(context, "Couldn't save that") },
             // The camera reports what it chooses only while the pro panel shows.
             onReadings = { r: CameraReadings -> readings = r }.takeIf { proShown },
+            // What the camera notices gets its actions drawn beside it.
+            onCreateSuggestionActions = { suggestion, menu ->
+                addSuggestionActions(suggestion, menu)
+            },
+            onSuggestionActionClicked = { suggestion, item ->
+                onSuggestionAction(context, suggestion, item, onScan = {
+                    // A document's picture opens in the viewer, where it can be cropped.
+                    scope.launch {
+                        val result = controller.capturePicture()
+                        if (result is CaptureResult.Success) {
+                            lastCapture = result.uri
+                            onView(result.uri)
+                        }
+                    }
+                })
+            },
         )
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = blink.value }.background(Color.Black))
 
         val settingsButton: @Composable () -> Unit = {
-            BarButton(Icons.Default.Settings, "Settings", enabled = !recording && !sweeping) {
+            BarButton(Icons.Default.Settings, "Settings", enabled = changesAllowed) {
                 settingsShown = true
             }
         }
@@ -313,13 +356,13 @@ private fun CameraContent(onView: (Uri) -> Unit) {
         }
         val zoom: @Composable () -> Unit = { ZoomPresets(settings, state, vertical = landscape) }
         val modes: @Composable () -> Unit = {
-            ModeTabs(offered.orEmpty(), mode, enabled = !recording && !sweeping,
+            ModeTabs(offered.orEmpty(), mode, enabled = changesAllowed,
                 vertical = landscape, onMode = { mode = it })
         }
         val bar: @Composable () -> Unit = {
             LastCapture(lastCapture, controller, state, onView)
             Shutter(mode, active = recording || sweeping, busy = busy, onClick = onShutter)
-            LensToggle(enabled = !recording && !sweeping) { controller.toggleCamera() }
+            LensToggle(enabled = changesAllowed) { controller.toggleCamera() }
         }
         if (landscape) {
             Row(Modifier.fillMaxHeight().align(Alignment.CenterStart)
@@ -435,7 +478,7 @@ private fun TopButtons(
             }
         }
     }
-    if (mode.takesPictures) {
+    if (mode.countsDown) {
         val delay = settings.captureDelayMillis
         val (icon, label) = when {
             delay >= TIMER_DELAYS[2] -> Icons.Default.Timer10Select to "Timer: 10 seconds"
@@ -592,13 +635,14 @@ private fun LastCapture(
 
 /**
  * The shutter: white for pictures and panoramas, red for video, and a red square to stop while
- * recording or sweeping. It rings while a night picture or a panorama is processed.
+ * recording or sweeping. It rings while a night picture, a panorama or a bracket is processed.
  */
 @Composable
 private fun Shutter(mode: CameraMode, active: Boolean, busy: Boolean, onClick: () -> Unit) {
     val label = when (mode) {
         CameraMode.VIDEO -> if (active) "Stop recording" else "Record"
         CameraMode.PANORAMA -> if (active) "Finish the panorama" else "Sweep a panorama"
+        CameraMode.BRACKET -> "Take three pictures, two stops apart"
         else -> "Take a picture"
     }
     Box(
