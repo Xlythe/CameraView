@@ -38,6 +38,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.xlythe.view.camera.Barcode
 import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CameraReadings
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.Face
@@ -54,6 +55,9 @@ import com.xlythe.view.camera.text.TextRecognizer
 import java.io.File
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.nanoseconds
+import kotlin.time.Duration
 
 private const val TAG = "Camera"
 
@@ -132,6 +136,26 @@ enum class KeyHoldAction {
     RECORD,
     /** Takes a burst, filed in the gallery, until the key is let go, as Samsung's camera does. */
     BURST
+}
+
+/** The kind of light the camera balances white for. See [CameraState.supportedWhiteBalances]. */
+enum class WhiteBalance {
+    /** The camera judges the light itself. */
+    AUTO,
+    /** Direct sunlight, about 5500 K. */
+    DAYLIGHT,
+    /** An overcast sky, about 6500 K. */
+    CLOUDY,
+    /** Open shade under a clear sky, about 7500 K. */
+    SHADE,
+    /** The light after sunset, which is warm and low. */
+    TWILIGHT,
+    /** Household and studio bulbs, about 2800 K. */
+    TUNGSTEN,
+    /** Cool white fluorescent tubes, about 4000 K. */
+    FLUORESCENT,
+    /** Warm white fluorescent tubes, about 3000 K. */
+    WARM_FLUORESCENT
 }
 
 /** An optional vendor photo-processing extension. See [CameraState.supportedExtensions]. */
@@ -230,7 +254,39 @@ data class CameraState(
      */
     val supportedSlowMotionFrameRates: List<Int> = emptyList(),
     /** Whether [CameraController.setSubjectTrackingListener] can follow a tapped subject. */
-    val isSubjectTrackingSupported: Boolean = false
+    val isSubjectTrackingSupported: Boolean = false,
+    /** The white balance presets this camera offers, which always include [WhiteBalance.AUTO]. */
+    val supportedWhiteBalances: Set<WhiteBalance> = emptySet(),
+    /** Whether this camera balances white for a colour temperature of the app's. */
+    val isColorTemperatureSupported: Boolean = false,
+    /**
+     * The lowest colour temperature, in kelvin, this camera balances white for, or 0 where
+     * [isColorTemperatureSupported] is false.
+     */
+    val minColorTemperature: Int = 0,
+    /**
+     * The highest colour temperature, in kelvin, this camera balances white for, or 0 where
+     * [isColorTemperatureSupported] is false.
+     */
+    val maxColorTemperature: Int = 0,
+    /** Whether this camera exposes at an ISO and for a time of the app's. */
+    val isManualExposureSupported: Boolean = false,
+    /** The lowest ISO this camera takes, or 0 where it takes none. */
+    val minIso: Int = 0,
+    /** The highest ISO this camera takes, or 0 where it takes none. */
+    val maxIso: Int = 0,
+    /** The shortest exposure time this camera takes, or zero where it takes none. */
+    val minExposureTime: Duration = Duration.ZERO,
+    /** The longest exposure time this camera takes for a picture, or zero where it takes none. */
+    val maxExposureTime: Duration = Duration.ZERO,
+    /** Whether a recording is running and paused by [CameraController.pauseRecording]. */
+    val isRecordingPaused: Boolean = false,
+    /**
+     * Whether [CameraController.pauseRecording] can pause a recording on this camera: the one
+     * running, or else one started with the settings as they stand. A time-lapse doesn't pause on
+     * any camera, nor, on some, does an HDR recording while frames are drawn.
+     */
+    val isRecordingPauseSupported: Boolean = false
 )
 
 interface CameraController {
@@ -327,6 +383,17 @@ interface CameraController {
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     suspend fun recordVideo(file: File? = null): CaptureResult =
         CaptureResult.Failure(CameraError.UnsupportedFeature("This controller cannot record"))
+
+    /**
+     * Pauses the recording in progress, keeping its file open: [resumeRecording] carries on
+     * into it, and the video plays straight through the pause. Does nothing when no recording
+     * runs, when it is already paused, and where [CameraState.isRecordingPauseSupported] is
+     * false. [stopRecording] finishes a paused recording as it does any other.
+     */
+    fun pauseRecording() {}
+
+    /** Carries a paused recording on into the same file. Does nothing unless one is paused. */
+    fun resumeRecording() {}
 
     /**
      * A stream carries audio as well as video, so it needs the microphone too - the implementation
@@ -726,6 +793,26 @@ private class CameraControllerImpl(
             return
         }
         view.stopRecording()
+        onCameraStateChanged()
+    }
+
+    override fun pauseRecording() {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for pauseRecording")
+            return
+        }
+        view.pauseRecording()
+        onCameraStateChanged()
+    }
+
+    override fun resumeRecording() {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for resumeRecording")
+            return
+        }
+        view.resumeRecording()
         onCameraStateChanged()
     }
 
@@ -1138,8 +1225,32 @@ private fun CameraView.readCameraState(): CameraState {
         isReplacingBackground = isReplacingBackground,
         isCapturingPanorama = isCapturingPanorama,
         supportedSlowMotionFrameRates = supportedSlowMotionFrameRates,
-        isSubjectTrackingSupported = isSubjectTrackingSupported
+        isSubjectTrackingSupported = isSubjectTrackingSupported,
+        supportedWhiteBalances = supported(WhiteBalance.entries) {
+            supportedWhiteBalances.contains(it.toCameraView())
+        },
+        isColorTemperatureSupported = isColorTemperatureSupported,
+        minColorTemperature = minColorTemperature,
+        maxColorTemperature = maxColorTemperature,
+        isManualExposureSupported = isManualExposureSupported,
+        minIso = minIso,
+        maxIso = maxIso,
+        minExposureTime = getMinExposureTime(TimeUnit.NANOSECONDS).nanoseconds,
+        maxExposureTime = getMaxExposureTime(TimeUnit.NANOSECONDS).nanoseconds,
+        isRecordingPaused = isRecordingPaused,
+        isRecordingPauseSupported = isRecordingPauseSupported
     )
+}
+
+private fun WhiteBalance.toCameraView() = when (this) {
+    WhiteBalance.AUTO -> CameraView.WhiteBalance.AUTO
+    WhiteBalance.DAYLIGHT -> CameraView.WhiteBalance.DAYLIGHT
+    WhiteBalance.CLOUDY -> CameraView.WhiteBalance.CLOUDY
+    WhiteBalance.SHADE -> CameraView.WhiteBalance.SHADE
+    WhiteBalance.TWILIGHT -> CameraView.WhiteBalance.TWILIGHT
+    WhiteBalance.TUNGSTEN -> CameraView.WhiteBalance.TUNGSTEN
+    WhiteBalance.FLUORESCENT -> CameraView.WhiteBalance.FLUORESCENT
+    WhiteBalance.WARM_FLUORESCENT -> CameraView.WhiteBalance.WARM_FLUORESCENT
 }
 
 private fun Quality.toCameraView() = when (this) {
@@ -1248,6 +1359,9 @@ private fun Extension.toCameraView() = when (this) {
  * @param onCountdown Called as a capture delayed by [CameraSettings.captureDelayMillis] starts
  *  counting down and then once a second, with how long is left.
  * @param onCountdownCancelled Called when a delayed capture is cancelled before it is taken.
+ * @param onReadings Receives what the camera exposes at, where it focuses and the colour
+ *  temperature it balances for, for a pro readout: at most four times a second, and only when
+ *  something changed. Null, the default, asks the camera for none of it.
  */
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
@@ -1271,6 +1385,7 @@ fun Camera(
     onGesture: (gesture: Gesture) -> Unit = {},
     onCountdown: (remainingMillis: Long) -> Unit = {},
     onCountdownCancelled: () -> Unit = {},
+    onReadings: ((readings: CameraReadings) -> Unit)? = null,
 ) {
     val zoomSync = remember { ZoomSync() }
     val hoisted = controller as? HoistedCameraController
@@ -1330,6 +1445,11 @@ fun Camera(
         gridEnabled = settings.gridEnabled,
         levelEnabled = settings.levelEnabled,
         barcodeHighlightEnabled = settings.barcodeHighlightEnabled,
+        whiteBalance = settings.whiteBalance,
+        colorTemperature = settings.colorTemperature,
+        colorTint = settings.colorTint,
+        iso = settings.iso,
+        exposureTime = settings.exposureTime,
         controller = bound,
         state = published,
         onShutter = onShutter,
@@ -1344,6 +1464,7 @@ fun Camera(
         onCameraOpened = onCameraOpened,
         onCameraClosed = onCameraClosed,
         onGesture = onGesture,
+        onReadings = onReadings,
         onZoomChanged = { ratio ->
             // Written back, so the settings hold the zoom a pinch reached. ZoomSync knows the
             // ratio as the view's own and does not push it back.
@@ -2180,6 +2301,11 @@ private fun CameraImpl(
     gridEnabled: Boolean,
     levelEnabled: Boolean,
     barcodeHighlightEnabled: Boolean,
+    whiteBalance: WhiteBalance = WhiteBalance.AUTO,
+    colorTemperature: Int? = null,
+    colorTint: Int = 0,
+    iso: Int = CameraView.ISO_AUTO,
+    exposureTime: Duration? = null,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -2194,6 +2320,7 @@ private fun CameraImpl(
     onCameraOpened: () -> Unit,
     onCameraClosed: () -> Unit,
     onGesture: (gesture: Gesture) -> Unit,
+    onReadings: ((readings: CameraReadings) -> Unit)? = null,
     onZoomChanged: (ratio: Float) -> Unit,
 ) {
     // Grab system variables
@@ -2219,6 +2346,12 @@ private fun CameraImpl(
     val currentOnCountdown by rememberUpdatedState(onCountdown)
     val currentOnCountdownCancelled by rememberUpdatedState(onCountdownCancelled)
     val currentOnGesture by rememberUpdatedState(onGesture)
+    val currentOnReadings by rememberUpdatedState(onReadings)
+    // One listener for the life of the view, so a recomposition doesn't make the camera start
+    // and stop reporting.
+    val readingsListener = remember {
+        CameraView.OnCameraReadingsListener { readings -> currentOnReadings?.invoke(readings) }
+    }
     val currentState by rememberUpdatedState(state)
 
     // Takes the camera as an argument rather than closing over it, because it is declared ahead of
@@ -2462,6 +2595,24 @@ private fun CameraImpl(
         view.isGridEnabled = gridEnabled
         view.isLevelEnabled = levelEnabled
         view.isBarcodeHighlightEnabled = barcodeHighlightEnabled
+        if (view.whiteBalance != whiteBalance.toCameraView()) {
+            view.whiteBalance = whiteBalance.toCameraView()
+        }
+        val kelvin = colorTemperature ?: CameraView.COLOR_TEMPERATURE_AUTO
+        if (view.colorTemperature != kelvin) {
+            view.colorTemperature = kelvin
+        }
+        if (view.colorTint != colorTint) {
+            view.colorTint = colorTint
+        }
+        if (view.iso != iso) {
+            view.iso = iso
+        }
+        val exposureNanos = exposureTime?.inWholeNanoseconds ?: CameraView.EXPOSURE_TIME_AUTO
+        if (view.getExposureTime(TimeUnit.NANOSECONDS) != exposureNanos) {
+            view.setExposureTime(exposureNanos, TimeUnit.NANOSECONDS)
+        }
+        view.setOnCameraReadingsListener(if (onReadings != null) readingsListener else null)
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, an extension
         // and a zoom each change the answers - so the snapshot is taken after the settings land.

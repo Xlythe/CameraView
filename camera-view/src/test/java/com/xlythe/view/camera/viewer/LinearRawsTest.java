@@ -47,13 +47,14 @@ public class LinearRawsTest {
     /**
      * The camera to linear sRGB matrix for the fixture, by rows, from the numpy reference
      * (proof/dng-jxl/scripts/develop_ref.py), which works it out from the same tags apart from
-     * this code: ForwardMatrix2 and CameraCalibration2 (the D65 calibration), AsShotNeutral
-     * 0.51665, 1, 0.566372, Bradford D50 to D65, and BaselineExposure 0.15.
+     * this code: the white AsShotNeutral 0.51665, 1, 0.566372 stands for, about 4960 K, weighs
+     * the standard light A calibration 0.2426 and the D65 one 0.7574 by inverse temperature;
+     * then the forward matrices so weighed, Bradford D50 to D65, and BaselineExposure 0.15.
      */
     private static final double[] MATRIX = {
-            2.2617112, -0.3897585, 0.5834972,
-            0.1707763, 1.0907834, -0.1222026,
-            0.3914075, -0.1366798, 1.8437751};
+            2.2609885, -0.3435059, 0.5024918,
+            0.1675216, 1.0868286, -0.1122510,
+            0.4041952, -0.1376097, 1.8337520};
 
     @Before
     public void setUp() {
@@ -291,5 +292,16 @@ public class LinearRawsTest {
                 Math.abs(Color.red(expected) - Color.red(actual)) <= tolerance
                         && Math.abs(Color.green(expected) - Color.green(actual)) <= tolerance
                         && Math.abs(Color.blue(expected) - Color.blue(actual)) <= tolerance);
+    }
+
+    /** Robertson's method finds the colour temperatures of the CIE illuminants' whites. */
+    @Test
+    public void aWhitesTemperatureIsFoundByRobertsonsMethod() {
+        assertEquals(6504, LinearRaws.temperatureOf(new double[] {0.31271, 0.32902}), 5);
+        assertEquals(2856, LinearRaws.temperatureOf(new double[] {0.44757, 0.40745}), 5);
+        assertEquals(5003, LinearRaws.temperatureOf(new double[] {0.34567, 0.35850}), 5);
+        assertEquals(2850, LinearRaws.temperature(17), 0);
+        assertEquals(6500, LinearRaws.temperature(21), 0);
+        assertEquals(0, LinearRaws.temperature(255), 0);
     }
 }

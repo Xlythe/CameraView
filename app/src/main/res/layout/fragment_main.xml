@@ -129,6 +129,37 @@
                 android:layout_height="48dp"
                 android:contentDescription="@string/exposure_compensation_description" />
 
+            <!-- Steps through white balance: auto, the camera's presets, then a few temperatures -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/white_balance"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="0dp"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+
+            <!-- Pro controls, shown where the camera exposes as told: ISO and shutter steps -->
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/iso"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="0dp"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/shutter"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="0dp"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
         </LinearLayout>
 
         <!-- Zoom presets, filled in by MainFragment once the camera opens -->
