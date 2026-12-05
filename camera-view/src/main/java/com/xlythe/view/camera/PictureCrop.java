@@ -149,6 +149,73 @@ public final class PictureCrop {
         }
     }
 
+    /** Encodes part of a picture as a HEIF. A seam for the tests, which count the encodes. */
+    @VisibleForTesting
+    interface HeifRegionEncoder {
+        void encode(@NonNull File picture, @NonNull Rect region, int quality,
+                @NonNull File heif) throws IOException;
+    }
+
+    /** The device's own encoder, used for every crop outside the tests; null before API 28. */
+    @VisibleForTesting
+    @Nullable
+    static HeifRegionEncoder sHeifEncoder =
+            Build.VERSION.SDK_INT >= 28 ? HeifEncoder::encodeRegion : null;
+
+    /**
+     * Cuts a HEIF down to a shape in place, encoded once more as a HEIF rather than through a
+     * JPEG that a HEIF is then made from again. As {@link #cropJpeg} does, it decodes only the
+     * part kept, a row of tiles at a time, and copies the metadata across: the whole Exif and
+     * the XMP, and the rotation, which the HEIF keeps as its own. The part is given the bytes a
+     * HEIF made from a JPEG of it at the quality would be, which is how a camera's HEIC ends up
+     * as one encode at the quality asked for.
+     *
+     * @param rotation how far the HEIF is turned clockwise to stand upright, as its pixels are
+     *     stored
+     * @param shapeWidth the shape's upright width, or 0 for no shape
+     * @param shapeHeight its upright height, or 0 for no shape
+     * @param quality the quality to encode the cropped picture at
+     * @return whether the picture was cut, which it is not when it already has the shape
+     * @throws IOException if the HEIF does not decode, or the crop does not encode or save,
+     *     which leaves the picture whole
+     */
+    @WorkerThread
+    public static boolean cropHeif(@NonNull File file, int rotation, int shapeWidth,
+            int shapeHeight, @IntRange(from = 0, to = 100) int quality) throws IOException {
+        HeifRegionEncoder encoder = sHeifEncoder;
+        if (encoder == null) {
+            throw new IOException("This device cannot write a HEIF");
+        }
+        if (shapeWidth <= 0 || shapeHeight <= 0) {
+            return false;
+        }
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(file.getPath(), bounds);
+        Rect crop = centerCrop(bounds.outWidth, bounds.outHeight, rotation, shapeWidth,
+                shapeHeight);
+        if (crop == null) {
+            return false;
+        }
+        // Beside the picture, so that a rename puts it in the picture's place.
+        File cropped = File.createTempFile("crop-", "-" + file.getName(),
+                file.getAbsoluteFile().getParentFile());
+        try {
+            encoder.encode(file, crop, quality, cropped);
+            MediaTags tags = MediaTags.open(cropped);
+            if (!MediaTags.open(file).copyTo(tags)) {
+                Log.w(TAG, "Some of the picture's metadata did not survive its crop");
+            }
+            tags.save();
+            replace(cropped, file);
+            return true;
+        } finally {
+            if (cropped.exists() && !cropped.delete()) {
+                cropped.deleteOnExit();
+            }
+        }
+    }
+
     /** Puts the cropped picture where the whole one was. */
     @WorkerThread
     private static void replace(@NonNull File cropped, @NonNull File file) throws IOException {

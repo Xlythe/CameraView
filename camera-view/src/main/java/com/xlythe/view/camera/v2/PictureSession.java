@@ -1617,11 +1617,38 @@ class PictureSession extends PreviewSession {
             if (shape == null) {
                 return;
             }
+            if (Build.VERSION.SDK_INT >= 28 && cropHeifToShape(shape)) {
+                return;
+            }
             try {
                 PictureCrop.cropJpeg(mFile, mOrientation, shape.getWidth(), shape.getHeight(),
                         mQuality);
             } catch (IOException | RuntimeException | OutOfMemoryError e) {
                 Log.e(TAG, "Failed to crop the picture to the view's shape", e);
+            }
+        }
+
+        /**
+         * Cuts the camera's own HEIC down to a shape as a HEIF, which is encoded once that way,
+         * where cutting it as a JPEG had it made a HEIF again after.
+         *
+         * @return whether the picture was a HEIF that was cut, or needed no cut; false leaves
+         *     it to be cut as a JPEG, as it was before
+         */
+        @RequiresApi(28)
+        @WorkerThread
+        private boolean cropHeifToShape(@NonNull Size shape) {
+            try {
+                if (MediaTags.open(mFile).getFormat() != MediaTags.FORMAT_HEIF) {
+                    return false;
+                }
+                PictureCrop.cropHeif(mFile, mOrientation, shape.getWidth(), shape.getHeight(),
+                        mQuality);
+                return true;
+            } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                Log.e(TAG, "Failed to crop the HEIF to the view's shape; cropping it as a JPEG",
+                        e);
+                return false;
             }
         }
 
