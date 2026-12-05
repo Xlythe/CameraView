@@ -105,7 +105,8 @@ class LegacyPictureListener implements Camera.PictureCallback {
         mModule = module;
         mExecutor = executor;
         mCallback = callback;
-        boolean shaped = module.isMatchPreviewAspectRatioEnabled();
+        // A ratio asked for wins over the view's shape, as it does for the size the camera takes.
+        boolean shaped = module.matchesViewShape();
         mShapeWidth = shaped ? module.getWidth() : 0;
         mShapeHeight = shaped ? module.getHeight() : 0;
         mQuality = module.getPictureQuality();

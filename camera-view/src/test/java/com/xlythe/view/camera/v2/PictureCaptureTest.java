@@ -368,6 +368,24 @@ public class PictureCaptureTest {
                 new ExifInterface(output.getPath()).getRotationDegrees());
     }
 
+    /** A ratio asked for wins over the view's shape, so the picture is not cut to the view. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aPictureAtARatioIsNotCutToTheView() throws IOException {
+        cameraView.layout(0, 0, 1920, 1080);
+        module.setAspectRatio(CameraView.AspectRatio.RATIO_4_3);
+        module.open();
+        FakeCamera2.idleMainLooper();
+
+        module.takePicture(output);
+        FakeCamera2.idleMainLooper();
+        deliverFrame(FakeImage.jpeg(1920, 1080, PictureCropTest.bands(96, 54)));
+
+        BitmapFactory.Options bounds = bounds(output);
+        assertEquals(96, bounds.outWidth);
+        assertEquals(54, bounds.outHeight);
+    }
+
     /** Without matching the preview's shape, the picture is the whole frame. */
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)

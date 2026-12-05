@@ -1965,15 +1965,15 @@ class PictureSession extends PreviewSession {
         }
 
         /**
-         * The upright shape a picture taken now is cut to: the view's, where outputs match the
-         * preview, or null to keep the whole frame.
+         * The upright shape a picture taken now is cut to: the view's, where outputs take its
+         * shape, or null to keep the whole frame. A ratio asked for wins over the view's shape.
          */
         @MainThread
         @Nullable
         private Size pictureShape() {
             int width = mCameraView.getWidth();
             int height = mCameraView.getHeight();
-            return isMatchPreviewAspectRatioEnabled() && width > 0 && height > 0
+            return mCameraView.matchesViewShape() && width > 0 && height > 0
                     ? new Size(width, height) : null;
         }
 
