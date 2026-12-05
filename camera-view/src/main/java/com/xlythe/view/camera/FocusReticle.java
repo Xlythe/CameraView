@@ -233,6 +233,7 @@ public class FocusReticle extends View {
         mColor = mLockedColor;
         mConvergence = 1f;
         mAlpha = 1f;
+        mLetGo = 0f;
         invalidate();
     }
 
@@ -243,7 +244,13 @@ public class FocusReticle extends View {
             return;
         }
         mHeld = false;
-        animate(fadingOut(), FADE_MILLIS, 0, () -> mConvergence = 0f);
+        // Let go as a settled reticle is, opening part way back out as it fades.
+        mLetGo = 0f;
+        animate(lettingGo(), Motion.CLEAR_MILLIS, 0, () -> {
+            mConvergence = 0f;
+            mAlpha = 0f;
+            mLockedAt = -1;
+        });
     }
 
     /** Whether the reticle is held up. */
