@@ -890,6 +890,14 @@ public class Camera2Module extends ICameraModule {
     @Nullable
     private VideoRecorder.SurfaceProvider mStreamProvider;
 
+    /**
+     * The frame streams sharing one stream's frames, once two have been attached at once, or
+     * null. They share until the last of them is let go, even after another stream has taken the
+     * sessions' place. Main thread only.
+     */
+    @Nullable
+    private SharedFrames mSharedFrames;
+
     /** The cameras that would not configure a still beside a stream, which are not asked again. */
     private final Set<String> mStillBesideStreamRefused = new HashSet<>();
 
@@ -4882,10 +4890,42 @@ public class Camera2Module extends ICameraModule {
     @MainThread
     @Override
     protected void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
-        mStreamProvider = surfaceProvider;
+        mStreamProvider = withFramesShared(surfaceProvider);
         if (!isRecording()) {
             setSession(newPictureSession());
         }
+    }
+
+    /**
+     * The stream sessions carry once another is attached. It takes the place of the one before,
+     * except that a frame stream attached beside another of the same format shares its frames,
+     * since a session has room for one stream and both would read the same frames: text
+     * recognition beside frame analysis, say.
+     */
+    @MainThread
+    @NonNull
+    private VideoRecorder.SurfaceProvider withFramesShared(
+            @NonNull VideoRecorder.SurfaceProvider attached) {
+        VideoRecorder.SurfaceProvider current = mStreamProvider;
+        if (current == attached || !(attached instanceof FrameStream.FrameSurfaceProvider)
+                || !(current instanceof FrameStream.FrameSurfaceProvider)) {
+            return attached;
+        }
+        FrameStream.FrameSurfaceProvider frames = (FrameStream.FrameSurfaceProvider) attached;
+        SharedFrames shared = mSharedFrames;
+        if (shared != null) {
+            if (current != shared || !shared.canShareWith(frames)) {
+                return attached;
+            }
+            shared.add(frames);
+            return shared;
+        }
+        FrameStream.FrameSurfaceProvider first = (FrameStream.FrameSurfaceProvider) current;
+        if (first.getImageFormat() != frames.getImageFormat()) {
+            return attached;
+        }
+        mSharedFrames = new SharedFrames(first, frames);
+        return mSharedFrames;
     }
 
     /** Lets the stream go, unless another has taken its place since. */
@@ -4914,6 +4954,22 @@ public class Camera2Module extends ICameraModule {
     @MainThread
     private void detachStream(@NonNull VideoRecorder.SurfaceProvider surfaceProvider,
             @NonNull Runnable released) {
+        SharedFrames shared = mSharedFrames;
+        if (shared != null && shared.remove(surfaceProvider)) {
+            if (!shared.isEmpty()) {
+                // The rest go on sharing the camera's frames, and this one is handed no more.
+                released.run();
+                return;
+            }
+            // The last of them, so the shared frames go as a stream of their own would, and
+            // close once the camera no longer fills them.
+            mSharedFrames = null;
+            detachStream(shared, () -> {
+                shared.close();
+                released.run();
+            });
+            return;
+        }
         for (Session session : new Session[] {mActiveSession, mRegisteringSession}) {
             if (session instanceof VideoSession
                     && ((VideoSession) session).feedsStream(surfaceProvider)) {
