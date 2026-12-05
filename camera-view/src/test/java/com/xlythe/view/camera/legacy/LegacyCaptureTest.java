@@ -855,7 +855,7 @@ public class LegacyCaptureTest {
 
     /**
      * A recording turns the camera's preview callback off, and whatever reads preview frames gets
-     * them again once it stops, without the camera being reopened.
+     * them again once the recording is reported, without the camera being reopened.
      */
     @Test
     @Config(shadows = ShadowRecordingCamera.class)
@@ -878,9 +878,11 @@ public class LegacyCaptureTest {
         assertEquals("the recording has the camera's frames", 1, frames.get());
         module.stopRecording();
         idle();
+        // As the view does once the recording's file has reached its listener.
+        module.onVideoReported();
         camera.deliverPreviewFrame(frame);
 
-        assertEquals("frames flow again once the recording stops", 2, frames.get());
+        assertEquals("frames flow again once the recording is reported", 2, frames.get());
     }
 
     /** Every quality picks a profile, and the fall-through has to land somewhere. */

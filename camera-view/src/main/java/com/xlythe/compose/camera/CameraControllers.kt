@@ -191,6 +191,9 @@ internal class HoistedCameraController : CameraController {
         target("rejectVideo")?.rejectVideo()
     }
 
+    @Deprecated("Set CameraSettings.detections to Suggestion.BARCODE and take Camera's " +
+        "onSuggestions.")
+    @Suppress("DEPRECATION")
     override fun enterBarcodeScanner(listener: (List<Barcode>) -> Unit,
             @Barcode.Format vararg formats: Int) {
         target("enterBarcodeScanner")?.enterBarcodeScanner(listener, *formats)
