@@ -135,14 +135,17 @@ class StreamSession extends PictureSession {
         // takes the record template. Beside the record template a camera may take its pictures
         // as video snapshots rather than from the frames it already holds: a Pixel 6 Pro took
         // them 120 ms later, which frames for analysis have no reason to cost.
-        boolean frames = carriesFrames();
-        CaptureRequest.Builder builder = device.createCaptureRequest(
-                frames ? CameraDevice.TEMPLATE_PREVIEW : CameraDevice.TEMPLATE_RECORD);
-        builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, frames
-                ? CameraMetadata.CONTROL_CAPTURE_INTENT_PREVIEW
-                : CameraMetadata.CONTROL_CAPTURE_INTENT_VIDEO_RECORD);
+        CaptureRequest.Builder builder;
+        if (carriesFrames()) {
+            builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT,
+                    CameraMetadata.CONTROL_CAPTURE_INTENT_PREVIEW);
+        } else {
+            builder = newRecordingRequestBuilder(device, true /* namesRecordIntent */);
+        }
         builder.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO);
         applyAeMode(builder, false /* withFlashStrategy */);
+        applyAeTargetFpsRange(builder);
         applyManualExposure(builder, THIRTIETH_NANOS);
         applyExposureCompensation(builder);
         applyManualFocus(builder);
@@ -197,6 +200,10 @@ class StreamSession extends PictureSession {
         final VideoRecorder.SurfaceProvider mSurfaceProvider;
         /** The preview, whose size the stream takes when it sets no cap. */
         private final CameraSurface mPreviewSurface;
+        /** What the stream handed over for this session, or null before it is asked. */
+        @Nullable private Surface mSurface;
+        /** The size the stream was asked for {@link #mSurface} at. */
+        @Nullable private Size mAskedSize;
 
         StreamSurface(Camera2Module camera2Module, VideoRecorder.SurfaceProvider surfaceProvider, CameraSurface previewSurface) {
             super(camera2Module);
@@ -217,7 +224,14 @@ class StreamSession extends PictureSession {
             // The caller is sending this somewhere the preview resolution will not fit. Take the
             // largest size the camera can feed MediaCodec within the bound, since an arbitrary
             // size is not guaranteed to configure.
-            Size[] supported = map.getOutputSizes(MediaCodec.class);
+            Size[] supported = mCameraView.outputSizes(Camera2Quirks.Output.PRIVATE,
+                    map.getOutputSizes(MediaCodec.class));
+            Size verified = mCameraView.verifiedSize(Camera2Quirks.Output.PRIVATE);
+            if (verified != null && fits(verified, maxSize)) {
+                // The size CameraX tested on a phone whose outputs are cropped at others.
+                super.initialize(verified);
+                return;
+            }
             List<Size> candidates = filter(supported, maxSize);
             if (!candidates.isEmpty()) {
                 // The preview's shape where the camera offers it, as CameraX picks: a camera crops
@@ -258,9 +272,19 @@ class StreamSession extends PictureSession {
             return same;
         }
 
+        /**
+         * The surface for this session, asked for once: the stream takes another ask as a camera
+         * starting afresh, perhaps on another lens, and sends a key frame for it. Asked again only
+         * if the size changes.
+         */
         @Override
-        Surface getSurface() {
-            return mSurfaceProvider.getSurface(getWidth(), getHeight(), mCameraView.getSensorOrientation(), mCameraView.isUsingFrontFacingCamera());
+        synchronized Surface getSurface() {
+            if (mSurface == null || !mSize.equals(mAskedSize)) {
+                mSurface = mSurfaceProvider.getSurface(getWidth(), getHeight(),
+                        mCameraView.getSensorOrientation(), mCameraView.isUsingFrontFacingCamera());
+                mAskedSize = mSize;
+            }
+            return mSurface;
         }
 
         @Override

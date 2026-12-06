@@ -35,6 +35,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.xlythe.view.camera.AudioProcessor
 import com.xlythe.view.camera.Barcode
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.Bracket
@@ -1711,6 +1712,9 @@ private fun Extension.toCameraView() = when (this) {
  *  parameters rather than settings.
  * @param cameraTextureProvider Creates the texture the camera writes its frames into, or null for
  *  the library's own.
+ * @param audioProcessor Changes the sound from the camera's microphone on its way to recordings
+ *  and streams that start afterwards, after [CameraSettings.voice] and [CameraSettings.pitch]
+ *  and before [CameraSettings.audioGain], or null to leave it as it is. See [AudioProcessor].
  * @param onShutter Called as a picture is exposed, before it is saved.
  * @param onImageCaptured Receives a picture from [CameraController.takePicture] given a file.
  * @param onImageSaved Receives where a picture from [CameraController.takePicture] without a file
@@ -1752,6 +1756,7 @@ fun Camera(
     modifier: Modifier = Modifier,
     frameRenderer: FrameRenderer? = null,
     cameraTextureProvider: CameraTextureProvider? = null,
+    audioProcessor: AudioProcessor? = null,
     onShutter: () -> Unit = {},
     onImageConfirmation: () -> Unit = {},
     onImageCaptured: (file: File) -> Unit = {},
@@ -1855,6 +1860,7 @@ fun Camera(
         windNoiseReductionEnabled = settings.windNoiseReductionEnabled,
         voice = settings.voice,
         pitch = settings.pitch,
+        audioProcessor = audioProcessor,
         onAudioLevel = onAudioLevel,
         exposureLocked = settings.exposureLocked,
         whiteBalanceLocked = settings.whiteBalanceLocked,
@@ -2790,6 +2796,7 @@ private fun CameraImpl(
     windNoiseReductionEnabled: Boolean = false,
     @CameraView.Voice voice: Int = CameraView.VOICE_NONE,
     pitch: Float = 1f,
+    audioProcessor: AudioProcessor? = null,
     onAudioLevel: ((peakDbfs: Float, rmsDbfs: Float) -> Unit)? = null,
     exposureLocked: Boolean = false,
     whiteBalanceLocked: Boolean = false,
@@ -3158,6 +3165,7 @@ private fun CameraImpl(
         view.isWindNoiseReductionEnabled = windNoiseReductionEnabled
         view.voice = voice
         view.pitch = pitch
+        view.audioProcessor = audioProcessor
         view.setOnAudioLevelListener(if (onAudioLevel != null) audioLevelListener else null)
         if (view.isExposureLocked != exposureLocked) {
             view.isExposureLocked = exposureLocked

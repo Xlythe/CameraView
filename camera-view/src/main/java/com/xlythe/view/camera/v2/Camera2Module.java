@@ -892,6 +892,14 @@ public class Camera2Module extends ICameraModule {
     @Nullable
     private VideoRecorder.SurfaceProvider mStreamProvider;
 
+    /**
+     * The frame streams sharing one stream's frames, once two have been attached at once, or
+     * null. They share until the last of them is let go, even after another stream has taken the
+     * sessions' place. Main thread only.
+     */
+    @Nullable
+    private SharedFrames mSharedFrames;
+
     /** The cameras that would not configure a still beside a stream, which are not asked again. */
     private final Set<String> mStillBesideStreamRefused = new HashSet<>();
 
@@ -1067,6 +1075,23 @@ public class Camera2Module extends ICameraModule {
     };
 
     /**
+     * The device {@link #closeCameraResources} or a finished picture last let go of, until it
+     * reports onClosed; null once it has. Before API 23 an open waits for it.
+     */
+    @Nullable
+    private CameraDevice mClosingDevice;
+
+    /** What waits for {@link #mClosingDevice} to report onClosed: see {@link #runOnceClosed}. */
+    private final List<Runnable> mOnceClosed = new ArrayList<>();
+
+    /**
+     * How long an open before API 23 waits for the device before it to close. A little over the
+     * 4 s a LEGACY camera's close spends waiting for requests that never finish, the longest a
+     * close takes short of a stalled HAL.
+     */
+    private static final long CLOSE_WAIT_TIMEOUT_MILLIS = 5000;
+
+    /**
      * Generation to open after the previous Camera2 device reports that it has fully closed, or
      * zero when no lens switch is waiting for device release.
      */
@@ -1075,6 +1100,13 @@ public class Camera2Module extends ICameraModule {
     /** Camera2 device whose onClosed callback is allowed to complete a pending lens switch. */
     @Nullable
     private CameraDevice mPendingCloseDevice;
+
+    /**
+     * The session the camera is being closed and opened again for, on a phone where a new session
+     * on an open camera crashes it, which the camera starts once it opens; null otherwise.
+     */
+    @Nullable
+    private Session mSessionAfterReopen;
 
     /** A camera kept open after it was closed, for a picture whose shutter had fired, or null. */
     @Nullable
@@ -1127,7 +1159,9 @@ public class Camera2Module extends ICameraModule {
 
                 mBusyRetry.cancel();
                 mCameraDevice = cameraDevice;
-                setSession(newPictureSession());
+                Session reopenedFor = mSessionAfterReopen;
+                mSessionAfterReopen = null;
+                setSession(reopenedFor != null ? reopenedFor : newPictureSession());
             }
 
             @Override
@@ -1150,6 +1184,10 @@ public class Camera2Module extends ICameraModule {
 
             @Override
             public void onClosed(@NonNull CameraDevice cameraDevice) {
+                if (cameraDevice == mClosingDevice) {
+                    mClosingDevice = null;
+                    runWhatWaitedForTheClose();
+                }
                 int pendingGeneration = mPendingOpenGeneration;
                 if (pendingGeneration == 0 || cameraDevice != mPendingCloseDevice) {
                     return;
@@ -1309,6 +1347,13 @@ public class Camera2Module extends ICameraModule {
         // close: a recording started as a stream comes or goes, say, outranks the session the
         // stream asked for.
         mNextSession = null;
+        if (mIsOpen && mCameraDevice == null && mSessionAfterReopen != null) {
+            // The camera is closing to open again for a session; this newer one takes its place,
+            // as it would have followed it on a camera that stays open.
+            closeSession(mSessionAfterReopen);
+            mSessionAfterReopen = requested;
+            return;
+        }
         if (!mIsOpen || mCameraDevice == null) {
             if (DEBUG) Log.w(TAG, "Cannot start a session without an open CameraDevice");
             closeSession(requested);
@@ -1328,12 +1373,20 @@ public class Camera2Module extends ICameraModule {
         try {
             // Clean up any previous sessions
             boolean hasPreviousState = false;
+            boolean photoMode = (Build.VERSION.SDK_INT >= 31
+                    && (session instanceof ExtensionSession
+                            || mActiveSession instanceof ExtensionSession
+                            || mRegisteringSession instanceof ExtensionSession));
             if (mCaptureSession != null) {
                 mCaptureSession.stopRepeating();
-                try {
-                    mCaptureSession.abortCaptures();
-                } catch (CameraAccessException | RuntimeException e) {
-                    Log.e(TAG, "Failed to abort captures", e);
+                // Aborting gets the next session configured sooner, but on a few phones it
+                // crashes the camera, so there the old session finishes its captures first.
+                if (!Camera2Quirks.ABORT_CAPTURES_CRASHES.matches(getCameraCharacteristics())) {
+                    try {
+                        mCaptureSession.abortCaptures();
+                    } catch (CameraAccessException | RuntimeException e) {
+                        Log.e(TAG, "Failed to abort captures", e);
+                    }
                 }
                 mCaptureSession.close();
                 mCaptureSession = null;
@@ -1360,14 +1413,18 @@ public class Camera2Module extends ICameraModule {
                 hasPreviousState = true;
             }
             if (hasPreviousState) {
-                mNextSession = session;
-                mHandler.post(() -> {
-                    if (mNextSession != session) {
-                        closeSession(session);
-                        return;
-                    }
-                    setSession(session);
-                });
+                if (Camera2Quirks.reopensForNewSession(getCameraCharacteristics(), photoMode)) {
+                    reopenFor(session);
+                } else {
+                    mNextSession = session;
+                    mHandler.post(() -> {
+                        if (mNextSession != session) {
+                            closeSession(session);
+                            return;
+                        }
+                        setSession(session);
+                    });
+                }
                 return;
             }
 
@@ -1457,6 +1514,27 @@ public class Camera2Module extends ICameraModule {
             }
             failSession(session, null, "Failed to create capture session", e);
         }
+    }
+
+    /**
+     * Closes the camera and opens it again for a session, as a lens switch does, on a phone where
+     * a new session on an open camera crashes or stalls it. The session starts once the camera
+     * opens again; the camera is still wanted all the while, so nothing is reported closed.
+     */
+    @MainThread
+    private void reopenFor(@NonNull Session session) {
+        CameraDevice device = mCameraDevice;
+        if (device == null) {
+            mHandler.post(() -> setSession(session));
+            return;
+        }
+        Log.d(TAG, "Opening the camera again for " + session.getClass().getSimpleName());
+        mCameraDevice = null;
+        mSessionAfterReopen = session;
+        int generation = ++mGeneration;
+        mPendingOpenGeneration = generation;
+        mPendingCloseDevice = device;
+        DeviceCloser.close(device);
     }
 
     /** Whether a session was built beside a stream other than the one attached now. */
@@ -2126,8 +2204,12 @@ public class Camera2Module extends ICameraModule {
         mRegisteringSession = null;
         mActiveSession = null;
         mCameraDevice = null;
+        dropSessionAfterReopen();
 
         if (captureSession != null) {
+            if (cameraDevice != null && abortsBeforeClosing(cameraDevice)) {
+                abortCapturesBeforeClosing(captureSession);
+            }
             try {
                 captureSession.close();
             } catch (RuntimeException e) {
@@ -2141,10 +2223,100 @@ public class Camera2Module extends ICameraModule {
         if (cameraDevice != null) {
             // Off the main thread, and not waited for: closing returns only once the HAL has torn
             // the device down, which a stalled one never does. A lens switch waits for onClosed.
+            mClosingDevice = cameraDevice;
             DeviceCloser.close(cameraDevice);
         }
         mIsPaused = false;
         mIsRecording = false;
+    }
+
+    /**
+     * Whether a closing session is aborted first: on a LEGACY camera, except on a phone whose
+     * camera crashes on an abort, which closes as before, as it swaps sessions without one.
+     */
+    @AnyThread
+    private boolean abortsBeforeClosing(@NonNull CameraDevice device) {
+        CameraCharacteristics characteristics = characteristicsOf(device);
+        return isLegacy(characteristics)
+                && !Camera2Quirks.ABORT_CAPTURES_CRASHES.matches(characteristics);
+    }
+
+    /** A device's characteristics, or null when they cannot be read. */
+    @AnyThread
+    @Nullable
+    private CameraCharacteristics characteristicsOf(@NonNull CameraDevice device) {
+        try {
+            return mCameraManager.getCameraCharacteristics(device.getId());
+        } catch (CameraAccessException | RuntimeException e) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its characteristics", e);
+            return null;
+        }
+    }
+
+    /**
+     * Whether a camera is LEGACY: the old camera HAL behind the framework's shim, which draws each
+     * frame into the session's surfaces itself, on a GL thread of its own.
+     */
+    @AnyThread
+    private static boolean isLegacy(@Nullable CameraCharacteristics characteristics) {
+        Integer level = characteristics == null
+                ? null : characteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+        return level != null && level == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY;
+    }
+
+    /**
+     * Runs once a LEGACY camera that is closing reports onClosed, and at once otherwise.
+     *
+     * <p>The shim may be drawing one last frame as the camera closes, and the view's texture
+     * going from under it puts the device in error. Its close no longer waits on that, but the
+     * error is still logged and reported to a device being let go. If onClosed never comes, as
+     * from a stalled HAL, it runs after {@link #CLOSE_WAIT_TIMEOUT_MILLIS} anyway.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    @Override
+    protected void runOnceClosed(@NonNull Runnable closed) {
+        CameraDevice closing = mClosingDevice;
+        if (closing == null || !isLegacy(characteristicsOf(closing))) {
+            closed.run();
+            return;
+        }
+        mOnceClosed.add(closed);
+        mHandler.postDelayed(() -> {
+            if (mOnceClosed.remove(closed)) {
+                Log.w(TAG, "The camera never reported closing; letting its surfaces go anyway");
+                closed.run();
+            }
+        }, CLOSE_WAIT_TIMEOUT_MILLIS);
+    }
+
+    /** Runs what waited for the closing device to report onClosed. */
+    @MainThread
+    private void runWhatWaitedForTheClose() {
+        List<Runnable> waiting = new ArrayList<>(mOnceClosed);
+        mOnceClosed.clear();
+        for (Runnable closed : waiting) {
+            closed.run();
+        }
+    }
+
+    /**
+     * Stops a LEGACY camera's session drawing before its surfaces are released, as a session swap
+     * does.
+     *
+     * <p>A closed session still finishes the requests it has queued, and the shim draws each into
+     * surfaces released straight after. The shim then puts the device in error, and its close
+     * waits 4 s for those requests. Aborted, they are neither drawn nor waited for. The shim's
+     * abort is the framework's own code rather than the HAL's flush.</p>
+     */
+    @MainThread
+    private static void abortCapturesBeforeClosing(@NonNull CameraCaptureSession session) {
+        try {
+            session.stopRepeating();
+            session.abortCaptures();
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.w(TAG, "Failed to abort the captures of a closing session", e);
+        }
     }
 
     /**
@@ -2168,6 +2340,7 @@ public class Camera2Module extends ICameraModule {
         if (mPictureDrain != null) {
             mPictureDrain.finish();
         }
+        dropSessionAfterReopen();
         Session registeringSession = mRegisteringSession;
         mCaptureSession = null;
         mRegisteringSession = null;
@@ -2181,6 +2354,14 @@ public class Camera2Module extends ICameraModule {
         mPictureDrain.start();
         mIsPaused = false;
         mIsRecording = false;
+    }
+
+    /** Gives up the session a reopening camera was to start, for a camera no longer opening. */
+    @MainThread
+    private void dropSessionAfterReopen() {
+        Session session = mSessionAfterReopen;
+        mSessionAfterReopen = null;
+        closeSession(session);
     }
 
     /** Whether the open camera is finishing a picture whose shutter has fired. */
@@ -2213,9 +2394,35 @@ public class Camera2Module extends ICameraModule {
             // that one to close, as a lens switch does.
             mPendingOpenGeneration = generation;
             mPendingCloseDevice = mPictureDrain.mDevice;
+        } else if (Build.VERSION.SDK_INT < 23 && mClosingDevice != null) {
+            openOnceClosed(generation, mClosingDevice);
         } else {
             openCamera(generation);
         }
+    }
+
+    /**
+     * Opens the camera once a device still closing reports onClosed.
+     *
+     * <p>Before API 23 the camera service turns away a second client of a camera that still has
+     * one, where later versions evict the first, so an open straight after a close is refused
+     * until that close ends. If onClosed never comes, as from a stalled HAL, the camera opens
+     * anyway after {@link #CLOSE_WAIT_TIMEOUT_MILLIS}, and is refused and tried again as it was
+     * before it waited, rather than left opening with no end.</p>
+     */
+    @MainThread
+    private void openOnceClosed(int generation, @NonNull CameraDevice closing) {
+        mPendingOpenGeneration = generation;
+        mPendingCloseDevice = closing;
+        mHandler.postDelayed(() -> {
+            if (mIsOpen && generation == mGeneration && mPendingOpenGeneration == generation
+                    && mPendingCloseDevice == closing) {
+                Log.w(TAG, "The camera before never reported closing; opening anyway");
+                mPendingOpenGeneration = 0;
+                mPendingCloseDevice = null;
+                openCamera(generation);
+            }
+        }, CLOSE_WAIT_TIMEOUT_MILLIS);
     }
 
     @Override
@@ -2781,6 +2988,33 @@ public class Camera2Module extends ICameraModule {
         return Collections.emptySet();
     }
 
+    /**
+     * Whether the active camera may be streaming from its ultra-wide lens: a physical camera that
+     * sits below 1 on the logical camera's zoom scale. Anything that can't be told, which includes
+     * a camera that hasn't said which lens it streams from, counts as may be, as CameraX counts
+     * it, since the answer only decides whether a workaround applies.
+     *
+     * @param physicalCameraId the lens the preview last said it streamed from, or null
+     */
+    boolean mayBeOnUltraWide(@Nullable String physicalCameraId) {
+        if (physicalCameraId == null) {
+            return true;
+        }
+        try {
+            CameraCharacteristics logical =
+                    mCameraManager.getCameraCharacteristics(getActiveCamera());
+            CameraCharacteristics physical =
+                    mCameraManager.getCameraCharacteristics(physicalCameraId);
+            float stop = ZoomMath.lensStop(defaultFocalLength(physical), sensorWidth(physical),
+                    defaultFocalLength(logical), sensorWidth(logical));
+            // A lens that publishes no optics sits at 0, which counts too.
+            return stop < 1f;
+        } catch (CameraAccessException | RuntimeException e) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its lens " + physicalCameraId, e);
+            return true;
+        }
+    }
+
     /** The lens a zoom ratio of 1 means, which is the first a camera lists. See fieldOfView. */
     private static float defaultFocalLength(@NonNull CameraCharacteristics characteristics) {
         float[] focalLengths =
@@ -2907,7 +3141,8 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
-     * The camera's usable zoom ratio range, or null when the control is unavailable.
+     * The camera's usable zoom ratio range, or null when the control is unavailable or the camera
+     * cannot report it.
      *
      * <p>CONTROL_ZOOM_RATIO_RANGE arrives in API 30. A lower bound below one means the logical
      * camera has a wider physical lens to switch to.</p>
@@ -2917,7 +3152,20 @@ public class Camera2Module extends ICameraModule {
         if (Build.VERSION.SDK_INT < 30) {
             return null;
         }
-        Range<Float> range = characteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+        Range<Float> range;
+        try {
+            range = characteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+        } catch (AssertionError error) {
+            // A few phones throw here instead of answering, and nothing that reads a
+            // characteristic expects an Error. We catch it on every phone, as CameraX does, and
+            // zoom by cropping instead; the quirk only says whether the phone is known to throw.
+            if (Camera2Quirks.ZOOM_RATIO_RANGE_THROWS.matches(characteristics)) {
+                if (DEBUG) Log.d(TAG, "This phone cannot report its zoom ratio range", error);
+            } else {
+                Log.w(TAG, "The camera failed to report its zoom ratio range", error);
+            }
+            return null;
+        }
         if (range == null || range.getUpper() <= range.getLower()) {
             return null;
         }
@@ -4072,8 +4320,13 @@ public class Camera2Module extends ICameraModule {
     protected boolean writesPictureFormat(CameraView.PictureFormat format) {
         if (format == CameraView.PictureFormat.RAW
                 || format == CameraView.PictureFormat.RAW_JPEG) {
-            // A drawn picture is a JPEG, so there is no sensor frame to write a DNG from.
-            return !isDrawingFrames() && writesRaw(getCameraCharacteristics());
+            // A drawn picture is a JPEG, so there is no sensor frame to write a DNG from. A few
+            // phones say they write RAW and get it wrong, or fail to write it beside a JPEG.
+            CameraCharacteristics characteristics = getCameraCharacteristics();
+            return !isDrawingFrames() && writesRaw(characteristics)
+                    && !Camera2Quirks.RAW_IS_BROKEN.matches(characteristics)
+                    && (format == CameraView.PictureFormat.RAW
+                            || !Camera2Quirks.RAW_BESIDE_JPEG_FAILS.matches(characteristics));
         }
         if (format == CameraView.PictureFormat.HEIF) {
             // The camera's own, or else encoded from its JPEG.
@@ -4171,6 +4424,46 @@ public class Camera2Module extends ICameraModule {
             }
         }
         return false;
+    }
+
+    /**
+     * The sizes the active camera offers an output, with the ones this phone gets wrong left out
+     * and the ones it leaves out put back; on every other phone, the sizes given.
+     */
+    @NonNull
+    Size[] outputSizes(@NonNull Camera2Quirks.Output output, @Nullable Size[] sizes) {
+        return Camera2Quirks.outputSizes(
+                getCameraCharacteristics(), activeCameraOrDefault(), output, sizes);
+    }
+
+    /**
+     * The sizes the active camera offers a recording, with the ones this phone gets wrong, or
+     * records wrong, left out; on every other phone, the sizes given.
+     */
+    @NonNull
+    Size[] recordingSizes(@Nullable Size[] sizes) {
+        return Camera2Quirks.recordingSizes(
+                getCameraCharacteristics(), activeCameraOrDefault(), sizes);
+    }
+
+    /**
+     * The size an output takes on a phone whose outputs are cropped at any size but the one
+     * CameraX tested; null on every other phone.
+     */
+    @Nullable
+    Size verifiedSize(@NonNull Camera2Quirks.Output output) {
+        return Camera2Quirks.verifiedSize(getCameraCharacteristics(), output);
+    }
+
+    /** The active camera's id, or the default camera's, which is 0, when it can't be read. */
+    @NonNull
+    private String activeCameraOrDefault() {
+        try {
+            return getActiveCamera();
+        } catch (CameraAccessException | RuntimeException error) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its id", error);
+            return "0";
+        }
     }
 
     /**
@@ -4303,6 +4596,10 @@ public class Camera2Module extends ICameraModule {
     @VisibleForTesting
     static boolean writesUltraHdr(
             CameraCharacteristics characteristics, CameraView.ColorSpace colorSpace) {
+        // A Pixel whose build doesn't report the fix gives its Ultra HDR an abnormal colour tone.
+        if (Camera2Quirks.ULTRA_HDR_TONE_WRONG.matches(characteristics)) {
+            return false;
+        }
         StreamConfigurationMap map =
                 characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
         Size[] sizes = map == null ? null : map.getOutputSizes(ImageFormat.JPEG_R);
@@ -4452,7 +4749,8 @@ public class Camera2Module extends ICameraModule {
      * together from LIMITED hardware upwards - that combination is what a camera app's
      * video-snapshot button uses - with the still no larger than the recording. LEGACY hardware
      * guarantees nothing of the sort, and a session it cannot configure costs the recording as
-     * well as the picture, so there it records without one.</p>
+     * well as the picture, so there it records without one. So does a phone known to lose a
+     * picture taken beside a recording.</p>
      */
     @Override
     public boolean isSnapshotWhileRecordingSupported() {
@@ -4539,10 +4837,14 @@ public class Camera2Module extends ICameraModule {
 
     boolean isRecordingSnapshotSupported() {
         try {
-            Integer level = mCameraManager.getCameraCharacteristics(getActiveCamera())
-                    .get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+            CameraCharacteristics characteristics =
+                    mCameraManager.getCameraCharacteristics(getActiveCamera());
+            Integer level =
+                    characteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
             return level != null
-                    && level != CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY;
+                    && level != CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY
+                    && !Camera2Quirks.STILL_FAILS_BESIDE_RECORDING.matches(characteristics)
+                    && !Camera2Quirks.STILL_FAILS_BESIDE_FRONT_RECORDING.matches(characteristics);
         } catch (CameraAccessException | RuntimeException error) {
             if (DEBUG) Log.d(TAG, "Camera cannot report its hardware level", error);
             return false;
@@ -5030,10 +5332,42 @@ public class Camera2Module extends ICameraModule {
     @MainThread
     @Override
     protected void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
-        mStreamProvider = surfaceProvider;
+        mStreamProvider = withFramesShared(surfaceProvider);
         if (!isRecording()) {
             setSession(newPictureSession());
         }
+    }
+
+    /**
+     * The stream sessions carry once another is attached. It takes the place of the one before,
+     * except that a frame stream attached beside another of the same format shares its frames,
+     * since a session has room for one stream and both would read the same frames: text
+     * recognition beside frame analysis, say.
+     */
+    @MainThread
+    @NonNull
+    private VideoRecorder.SurfaceProvider withFramesShared(
+            @NonNull VideoRecorder.SurfaceProvider attached) {
+        VideoRecorder.SurfaceProvider current = mStreamProvider;
+        if (current == attached || !(attached instanceof FrameStream.FrameSurfaceProvider)
+                || !(current instanceof FrameStream.FrameSurfaceProvider)) {
+            return attached;
+        }
+        FrameStream.FrameSurfaceProvider frames = (FrameStream.FrameSurfaceProvider) attached;
+        SharedFrames shared = mSharedFrames;
+        if (shared != null) {
+            if (current != shared || !shared.canShareWith(frames)) {
+                return attached;
+            }
+            shared.add(frames);
+            return shared;
+        }
+        FrameStream.FrameSurfaceProvider first = (FrameStream.FrameSurfaceProvider) current;
+        if (first.getImageFormat() != frames.getImageFormat()) {
+            return attached;
+        }
+        mSharedFrames = new SharedFrames(first, frames);
+        return mSharedFrames;
     }
 
     /** Lets the stream go, unless another has taken its place since. */
@@ -5062,6 +5396,22 @@ public class Camera2Module extends ICameraModule {
     @MainThread
     private void detachStream(@NonNull VideoRecorder.SurfaceProvider surfaceProvider,
             @NonNull Runnable released) {
+        SharedFrames shared = mSharedFrames;
+        if (shared != null && shared.remove(surfaceProvider)) {
+            if (!shared.isEmpty()) {
+                // The rest go on sharing the camera's frames, and this one is handed no more.
+                released.run();
+                return;
+            }
+            // The last of them, so the shared frames go as a stream of their own would, and
+            // close once the camera no longer fills them.
+            mSharedFrames = null;
+            detachStream(shared, () -> {
+                shared.close();
+                released.run();
+            });
+            return;
+        }
         for (Session session : new Session[] {mActiveSession, mRegisteringSession}) {
             if (session instanceof VideoSession
                     && ((VideoSession) session).feedsStream(surfaceProvider)) {
@@ -5501,6 +5851,7 @@ public class Camera2Module extends ICameraModule {
             closeSession(mSession);
             // Off the main thread, as every close is: a lens switch or an open waiting on this
             // device hears of it through onClosed.
+            mClosingDevice = mDevice;
             DeviceCloser.close(mDevice);
         }
     }

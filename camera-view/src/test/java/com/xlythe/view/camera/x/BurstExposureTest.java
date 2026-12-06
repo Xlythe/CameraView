@@ -3,6 +3,7 @@ package com.xlythe.view.camera.x;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -76,9 +77,10 @@ public final class BurstExposureTest {
         assertNotNull(secondMotion);
         assertEquals(1_000_000, firstMotion.get(0).getValues()[0], 0);
         assertEquals(9_000_000, firstMotion.get(0).getValues()[1], 0);
-        // Each has the reading in the middle of its own exposure, 0.5 ms into it.
-        assertEquals(500, firstMotion.get(1).getTime(TimeUnit.MICROSECONDS));
-        assertEquals(500, secondMotion.get(1).getTime(TimeUnit.MICROSECONDS));
+        // Each has the reading in the middle of its own exposure, 0.5 ms into it. The second also
+        // keeps the first's reading as the nearest one before its exposure.
+        assertTrue(hasSampleAt(firstMotion, 500));
+        assertTrue(hasSampleAt(secondMotion, 500));
     }
 
     @Test
@@ -125,5 +127,15 @@ public final class BurstExposureTest {
         when(result.get(CaptureResult.SENSOR_EXPOSURE_TIME)).thenReturn(exposureNs);
         when(result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW)).thenReturn(skewNs);
         return result;
+    }
+
+    /** Whether the motion has a reading this many microseconds into the exposure. */
+    private static boolean hasSampleAt(List<MediaTags.MotionSample> motion, long timeUs) {
+        for (int i = 1; i < motion.size(); i++) {
+            if (motion.get(i).getTime(TimeUnit.MICROSECONDS) == timeUs) {
+                return true;
+            }
+        }
+        return false;
     }
 }
