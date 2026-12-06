@@ -72,13 +72,19 @@ public final class CameraFragmentPermissionDeviceTest {
     private static final long NO_DIALOG_MILLIS = 3_000;
     /** The permission dialog's button that allows while the app is in use. */
     private static final String ALLOW = "permission_allow_foreground_only_button";
-    /** The permission dialog's button that turns the permission down. */
-    private static final String DENY = "permission_deny_button";
+    /**
+     * The permission dialog's buttons that turn the permission down: the first time, and once it
+     * has been turned down before.
+     */
+    private static final String[] DENY =
+            {"permission_deny_button", "permission_deny_and_dont_ask_again_button"};
 
     @Before
     public void startWithNothingGranted() {
         DeviceState.assumeATestableCamera();
         Assume.assumeTrue("the dialogs start at API 23", Build.VERSION.SDK_INT >= 23);
+        Assume.assumeTrue("the dialogs are told apart by their English words",
+                Locale.getDefault().getLanguage().equals("en"));
         Context context = ApplicationProvider.getApplicationContext();
         Assume.assumeFalse("install the test without granting permissions (no -g), and revoke"
                         + " them between tests",
@@ -98,14 +104,14 @@ public final class CameraFragmentPermissionDeviceTest {
         try (ActivityScenario<FragmentTestActivity> scenario =
                      ActivityScenario.launch(FragmentTestActivity.class)) {
             TestCameraFragment fragment = fragmentOf(scenario);
-            answerThePrompt(scenario, fragment, ALLOW, DENY);
+            answerThePrompt(scenario, fragment, true, false);
             assertTrue(granted(context, Manifest.permission.CAMERA));
             assertFalse(granted(context, Manifest.permission.RECORD_AUDIO));
             assertCameraShown(scenario, fragment);
 
             // The first hold asks for the microphone again, in the system's dialog.
             hold(scenario, fragment, 0);
-            answerDialog(ALLOW);
+            answerTheMicrophone(true);
             awaitResults(fragment, 2);
             assertEquals(Arrays.asList(Manifest.permission.RECORD_AUDIO),
                     Arrays.asList(fragment.lastResultPermissions.get()));
@@ -127,7 +133,7 @@ public final class CameraFragmentPermissionDeviceTest {
         try (ActivityScenario<FragmentTestActivity> scenario =
                      ActivityScenario.launch(FragmentTestActivity.class)) {
             TestCameraFragment fragment = fragmentOf(scenario);
-            answerThePrompt(scenario, fragment, ALLOW, ALLOW);
+            answerThePrompt(scenario, fragment, true, true);
             assertTrue(granted(context, Manifest.permission.CAMERA));
             assertTrue(granted(context, Manifest.permission.RECORD_AUDIO));
             assertCameraShown(scenario, fragment);
@@ -148,12 +154,12 @@ public final class CameraFragmentPermissionDeviceTest {
         try (ActivityScenario<FragmentTestActivity> scenario =
                      ActivityScenario.launch(FragmentTestActivity.class)) {
             TestCameraFragment fragment = fragmentOf(scenario);
-            answerThePrompt(scenario, fragment, ALLOW, DENY);
+            answerThePrompt(scenario, fragment, true, false);
             assertCameraShown(scenario, fragment);
 
             // The second refusal, in the dialog the first hold brings up, takes nothing.
             hold(scenario, fragment, 0);
-            answerDialog(DENY);
+            answerTheMicrophone(false);
             awaitResults(fragment, 2);
             assertFalse(granted(context, Manifest.permission.RECORD_AUDIO));
             awaitCameraOpen(scenario, fragment);
@@ -188,12 +194,11 @@ public final class CameraFragmentPermissionDeviceTest {
     }
 
     /**
-     * Taps the prompt and answers its dialogs: the camera's, the microphone's, then turns down
-     * whatever else it asks for.
+     * Taps the prompt and answers each dialog it brings up by what it asks for: the camera, the
+     * microphone, and anything else, which is turned down.
      */
     private static void answerThePrompt(@NonNull ActivityScenario<FragmentTestActivity> scenario,
-            @NonNull TestCameraFragment fragment, @NonNull String camera,
-            @NonNull String microphone) {
+            @NonNull TestCameraFragment fragment, boolean allowCamera, boolean allowMicrophone) {
         AtomicBoolean promptShown = new AtomicBoolean();
         scenario.onActivity(activity -> {
             View root = fragment.requireView();
@@ -202,51 +207,65 @@ public final class CameraFragmentPermissionDeviceTest {
             root.findViewById(R.id.request_permissions).performClick();
         });
         assertTrue("without the camera the prompt shows", promptShown.get());
-        answerDialog(camera);
-        answerDialog(microphone);
-        // Location, and media on API 33, are optional.
-        while (fragment.permissionResults.get() == 0 && answerDialogIfShown(DENY)) {
-            Log.i(TAG, "turned down an optional permission");
+        boolean askedForTheMicrophone = false;
+        long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+        while (fragment.permissionResults.get() == 0 && SystemClock.uptimeMillis() < deadline) {
+            String message = dialogMessage();
+            if (message == null) {
+                SystemClock.sleep(100);
+                continue;
+            }
+            String words = message.toLowerCase(Locale.US);
+            boolean microphone = words.contains("audio");
+            askedForTheMicrophone |= microphone;
+            tap(words.contains("pictures") ? allowCamera : microphone && allowMicrophone,
+                    message);
         }
         awaitResults(fragment, 1);
         Log.i(TAG, "the prompt asked for "
                 + Arrays.toString(fragment.lastResultPermissions.get()));
-        assertTrue("the prompt asks for the microphone with the camera",
-                Arrays.asList(fragment.lastResultPermissions.get())
-                        .contains(Manifest.permission.RECORD_AUDIO));
+        assertTrue("the prompt asks for the microphone with the camera", askedForTheMicrophone);
+        assertTrue(Arrays.asList(fragment.lastResultPermissions.get())
+                .contains(Manifest.permission.RECORD_AUDIO));
     }
 
-    /** Waits for the system's permission dialog and taps this button on it. */
-    private static void answerDialog(@NonNull String button) {
-        assertNotNull("the permission dialog shows with " + button,
-                awaitButton(button, TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS)));
-        assertTrue(answerDialogIfShown(button));
-    }
-
-    /**
-     * Taps this button on the permission dialog if one shows within a few seconds, and waits for
-     * the dialog to move on.
-     */
-    private static boolean answerDialogIfShown(@NonNull String button) {
-        AccessibilityNodeInfo node = awaitButton(button, NO_DIALOG_MILLIS);
-        if (node == null) {
-            return false;
+    /** Waits for the system's dialog to ask for the microphone, and answers it. */
+    private static void answerTheMicrophone(boolean allow) {
+        long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+        String message = dialogMessage();
+        while (message == null && SystemClock.uptimeMillis() < deadline) {
+            SystemClock.sleep(100);
+            message = dialogMessage();
         }
-        String before = dialogMessage();
-        Log.i(TAG, "tapping " + button + " on \"" + before + "\"");
-        assertTrue(node.performAction(AccessibilityNodeInfo.ACTION_CLICK));
+        assertNotNull("the system's dialog asks", message);
+        assertTrue("for the microphone: " + message,
+                message.toLowerCase(Locale.US).contains("audio"));
+        tap(allow, message);
+    }
+
+    /** Allows or turns down what the dialog showing this message asks, and waits for it to go. */
+    private static void tap(boolean allow, @NonNull String message) {
+        // The message can change a moment before the buttons under it are laid out.
+        long shown = SystemClock.uptimeMillis() + NO_DIALOG_MILLIS;
+        AccessibilityNodeInfo button = allow ? find(ALLOW) : find(DENY);
+        while (button == null && SystemClock.uptimeMillis() < shown) {
+            SystemClock.sleep(100);
+            button = allow ? find(ALLOW) : find(DENY);
+        }
+        assertNotNull((allow ? "allow" : "deny") + " on \"" + message + "\"", button);
+        Log.i(TAG, (allow ? "allowing" : "turning down") + " \"" + message + "\"");
+        assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK));
         long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
         while (SystemClock.uptimeMillis() < deadline) {
-            String now = dialogMessage();
-            if (now == null || !now.equals(before)) {
-                return true;
+            if (!message.equals(dialogMessage())) {
+                return;
             }
             SystemClock.sleep(100);
         }
-        throw new AssertionError("the dialog stayed on \"" + before + "\"");
+        throw new AssertionError("the dialog stayed on \"" + message + "\"");
     }
 
-    /** The permission dialog's message, or null once no dialog shows. */
+    /** The permission dialog's message, or null while no dialog shows. */
     @Nullable
     private static String dialogMessage() {
         AccessibilityNodeInfo message = find("permission_message");
@@ -254,28 +273,24 @@ public final class CameraFragmentPermissionDeviceTest {
                 : message.getText().toString();
     }
 
-    /** Waits up to this long for the permission dialog to show this button. */
-    @Nullable
-    private static AccessibilityNodeInfo awaitButton(@NonNull String button, long millis) {
+    /** Whether the permission dialog shows within this long. */
+    private static boolean sawADialog(long millis) {
         long deadline = SystemClock.uptimeMillis() + millis;
         while (SystemClock.uptimeMillis() < deadline) {
-            AccessibilityNodeInfo node = find(button);
-            if (node != null) {
-                return node;
+            if (dialogMessage() != null) {
+                return true;
             }
             SystemClock.sleep(100);
         }
-        return null;
+        return false;
     }
 
-    /** Whether the permission dialog shows within this long. */
-    private static boolean sawADialog(long millis) {
-        return awaitButton(DENY, millis) != null;
-    }
-
-    /** The node in the active window with this id, whatever package the dialog is built as. */
+    /**
+     * The node in the active window with one of these ids, whatever package the dialog is built
+     * as.
+     */
     @Nullable
-    private static AccessibilityNodeInfo find(@NonNull String id) {
+    private static AccessibilityNodeInfo find(@NonNull String... ids) {
         AccessibilityNodeInfo root = automation().getRootInActiveWindow();
         if (root == null) {
             return null;
@@ -285,8 +300,12 @@ public final class CameraFragmentPermissionDeviceTest {
         while (!nodes.isEmpty()) {
             AccessibilityNodeInfo node = nodes.poll();
             String name = node.getViewIdResourceName();
-            if (name != null && name.endsWith(":id/" + id) && node.isVisibleToUser()) {
-                return node;
+            if (name != null && node.isVisibleToUser()) {
+                for (String id : ids) {
+                    if (name.endsWith(":id/" + id)) {
+                        return node;
+                    }
+                }
             }
             for (int i = 0; i < node.getChildCount(); i++) {
                 AccessibilityNodeInfo child = node.getChild(i);
