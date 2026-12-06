@@ -34,6 +34,7 @@ import com.xlythe.view.camera.CameraErrors;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.ICameraModule;
+import com.xlythe.view.camera.MicrophoneDirections;
 import com.xlythe.view.camera.PictureCrop;
 import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.VideoFormats;
@@ -1187,6 +1188,10 @@ class VideoSession extends PictureSession {
                     if (Build.VERSION.SDK_INT >= 28) {
                         chooseInput(mMediaRecorder, mCameraView.getAudioInput());
                     }
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        MicrophoneDirections.choose(mMediaRecorder,
+                                mCameraView.getMicrophoneDirection());
+                    }
                 }
                 mMediaRecorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
                 int intCameraId = getIntCameraId();
@@ -1351,7 +1356,8 @@ class VideoSession extends PictureSession {
                 return;
             }
             try {
-                recorder.setSound(mCameraView.newSoundProcessor(), mCameraView.getAudioInput());
+                recorder.setSound(mCameraView.newSoundProcessor(), mCameraView.getAudioInput(),
+                        mCameraView.getMicrophoneDirection());
                 recorder.prepare();
                 mHlgRecorder = recorder;
                 mRecorderSurface = recorder.getSurface();

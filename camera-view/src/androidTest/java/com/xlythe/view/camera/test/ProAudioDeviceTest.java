@@ -353,6 +353,23 @@ public final class ProAudioDeviceTest {
                 recorded.videoMillis >= RECORD_MILLIS / 2);
     }
 
+    /**
+     * A microphone direction records on every backend: Camera2 and the old API ask MediaRecorder
+     * for it from Android 10, and CameraX, which can't, records the sound apart. Either way the
+     * file has a sound track as long as the movie.
+     */
+    @Test
+    public void aMicrophoneDirectionRecords() throws Exception {
+        Recorded recorded = record(null, camera -> camera.setMicrophoneDirection(
+                CameraView.MICROPHONE_DIRECTION_TOWARDS_USER));
+        Log.i(TAG, backend + String.format(Locale.US, " towards the user: sound track %d ms of"
+                + " a %d ms movie", recorded.audioMillis, recorded.videoMillis));
+        assertTrue("a sound track", recorded.audioMillis > 0);
+        assumeAFullMovie(recorded);
+        assertTrue("the sound lasts the movie: " + recorded.audioMillis + " against "
+                + recorded.videoMillis, Math.abs(recorded.audioMillis - recorded.videoMillis) < 250);
+    }
+
     /** With nothing asked of the sound, the recording still has its sound track. */
     @Test
     public void theDefaultRecordingKeepsItsSound() throws Exception {

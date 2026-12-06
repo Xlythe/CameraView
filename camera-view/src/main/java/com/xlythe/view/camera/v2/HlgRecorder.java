@@ -28,6 +28,8 @@ import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.gl.LogCurve;
 import com.xlythe.view.camera.AudioProcessor;
+import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.MicrophoneDirections;
 
 import java.io.File;
 import java.io.IOException;
@@ -269,6 +271,9 @@ final class HlgRecorder {
     @Nullable private AudioProcessor mProcessor;
     /** The sound input the app chose, or null for the camera's own. */
     @Nullable private AudioDeviceInfo mInput;
+    /** Which way the app chose for the microphone to listen. */
+    @CameraView.MicrophoneDirection
+    private int mDirection = CameraView.MICROPHONE_DIRECTION_CAMERA;
     /** The samples read, as shorts for {@link #mProcessor}, reused. Audio thread. */
     @NonNull private short[] mSamples = new short[0];
 
@@ -279,13 +284,15 @@ final class HlgRecorder {
     }
 
     /**
-     * Records the sound through processors, or from an input, the app asked for. Called before
-     * {@link #prepare}.
+     * Records the sound through processors, or from an input or a direction, the app asked for.
+     * Called before {@link #prepare}.
      */
     @MainThread
-    void setSound(@Nullable AudioProcessor processor, @Nullable AudioDeviceInfo input) {
+    void setSound(@Nullable AudioProcessor processor, @Nullable AudioDeviceInfo input,
+            @CameraView.MicrophoneDirection int direction) {
         mProcessor = processor;
         mInput = input;
+        mDirection = direction;
     }
 
     /** The format the video encoder is configured with: HEVC Main 10 in BT.2020 HLG. */
@@ -363,6 +370,8 @@ final class HlgRecorder {
             if (mInput != null && !record.setPreferredDevice(mInput)) {
                 Log.w(TAG, "The audio input " + mInput.getProductName() + " was refused");
             }
+            MicrophoneDirections.choose(record, mDirection);
+
             MediaMuxer muxer = new MediaMuxer(mFile.getAbsolutePath(),
                     MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
             muxer.setOrientationHint(mSettings.orientationHint);
