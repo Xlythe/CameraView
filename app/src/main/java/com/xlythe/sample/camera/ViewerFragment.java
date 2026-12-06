@@ -17,7 +17,6 @@ import android.view.MenuInflater;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.CheckBox;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
@@ -82,17 +81,12 @@ public class ViewerFragment extends Fragment {
     @Nullable
     private MediaView mMedia;
 
-    /** Turns the phone's rotation on and off for a sphere. */
-    @Nullable
-    private CheckBox mGyroscope;
+    /** Whether turning the phone looks round a sphere. */
+    private boolean mGyroscope;
 
     /** Spins until the file shows. */
     @Nullable
     private ProgressBar mProgress;
-
-    /** Writes captions for a video or recording, where the device can. */
-    @Nullable
-    private View mCaptions;
 
     /** Transcribing the file being shown, or null. */
     @Nullable
@@ -120,32 +114,20 @@ public class ViewerFragment extends Fragment {
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         super.onViewCreated(view, savedInstanceState);
         mMedia = view.findViewById(R.id.viewer_media);
-        mGyroscope = view.findViewById(R.id.viewer_gyroscope);
         mProgress = view.findViewById(R.id.viewer_progress);
         mMessage = view.findViewById(R.id.viewer_message);
-        mCaptions = view.findViewById(R.id.viewer_captions);
-        mCaptions.setOnClickListener(v -> transcribe());
 
         mMedia.setMediaListener(new MediaListener() {
             @Override
             public void onMediaLoaded(int type) {
                 setBusy(false, null);
                 mType = type;
+                // The app bar offers what suits it: edit, look round, captions.
                 requireActivity().invalidateMenu();
-                if (mGyroscope != null) {
-                    mGyroscope.setVisibility(type == MediaView.PHOTOSPHERE
-                            || type == MediaView.SPHERICAL_VIDEO ? View.VISIBLE : View.GONE);
-                }
                 // Plays videos and recordings as soon as they are ready; a tap pauses them.
                 if (mMedia != null && (type == MediaView.VIDEO
                         || type == MediaView.SPHERICAL_VIDEO || type == MediaView.AUDIO)) {
                     mMedia.play();
-                }
-                // Captions are written from what was said, where the device can hear it.
-                if (mCaptions != null) {
-                    mCaptions.setVisibility((type == MediaView.VIDEO || type == MediaView.AUDIO)
-                            && SpeechTranscriber.isSupported(requireContext())
-                            ? View.VISIBLE : View.GONE);
                 }
             }
 
@@ -156,15 +138,8 @@ public class ViewerFragment extends Fragment {
             }
         });
 
-        view.findViewById(R.id.viewer_open).setOnClickListener(
-                v -> mPicker.launch(new String[] {"image/*", "video/*", "audio/*"}));
         requireActivity().addMenuProvider(new ViewerMenu(), getViewLifecycleOwner(),
                 Lifecycle.State.RESUMED);
-        mGyroscope.setOnCheckedChangeListener((button, checked) -> {
-            if (mMedia != null) {
-                mMedia.setGyroscopeEnabled(checked);
-            }
-        });
 
         Uri uri = getArguments() == null ? null
                 : BundleCompat.getParcelable(getArguments(), ARG_URI, Uri.class);
@@ -196,10 +171,8 @@ public class ViewerFragment extends Fragment {
     @Override
     public void onDestroyView() {
         mMedia = null;
-        mGyroscope = null;
         mProgress = null;
         mMessage = null;
-        mCaptions = null;
         if (mTranscriber != null) {
             mTranscriber.cancel();
             mTranscriber = null;
@@ -214,9 +187,6 @@ public class ViewerFragment extends Fragment {
         if (mTranscriber != null) {
             mTranscriber.cancel();
             mTranscriber = null;
-        }
-        if (mCaptions != null) {
-            mCaptions.setVisibility(View.GONE);
         }
         mType = MediaView.UNKNOWN;
         requireActivity().invalidateMenu();
@@ -341,7 +311,10 @@ public class ViewerFragment extends Fragment {
                 || type == MediaView.PHOTOSPHERE || type == MediaView.MOTION_PHOTO;
     }
 
-    /** Edit, in the app bar, once a picture or a video shows. */
+    /**
+     * The app bar's actions: open a file, write captions for a video, look round a sphere by
+     * turning the phone, and edit a picture or a video.
+     */
     private final class ViewerMenu implements MenuProvider {
         @Override
         public void onCreateMenu(@NonNull Menu menu, @NonNull MenuInflater inflater) {
@@ -351,11 +324,39 @@ public class ViewerFragment extends Fragment {
         @Override
         public void onPrepareMenu(@NonNull Menu menu) {
             menu.findItem(R.id.viewer_edit).setVisible(mUri != null && isEditable(mType));
+            // Captions are written from what was said, where the device can hear it.
+            menu.findItem(R.id.viewer_captions).setVisible(mTranscriber == null
+                    && (mType == MediaView.VIDEO || mType == MediaView.AUDIO)
+                    && SpeechTranscriber.isSupported(requireContext()));
+            MenuItem gyroscope = menu.findItem(R.id.viewer_gyroscope);
+            gyroscope.setVisible(mType == MediaView.PHOTOSPHERE
+                    || mType == MediaView.SPHERICAL_VIDEO);
+            gyroscope.setChecked(mGyroscope);
+            gyroscope.setIcon(mGyroscope
+                    ? R.drawable.ic_screen_rotation : R.drawable.ic_screen_lock_rotation);
         }
 
         @Override
         public boolean onMenuItemSelected(@NonNull MenuItem item) {
-            if (item.getItemId() != R.id.viewer_edit || mUri == null) {
+            int id = item.getItemId();
+            if (id == R.id.viewer_open) {
+                mPicker.launch(new String[] {"image/*", "video/*", "audio/*"});
+                return true;
+            }
+            if (id == R.id.viewer_captions) {
+                transcribe();
+                requireActivity().invalidateMenu();
+                return true;
+            }
+            if (id == R.id.viewer_gyroscope) {
+                mGyroscope = !mGyroscope;
+                if (mMedia != null) {
+                    mMedia.setGyroscopeEnabled(mGyroscope);
+                }
+                requireActivity().invalidateMenu();
+                return true;
+            }
+            if (id != R.id.viewer_edit || mUri == null) {
                 return false;
             }
             if (isPicture(mType)) {

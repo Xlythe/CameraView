@@ -1,10 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The viewer's app bar; ViewerFragment shows each action where it suits what's shown. -->
 <menu xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item
+        android:id="@+id/viewer_captions"
+        android:icon="@drawable/ic_closed_caption"
+        android:title="@string/viewer_captions"
+        app:iconTint="?attr/colorControlNormal"
+        android:visible="false"
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/viewer_gyroscope"
+        android:checkable="true"
+        android:icon="@drawable/ic_screen_lock_rotation"
+        android:title="@string/viewer_gyroscope"
+        android:visible="false"
+        app:showAsAction="ifRoom" />
+    <item
+        android:id="@+id/viewer_open"
+        android:icon="@drawable/ic_folder_open"
+        android:title="@string/viewer_open"
+        app:showAsAction="ifRoom" />
     <item
         android:id="@+id/viewer_edit"
         android:icon="@drawable/ic_edit"
         android:title="@string/viewer_edit"
         android:visible="false"
-        app:showAsAction="always" />
+        app:showAsAction="ifRoom" />
 </menu>

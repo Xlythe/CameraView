@@ -4,28 +4,18 @@ import android.content.Context
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.xlythe.compose.camera.Media
 import com.xlythe.view.camera.MediaTags
@@ -33,54 +23,29 @@ import com.xlythe.view.camera.viewer.MediaView
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.launch
 
 /**
- * Shows any picture, video or recording in the library's [Media], which works out what it is,
- * with a picker to open another. [onEditable] hears the file shown once it turns out to be a
- * picture the editor can edit, and null otherwise.
+ * Shows any picture, video or recording in the library's [Media], which works out what it is.
+ * [onLoaded] hears what it turned out to be, for the app bar to offer what suits it: edit, or
+ * look round a sphere, which [gyroscope] does by turning the phone.
  */
 @Composable
-fun ViewerDemoScreen(initialUri: Uri?, onEditable: (Uri?) -> Unit = {}) {
-    val context = LocalContext.current
-    var uri by remember(initialUri) { mutableStateOf(initialUri) }
-    var shown by remember(uri) { mutableStateOf(MediaView.UNKNOWN) }
-    var gyroscope by remember { mutableStateOf(false) }
+fun ViewerDemoScreen(uri: Uri?, gyroscope: Boolean, onLoaded: (type: Int) -> Unit) {
     var status by remember(uri) {
         mutableStateOf(if (uri == null) "Take a picture, or open any picture, video or recording" else "")
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { picked ->
-        if (picked != null) {
-            uri = picked
-        }
-    }
-    val hasRotationSensor = remember { hasRotationSensor(context) }
-    LaunchedEffect(uri, shown) { onEditable(uri?.takeIf { isEditable(shown) }) }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-            Media(
-                modifier = Modifier.fillMaxSize(),
-                uri = uri,
-                gyroscope = gyroscope,
-                onLoaded = { type -> shown = type; status = "" },
-                // Media shows that it failed itself.
-                onFailed = { status = "" }
-            )
-            if (status.isNotEmpty()) {
-                Text(status, color = MaterialTheme.colorScheme.onBackground, modifier = Modifier.align(Alignment.Center).padding(24.dp))
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Button(onClick = { picker.launch(arrayOf("image/*", "video/*", "audio/*")) }) { Text("Open") }
-            if ((shown == MediaView.PHOTOSPHERE || shown == MediaView.SPHERICAL_VIDEO) && hasRotationSensor) {
-                Checkbox(checked = gyroscope, onCheckedChange = { gyroscope = it })
-                Text("Gyro")
-            }
+    Box(modifier = Modifier.fillMaxSize()) {
+        Media(
+            modifier = Modifier.fillMaxSize(),
+            uri = uri,
+            gyroscope = gyroscope,
+            onLoaded = { type -> status = ""; onLoaded(type) },
+            // Media shows that it failed itself.
+            onFailed = { status = "" }
+        )
+        if (status.isNotEmpty()) {
+            Text(status, color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.align(Alignment.Center).padding(24.dp))
         }
     }
 }
@@ -111,7 +76,8 @@ fun describeMedia(tags: MediaTags): String {
     return if (parts.isEmpty()) "No metadata" else parts.joinToString(" · ")
 }
 
-private fun hasRotationSensor(context: Context): Boolean {
+/** Whether turning the phone can look round a sphere. */
+fun hasRotationSensor(context: Context): Boolean {
     val sensors = context.getSystemService(SensorManager::class.java) ?: return false
     return sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) != null
         || sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR) != null

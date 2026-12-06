@@ -1891,12 +1891,13 @@ public abstract class ICameraModule {
 
     /**
      * The processors for a recording whose backend reads the microphone itself, or null when the
-     * app asked for nothing a processor does.
+     * app asked for nothing a processor does. The backend starts them on the thread that reads
+     * the microphone, before the first buffer, and stops them there after the last.
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @AnyThread
     @Nullable
-    public final PcmProcessor newSoundProcessor() {
+    public final AudioProcessor newSoundProcessor() {
         ProAudio audio = getProAudio();
         return audio.needsProcessing() ? audio.newChain() : null;
     }
