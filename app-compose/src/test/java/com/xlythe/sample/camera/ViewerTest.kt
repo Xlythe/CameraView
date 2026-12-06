@@ -16,10 +16,13 @@ class ViewerTest {
             MediaView.MOTION_PHOTO), editable)
     }
 
-    /** The editor is reached from the viewer, so the drawer leaves it out. */
+    /**
+     * Home lists the use cases; the viewer opens from a capture and the editor from the viewer,
+     * so home leaves both out.
+     */
     @Test
-    fun theDrawerLeavesOutTheEditor() {
-        assertEquals(DemoScreen.entries - DemoScreen.EDITOR,
-            DemoScreen.entries.filter { it.inDrawer })
+    fun homeListsEveryScreenButTheViewerAndTheEditor() {
+        assertEquals(Screen.entries - Screen.HOME - Screen.VIEWER - Screen.EDITOR,
+            USE_CASES.map { it.screen })
     }
 }

@@ -5,6 +5,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.os.SystemClock;
 import android.text.TextPaint;
@@ -20,6 +21,11 @@ import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 import androidx.core.view.ViewCompat;
 
+import com.xlythe.view.camera.ui.Haptics;
+import com.xlythe.view.camera.ui.LightLine;
+import com.xlythe.view.camera.ui.Motion;
+import com.xlythe.view.camera.ui.Palette;
+
 import java.text.NumberFormat;
 
 /**
@@ -29,6 +35,12 @@ import java.text.NumberFormat;
  * <p>The number is formatted for the locale. Its typeface and colour come from a text
  * appearance, the theme's {@code textAppearanceLarge} unless the layout names another, at a size
  * set by the preview rather than the appearance, with a soft shadow so it reads on any scene.</p>
+ *
+ * <p>It is drawn in the library's visual language, as quietly as the focus reticle: the number as
+ * light, its edge softened by a faint glow in its own colour that brightens a little as each
+ * second starts. Each number settles in on the shared spring and lets go as the next is due, and
+ * the last second ticks once. With the system's animations off, the number simply shows for its
+ * second.</p>
  */
 final class CountdownView extends View {
     /** How long one number takes to come and go. */
@@ -52,6 +64,27 @@ final class CountdownView extends View {
     /** The shadow's colour. */
     @ColorInt
     private static final int SHADOW_COLOR = 0x99000000;
+
+    /** How much larger a number starts than it settles. */
+    private static final float ENTRY_SCALE = 1.25f;
+
+    /** How long a number takes to settle in: half the shared pull, as a second is short. */
+    private static final float ENTER_MILLIS = Motion.MORPH_MILLIS / 2f;
+
+    /**
+     * How wide the glow round the number is before it is blurred: just past its edge, so it
+     * softens the edge rather than lighting the scene round it, as the focus reticle's does.
+     */
+    private static final float GLOW_DP = 3f;
+
+    /** How opaque the glow round the number is: a count, not a light. */
+    private static final float GLOW_ALPHA = 0.25f;
+
+    /** How wide the bloom as a second starts is in time, after it starts, in ms. */
+    private static final float BLOOM_MILLIS = 170f;
+
+    /** How much brighter the glow is as a second starts, as much as the reticle's at a lock. */
+    private static final float BLOOM_GLOW = 0.5f;
 
     /** The number's colour when the text appearance has none. */
     @ColorInt
@@ -86,12 +119,25 @@ final class CountdownView extends View {
     /** A moment to draw at instead of now, for tests; -1 to follow the clock. */
     private long mFrozenTime = -1;
 
+    /** Draws the glow round the number. */
+    private final LightLine mLight;
+
+    /** The number's outline, for its glow; reused. */
+    private final Path mGlyphs = new Path();
+
+    /** Where the number's outline reaches; reused. */
+    private final RectF mBounds = new RectF();
+
+    /** The system's animator duration scale, as of the number showing. */
+    private float mScale = 1f;
+
     CountdownView(@NonNull Context context) {
         super(context);
         mPaint.setTextAlign(Paint.Align.CENTER);
         float density = getResources().getDisplayMetrics().density;
         mShadowRadius = SHADOW_RADIUS_DP * density;
         mShadowDrop = SHADOW_DROP_DP * density;
+        mLight = new LightLine(context, new Palette(context));
         TypedValue value = new TypedValue();
         if (context.getTheme().resolveAttribute(android.R.attr.textAppearanceLarge, value, true)
                 && value.resourceId != 0) {
@@ -126,6 +172,11 @@ final class CountdownView extends View {
     void show(int seconds) {
         mText = mFormat.format(seconds);
         mShownAt = SystemClock.uptimeMillis();
+        mScale = Motion.durationScale(getContext());
+        if (seconds == 1) {
+            // The last second: the one tick, as the capture is about to be taken.
+            Haptics.found(this);
+        }
         ViewCompat.postInvalidateOnAnimation(this);
     }
 
@@ -151,6 +202,12 @@ final class CountdownView extends View {
     }
 
     @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        mLight.attach(this);
+    }
+
+    @Override
     protected void onDraw(@NonNull Canvas canvas) {
         super.onDraw(canvas);
         String text = mText;
@@ -162,9 +219,16 @@ final class CountdownView extends View {
         if (progress >= 1f) {
             return;
         }
-        float alpha = progress < FADE_IN_SHARE ? progress / FADE_IN_SHARE
-                : 1f - (progress - FADE_IN_SHARE) / (1f - FADE_IN_SHARE);
-        float scale = 1f - (1f - END_SCALE) * progress;
+        boolean still = mScale <= 0f && mFrozenTime < 0;
+        // In on the shared spring, quickly, from a little larger; out over the language's clear,
+        // shrinking and fading mostly at the end, in time for the next number.
+        float settle = still ? 1f : Motion.spring(Math.min(1f, elapsed / ENTER_MILLIS));
+        float u = still ? 0f : Motion.smoothstep(NUMBER_MILLIS - Motion.CLEAR_MILLIS,
+                NUMBER_MILLIS, elapsed);
+        float fadeIn = still ? 1f : Math.min(1f, progress / FADE_IN_SHARE);
+        float alpha = fadeIn * (1f - u * u * u);
+        float scale = Motion.lerp(ENTRY_SCALE, 1f, settle) * Motion.lerp(1f, END_SCALE, u);
+        float bloom = still ? 0f : (float) Math.exp(-Motion.sq(elapsed / BLOOM_MILLIS));
         float left = mArea.isEmpty() ? 0 : mArea.left;
         float top = mArea.isEmpty() ? 0 : mArea.top;
         float width = mArea.isEmpty() ? getWidth() : mArea.width();
@@ -178,9 +242,21 @@ final class CountdownView extends View {
                 Color.argb(Math.round(shown * Color.alpha(SHADOW_COLOR)), 0, 0, 0));
         // Centred on its digits' height rather than its line's, so it sits in the middle.
         float baseline = top + height / 2f - (mPaint.ascent() + mPaint.descent()) / 2f;
-        canvas.drawText(text, left + width / 2f, baseline, mPaint);
+        float centreX = left + width / 2f;
+        mLight.beginFrame();
+
+        // The number as light: a glow round its outline, then the number over it.
+        float glow = GLOW_ALPHA * shown * (1f + BLOOM_GLOW * bloom);
+        mPaint.getTextPath(text, 0, text.length(), centreX, baseline, mGlyphs);
+        mGlyphs.computeBounds(mBounds, false);
+        mLight.drawPathGlow(canvas, mGlyphs, mBounds, mColor, dp(GLOW_DP), glow);
+        canvas.drawText(text, centreX, baseline, mPaint);
         if (mFrozenTime < 0) {
             ViewCompat.postInvalidateOnAnimation(this);
         }
+    }
+
+    private float dp(float value) {
+        return value * getResources().getDisplayMetrics().density;
     }
 }

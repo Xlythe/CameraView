@@ -324,6 +324,30 @@ public class VideoEditsTest {
     }
 
     @Test
+    public void theVideoKeepsItsFormatUnlessAsked() {
+        VideoEdits plain = new VideoEdits.Builder().build();
+        assertEquals(CameraView.VideoCodec.AUTO, plain.getVideoCodec());
+        assertEquals(CameraView.VIDEO_BIT_RATE_AUTO, plain.getVideoBitRate());
+
+        VideoEdits asked = new VideoEdits.Builder()
+                .setVideoCodec(CameraView.VideoCodec.HEVC)
+                .setVideoBitRate(4_000_000)
+                .build();
+        assertEquals(CameraView.VideoCodec.HEVC, asked.getVideoCodec());
+        assertEquals(4_000_000, asked.getVideoBitRate());
+    }
+
+    @Test
+    public void aNegativeBitRateIsRefused() {
+        assertRejected(new VideoEdits.Builder().setVideoBitRate(-1));
+    }
+
+    @Test(expected = NullPointerException.class)
+    public void aCodecCannotBeNull() {
+        new VideoEdits.Builder().setVideoCodec(null);
+    }
+
+    @Test
     public void anAudioProcessorIsKept() {
         assertNull(new VideoEdits.Builder().build().getAudioProcessor());
         AudioProcessor app = (samples, offset, count) -> { };

@@ -15,6 +15,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The changes to make to a video that has already been recorded. {@link VideoEditor} applies one.
@@ -56,12 +57,16 @@ public final class VideoEdits {
     /** The size of the canvas the items are placed on, stretched over each frame. */
     private final float mOverlayCanvasWidth;
     private final float mOverlayCanvasHeight;
-    /** Whether each recording is steadied from the camera motion recorded with it. */
+    /** Whether each recording is steadied, from its recorded motion or else its frames. */
     private final boolean mStabilized;
     /** The effect on the recorded voice. */
     @CameraView.Voice private final int mVoice;
     /** How much higher the recorded sound is pitched, where 1 leaves it alone. */
     private final float mPitch;
+    /** The codec the video is written in, or AUTO for the editor's own choice. */
+    @NonNull private final CameraView.VideoCodec mVideoCodec;
+    /** The bit rate the video is written at, in bits a second, or 0 for the encoder's own. */
+    private final int mVideoBitRate;
     /** The app's processor the exported sound goes through, or null for none. */
     @Nullable private final AudioProcessor mAudioProcessor;
 
@@ -86,6 +91,8 @@ public final class VideoEdits {
         this.mStabilized = builder.mStabilized;
         this.mVoice = builder.mVoice;
         this.mPitch = builder.mPitch;
+        this.mVideoCodec = builder.mVideoCodec;
+        this.mVideoBitRate = builder.mVideoBitRate;
         this.mAudioProcessor = builder.mAudioProcessor;
     }
 
@@ -196,6 +203,25 @@ public final class VideoEdits {
     }
 
     /**
+     * The codec the video is written in: {@link CameraView.VideoCodec#AUTO} for the editor's own
+     * choice. See {@link Builder#setVideoCodec}.
+     */
+    @NonNull
+    public CameraView.VideoCodec getVideoCodec() {
+        return mVideoCodec;
+    }
+
+    /**
+     * The bit rate the video is written at, in bits a second, or
+     * {@link CameraView#VIDEO_BIT_RATE_AUTO} for the encoder's own. See
+     * {@link Builder#setVideoBitRate}.
+     */
+    @IntRange(from = 0)
+    public int getVideoBitRate() {
+        return mVideoBitRate;
+    }
+
+    /**
      * The processor of the app's own the exported sound goes through, or null for none. See
      * {@link Builder#setAudioProcessor}.
      */
@@ -259,10 +285,14 @@ public final class VideoEdits {
         @NonNull private List<Overlay> mOverlays = Collections.emptyList();
         private float mOverlayCanvasWidth;
         private float mOverlayCanvasHeight;
-        /** Whether each recording is steadied from the camera motion recorded with it. */
+        /** Whether each recording is steadied, from its recorded motion or else its frames. */
         private boolean mStabilized;
         @CameraView.Voice private int mVoice = CameraView.VOICE_NONE;
         private float mPitch = 1f;
+        /** The codec the video is written in, or AUTO for the editor's own choice. */
+        @NonNull private CameraView.VideoCodec mVideoCodec = CameraView.VideoCodec.AUTO;
+        /** The bit rate the video is written at, in bits a second, or 0 for the encoder's own. */
+        private int mVideoBitRate = CameraView.VIDEO_BIT_RATE_AUTO;
         /** The app's processor the exported sound goes through, or null for none. */
         @Nullable private AudioProcessor mAudioProcessor;
 
@@ -382,10 +412,17 @@ public final class VideoEdits {
         }
 
         /**
-         * Steadies each recording from the camera's motion recorded with it, as CameraView
-         * records with every video: the camera's shake is taken out and its intended movement
+         * Steadies each recording: the camera's shake is taken out and its intended movement
          * kept. Each frame is cropped by 5% on every side to leave room to move it, and scaled
-         * back to its size. A recording with no camera motion is left as it is.
+         * back to its size.
+         *
+         * <p>A recording is steadied from the camera's motion recorded with it, as CameraView
+         * records with every video, where that motion matches its frames. Otherwise, as for a
+         * video from another camera app, the motion from each frame to the next is measured in
+         * the picture and the shake taken out of that. Measured motion is less exact: a subject
+         * moving across most of the frame is taken for the camera, and a sensor's rolling
+         * shutter is left as it is. The whole clip is then decoded once before the export
+         * starts, which makes the export take a few times as long.</p>
          */
         public Builder setStabilized(boolean stabilized) {
             mStabilized = stabilized;
@@ -411,6 +448,30 @@ public final class VideoEdits {
         public Builder setPitch(
                 @FloatRange(from = CameraView.MIN_PITCH, to = CameraView.MAX_PITCH) float pitch) {
             mPitch = pitch;
+            return this;
+        }
+
+        /**
+         * Writes the video in a codec, so a recording can be re-encoded into another after it was
+         * made: one of {@link CameraView#getSupportedVideoCodecs()}, the codecs this device has an
+         * encoder for. A codec it has none for is written in one it has, and
+         * {@link VideoEditor.OnVideoEditedListener#onVideoEdited(File, CameraView.VideoCodec)}
+         * says which. {@link CameraView.VideoCodec#AUTO}, the default, leaves the choice to the
+         * editor, which keeps the recording's own codec where it can.
+         */
+        public Builder setVideoCodec(@NonNull CameraView.VideoCodec codec) {
+            mVideoCodec = Objects.requireNonNull(codec, "The codec cannot be null");
+            return this;
+        }
+
+        /**
+         * Writes the video at a bit rate, in bits a second, such as 2_000_000 for a smaller file
+         * to share, or {@link CameraView#VIDEO_BIT_RATE_AUTO}, the default, for the encoder's own
+         * rate for the size. A rate re-encodes the video even where no other edit would, and one
+         * outside what the encoder takes is held to its range. The sound keeps its own rate.
+         */
+        public Builder setVideoBitRate(@IntRange(from = 0) int bitsPerSecond) {
+            mVideoBitRate = bitsPerSecond;
             return this;
         }
 
@@ -450,6 +511,10 @@ public final class VideoEdits {
             if (!(mPitch >= CameraView.MIN_PITCH && mPitch <= CameraView.MAX_PITCH)) {
                 throw new IllegalArgumentException("Pitch must be " + CameraView.MIN_PITCH
                         + " to " + CameraView.MAX_PITCH + ": " + mPitch);
+            }
+            if (mVideoBitRate < 0) {
+                throw new IllegalArgumentException(
+                        "Video bit rate cannot be negative: " + mVideoBitRate);
             }
             checkTimeRange(mStartMs, mEndMs);
             for (Clip clip : mClips) {

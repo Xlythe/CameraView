@@ -107,8 +107,13 @@ public final class AspectRatioDeviceTest {
             assertTrue("the camera did not open on " + backend,
                     waitFor(scenario, activity -> activity.getCameraView().isOpen()));
             for (CameraView.AspectRatio ratio : new CameraView.AspectRatio[] {
-                    CameraView.AspectRatio.RATIO_4_3, CameraView.AspectRatio.RATIO_16_9}) {
-                float expected = ratio == CameraView.AspectRatio.RATIO_4_3 ? 4f / 3 : 16f / 9;
+                    CameraView.AspectRatio.RATIO_4_3, CameraView.AspectRatio.RATIO_16_9,
+                    CameraView.AspectRatio.RATIO_1_1}) {
+                // A square is cropped from a 4:3 picture, and its recording stays 4:3.
+                float expected = ratio == CameraView.AspectRatio.RATIO_16_9 ? 16f / 9
+                        : ratio == CameraView.AspectRatio.RATIO_1_1 ? 1f : 4f / 3;
+                float expectedRecording =
+                        ratio == CameraView.AspectRatio.RATIO_1_1 ? 4f / 3 : expected;
                 scenario.onActivity(activity -> activity.getCameraView().setAspectRatio(ratio));
                 SystemClock.sleep(SETTLE_MILLIS);
                 assertTrue("the camera did not come back on " + backend,
@@ -132,13 +137,14 @@ public final class AspectRatioDeviceTest {
                 Log.i(TAG, String.format(Locale.US, "%s %s: recording %dx%d", backend, ratio,
                         video[0], video[1]));
                 if (backend == CameraView.Backend.CAMERA_X
-                        && Math.abs(videoShape - expected) > 0.02f && cameraXFellBack()) {
+                        && Math.abs(videoShape - expectedRecording) > 0.02f && cameraXFellBack()) {
                     // Where CameraX shares one stream between the preview and the recording, it
                     // has no size for a shape apart from the preview's, and records in its own.
                     Log.i(TAG, backend + " " + ratio + ": recorded in its own shape, as logged");
                     continue;
                 }
-                assertEquals(backend + "'s " + ratio + " recording", expected, videoShape, 0.02f);
+                assertEquals(backend + "'s " + ratio + " recording", expectedRecording, videoShape,
+                        0.02f);
             }
         }
     }
