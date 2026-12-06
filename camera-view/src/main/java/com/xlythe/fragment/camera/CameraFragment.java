@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
@@ -39,10 +40,16 @@ import androidx.core.content.ContextCompat;
 import androidx.fragment.app.Fragment;
 
 public abstract class CameraFragment extends Fragment implements CameraView.OnImageCapturedListener, CameraView.OnVideoCapturedListener, CameraView.OnCameraStateChangedListener {
+    /**
+     * Permissions the camera can't be shown without. The microphone isn't among them: only a
+     * video needs it, so the camera shows without it.
+     */
     private static final String[] REQUIRED_PERMISSIONS;
     /**
-     * Permissions asked for but not needed. Coarse location is listed beside fine because Android
-     * 12 ignores a request for fine location alone; the person then picks precise or approximate.
+     * Permissions asked for with the required ones but not needed. The microphone is first, so
+     * the prompt asks for it beside the camera and a person who allows both is never asked
+     * again. Coarse location is listed beside fine because Android 12 ignores a request for fine
+     * location alone; the person then picks precise or approximate.
      */
     private static final String[] OPTIONAL_PERMISSIONS;
 
@@ -51,20 +58,20 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
             // In U+, READ_MEDIA_IMAGES and READ_MEDIA_VIDEO no longer give access to the file system and the user must manually select files from a system window.
             // As this experience is terrible, support for reading previews of images taken is removed. An image that was taken immediately can still be previewed.
             REQUIRED_PERMISSIONS = new String[] {
-                    Manifest.permission.CAMERA,
-                    Manifest.permission.RECORD_AUDIO
+                    Manifest.permission.CAMERA
             };
             OPTIONAL_PERMISSIONS = new String[] {
+                    Manifest.permission.RECORD_AUDIO,
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION,
             };
         } else if (Build.VERSION.SDK_INT >= 33) {
             // In T+, READ_EXTERNAL_STORAGE is removed and replaced with READ_MEDIA_IMAGES and READ_MEDIA_VIDEO
             REQUIRED_PERMISSIONS = new String[] {
-                    Manifest.permission.CAMERA,
-                    Manifest.permission.RECORD_AUDIO
+                    Manifest.permission.CAMERA
             };
             OPTIONAL_PERMISSIONS = new String[] {
+                    Manifest.permission.RECORD_AUDIO,
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION,
                     Manifest.permission.READ_MEDIA_IMAGES,
@@ -73,10 +80,10 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
         } else if (Build.VERSION.SDK_INT >= 19) {
             // In KitKat+, WRITE_EXTERNAL_STORAGE is optional
             REQUIRED_PERMISSIONS = new String[] {
-                    Manifest.permission.CAMERA,
-                    Manifest.permission.RECORD_AUDIO
+                    Manifest.permission.CAMERA
             };
             OPTIONAL_PERMISSIONS = new String[] {
+                    Manifest.permission.RECORD_AUDIO,
                     Manifest.permission.WRITE_EXTERNAL_STORAGE,
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION
@@ -84,10 +91,10 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
         } else {
             REQUIRED_PERMISSIONS = new String[] {
                     Manifest.permission.CAMERA,
-                    Manifest.permission.RECORD_AUDIO,
                     Manifest.permission.WRITE_EXTERNAL_STORAGE
             };
             OPTIONAL_PERMISSIONS = new String[] {
+                    Manifest.permission.RECORD_AUDIO,
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION
             };
@@ -96,6 +103,16 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
 
     /** Package-private so a test can deliver a result under the same code the prompt asks with. */
     static final int REQUEST_CODE_PERMISSIONS = 10;
+
+    /**
+     * The code a hold asks for the microphone under, apart from the prompt's, so that turning the
+     * microphone down never takes the camera away. Package-private for the tests.
+     */
+    static final int REQUEST_CODE_MICROPHONE = 11;
+
+    /** The key {@link #mMicrophoneRationaleBeforeAsking} is saved under across a rotation. */
+    private static final String KEY_MICROPHONE_RATIONALE_BEFORE_ASKING =
+            "com.xlythe.fragment.camera.MICROPHONE_RATIONALE_BEFORE_ASKING";
 
     private View mCameraHolder;
 
@@ -124,6 +141,17 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
     private View mCancel;
 
     private final ProgressBarAnimator mAnimator = new ProgressBarAnimator();
+
+    /** Whether the hold under way asked for the microphone instead of recording. */
+    private boolean mHoldAskedForTheMicrophone;
+
+    /**
+     * Whether Android would have explained the microphone just before a hold last asked for it.
+     * It does that only between the first refusal and the second, after which it answers every
+     * request itself, so a refusal with no explanation before or after is one the person never
+     * saw. The hold that asked then takes a picture instead.
+     */
+    private boolean mMicrophoneRationaleBeforeAsking;
 
     /**
      * The photo mode a hold set aside to record, which comes back once the recording has ended,
@@ -165,7 +193,32 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
             } else {
                 showPermissionPrompt();
             }
+        } else if (requestCode == REQUEST_CODE_MICROPHONE) {
+            onMicrophoneResult();
         }
+    }
+
+    /**
+     * Answers a hold's request for the microphone. A refusal Android gave without showing its
+     * dialog, as it does after the second, means a hold can't record until the person allows the
+     * microphone in Settings, so the hold that asked takes a picture instead, as a shutter key's
+     * hold does without the microphone. A refusal the person gave in the dialog takes nothing.
+     */
+    private void onMicrophoneResult() {
+        if (mCamera == null || PermissionChecker.hasPermissions(getContext(),
+                Manifest.permission.RECORD_AUDIO)) {
+            return;
+        }
+        if (!mMicrophoneRationaleBeforeAsking
+                && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+            takePictureFromCaptureButton();
+        }
+    }
+
+    /** Takes a picture as a tap on the capture button does. */
+    private void takePictureFromCaptureButton() {
+        mCamera.takePicture();
+        onTakePicture();
     }
 
     @Override
@@ -458,8 +511,20 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
     }
 
     @Override
+    public void onSaveInstanceState(@NonNull Bundle outState) {
+        super.onSaveInstanceState(outState);
+        // A rotation while the dialog is up delivers the answer to the new fragment.
+        outState.putBoolean(KEY_MICROPHONE_RATIONALE_BEFORE_ASKING,
+                mMicrophoneRationaleBeforeAsking);
+    }
+
+    @Override
     public void onViewStateRestored(@Nullable Bundle savedInstanceState) {
         super.onViewStateRestored(savedInstanceState);
+        if (savedInstanceState != null) {
+            mMicrophoneRationaleBeforeAsking = savedInstanceState.getBoolean(
+                    KEY_MICROPHONE_RATIONALE_BEFORE_ASKING);
+        }
 
         // Set listeners here, or else restoring state will trigger them.
         if (mToggle != null) {
@@ -626,9 +691,6 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
         private Rect mViewBoundsRect;
         @SuppressLint("HandlerLeak")
         private final Handler mHandler = new Handler() {
-            // Reached only from the capture button, which showCamera gates on the fragment's
-            // REQUIRED_PERMISSIONS, so the microphone has been granted by the time a hold starts.
-            @SuppressWarnings("MissingPermission")
             @Override
             public void handleMessage(Message msg) {
                 switch (msg.what) {
@@ -657,14 +719,24 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
         }
 
         void onTap() {
-            mCamera.takePicture();
-            onTakePicture();
+            takePictureFromCaptureButton();
         }
 
-        // CameraFragment records on long press, so the microphone really is required here, and
-        // it stays in REQUIRED_PERMISSIONS for that reason.
-        @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+        /**
+         * Starts a video, or without the microphone asks for it instead: the camera shows
+         * without it, and a video records sound. The hold after it is granted records.
+         */
         void onHold() {
+            if (ContextCompat.checkSelfPermission(getContext(), Manifest.permission.RECORD_AUDIO)
+                    != PackageManager.PERMISSION_GRANTED) {
+                mHoldAskedForTheMicrophone = true;
+                mMicrophoneRationaleBeforeAsking =
+                        shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO);
+                requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO},
+                        REQUEST_CODE_MICROPHONE);
+                return;
+            }
+            mHoldAskedForTheMicrophone = false;
             // Through the view rather than the Vibrator, so the system's touch feedback setting
             // decides, as it does for every other tick in the library, and no permission is
             // needed.
@@ -679,7 +751,8 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
                 mPhotoModeBeforeRecording = photoMode;
                 mCamera.setPhotoMode(CameraView.PhotoMode.NONE);
             }
-            mCamera.startRecording();
+            // Checked above, which lint can't follow: see startRecordingForLibrary.
+            mCamera.startRecordingForLibrary();
             // A recording behind a capture delay starts once the count ends, so the mode stays
             // aside until the hold is let go, which stops the recording or cancels the count.
             if (!mCamera.isRecording() && mCamera.getCaptureDelay() <= 0) {
@@ -701,6 +774,11 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
         }
 
         void onRelease() {
+            if (mHoldAskedForTheMicrophone) {
+                // Nothing was recorded, so there is nothing to stop.
+                mHoldAskedForTheMicrophone = false;
+                return;
+            }
             mCamera.stopRecording();
             restorePhotoMode(0);
             mAnimator.cancel();

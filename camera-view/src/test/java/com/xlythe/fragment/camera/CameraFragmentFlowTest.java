@@ -3,12 +3,16 @@ package com.xlythe.fragment.camera;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
@@ -27,10 +31,15 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.LooperMode;
+import org.robolectric.shadows.ShadowActivity;
 import org.robolectric.shadows.ShadowLooper;
 
 import java.io.File;
 import java.io.IOException;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -49,6 +58,8 @@ public class CameraFragmentFlowTest {
     public static class FullFragment extends CameraFragment {
         final AtomicInteger failures = new AtomicInteger();
         final AtomicInteger recordStops = new AtomicInteger();
+        final AtomicInteger recordStarts = new AtomicInteger();
+        final AtomicInteger pictures = new AtomicInteger();
 
         @Override
         public View onCreateView(android.view.LayoutInflater inflater,
@@ -59,6 +70,10 @@ public class CameraFragmentFlowTest {
         @Override public void onFailure() { failures.incrementAndGet(); }
 
         @Override protected void onRecordStop() { recordStops.incrementAndGet(); }
+
+        @Override protected void onRecordStart() { recordStarts.incrementAndGet(); }
+
+        @Override protected void onTakePicture() { pictures.incrementAndGet(); }
     }
 
     private FragmentActivity activity;
@@ -74,6 +89,8 @@ public class CameraFragmentFlowTest {
                 .grantPermissions(RuntimeEnvironment.getApplication().getPackageName()
                         + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION");
         activity = Robolectric.buildActivity(FragmentActivity.class).create().start().resume().get();
+        // Android explains a permission only between its first refusal and its second.
+        explainsTheMicrophone(false);
     }
 
     private FullFragment given(boolean granted) {
@@ -153,6 +170,204 @@ public class CameraFragmentFlowTest {
         // Robolectric records the request rather than showing a dialog; reaching here without
         // throwing is the behaviour, since a fragment detached mid-request must not crash.
         assertNotNull(fragment.getView());
+    }
+
+    /** The camera alone is enough to show the camera: the microphone is optional. */
+    @Test
+    public void withTheCameraAloneTheCameraIsShown() {
+        FullFragment fragment = givenOnly(Manifest.permission.CAMERA);
+
+        assertEquals(View.VISIBLE, view(fragment, R.id.layout_camera).getVisibility());
+        assertEquals(View.GONE, view(fragment, R.id.layout_permissions).getVisibility());
+    }
+
+    /** The prompt asks for the camera and the microphone together, with what else is optional. */
+    @Test
+    public void thePromptAsksForTheCameraAndTheMicrophoneTogether() {
+        FullFragment fragment = given(false);
+
+        view(fragment, R.id.request_permissions).performClick();
+        idle();
+
+        ShadowActivity.PermissionsRequest request =
+                Shadows.shadowOf(activity).getLastRequestedPermission();
+        assertNotNull(request);
+        List<String> asked = Arrays.asList(request.requestedPermissions);
+        assertTrue(asked.contains(Manifest.permission.CAMERA));
+        assertTrue(asked.contains(Manifest.permission.RECORD_AUDIO));
+        assertTrue(asked.contains(Manifest.permission.ACCESS_FINE_LOCATION));
+    }
+
+    /** Allowing the camera and turning the microphone down at the prompt shows the camera. */
+    @Test
+    public void allowingTheCameraButNotTheMicrophoneShowsTheCamera() {
+        FullFragment fragment = given(false);
+
+        view(fragment, R.id.request_permissions).performClick();
+        idle();
+        Shadows.shadowOf((android.app.Application) RuntimeEnvironment.getApplication())
+                .grantPermissions(Manifest.permission.CAMERA);
+        explainsTheMicrophone(true);
+        fragment.onRequestPermissionsResult(CameraFragment.REQUEST_CODE_PERMISSIONS,
+                new String[] {Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO},
+                new int[] {PackageManager.PERMISSION_GRANTED, PackageManager.PERMISSION_DENIED});
+        idle();
+
+        assertEquals(View.VISIBLE, view(fragment, R.id.layout_camera).getVisibility());
+        assertEquals(View.GONE, view(fragment, R.id.layout_permissions).getVisibility());
+    }
+
+    /**
+     * A hold without the microphone, turned down once, asks for it again rather than recording,
+     * and letting go of that hold stops nothing.
+     */
+    @Test
+    public void aHoldWithoutTheMicrophoneAsksForItAgain() {
+        FullFragment fragment = givenOnly(Manifest.permission.CAMERA);
+        explainsTheMicrophone(true);
+
+        hold(fragment);
+
+        ShadowActivity.PermissionsRequest request =
+                Shadows.shadowOf(activity).getLastRequestedPermission();
+        assertNotNull("the hold asks for the microphone", request);
+        assertEquals(Collections.singletonList(Manifest.permission.RECORD_AUDIO),
+                Arrays.asList(request.requestedPermissions));
+        assertEquals(0, fragment.recordStarts.get());
+        assertEquals("nothing was recorded, so nothing is stopped",
+                0, fragment.recordStops.get());
+        assertEquals(0, fragment.pictures.get());
+        CameraView camera = view(fragment, R.id.camera);
+        assertFalse(camera.isRecording());
+    }
+
+    /**
+     * Turning the microphone down a second time, in the dialog a hold brought up, leaves the
+     * camera showing and takes nothing: the person answered a question, not the hold.
+     */
+    @Test
+    public void turningTheMicrophoneDownAgainLeavesTheCameraAndTakesNothing() {
+        FullFragment fragment = givenOnly(Manifest.permission.CAMERA);
+        explainsTheMicrophone(true);
+        hold(fragment);
+
+        // The second refusal: Android won't ask again, so it stops explaining.
+        explainsTheMicrophone(false);
+        fragment.onRequestPermissionsResult(CameraFragment.REQUEST_CODE_MICROPHONE,
+                new String[] {Manifest.permission.RECORD_AUDIO},
+                new int[] {PackageManager.PERMISSION_DENIED});
+        idle();
+
+        assertEquals(View.VISIBLE, view(fragment, R.id.layout_camera).getVisibility());
+        assertEquals(View.GONE, view(fragment, R.id.layout_permissions).getVisibility());
+        assertEquals(0, fragment.pictures.get());
+        assertEquals(0, fragment.recordStarts.get());
+    }
+
+    /** The first refusal in a dialog a hold brought up takes nothing either. */
+    @Test
+    public void aFirstRefusalFromAHoldTakesNothing() {
+        FullFragment fragment = givenOnly(Manifest.permission.CAMERA);
+        hold(fragment);
+
+        explainsTheMicrophone(true);
+        fragment.onRequestPermissionsResult(CameraFragment.REQUEST_CODE_MICROPHONE,
+                new String[] {Manifest.permission.RECORD_AUDIO},
+                new int[] {PackageManager.PERMISSION_DENIED});
+        idle();
+
+        assertEquals(0, fragment.pictures.get());
+    }
+
+    /**
+     * Once Android has stopped showing the dialog, it refuses a hold's request itself, and the
+     * hold takes a picture instead, as a shutter key's hold does without the microphone.
+     */
+    @Test
+    public void onceAndroidStopsAskingAHoldTakesAPicture() {
+        FullFragment fragment = givenOnly(Manifest.permission.CAMERA);
+
+        hold(fragment);
+        fragment.onRequestPermissionsResult(CameraFragment.REQUEST_CODE_MICROPHONE,
+                new String[] {Manifest.permission.RECORD_AUDIO},
+                new int[] {PackageManager.PERMISSION_DENIED});
+        idle();
+
+        assertEquals("the hold takes a picture", 1, fragment.pictures.get());
+        assertEquals(0, fragment.recordStarts.get());
+        assertEquals(0, fragment.recordStops.get());
+    }
+
+    /** What a hold knew before asking survives a rotation while the dialog is up. */
+    @Test
+    public void aRotationDuringTheDialogKeepsWhatTheHoldKnew() {
+        FullFragment fragment = givenOnly(Manifest.permission.CAMERA);
+        explainsTheMicrophone(true);
+        hold(fragment);
+        Bundle saved = new Bundle();
+        fragment.onSaveInstanceState(saved);
+
+        FullFragment rotated = new FullFragment();
+        activity.getSupportFragmentManager().beginTransaction().remove(fragment)
+                .add(rotated, "rotated").commitNow();
+        idle();
+        rotated.onViewStateRestored(saved);
+        explainsTheMicrophone(false);
+        rotated.onRequestPermissionsResult(CameraFragment.REQUEST_CODE_MICROPHONE,
+                new String[] {Manifest.permission.RECORD_AUDIO},
+                new int[] {PackageManager.PERMISSION_DENIED});
+        idle();
+
+        assertEquals("the person refused in the dialog, so nothing is taken",
+                0, rotated.pictures.get());
+    }
+
+    /** Once the microphone is granted, the next hold takes the recording path and asks nothing. */
+    @Test
+    public void theHoldAfterTheMicrophoneIsGrantedRecords() {
+        FullFragment fragment = givenOnly(Manifest.permission.CAMERA);
+        explainsTheMicrophone(true);
+        hold(fragment);
+        Shadows.shadowOf((android.app.Application) RuntimeEnvironment.getApplication())
+                .grantPermissions(Manifest.permission.RECORD_AUDIO);
+        fragment.onRequestPermissionsResult(CameraFragment.REQUEST_CODE_MICROPHONE,
+                new String[] {Manifest.permission.RECORD_AUDIO},
+                new int[] {PackageManager.PERMISSION_GRANTED});
+        idle();
+        ShadowActivity.PermissionsRequest first =
+                Shadows.shadowOf(activity).getLastRequestedPermission();
+
+        hold(fragment);
+
+        assertSame("nothing more is asked", first,
+                Shadows.shadowOf(activity).getLastRequestedPermission());
+        assertEquals(0, fragment.pictures.get());
+        // The camera is not open here, so recording fails rather than starting; letting go
+        // takes the recording path, which stops it.
+        assertEquals(1, fragment.recordStops.get());
+    }
+
+    /** Allowing both at the prompt means a hold records and nothing is asked again. */
+    @Test
+    public void allowingBothAtThePromptNeverAsksAgain() {
+        FullFragment fragment = given(false);
+        view(fragment, R.id.request_permissions).performClick();
+        idle();
+        Shadows.shadowOf((android.app.Application) RuntimeEnvironment.getApplication())
+                .grantPermissions(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
+        fragment.onRequestPermissionsResult(CameraFragment.REQUEST_CODE_PERMISSIONS,
+                new String[] {Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO},
+                new int[] {PackageManager.PERMISSION_GRANTED, PackageManager.PERMISSION_GRANTED});
+        idle();
+        ShadowActivity.PermissionsRequest prompt =
+                Shadows.shadowOf(activity).getLastRequestedPermission();
+
+        hold(fragment);
+
+        assertSame("nothing more is asked", prompt,
+                Shadows.shadowOf(activity).getLastRequestedPermission());
+        assertEquals(1, fragment.recordStops.get());
+        assertEquals(0, fragment.pictures.get());
     }
 
     /** Confirming a picture reports it and puts the capture button back. */
@@ -268,6 +483,37 @@ public class CameraFragmentFlowTest {
         idle();
 
         assertEquals(CameraView.Quality.MEDIUM, fragment.getQuality());
+    }
+
+    /** A fragment whose app holds these permissions, and no others the fragment asks for. */
+    private FullFragment givenOnly(String... granted) {
+        Shadows.shadowOf((android.app.Application) RuntimeEnvironment.getApplication())
+                .denyPermissions(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
+        Shadows.shadowOf((android.app.Application) RuntimeEnvironment.getApplication())
+                .grantPermissions(granted);
+        FullFragment fragment = new FullFragment();
+        activity.getSupportFragmentManager().beginTransaction()
+                .add(fragment, "camera").commitNow();
+        idle();
+        return fragment;
+    }
+
+    /** Sets whether Android would explain the microphone before asking for it. */
+    private void explainsTheMicrophone(boolean explains) {
+        Shadows.shadowOf(activity.getPackageManager())
+                .setShouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO, explains);
+    }
+
+    /** Holds the capture button past a long press, and lets go. */
+    private static void hold(CameraFragment fragment) {
+        View capture = view(fragment, R.id.capture);
+        long now = SystemClock.uptimeMillis();
+        long held = ViewConfiguration.getLongPressTimeout() + 50;
+        capture.dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 1, 1, 0));
+        ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(held));
+        capture.dispatchTouchEvent(
+                MotionEvent.obtain(now, now + held + 50, MotionEvent.ACTION_UP, 1, 1, 0));
+        idle();
     }
 
     private static void idle() {

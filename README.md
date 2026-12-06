@@ -122,7 +122,11 @@ CameraView. Call them from the main thread, as you would any View's.
 CameraFragment allows for simple use cases of CameraView without requiring much more logic than a
 layout xml file. Extend CameraFragment and override the required methods. Every picture and video
 it takes is filed in the gallery, and you'll be notified where via onImageSaved(Uri) and
-onVideoSaved(Uri).
+onVideoSaved(Uri). Its prompt asks for the camera and the microphone together, and the camera
+shows with the camera permission alone. Without the microphone, a hold on the capture button asks
+for it again, and the hold after it's allowed records. Once Android stops showing that dialog
+(after the second refusal), a hold takes a picture instead, as holding a shutter key does without
+the microphone.
 ```java
 public class MainFragment extends CameraFragment {
 
@@ -277,7 +281,8 @@ minColorTemperature, maxColorTemperature, isManualExposureSupported, minIso, max
 minExposureTime, maxExposureTime, isManualFocusSupported, minimumFocusDistance,
 isFocusDistanceCalibrated, audioInputs, isWindNoiseReductionSupported,
 supportedStabilizationModes, supportedNoiseReductions, supportedSharpenings, supportedVideoFrameRates,
-supportedVideoCodecs and lenses.
+supportedVideoCodecs and lenses. While AR runs (see AR below), it also reports isArSupported, isInAr,
+arTracking and isArDepthSupported.
 
 ### The controller
 Camera's methods are rather straight forward, and they're named as CameraView's are. The sections
@@ -299,6 +304,9 @@ cameraController.startFrameAnalysis { frame -> ... }
 cameraController.stopFrameAnalysis()
 cameraController.startMotionStream { sample -> ... }
 cameraController.stopMotionStream()
+cameraController.enterAr { tracking -> ... }
+val anchor = cameraController.addArAnchor(offset.x, offset.y)
+cameraController.exitAr()
 cameraController.setFaceDetectionListener { faces, faceToView -> ... }
 cameraController.setSubjectTrackingListener(onTracked = { bounds -> ... }, onLost = { ... })
 cameraController.startPanorama(PanoramaMode.PHOTOSPHERE, onSaved = { uri -> ... })
@@ -1046,6 +1054,56 @@ JPEG, or as a HEIF encoded from it. isPictureFormatSupported reports every other
 unsupported until nothing is drawing: Ultra HDR chosen beforehand falls back to JPEG, and a
 picture taken in RAW or RAW_JPEG chosen beforehand fails.
 
+Every frame a renderer draws also says how to draw something where the camera sees it. Outside
+AR, getProjectionMatrix comes from the lens's own calibration and getViewMatrix brings the phone's
+sensor coordinates into the camera's space, so a direction from SensorManager lands where the
+camera sees it. Combine them with a model matrix as projection * view * model.
+
+
+AR
+-----------------
+enterAr runs the camera with AR following the phone through the room, until exitAr. Add ARCore to
+your app, and declare it in your manifest:
+```groovy
+implementation 'com.google.ar:core:1.57.0'
+```
+```xml
+<meta-data android:name="com.google.ar.core" android:value="optional" />
+```
+isArSupported says whether AR can run here. While it runs, the view matrix of every frame brings
+the room into the camera's space, in metres with y up, and addArAnchor finds a place in the room
+under a point of the view: a floor, a wall or a table AR has seen.
+```java
+mCameraView.setFrameRenderer(renderer);
+if (mCameraView.isArSupported()) {
+    mCameraView.enterAr(tracking -> {
+        // INITIALIZING, INSUFFICIENT_LIGHT and the rest are worth telling someone about
+    });
+}
+ArAnchor anchor = mCameraView.addArAnchor(event.getX(), event.getY()); // null if nothing is there
+mCameraView.exitAr();
+```
+The renderer draws at an anchor with the frame's matrices and the anchor's own, read again every
+frame:
+```java
+public boolean onDrawFrame(GlFrame frame) {
+    frame.drawCameraFrame();
+    if (frame.getProjectionMatrix(projection, 0.05f, 100f) && frame.getViewMatrix(view)
+            && anchor.getModelMatrix(model)) {
+        // draw with projection * view * model
+    }
+    return true;
+}
+```
+Where isArDepthSupported, getDepthTextureName is how far away the scene is across the frame, so a
+real object can hide what is drawn behind it. Sample it where the camera frame is sampled, the
+texture matrix applied to the frame's coordinates, and compare it with how far away what you draw
+is. Each texel is millimetres split over two bytes, and 0 where the distance is unknown:
+```glsl
+float meters = dot(texture2D(depth, uv).ra, vec2(255.0, 65280.0)) / 1000.0;
+```
+The phone has to move a little before the first measurement.
+
 
 Detection
 -----------------
@@ -1193,6 +1251,26 @@ if (suggestion.getKind() == Suggestion.TEXT && suggestion.getWifiNetwork() != nu
   menu.add(Menu.NONE, R.id.join, 0, R.string.join).setIcon(R.drawable.ic_wifi)
       .setIntent(suggestion.getWifiNetwork().createJoinIntent());
 }
+```
+
+### Highlighting what you found
+To make something your app found glow, as a selected object does, lay a HighlightView over the
+camera view at the same size and give it the subject's outline: a Path in the camera view's
+coordinates, or a segmenter's mask with the matrix that maps it onto the view (such as the frame's
+getFrameToViewTransform). A seed of light grows onto the outline, the rest of the preview dims, and
+the phone ticks as it lands; a new outline moves the glow onto it, and null lets it go. To show a
+match first, give setMatch the picture it was read from and its four corners: they lift out of the
+preview, squared up and enlarged, and an outline set while the match is up grows out of it once it
+has been seen. Its colour is the theme's colorControlActivated.
+```java
+mHighlightView.setMatch(frame, plateCorners, frameToView);
+mHighlightView.setOutline(carMask, frameToView);
+mHighlightView.setOutline(null);
+mHighlightView.clearMatch();
+```
+```kotlin
+Highlight(mask = carMask, maskToView = frameToView, match = plateMatch,
+    modifier = Modifier.fillMaxSize())
 ```
 
 ### Faces
