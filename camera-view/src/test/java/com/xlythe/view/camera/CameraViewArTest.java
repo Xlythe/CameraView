@@ -35,6 +35,7 @@ import org.robolectric.annotation.Config;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * AR as the view runs it: a camera of its own in place of the app's, every setting carried
@@ -189,6 +190,7 @@ public class CameraViewArTest {
 
         assertFalse(cameraView.isInAr());
         assertNull(cameraView.getArTracking());
+        awaitCloses(1);
         assertEquals(1, tracker.closeCount());
         assertSame("set during AR, kept after it", renderer, cameraView.getFrameRenderer());
         assertTrue("the app's camera zooms again", cameraView.isZoomSupported());
@@ -212,6 +214,7 @@ public class CameraViewArTest {
         idle();
 
         assertFalse(cameraView.isInAr());
+        awaitCloses(1);
         assertEquals(1, tracker.closeCount());
         assertEquals(1, tracking.size());
         assertEquals(CameraView.ArTracking.STOPPED, tracking.get(0));
@@ -260,6 +263,25 @@ public class CameraViewArTest {
 
     private static void idle() {
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+    }
+
+    /**
+     * Waits for the tracker to have been closed this many times. The camera ARCore shares closes
+     * off the main thread, and the session closes only once it has, so idling the main thread
+     * alone can check too soon on a slow machine.
+     */
+    private void awaitCloses(int count) {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (tracker.closeCount() < count && System.nanoTime() < end) {
+            idle();
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+        }
+        idle();
     }
 
     /** A renderer that draws the camera's own frames. */
