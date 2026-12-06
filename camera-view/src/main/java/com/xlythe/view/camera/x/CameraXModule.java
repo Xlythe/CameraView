@@ -4172,12 +4172,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     /**
-     * CameraX's recorder neither processes its sound for an app nor records from an input of
-     * the app's choosing, so a recording that asks for either has its sound recorded apart.
+     * CameraX's recorder neither processes its sound for an app nor records from an input or a
+     * direction of the app's choosing, so a recording that asks for any of them has its sound
+     * recorded apart.
      */
     @Override
-    protected boolean recordsSoundItself(boolean processing, boolean input) {
-        return !processing && !input;
+    protected boolean recordsSoundItself(boolean processing, boolean input, boolean direction) {
+        return !processing && !input && !direction;
     }
 
     @Override public boolean isRecording() {

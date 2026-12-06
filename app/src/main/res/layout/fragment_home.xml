@@ -59,6 +59,29 @@
         </LinearLayout>
 
         <LinearLayout
+            android:id="@+id/home_chat"
+            style="@style/HomeItem">
+
+            <ImageView
+                style="@style/HomeItemIcon"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_chat" />
+
+            <LinearLayout style="@style/HomeItemText">
+
+                <TextView
+                    style="@style/HomeItemTitle"
+                    android:text="@string/home_chat" />
+
+                <TextView
+                    style="@style/HomeItemSummary"
+                    android:text="@string/home_chat_summary" />
+
+            </LinearLayout>
+
+        </LinearLayout>
+
+        <LinearLayout
             android:id="@+id/home_scan"
             style="@style/HomeItem">
 

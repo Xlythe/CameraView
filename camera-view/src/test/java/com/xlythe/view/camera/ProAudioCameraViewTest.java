@@ -5,11 +5,15 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Parcelable;
 import android.util.SparseArray;
 
@@ -26,7 +30,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-/** The pro audio settings on CameraView: inputs, gain, mute, wind reduction and their state. */
+/**
+ * The pro audio settings on CameraView: inputs, gain, mute, wind reduction, the app's processor
+ * and their state.
+ */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 37)
 public class ProAudioCameraViewTest {
@@ -156,6 +163,135 @@ public class ProAudioCameraViewTest {
         assertFalse(camera.isRecordingPauseSupported());
         camera.setPitch(1f);
         assertTrue(camera.isRecordingPauseSupported());
+    }
+
+    /**
+     * The microphone direction is the camera's until the app chooses another, which is kept,
+     * survives a restore, and is refused when it is none of the three.
+     */
+    @Test
+    public void theMicrophoneDirectionIsKept() {
+        CameraView camera = new CameraView(activity);
+        assertEquals(CameraView.MICROPHONE_DIRECTION_CAMERA, camera.getMicrophoneDirection());
+        assertTrue(camera.isMicrophoneDirectionSupported());
+        camera.setMicrophoneDirection(CameraView.MICROPHONE_DIRECTION_TOWARDS_USER);
+        assertEquals(CameraView.MICROPHONE_DIRECTION_TOWARDS_USER,
+                camera.getMicrophoneDirection());
+        try {
+            camera.setMicrophoneDirection(7);
+            fail("taken");
+        } catch (IllegalArgumentException expected) {
+            // No such direction.
+        }
+
+        camera.setId(42);
+        SparseArray<Parcelable> state = new SparseArray<>();
+        camera.saveHierarchyState(state);
+        CameraView restored = new CameraView(activity);
+        restored.setId(42);
+        restored.restoreHierarchyState(state);
+        assertEquals(CameraView.MICROPHONE_DIRECTION_TOWARDS_USER,
+                restored.getMicrophoneDirection());
+    }
+
+    @Test
+    @Config(sdk = 28)
+    public void belowAndroid10NoDirectionIsSupported() {
+        assertFalse(new CameraView(activity).isMicrophoneDirectionSupported());
+    }
+
+    /**
+     * A stream reads its camera's input, direction, gain, mute, wind reduction and level
+     * listener: the same settings recordings read, which reach it as they change.
+     */
+    @Test
+    public void aStreamReadsItsCamerasSound() {
+        Shadows.shadowOf(activity.getApplication()).grantPermissions(
+                Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
+        CameraView camera = new CameraView(activity);
+        VideoStream stream = camera.stream(new VideoStream.Params.Builder()
+                .setVideoEnabled(false).build());
+        try {
+            assertSame(camera.getProAudio(), stream.getProAudio());
+        } finally {
+            stream.close();
+        }
+    }
+
+    /**
+     * A stream from a camera with both a microphone direction and the app's processor takes
+     * both: the direction through its camera's sound settings, and the processor as it starts.
+     */
+    @Test
+    public void aStreamTakesBothTheDirectionAndTheProcessor() {
+        Shadows.shadowOf(activity.getApplication()).grantPermissions(
+                Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
+        CameraView camera = new CameraView(activity);
+        camera.setMicrophoneDirection(CameraView.MICROPHONE_DIRECTION_AWAY_FROM_USER);
+        AudioProcessor app = (samples, offset, count) -> { };
+        camera.setAudioProcessor(app);
+        VideoStream stream = camera.stream(new VideoStream.Params.Builder()
+                .setVideoEnabled(false).build());
+        try {
+            assertSame(app, stream.getAudioProcessor());
+            assertEquals(CameraView.MICROPHONE_DIRECTION_AWAY_FROM_USER,
+                    stream.getProAudio().getDirection());
+            assertTrue(stream.getProAudio().hasDirection());
+        } finally {
+            stream.close();
+        }
+    }
+
+    /**
+     * The app's processor is set and read back, puts recordings on the path that reads the
+     * microphone, which refuses a pause as any processed sound does, and comes after the voice.
+     */
+    @Test
+    public void anAudioProcessorRunsAfterTheVoice() {
+        CameraView camera = new CameraView(activity);
+        assertNull(camera.getAudioProcessor());
+        AudioProcessor app = (samples, offset, count) -> { };
+        camera.setAudioProcessor(app);
+        assertSame(app, camera.getAudioProcessor());
+        assertTrue(camera.getProAudio().needsProcessing());
+        assertFalse(camera.isRecordingPauseSupported());
+
+        camera.setVoice(CameraView.VOICE_ROBOT);
+        ProAudio.Chain chain = camera.getProAudio().newChain(
+                new Handler(Looper.getMainLooper()));
+        assertSame(app, chain.getAppProcessor());
+
+        camera.setVoice(CameraView.VOICE_NONE);
+        camera.setAudioProcessor(null);
+        assertNull(camera.getAudioProcessor());
+        assertFalse(camera.getProAudio().needsProcessing());
+        assertTrue(camera.isRecordingPauseSupported());
+    }
+
+    /**
+     * A stream takes the processor its camera is set to as it starts, as a recording does; one
+     * already running keeps what it started with.
+     */
+    @Test
+    public void aStreamTakesItsCamerasProcessorAsItStarts() {
+        Shadows.shadowOf(activity.getApplication()).grantPermissions(
+                Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
+        CameraView camera = new CameraView(activity);
+        VideoStream.Params audioOnly = new VideoStream.Params.Builder()
+                .setVideoEnabled(false).build();
+        AudioProcessor app = (samples, offset, count) -> { };
+        camera.setAudioProcessor(app);
+
+        VideoStream processed = camera.stream(audioOnly);
+        camera.setAudioProcessor(null);
+        VideoStream plain = camera.stream(audioOnly);
+        try {
+            assertSame(app, processed.getAudioProcessor());
+            assertNull(plain.getAudioProcessor());
+        } finally {
+            processed.close();
+            plain.close();
+        }
     }
 
     private static AudioDeviceInfo input(int type) {

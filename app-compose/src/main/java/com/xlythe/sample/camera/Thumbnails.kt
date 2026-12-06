@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.util.Log
 import android.util.Size
+import android.webkit.MimeTypeMap
 import androidx.annotation.WorkerThread
 import com.xlythe.view.camera.MediaTags
 import java.io.IOException
@@ -22,7 +23,7 @@ fun loadThumbnail(context: Context, uri: Uri, size: Int): Bitmap? = try {
     when {
         Build.VERSION.SDK_INT >= 29 ->
             context.contentResolver.loadThumbnail(uri, Size(size, size), null)
-        context.contentResolver.getType(uri)?.startsWith("video/") == true ->
+        type(context, uri)?.startsWith("video/") == true ->
             MediaMetadataRetriever().run {
                 try {
                     setDataSource(context, uri)
@@ -52,6 +53,14 @@ fun loadThumbnail(context: Context, uri: Uri, size: Int): Bitmap? = try {
     Log.w("CameraSample", "Couldn't make a thumbnail of $uri", e)
     null
 }
+
+/**
+ * What a uri holds, such as `video/mp4`. Before Android 10 a capture is filed as a file, whose uri
+ * has no type of its own, so its name says.
+ */
+private fun type(context: Context, uri: Uri): String? = context.contentResolver.getType(uri)
+    ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(
+        MimeTypeMap.getFileExtensionFromUrl(uri.toString()))
 
 /**
  * Turns a decoded picture upright, as its metadata says; a decoder leaves it as the camera stored

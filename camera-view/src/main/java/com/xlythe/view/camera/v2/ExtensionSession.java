@@ -466,9 +466,9 @@ class ExtensionSession extends SessionImpl {
                 throw new IllegalStateException("The photo mode lists no preview size");
             }
             List<Size> covering = new ArrayList<>(candidates.size());
+            Size view = mCameraView.viewSizeInFrame();
             for (Size size : candidates) {
-                if (size.getWidth() >= mCameraView.getWidth()
-                        && size.getHeight() >= mCameraView.getHeight()) {
+                if (size.getWidth() >= view.getWidth() && size.getHeight() >= view.getHeight()) {
                     covering.add(size);
                 }
             }

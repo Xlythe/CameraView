@@ -6,6 +6,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.ImageFormat;
 import android.graphics.Matrix;
 import android.graphics.Paint;
@@ -36,6 +37,7 @@ import com.xlythe.view.camera.Face;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.MeteringAreas;
+import com.xlythe.view.camera.MicrophoneDirections;
 import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.PreviewBarcodeScanner;
@@ -350,7 +352,9 @@ public class LegacyCameraModule extends ICameraModule {
             mHandler.removeCallbacks(mSettleRunnable);
             mHandler.postDelayed(mSettleRunnable, SETTLE_MILLIS);
             onZoomRatioApplied(zoomRatio);
-            // A camera reopened for a lens switch is a new camera, with no callback on it.
+            // A camera reopened for a lens switch is a new camera, with no callback on it, and a
+            // stream carries on from its frames.
+            restartStreams();
             installPreviewCallback();
             // The view only waits on the first try, so a camera that opens on a later one, or in
             // place of one swapped out while it was being tried again, is announced from here.
@@ -1296,6 +1300,9 @@ public class LegacyCameraModule extends ICameraModule {
             }
             if (Build.VERSION.SDK_INT >= 28) {
                 Inputs.choose(mVideoRecorder, this);
+            }
+            if (Build.VERSION.SDK_INT >= 29) {
+                MicrophoneDirections.choose(mVideoRecorder, getMicrophoneDirection());
             }
         }
         mVideoRecorder.setVideoSource(MediaRecorder.VideoSource.DEFAULT);
@@ -2583,17 +2590,18 @@ public class LegacyCameraModule extends ICameraModule {
         return false;
     }
 
+    /**
+     * Feeds a stream the camera's preview frames, from now if the camera is open and otherwise
+     * from when it opens. It is kept across a lens switch, so the stream carries on.
+     */
     @RequiresApi(18)
     @Override
     protected void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+        if (!mSurfaceProviders.containsKey(surfaceProvider)) {
+            mSurfaceProviders.put(surfaceProvider, null);
+        }
         if (mCamera != null && mPreviewSize != null) {
-            LegacySurfaceHolder surfaceHolder = new LegacySurfaceHolder(getContext(), surfaceProvider, mPreviewSize.width, mPreviewSize.height, getSensorOrientation(), isUsingFrontFacingCamera());
-            mSurfaceProviders.put(surfaceProvider, surfaceHolder);
-            mStreamCallback = (data, camera) -> {
-                Canvas canvas = surfaceHolder.lockCanvas();
-                canvas.drawBitmap(toBitmap(data, camera), new Matrix(), new Paint());
-                surfaceHolder.unlockCanvasAndPost(canvas);
-            };
+            startStream(surfaceProvider);
             installPreviewCallback();
         }
     }
@@ -2601,12 +2609,69 @@ public class LegacyCameraModule extends ICameraModule {
     @RequiresApi(18)
     @Override
     protected void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+        boolean attached = mSurfaceProviders.containsKey(surfaceProvider);
         LegacySurfaceHolder surfaceHolder = mSurfaceProviders.remove(surfaceProvider);
         if (surfaceHolder != null) {
             surfaceHolder.close();
+        }
+        if (attached) {
             mStreamCallback = null;
             installPreviewCallback();
         }
+    }
+
+    /**
+     * Feeds the attached streams from the camera just opened, as after a lens switch, before its
+     * preview callback goes on.
+     */
+    private void restartStreams() {
+        if (Build.VERSION.SDK_INT < 18 || mCamera == null || mPreviewSize == null) {
+            return;
+        }
+        for (VideoRecorder.SurfaceProvider surfaceProvider
+                : new ArrayList<>(mSurfaceProviders.keySet())) {
+            startStream(surfaceProvider);
+        }
+    }
+
+    /**
+     * Draws the open camera's preview frames into a stream.
+     *
+     * <p>A stream is set up for the frames of the camera it started on, and its receiver shows
+     * them turned and mirrored as that camera's are. So a stream that started on another lens
+     * keeps the surface it has, which is told the camera has started afresh, and each frame is
+     * drawn turned, mirrored and scaled to show there as the new lens would show it.</p>
+     */
+    @RequiresApi(18)
+    private void startStream(@NonNull VideoRecorder.SurfaceProvider surfaceProvider) {
+        Camera.Size size = mPreviewSize;
+        if (size == null) {
+            return;
+        }
+        int orientation = getSensorOrientation();
+        boolean front = isUsingFrontFacingCamera();
+        LegacySurfaceHolder holder = mSurfaceProviders.get(surfaceProvider);
+        if (holder == null) {
+            holder = new LegacySurfaceHolder(getContext(), surfaceProvider, size.width,
+                    size.height, orientation, front);
+            mSurfaceProviders.put(surfaceProvider, holder);
+        } else {
+            holder.renew();
+        }
+        Matrix matrix = StreamFrames.toStream(size.width, size.height, orientation, front,
+                holder.getWidth(), holder.getHeight(), holder.getCameraOrientation(),
+                holder.isUsingFrontFacingCamera());
+        boolean asWritten = matrix.isIdentity();
+        Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        LegacySurfaceHolder target = holder;
+        mStreamCallback = (data, camera) -> {
+            Canvas canvas = target.lockCanvas();
+            if (!asWritten) {
+                canvas.drawColor(Color.BLACK);
+            }
+            canvas.drawBitmap(toBitmap(data, camera), matrix, paint);
+            target.unlockCanvasAndPost(canvas);
+        };
     }
 
     /**

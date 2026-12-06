@@ -102,15 +102,16 @@ for autofocus], focusPeakingEnabled [boolean], focusPeakingColor [a colour, or C
 the theme's accent], exposureLocked [boolean], whiteBalanceLocked [boolean], focusLocked [boolean],
 metering [matrix, centerWeighted, spot], audioInput [one of audioInputs, or null for the camera's
 microphone], audioGain [-60 to 30 dB], audioMuted [boolean], windNoiseReductionEnabled [boolean],
-zebraEnabled [boolean], zebraThreshold [0 to 1, 0.95 by default], zebraColor [Color, or Unspecified
-for the theme's], falseColorEnabled [boolean], videoFrameRate [0, or one of
-supportedVideoFrameRates], videoCodec [auto, h264, hevc, av1], videoBitRate [bits a second, or 0 for
-the camera's own], timecodeEnabled [boolean] and lens [one of lenses, or null to switch lenses with
-the zoom]. Camera also takes onReadings [CameraReadings: ISO, exposure time, focus distance and
-colour temperature, for a pro readout], frameRenderer [FrameRenderer, see Filters and masks below],
-cameraTextureProvider [CameraTextureProvider], onAudioLevel [see Sound below], and onHistogram and
-onWaveform [see Exposure tools below]. Not every camera can do all of these, so CameraState below
-says which this one supports.
+microphoneDirection [one of CameraView's MICROPHONE_DIRECTION_ constants], zebraEnabled [boolean],
+zebraThreshold [0 to 1, 0.95 by default], zebraColor [Color, or Unspecified for the theme's],
+falseColorEnabled [boolean], videoFrameRate [0, or one of supportedVideoFrameRates], videoCodec
+[auto, h264, hevc, av1], videoBitRate [bits a second, or 0 for the camera's own], timecodeEnabled
+[boolean] and lens [one of lenses, or null to switch lenses with the zoom]. Camera also takes
+onReadings [CameraReadings: ISO, exposure time, focus distance and colour temperature, for a pro
+readout], frameRenderer [FrameRenderer, see Filters and masks below], cameraTextureProvider
+[CameraTextureProvider], audioProcessor [AudioProcessor, see Sound below], onAudioLevel [see Sound
+below], and onHistogram and onWaveform [see Exposure tools below]. Not every camera can do all of
+these, so CameraState below says which this one supports.
 
 While the camera frames HDR, with dynamicRange set to hdr or pictureFormat set to ultraHdr, the
 preview shows in HDR too, from Android 14, on a display that can show it and with a camera that
@@ -193,7 +194,8 @@ cameraController.stopRecording()
 Pauses a recording and carries it on into the same file, which plays straight through the pause.
 The camera state says whether it is paused, and whether this camera can pause at all. A time-lapse
 pauses too, and plays straight through. On some cameras, a recording whose sound takes a gain, a
-mute, wind reduction, a level listener, a voice or a pitch doesn't pause.
+mute, wind reduction, a level listener, a voice, a pitch, an audio processor or a microphone
+direction doesn't pause.
 ```kotlin
 if (cameraController.state?.isRecordingPauseSupported == true) {
     cameraController.pauseRecording()
@@ -583,7 +585,8 @@ mCameraView.stopRecording();
 Pauses a recording and carries it on into the same file, which plays straight through the pause.
 stopRecording() finishes a paused recording as it does any other. A time-lapse pauses too, and
 plays straight through. On some cameras, a recording whose sound takes a gain, a mute, wind
-reduction, a level listener, a voice or a pitch doesn't pause.
+reduction, a level listener, a voice, a pitch, an audio processor or a microphone direction doesn't
+pause.
 ```java
 if (mCameraView.isRecordingPauseSupported()) {
   mCameraView.pauseRecording();
@@ -897,7 +900,16 @@ mCameraView.startRecording();
 mCameraView.setAudioMuted(true);
 ```
 Set the gain, mute, wind reduction or the listener before a recording starts. While one of them is
-in use, changes to the others reach the recording at once.
+in use, changes to the others reach the recording at once. Streams take the same input, gain, mute,
+wind reduction and listener, and a running stream hears each change at once, so a call mutes
+without starting over.
+
+setMicrophoneDirection points the microphone towards the user or away from them, whichever lens
+records: a vlogger filming with the back camera keeps the microphone on their own voice. By default
+it listens the way the camera faces. isMicrophoneDirectionSupported says whether the device can.
+```java
+mCameraView.setMicrophoneDirection(CameraView.MICROPHONE_DIRECTION_TOWARDS_USER);
+```
 
 setVoice changes the voice as it is spoken, into a robot, an echo or a phone call, and setPitch
 raises or lowers it up to an octave, keeping its pace. They're set once, for the camera's one
@@ -906,6 +918,20 @@ the sound a few tens of milliseconds behind the picture.
 ```java
 mCameraView.setVoice(CameraView.VOICE_ROBOT);
 mCameraView.setPitch(1.5f);
+```
+For a sound of your own, such as a reverb, a noise gate or a voice changer, set an AudioProcessor.
+It changes the microphone's 16-bit samples in place, a buffer at a time on a background thread,
+after the voice and pitch and before the gain and mute, for recordings and streams that start
+afterwards. onAudioStarted gives each one's rate and channel count, so an effect starts afresh, and
+onAudioStopped follows its last buffer.
+```java
+mCameraView.setAudioProcessor(new AudioProcessor() {
+  @Override public void onProcessAudio(short[] samples, int offset, int count) {
+    for (int i = offset; i < offset + count; i++) {
+      if (Math.abs(samples[i]) < 300) samples[i] = 0; // a simple noise gate
+    }
+  }
+});
 ```
 
 Exposure tools
@@ -1345,9 +1371,12 @@ slowdown sooner.
 ```java
 stream.reportVideoReceived(totalBytesReceived);
 ```
-A stream sends the voice and pitch the camera is set to as it starts (see
-[setVoice](#sound)), as a recording does. It keeps its timing, so it stays in step with
-the picture.
+A stream carries on through a lens switch: the new lens's picture follows in the same stream, at
+the stream's size and the right way up, from a key frame, so whoever plays it goes on playing.
+A stream sends the voice, pitch and audio processor the camera is set to as it starts, from the
+input and in the direction it is set to, and takes its gain, mute, wind reduction and level listener
+as they change (see [Sound](#sound)), as a recording does. It keeps its timing, so it stays in
+step with the picture.
 
 In Compose, pass the same parameters to `cameraController.stream(params)`.
 
@@ -1715,6 +1744,16 @@ instead. The motion between frames is measured in the picture, which is less exa
 moving across most of the frame is taken for the camera. The clip is read through once before
 the export starts, so the export takes a few times as long.
 
+The edited video keeps the recording's codec where it can. Ask for another, one of
+getSupportedVideoCodecs, or a bit rate, and it is re-encoded: into HEVC, say, or smaller to share.
+Where this device has no encoder for the codec asked, it writes one it has, and the listener's
+onVideoEdited(File, VideoCodec) says which.
+```java
+new VideoEdits.Builder()
+    .setVideoCodec(CameraView.VideoCodec.HEVC)
+    .setVideoBitRate(4_000_000)
+    .build();
+```
 The recorded voice can be pitched up or down, and turned into a robot, an echo or a phone call,
 keeping its pace.
 ```java
@@ -1722,6 +1761,11 @@ new VideoEdits.Builder()
     .setPitch(1.5f)
     .setVoice(CameraView.VOICE_ROBOT)
     .build();
+```
+The same AudioProcessor changes an export's sound, once the clips are joined and any music is
+mixed in.
+```java
+new VideoEdits.Builder().setAudioProcessor(noiseGate).build();
 ```
 Over a playing or scrubbed video, tell the OverlayView the moment the player is at. It shows each
 item where it stands then, and lets the user set keyframes: the chosen item's diamond keys it

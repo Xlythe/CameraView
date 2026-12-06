@@ -27,7 +27,9 @@ import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.gl.LogCurve;
-import com.xlythe.view.camera.PcmProcessor;
+import com.xlythe.view.camera.AudioProcessor;
+import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.MicrophoneDirections;
 
 import java.io.File;
 import java.io.IOException;
@@ -262,12 +264,16 @@ final class HlgRecorder {
     /** Set once a drain thread failed, which loses the recording. */
     private volatile boolean mFailed;
     /**
-     * Changes the sound between the microphone and the encoder, as the app asked: gain, mute,
-     * wind reduction and the level meter. Null to leave it as the microphone gives it.
+     * Changes the sound between the microphone and the encoder, as the app asked: the voice, its
+     * own processor, gain, mute, wind reduction and the level meter, started and stopped on the
+     * audio thread. Null to leave it as the microphone gives it.
      */
-    @Nullable private PcmProcessor mProcessor;
+    @Nullable private AudioProcessor mProcessor;
     /** The sound input the app chose, or null for the camera's own. */
     @Nullable private AudioDeviceInfo mInput;
+    /** Which way the app chose for the microphone to listen. */
+    @CameraView.MicrophoneDirection
+    private int mDirection = CameraView.MICROPHONE_DIRECTION_CAMERA;
     /** The samples read, as shorts for {@link #mProcessor}, reused. Audio thread. */
     @NonNull private short[] mSamples = new short[0];
 
@@ -278,13 +284,15 @@ final class HlgRecorder {
     }
 
     /**
-     * Records the sound through processors, or from an input, the app asked for. Called before
-     * {@link #prepare}.
+     * Records the sound through processors, or from an input or a direction, the app asked for.
+     * Called before {@link #prepare}.
      */
     @MainThread
-    void setSound(@Nullable PcmProcessor processor, @Nullable AudioDeviceInfo input) {
+    void setSound(@Nullable AudioProcessor processor, @Nullable AudioDeviceInfo input,
+            @CameraView.MicrophoneDirection int direction) {
         mProcessor = processor;
         mInput = input;
+        mDirection = direction;
     }
 
     /** The format the video encoder is configured with: HEVC Main 10 in BT.2020 HLG. */
@@ -362,9 +370,7 @@ final class HlgRecorder {
             if (mInput != null && !record.setPreferredDevice(mInput)) {
                 Log.w(TAG, "The audio input " + mInput.getProductName() + " was refused");
             }
-            if (mProcessor != null) {
-                mProcessor.configure(mSettings.audioSampleRate, mSettings.audioChannels);
-            }
+            MicrophoneDirections.choose(record, mDirection);
 
             MediaMuxer muxer = new MediaMuxer(mFile.getAbsolutePath(),
                     MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
@@ -635,7 +641,11 @@ final class HlgRecorder {
         long framesRead = 0;
         boolean endQueued = false;
         int frameBytes = BYTES_PER_SAMPLE * mSettings.audioChannels;
+        AudioProcessor processor = mProcessor;
         try {
+            if (processor != null) {
+                processor.onAudioStarted(mSettings.audioSampleRate, mSettings.audioChannels);
+            }
             while (true) {
                 if (!mRunning && endQueued) {
                     // Released while waiting for the end of the stream, which may never come.
@@ -680,13 +690,21 @@ final class HlgRecorder {
             }
         } catch (RuntimeException error) {
             fail("The audio encoder failed", error);
+        } finally {
+            if (processor != null) {
+                try {
+                    processor.onAudioStopped();
+                } catch (RuntimeException error) {
+                    Log.w(TAG, "The sound's processors failed to stop", error);
+                }
+            }
         }
     }
 
     /** Runs the processors over the first {@code bytes} of PCM read into a buffer, in place. */
     @WorkerThread
     private void process(@NonNull ByteBuffer buffer, int bytes) {
-        PcmProcessor processor = mProcessor;
+        AudioProcessor processor = mProcessor;
         if (processor == null) {
             return;
         }
@@ -696,7 +714,7 @@ final class HlgRecorder {
         }
         ShortBuffer samples = buffer.duplicate().order(ByteOrder.nativeOrder()).asShortBuffer();
         samples.get(mSamples, 0, count);
-        processor.process(mSamples, 0, count);
+        processor.onProcessAudio(mSamples, 0, count);
         samples.clear();
         samples.put(mSamples, 0, count);
     }
