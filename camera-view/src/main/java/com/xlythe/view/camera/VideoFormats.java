@@ -68,6 +68,18 @@ public final class VideoFormats {
         return MIME_TYPES[codec.ordinal()];
     }
 
+    /** The codec of a MIME type, or null for one that is none of them, or null. */
+    @Nullable
+    public static CameraView.VideoCodec codecOf(@Nullable String mimeType) {
+        for (CameraView.VideoCodec codec : CameraView.VideoCodec.values()) {
+            String mime = mimeType(codec);
+            if (mime != null && mime.equalsIgnoreCase(mimeType)) {
+                return codec;
+            }
+        }
+        return null;
+    }
+
     /**
      * MediaRecorder's encoder for a codec, or its default for AUTO and for a codec this release
      * can't ask it for.

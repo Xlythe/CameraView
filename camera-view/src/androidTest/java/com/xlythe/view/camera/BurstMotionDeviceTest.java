@@ -44,7 +44,9 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Each picture of a real burst keeps the camera's motion over its own exposure, on each backend:
  * an exposure sample first, then the gyroscope and accelerometer from just before its first row
- * to just after its last, read back from the file through MediaTags.
+ * to just after its last, read back from the file through MediaTags. The gyroscope brackets the
+ * exposure, with a reading at or before its first row and one at or after its last, even where
+ * it reads no more often than the exposure lasts.
  */
 @RunWith(Parameterized.class)
 public final class BurstMotionDeviceTest {
@@ -54,8 +56,11 @@ public final class BurstMotionDeviceTest {
     /** How many pictures each burst takes. */
     private static final int COUNT = 3;
 
-    /** How far either side of the exposure readings are kept, in microseconds. */
-    private static final long MARGIN_US = FrameMotion.MARGIN_NS / 1000;
+    /**
+     * How far either side of the exposure a reading may be, in microseconds: the nearest one on
+     * each side is kept from as far as this.
+     */
+    private static final long REACH_US = FrameMotion.BRACKET_NS / 1000;
 
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
@@ -115,20 +120,30 @@ public final class BurstMotionDeviceTest {
                 int accelerometer = 0;
                 long firstUs = Long.MAX_VALUE;
                 long lastUs = Long.MIN_VALUE;
+                long firstGyroscopeUs = Long.MAX_VALUE;
+                long lastGyroscopeUs = Long.MIN_VALUE;
                 for (MediaTags.MotionSample sample : samples.subList(1, samples.size())) {
                     long timeUs = sample.getTime(TimeUnit.MICROSECONDS);
                     firstUs = Math.min(firstUs, timeUs);
                     lastUs = Math.max(lastUs, timeUs);
                     assertTrue(picture.getName() + " has a reading " + timeUs
                                     + " us from its exposure, outside it",
-                            timeUs >= -MARGIN_US && timeUs <= exposureUs + skewUs + MARGIN_US);
+                            timeUs >= -REACH_US && timeUs <= exposureUs + skewUs + REACH_US);
                     if (sample.getType() == MediaTags.MotionSample.TYPE_GYROSCOPE) {
                         gyroscope++;
+                        firstGyroscopeUs = Math.min(firstGyroscopeUs, timeUs);
+                        lastGyroscopeUs = Math.max(lastGyroscopeUs, timeUs);
                     } else if (sample.getType() == MediaTags.MotionSample.TYPE_ACCELEROMETER) {
                         accelerometer++;
                     }
                 }
                 assertTrue(picture.getName() + " has no gyroscope readings", gyroscope > 0);
+                // Rounded down to the microsecond, a reading at the very end can read a
+                // microsecond short of it.
+                assertTrue(String.format(Locale.US, "%s's gyroscope, from %d to %d us, doesn't"
+                                + " bracket its exposure of %d us", picture.getName(),
+                                firstGyroscopeUs, lastGyroscopeUs, exposureUs + skewUs),
+                        firstGyroscopeUs <= 0 && lastGyroscopeUs >= exposureUs + skewUs - 1);
                 Log.i(TAG, String.format(Locale.US,
                         "%s API %d %s %s: exposure %d us, skew %d us, %d gyroscope and %d "
                                 + "accelerometer readings from %d to %d us",

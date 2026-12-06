@@ -192,6 +192,32 @@ public class ProAudioCamera2Test {
         settle();
     }
 
+    /**
+     * The app's own processor sends it apart too, as a voice does, and with it gone the sound is
+     * MediaRecorder's again.
+     */
+    @Test
+    public void anAppsProcessorRecordsTheSoundApart() {
+        cameraView.setAudioProcessor((samples, offset, count) -> { });
+        module.open();
+        settle();
+
+        module.startRecording(output);
+        settle();
+        assertTrue(module.recordsOwnSound());
+        assertEquals("no sound encoder", 0, lastRecorder().getAudioEncoder());
+        module.stopRecording();
+        settle();
+
+        cameraView.setAudioProcessor(null);
+        module.startRecording(output);
+        settle();
+        assertFalse(module.recordsOwnSound());
+        assertEquals(MediaRecorder.AudioSource.CAMCORDER, lastRecorder().getAudioSource());
+        module.stopRecording();
+        settle();
+    }
+
     /** Mute, wind reduction and a level meter each send it apart too. */
     @Test
     public void muteWindAndLevelsRecordTheSoundApart() {

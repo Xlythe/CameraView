@@ -85,17 +85,20 @@ public class VideoStream implements Closeable {
    * goes; null for a stream from elsewhere.
    */
   @Nullable private final ProAudio mProAudio;
+  /** The app's processor the stream's sound goes through, likewise, or null for none. */
+  @Nullable private final AudioProcessor mAudioProcessor;
 
   @RequiresPermission(allOf = {
           Manifest.permission.CAMERA,
           Manifest.permission.RECORD_AUDIO
   })
   private VideoStream(ICameraModule cameraModule, Params params, @CameraView.Voice int voice,
-          float pitch, @Nullable ProAudio audio) {
+          float pitch, @Nullable ProAudio audio, @Nullable AudioProcessor audioProcessor) {
     mInputType = InputType.CAMERA_MODULE;
     mVoice = voice;
     mPitch = pitch;
     mProAudio = audio;
+    mAudioProcessor = audioProcessor;
 
     AudioRecorder audioRecorder = null;
     PipedInputStream audioInputStream = null;
@@ -123,6 +126,7 @@ public class VideoStream implements Closeable {
                         inputOf(audio),
                         audio == null || !audio.hasDirection()
                                 ? CameraView.MICROPHONE_DIRECTION_CAMERA : audio.getDirection(),
+                        audioProcessor,
                         audio == null ? null : audio.newStreamChain()));
         audioRecorder.start();
       }
@@ -175,6 +179,7 @@ public class VideoStream implements Closeable {
     mVoice = CameraView.VOICE_NONE;
     mPitch = 1f;
     mProAudio = null;
+    mAudioProcessor = null;
 
     mAudioRecorder = null;
     mVideoRecorder = null;
@@ -277,6 +282,13 @@ public class VideoStream implements Closeable {
     return mProAudio;
   }
 
+  /** The app's processor the stream's sound goes through, as its camera was set to. */
+  @VisibleForTesting
+  @Nullable
+  AudioProcessor getAudioProcessor() {
+    return mAudioProcessor;
+  }
+
   public boolean hasAudio() {
     return mAudioInputStream != null;
   }
@@ -328,6 +340,8 @@ public class VideoStream implements Closeable {
      * reads: its input, direction, gain, mute, wind reduction and level meter. Null for none.
      */
     @Nullable private ProAudio mProAudio;
+    /** The app's processor the camera's microphone is set to, likewise, or null for none. */
+    @Nullable private AudioProcessor mAudioProcessor;
 
     Builder setParams(Params params) {
       mParams = Objects.requireNonNull(params, "Stream params cannot be null");
@@ -344,6 +358,12 @@ public class VideoStream implements Closeable {
     /** What the app asks of the camera's microphone beyond its voice, which the stream reads. */
     Builder setProAudio(@NonNull ProAudio audio) {
       mProAudio = audio;
+      return this;
+    }
+
+    /** The app's processor the camera's microphone is set to, which the stream's sound takes. */
+    Builder setAudioProcessor(@Nullable AudioProcessor audioProcessor) {
+      mAudioProcessor = audioProcessor;
       return this;
     }
 
@@ -382,7 +402,8 @@ public class VideoStream implements Closeable {
     public VideoStream build() {
       switch (mInputType) {
         case CAMERA_MODULE:
-          return new VideoStream(mCameraModule, mParams, mVoice, mPitch, mProAudio);
+          return new VideoStream(mCameraModule, mParams, mVoice, mPitch, mProAudio,
+                  mAudioProcessor);
         case INPUT_STREAM:
           return new VideoStream(mAudioStream, mVideoStream);
         case UNKNOWN:

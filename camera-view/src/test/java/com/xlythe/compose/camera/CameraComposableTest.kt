@@ -651,6 +651,7 @@ class CameraComposableTest {
         assertEquals("a camera listing no levels offers AUTO alone",
             setOf(ProcessingLevel.AUTO), published.supportedNoiseReductions)
         assertEquals(setOf(ProcessingLevel.AUTO), published.supportedSharpenings)
+        assertTrue("a camera with one lens offers no choice", published.lenses.isEmpty())
     }
 
     /** A closed camera has nothing to report, which is not the same as reporting false. */

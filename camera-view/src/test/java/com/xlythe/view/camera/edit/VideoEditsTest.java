@@ -9,11 +9,13 @@ import org.robolectric.annotation.Config;
 
 import java.io.File;
 import java.util.Collections;
+import com.xlythe.view.camera.AudioProcessor;
 import com.xlythe.view.camera.CameraView;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -318,6 +320,55 @@ public class VideoEditsTest {
             } catch (IllegalStateException expected) {
                 // Expected.
             }
+        }
+    }
+
+    @Test
+    public void theVideoKeepsItsFormatUnlessAsked() {
+        VideoEdits plain = new VideoEdits.Builder().build();
+        assertEquals(CameraView.VideoCodec.AUTO, plain.getVideoCodec());
+        assertEquals(CameraView.VIDEO_BIT_RATE_AUTO, plain.getVideoBitRate());
+
+        VideoEdits asked = new VideoEdits.Builder()
+                .setVideoCodec(CameraView.VideoCodec.HEVC)
+                .setVideoBitRate(4_000_000)
+                .build();
+        assertEquals(CameraView.VideoCodec.HEVC, asked.getVideoCodec());
+        assertEquals(4_000_000, asked.getVideoBitRate());
+    }
+
+    @Test
+    public void aNegativeBitRateIsRefused() {
+        assertRejected(new VideoEdits.Builder().setVideoBitRate(-1));
+    }
+
+    @Test(expected = NullPointerException.class)
+    public void aCodecCannotBeNull() {
+        new VideoEdits.Builder().setVideoCodec(null);
+    }
+
+    @Test
+    public void anAudioProcessorIsKept() {
+        assertNull(new VideoEdits.Builder().build().getAudioProcessor());
+        AudioProcessor app = (samples, offset, count) -> { };
+        assertSame(app, new VideoEdits.Builder().setAudioProcessor(app).build()
+                .getAudioProcessor());
+        assertSame("a replacement is the sound it changes", app, new VideoEdits.Builder()
+                .setAudioSource(new File("music.m4a"))
+                .setAudioProcessor(app)
+                .build().getAudioProcessor());
+    }
+
+    @Test
+    public void anAudioProcessorNeedsASound() {
+        try {
+            new VideoEdits.Builder()
+                    .setAudioRemoved(true)
+                    .setAudioProcessor((samples, offset, count) -> { })
+                    .build();
+            fail("Expected a processor over no sound to be rejected");
+        } catch (IllegalStateException expected) {
+            // Expected.
         }
     }
 

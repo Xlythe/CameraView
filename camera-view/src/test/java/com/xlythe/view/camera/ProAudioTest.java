@@ -3,6 +3,8 @@ package com.xlythe.view.camera;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.os.Handler;
@@ -17,6 +19,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -51,7 +54,7 @@ public class ProAudioTest {
         audio.setLevelListener((peak, rms) -> { });
         assertTrue(audio.needsProcessing());
         audio.setLevelListener(null);
-        PcmProcessor voice = new Silence();
+        AudioProcessor voice = new Silence();
         audio.addProcessor(voice);
         assertTrue("a processor of the library's own needs the path too", audio.needsProcessing());
         audio.removeProcessor(voice);
@@ -113,10 +116,10 @@ public class ProAudioTest {
         List<float[]> readings = new ArrayList<>();
         audio.setLevelListener((peak, rms) -> readings.add(new float[] {peak, rms}));
         ProAudio.Chain chain = audio.newChain(new Handler(Looper.getMainLooper()));
-        chain.configure(RATE, 2);
+        chain.onAudioStarted(RATE, 2);
 
         short[] second = sine(1000, 1.0, RATE, 2);
-        chain.process(second, 0, second.length);
+        chain.onProcessAudio(second, 0, second.length);
         ShadowLooper.idleMainLooper();
         assertEquals(1000 / ProAudio.LEVEL_WINDOW_MILLIS, readings.size());
         for (float[] reading : readings) {
@@ -127,7 +130,7 @@ public class ProAudioTest {
         readings.clear();
         audio.setGainDb(-6f);
         second = sine(1000, 1.0, RATE, 2);
-        chain.process(second, 0, second.length);
+        chain.onProcessAudio(second, 0, second.length);
         ShadowLooper.idleMainLooper();
         assertEquals(20, readings.size());
         assertEquals(-6f, readings.get(5)[0], 0.05f);
@@ -136,7 +139,7 @@ public class ProAudioTest {
         readings.clear();
         audio.setMuted(true);
         second = sine(1000, 1.0, RATE / 10, 2);
-        chain.process(second, 0, second.length);
+        chain.onProcessAudio(second, 0, second.length);
         ShadowLooper.idleMainLooper();
         assertEquals(2, readings.size());
         assertEquals(Float.NEGATIVE_INFINITY, readings.get(0)[0], 0f);
@@ -176,12 +179,12 @@ public class ProAudioTest {
     @Test
     public void extraProcessorsRunFirst() {
         ProAudio audio = new ProAudio();
-        audio.addProcessor(new PcmProcessor() {
+        audio.addProcessor(new AudioProcessor() {
             @Override
-            public void configure(int sampleRate, int channelCount) {}
+            public void onAudioStarted(int sampleRate, int channelCount) {}
 
             @Override
-            public void process(@NonNull short[] samples, int offset, int count) {
+            public void onProcessAudio(@NonNull short[] samples, int offset, int count) {
                 for (int i = offset; i < offset + count; i++) {
                     samples[i] = 1000;
                 }
@@ -213,28 +216,30 @@ public class ProAudioTest {
     }
 
     /**
-     * A stream's chain is a recording's without the library's own processors, since a stream
-     * changes its voice itself: the gain still works on the sound as it comes.
+     * A stream's chain is a recording's without the library's own processors or the app's, since
+     * a stream runs its voice and the app's processor itself: the gain still works on the sound
+     * as it comes.
      */
     @Test
     public void aStreamsChainLeavesTheVoiceToTheStream() {
         ProAudio audio = new ProAudio();
-        audio.addProcessor(new PcmProcessor() {
-            @Override
-            public void configure(int sampleRate, int channelCount) {}
-
-            @Override
-            public void process(@NonNull short[] samples, int offset, int count) {
-                for (int i = offset; i < offset + count; i++) {
-                    samples[i] = 1000;
-                }
+        audio.addProcessor((samples, offset, count) -> {
+            for (int i = offset; i < offset + count; i++) {
+                samples[i] = 1000;
+            }
+        });
+        // Nor the app's, which a stream runs itself, ahead of these.
+        audio.setAppProcessor((samples, offset, count) -> {
+            for (int i = offset; i < offset + count; i++) {
+                samples[i] = 3000;
             }
         });
         audio.setGainDb(6.0206f);
         ProAudio.Chain chain = audio.newStreamChain(new Handler(Looper.getMainLooper()));
-        chain.configure(RATE, 1);
+        assertNull(chain.getAppProcessor());
+        chain.onAudioStarted(RATE, 1);
         short[] samples = {100, -100, 200, -200};
-        chain.process(samples, 0, samples.length);
+        chain.onProcessAudio(samples, 0, samples.length);
         assertEquals(200, samples[0], 1);
         assertEquals(-400, samples[3], 1);
     }
@@ -247,16 +252,16 @@ public class ProAudioTest {
     public void aRunningStreamHearsTheSettingsAtOnce() {
         ProAudio audio = new ProAudio();
         ProAudio.Chain chain = audio.newStreamChain(new Handler(Looper.getMainLooper()));
-        chain.configure(RATE, 1);
+        chain.onAudioStarted(RATE, 1);
         short[] sound = sine(1000, 0.5, RATE / 10, 1);
 
         short[] untouched = sound.clone();
-        chain.process(untouched, 0, untouched.length);
+        chain.onProcessAudio(untouched, 0, untouched.length);
         assertArrayEquals("nothing set leaves it as it came", sound, untouched);
 
         audio.setMuted(true);
         short[] muted = sound.clone();
-        chain.process(muted, 0, muted.length);
+        chain.onProcessAudio(muted, 0, muted.length);
         assertEquals(0, rms(muted, 0, muted.length), 0);
 
         audio.setMuted(false);
@@ -264,11 +269,110 @@ public class ProAudioTest {
         List<float[]> readings = new ArrayList<>();
         audio.setLevelListener((peak, rms) -> readings.add(new float[] {peak, rms}));
         short[] quieter = sound.clone();
-        chain.process(quieter, 0, quieter.length);
+        chain.onProcessAudio(quieter, 0, quieter.length);
         ShadowLooper.idleMainLooper();
         assertEquals(rms(sound, 0, sound.length) / 2, rms(quieter, 0, quieter.length), 2);
         assertEquals(2, readings.size());
         assertEquals(-12.04f, readings.get(0)[0], 0.1f);
+    }
+
+    /** The app's own processor puts recordings on the path that reads the microphone. */
+    @Test
+    public void anAppsProcessorAsksForThePath() {
+        ProAudio audio = new ProAudio();
+        AudioProcessor app = (samples, offset, count) -> { };
+        audio.setAppProcessor(app);
+        assertSame(app, audio.getAppProcessor());
+        assertTrue(audio.needsProcessing());
+        audio.setAppProcessor(null);
+        assertFalse(audio.needsProcessing());
+    }
+
+    /**
+     * The app's processor hears the library's, such as the voice, and the gain, mute and level
+     * meter hear the app's: a voice's 1000 doubled by the app is 2000, which 6 dB of gain makes
+     * 4000, and the meter reads that.
+     */
+    @Test
+    public void theAppsProcessorRunsAfterTheVoiceAndBeforeTheGainAndTheMeter() {
+        ProAudio audio = new ProAudio();
+        audio.addProcessor((samples, offset, count) -> {
+            for (int i = offset; i < offset + count; i++) {
+                samples[i] = 1000;
+            }
+        });
+        List<Short> heard = new ArrayList<>();
+        audio.setAppProcessor((samples, offset, count) -> {
+            heard.add(samples[offset]);
+            for (int i = offset; i < offset + count; i++) {
+                samples[i] *= 2;
+            }
+        });
+        audio.setGainDb(6.0206f);
+        List<float[]> readings = new ArrayList<>();
+        audio.setLevelListener((peak, rms) -> readings.add(new float[] {peak, rms}));
+        short[] samples = new short[RATE * ProAudio.LEVEL_WINDOW_MILLIS / 1000];
+        process(audio, samples, 1);
+        ShadowLooper.idleMainLooper();
+
+        assertEquals(Short.valueOf((short) 1000), heard.get(0));
+        assertEquals(4000, samples[0], 1);
+        assertEquals(1, readings.size());
+        assertEquals(ProAudio.dbfs(4000), readings.get(0)[0], 0.01f);
+
+        audio.setMuted(true);
+        process(audio, samples, 1);
+        assertEquals("the app hears the sound unmuted", Short.valueOf((short) 1000),
+                heard.get(1));
+        assertEquals(0, samples[0]);
+    }
+
+    /**
+     * Each recording starts the app's processor before its first buffer and stops it after its
+     * last, and takes the processor set as it starts: one set afterwards waits for the next.
+     */
+    @Test
+    public void eachRecordingStartsAndStopsTheAppsProcessor() {
+        ProAudio audio = new ProAudio();
+        List<String> events = new ArrayList<>();
+        AudioProcessor first = noting("first", events);
+        audio.setAppProcessor(first);
+        ProAudio.Chain recording = audio.newChain(new Handler(Looper.getMainLooper()));
+        audio.setAppProcessor(noting("second", events));
+        assertSame("the recording keeps the one it started with", first,
+                recording.getAppProcessor());
+
+        recording.onAudioStarted(RATE, 2);
+        recording.onProcessAudio(new short[4], 0, 4);
+        recording.onAudioStopped();
+        ProAudio.Chain next = audio.newChain(new Handler(Looper.getMainLooper()));
+        next.onAudioStarted(44_100, 1);
+        next.onAudioStopped();
+        audio.setAppProcessor(null);
+        assertNull(audio.newChain(new Handler(Looper.getMainLooper())).getAppProcessor());
+
+        assertEquals(Arrays.asList("first start " + RATE + " 2", "first 4",
+                "first stop", "second start 44100 1", "second stop"), events);
+    }
+
+    /** A processor that notes what it was told, under a name. */
+    private static AudioProcessor noting(@NonNull String name, @NonNull List<String> events) {
+        return new AudioProcessor() {
+            @Override
+            public void onAudioStarted(int sampleRate, int channelCount) {
+                events.add(name + " start " + sampleRate + " " + channelCount);
+            }
+
+            @Override
+            public void onProcessAudio(@NonNull short[] samples, int offset, int count) {
+                events.add(name + " " + count);
+            }
+
+            @Override
+            public void onAudioStopped() {
+                events.add(name + " stop");
+            }
+        };
     }
 
     /** dBFS of full scale is 0, of silence negative infinity. */
@@ -282,8 +386,9 @@ public class ProAudioTest {
     private static void process(@NonNull ProAudio audio, @NonNull short[] samples,
             int channels) {
         ProAudio.Chain chain = audio.newChain(new Handler(Looper.getMainLooper()));
-        chain.configure(RATE, channels);
-        chain.process(samples, 0, samples.length);
+        chain.onAudioStarted(RATE, channels);
+        chain.onProcessAudio(samples, 0, samples.length);
+        chain.onAudioStopped();
     }
 
     /** A sine at a fraction of full scale, interleaved over the channels. */
@@ -308,11 +413,11 @@ public class ProAudioTest {
     }
 
     /** A processor that changes nothing, standing in for one of the library's own. */
-    private static final class Silence implements PcmProcessor {
+    private static final class Silence implements AudioProcessor {
         @Override
-        public void configure(int sampleRate, int channelCount) {}
+        public void onAudioStarted(int sampleRate, int channelCount) {}
 
         @Override
-        public void process(@NonNull short[] samples, int offset, int count) {}
+        public void onProcessAudio(@NonNull short[] samples, int offset, int count) {}
     }
 }

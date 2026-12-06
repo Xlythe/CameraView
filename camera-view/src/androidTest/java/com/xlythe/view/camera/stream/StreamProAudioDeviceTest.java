@@ -10,7 +10,7 @@ import androidx.annotation.NonNull;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 
 import com.xlythe.view.camera.CameraView;
-import com.xlythe.view.camera.PcmProcessor;
+import com.xlythe.view.camera.AudioProcessor;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -65,7 +65,7 @@ public class StreamProAudioDeviceTest {
         AudioRecorder recorder = new AudioRecorder(out, SAMPLE_RATE, 1,
                 new AudioRecorder.Options(capabilities, false, false, false, null,
                         CameraView.VOICE_NONE, 1f, null, CameraView.MICROPHONE_DIRECTION_CAMERA,
-                        mute),
+                        null, mute),
                 (rate, channels, options) -> source);
         TestSignal.Capture capture = new TestSignal.Capture();
         AudioPlayer player = new AudioPlayer(pipe, capture);
@@ -113,15 +113,12 @@ public class StreamProAudioDeviceTest {
     }
 
     /** Silences the sound while muted, read as each buffer is processed, as the camera's does. */
-    private static final class Mute implements PcmProcessor {
+    private static final class Mute implements AudioProcessor {
         /** Whether the sound is silenced. */
         volatile boolean muted;
 
         @Override
-        public void configure(int sampleRate, int channelCount) {}
-
-        @Override
-        public void process(@NonNull short[] samples, int offset, int count) {
+        public void onProcessAudio(@NonNull short[] samples, int offset, int count) {
             if (muted) {
                 for (int i = offset; i < offset + count; i++) {
                     samples[i] = 0;

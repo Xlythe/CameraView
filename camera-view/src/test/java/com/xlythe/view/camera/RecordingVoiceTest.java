@@ -44,10 +44,10 @@ public class RecordingVoiceTest {
     public void thePitchThenTheVoiceChangeTheSamples() {
         short[] spoken = tone(440, 2);
         RecordingVoice processor = RecordingVoice.of(CameraView.VOICE_ROBOT, 1.5f);
-        processor.configure(RATE, 2);
+        processor.onAudioStarted(RATE, 2);
         short[] recorded = spoken.clone();
         for (int offset = 0; offset < recorded.length; offset += 1920) {
-            processor.process(recorded, offset, Math.min(1920, recorded.length - offset));
+            processor.onProcessAudio(recorded, offset, Math.min(1920, recorded.length - offset));
         }
 
         short[] expected = spoken.clone();
@@ -65,11 +65,11 @@ public class RecordingVoiceTest {
     public void eachRecordingStartsAfresh() {
         RecordingVoice processor = RecordingVoice.of(CameraView.VOICE_ECHO, 1f);
         short[] first = tone(300, 1);
-        processor.configure(RATE, 1);
-        processor.process(first, 0, first.length);
+        processor.onAudioStarted(RATE, 1);
+        processor.onProcessAudio(first, 0, first.length);
         short[] second = tone(300, 1);
-        processor.configure(RATE, 1);
-        processor.process(second, 0, second.length);
+        processor.onAudioStarted(RATE, 1);
+        processor.onProcessAudio(second, 0, second.length);
         assertArrayEquals(first, second);
     }
 

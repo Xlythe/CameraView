@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A picture you sent, which opens in the viewer -->
+<com.google.android.material.imageview.ShapeableImageView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="@dimen/chat_picture_width"
+    android:layout_height="@dimen/chat_picture_height"
+    android:layout_gravity="end"
+    android:layout_marginTop="8dp"
+    android:background="?attr/colorSurfaceContainerHigh"
+    android:contentDescription="@string/chat_picture"
+    android:foreground="?attr/selectableItemBackground"
+    android:scaleType="centerCrop"
+    app:shapeAppearance="@style/ShapeAppearance.App.Bubble" />

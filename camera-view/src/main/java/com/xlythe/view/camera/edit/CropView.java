@@ -11,9 +11,11 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.util.AttributeSet;
 import android.util.TypedValue;
-import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -23,6 +25,11 @@ import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
+import androidx.core.view.ViewCompat;
+
+import com.xlythe.view.camera.ui.Haptics;
+import com.xlythe.view.camera.ui.Motion;
+import com.xlythe.view.camera.ui.Scrim;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -44,12 +51,12 @@ import java.util.List;
  * corner, the proportions of a square, 4:3, 16:9, a page, a card or the picture itself.</p>
  *
  * <p>In perspective mode the view shows the whole picture with four corner handles instead, to
- * square up a page or card photographed at an angle; they start on the page if one is found,
+ * square up a page or card photographed at an angle; they pull onto the page if one is found,
  * and snap to its corners. {@link #fitDocument()} squares the page up in one step.</p>
  *
  * <p>The frame, its handles and the grid are drawn in the theme's
- * {@code colorControlActivated}; what lies outside the frame is dimmed with the theme's
- * {@code android:colorBackground}. Nothing is written.</p>
+ * {@code colorControlActivated}; what lies outside the frame is dimmed by black at a share of
+ * the theme's {@code android:backgroundDimAmount}. Nothing is written.</p>
  */
 public class CropView extends View {
     /** When the grid of thirds is drawn. */
@@ -72,8 +79,7 @@ public class CropView extends View {
     private static final float SNAP_DP = 10f;
     /** The smallest the frame becomes on screen, in dp. */
     private static final float MIN_FRAME_DP = 48f;
-    /** How long a quarter turn takes to animate. */
-    private static final long TURN_MILLIS = 250;
+
     /** How far from level, in degrees, a page's edge may lie and still be snapped to. */
     private static final double LEVEL_DEGREES = 3;
 
@@ -148,6 +154,32 @@ public class CropView extends View {
     private float mTurnProgress;
     /** The quarter turn's animation, or null. */
     @Nullable private ValueAnimator mTurnAnimator;
+    /** A page being shown squared up by {@link #fitDocument()}, or null once it has settled. */
+    @Nullable private DocumentFit mFit;
+    /**
+     * Where the perspective corners are pulling onto the page from, as fractions of the upright
+     * picture, or null once they are where {@link #mCorners} says.
+     */
+    @Nullable private float[] mCornersFrom;
+    /** When the fit or the corners' pull started, on the uptime clock. */
+    private long mMotionStart;
+    /** The system's animator duration scale as the fit or the pull started. */
+    private float mMotionScale = 1f;
+    /** Ticks once as the outline or the corners land on the page. */
+    private final Runnable mLanded = () -> Haptics.found(this);
+    /**
+     * Times {@link #mLanded}. Not the view's own queue, which holds what's posted to it until
+     * it's attached.
+     */
+    private final Handler mHandler = new Handler(Looper.getMainLooper());
+    /** The outline being drawn during a fit; reused. */
+    private final float[] mOutline = new float[8];
+    /** Takes the page onto the outline during a fit; reused. */
+    private final Matrix mWarp = new Matrix();
+    /** The outline as a path during a fit; reused. */
+    private final Path mOutlinePath = new Path();
+    /** The scrim round the outline during a fit; reused. */
+    private final Path mOutlineScrim = new Path();
 
     /** Draws the picture, through the edits' filter. */
     private final Paint mPicturePaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
@@ -176,9 +208,8 @@ public class CropView extends View {
         super(context, attrs);
         int accent = Build.VERSION.SDK_INT >= 21 ? DrawingView.themeColor(context,
                 android.R.attr.colorControlActivated, Color.WHITE) : Color.WHITE;
-        int background = DrawingView.themeColor(context, android.R.attr.colorBackground,
-                Color.BLACK);
-        mScrim.setColor((background & 0x00FFFFFF) | 0xA0000000);
+        mScrim.setColor(Color.BLACK);
+        mScrim.setAlpha(Math.round(255 * new Scrim(context).dim()));
         mFrame.setStyle(Paint.Style.STROKE);
         mFrame.setStrokeWidth(dp(1.5f));
         mFrame.setColor(accent);
@@ -203,6 +234,7 @@ public class CropView extends View {
      */
     @MainThread
     public void setPicture(@Nullable Bitmap picture) {
+        settle();
         mPicture = picture;
         mDocument = picture == null ? null : DocumentDetector.findCorners(picture);
         mBars = picture == null ? null : DocumentDetector.findBars(picture);
@@ -230,6 +262,7 @@ public class CropView extends View {
             invalidate();
             return;
         }
+        settle();
         mEdits = edits;
         mHistory.reset(edits);
         mLastStep = STEP_OTHER;
@@ -283,6 +316,7 @@ public class CropView extends View {
     /** Turns the picture as seen a quarter clockwise, or anticlockwise, with the frame. */
     @MainThread
     public void rotate90(boolean clockwise) {
+        settle();
         RectF fraction = fractions(frameSize());
         RectF turned = clockwise
                 ? new RectF(1 - fraction.bottom, fraction.left, 1 - fraction.top, fraction.right)
@@ -305,6 +339,7 @@ public class CropView extends View {
     /** Mirrors the picture as seen left to right, with the frame. */
     @MainThread
     public void flipHorizontal() {
+        settle();
         RectF fraction = fractions(frameSize());
         step(new PictureEdits.Builder(mEdits)
                 .setFlippedHorizontally(!mEdits.isFlippedHorizontally())
@@ -316,6 +351,7 @@ public class CropView extends View {
     /** Mirrors the picture as seen top to bottom, with the frame. */
     @MainThread
     public void flipVertical() {
+        settle();
         RectF fraction = fractions(frameSize());
         step(new PictureEdits.Builder(mEdits)
                 .setFlippedVertically(!mEdits.isFlippedVertically())
@@ -367,11 +403,19 @@ public class CropView extends View {
         if (mPerspectiveMode == perspective) {
             return;
         }
+        settle();
         mPerspectiveMode = perspective;
         if (perspective) {
             float[] corners = mEdits.getPerspective();
-            System.arraycopy(corners != null ? corners : mDocument != null ? mDocument
-                    : Perspective.WHOLE, 0, mCorners, 0, 8);
+            if (corners == null && mDocument != null) {
+                // A page found and not yet squared up: the handles pull onto it from the
+                // picture's corners, as a highlight pulls onto what it found.
+                System.arraycopy(mDocument, 0, mCorners, 0, 8);
+                pullCorners(Perspective.WHOLE);
+            } else {
+                System.arraycopy(corners != null ? corners : Perspective.WHOLE, 0, mCorners, 0,
+                        8);
+            }
         }
         refresh();
     }
@@ -382,18 +426,51 @@ public class CropView extends View {
     }
 
     /**
-     * Squares up the page or card found in the picture, as one step.
+     * Squares up the page or card found in the picture, as one step. The edits change at once;
+     * on screen, an outline pulls onto the page, the phone ticks once if the user has touch
+     * feedback on, and the page squares up into the frame. In perspective mode the corner
+     * handles pull onto the page instead.
      *
      * @return whether there was one to square up
      */
     @MainThread
     public boolean fitDocument() {
         float[] document = mDocument;
-        if (document == null) {
+        Bitmap picture = mPicture;
+        if (document == null || picture == null) {
             return false;
         }
+        float[] shownCorners = shownCorners();
+        Matrix pictureToView = new Matrix();
+        float[] frame = null;
+        PictureGeometry before = geometry();
+        if (!mPerspectiveMode && before != null) {
+            pictureToView.set(before.uprightToOutput());
+            pictureToView.postConcat(mFrameToView);
+            frame = cropCornersInView();
+        }
+        settle();
         System.arraycopy(document, 0, mCorners, 0, 8);
         step(new PictureEdits.Builder(mEdits).setPerspective(document).setCrop(null).build());
+        if (mPerspectiveMode) {
+            pullCorners(shownCorners);
+        } else if (frame != null) {
+            PictureGeometry after = geometry();
+            float[] page = Perspective.toPixels(document, picture.getWidth(),
+                    picture.getHeight());
+            float[] to = page.clone();
+            if (after != null) {
+                Matrix squared = after.uprightToOutput();
+                squared.postConcat(mFrameToView);
+                squared.mapPoints(to);
+            }
+            pictureToView.mapPoints(page);
+            startMotion();
+            if (mMotionScale > 0f) {
+                mFit = new DocumentFit(pictureToView, frame, page, to);
+                invalidate();
+            }
+        }
         return true;
     }
 
@@ -406,6 +483,7 @@ public class CropView extends View {
     /** Takes the geometry back to the picture as it was: no crop, turn, flip or perspective. */
     @MainThread
     public void reset() {
+        settle();
         mAspect = 0;
         System.arraycopy(Perspective.WHOLE, 0, mCorners, 0, 8);
         step(new PictureEdits.Builder(mEdits).setRotationDegrees(0)
@@ -418,6 +496,7 @@ public class CropView extends View {
     /** Takes back the last change to the geometry. */
     @MainThread
     public void undo() {
+        settle();
         if (mHistory.canUndo()) {
             mHistory.undo();
             restore();
@@ -427,6 +506,7 @@ public class CropView extends View {
     /** Puts back the last change taken back. */
     @MainThread
     public void redo() {
+        settle();
         if (mHistory.canRedo()) {
             mHistory.redo();
             restore();
@@ -441,6 +521,101 @@ public class CropView extends View {
     @MainThread
     public boolean canRedo() {
         return mHistory.canRedo();
+    }
+
+    // ---------- Motion ----------
+
+    /**
+     * Starts the fit or the corners' pull: reads the animator duration scale, and ticks as it
+     * lands on the page, or at once when nothing animates.
+     */
+    private void startMotion() {
+        mHandler.removeCallbacks(mLanded);
+        mMotionStart = SystemClock.uptimeMillis();
+        // Before API 18 a hardware canvas can't clip to the outline the page squares up in.
+        mMotionScale = Build.VERSION.SDK_INT >= 18 ? Motion.durationScale(getContext()) : 0f;
+        if (mMotionScale <= 0f) {
+            mLanded.run();
+        } else {
+            mHandler.postDelayed(mLanded,
+                    Math.round(DocumentFit.SQUARE_START_MILLIS * mMotionScale));
+        }
+    }
+
+    /** Pulls the perspective corners onto where {@link #mCorners} says, from these fractions. */
+    private void pullCorners(@NonNull float[] from) {
+        if (Arrays.equals(from, mCorners)) {
+            return;
+        }
+        startMotion();
+        if (mMotionScale > 0f) {
+            mCornersFrom = from.clone();
+            invalidate();
+        }
+    }
+
+    /** Ends the fit or the corners' pull where it was heading, with no tick if it hadn't landed. */
+    private void settle() {
+        mHandler.removeCallbacks(mLanded);
+        if (mFit != null || mCornersFrom != null) {
+            mFit = null;
+            mCornersFrom = null;
+            invalidate();
+        }
+    }
+
+    /** How far into the fit or the pull it is, in unscaled milliseconds. */
+    private float motionTime() {
+        return Motion.elapsed(SystemClock.uptimeMillis(), mMotionStart, mMotionScale);
+    }
+
+    /** The perspective corners as they are drawn now, as fractions of the upright picture. */
+    @NonNull
+    private float[] shownCorners() {
+        float[] from = mCornersFrom;
+        if (from == null) {
+            return mCorners.clone();
+        }
+        float pull = DocumentFit.pull(motionTime());
+        float[] shown = new float[8];
+        for (int i = 0; i < 8; i++) {
+            shown[i] = Motion.lerp(from[i], mCorners[i], pull);
+        }
+        return shown;
+    }
+
+    /** Whether a fit or a pull is still being drawn, for tests. */
+    @VisibleForTesting
+    boolean isSettling() {
+        float t = motionTime();
+        return (mFit != null && t < DocumentFit.END_MILLIS)
+                || (mCornersFrom != null && t < Motion.MORPH_MILLIS);
+    }
+
+    /** The outline a fit draws now, in the view's pixels, or null with no fit; for tests. */
+    @VisibleForTesting
+    @Nullable
+    float[] shownOutline() {
+        DocumentFit fit = mFit;
+        if (fit == null) {
+            return null;
+        }
+        float[] outline = new float[8];
+        fit.outline(motionTime(), outline);
+        return outline;
+    }
+
+    /** The perspective handles as drawn now, in the view's pixels; for tests. */
+    @VisibleForTesting
+    @NonNull
+    float[] shownHandles() {
+        return cornersInView();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        settle();
     }
 
     /** The steps, for an {@link EditHistory} to keep in order with other views' steps. */
@@ -748,8 +923,7 @@ public class CropView extends View {
     /** Ticks once as the frame arrives at something new to snap to. */
     private void snapped(@Nullable Object target) {
         if (target != null && !target.equals(mSnappedTo)) {
-            performHapticFeedback(Build.VERSION.SDK_INT >= 21
-                    ? HapticFeedbackConstants.CLOCK_TICK : HapticFeedbackConstants.VIRTUAL_KEY);
+            Haptics.detent(this);
         }
         mSnappedTo = target;
     }
@@ -829,6 +1003,16 @@ public class CropView extends View {
             drawPerspective(canvas, picture);
             return;
         }
+        DocumentFit fit = mFit;
+        if (fit != null) {
+            float t = motionTime();
+            if (t < DocumentFit.END_MILLIS) {
+                drawFit(canvas, picture, fit, t);
+                ViewCompat.postInvalidateOnAnimation(this);
+                return;
+            }
+            mFit = null;
+        }
         PictureGeometry geometry = geometry();
         if (geometry == null) {
             return;
@@ -865,8 +1049,60 @@ public class CropView extends View {
         canvas.restoreToCount(saved);
     }
 
+    /**
+     * Draws a page being squared up: the picture as it was, the outline pulling onto the page
+     * and then into the frame, the page squared up inside it, and the rest fading under the
+     * scrim.
+     */
+    private void drawFit(@NonNull Canvas canvas, @NonNull Bitmap picture,
+            @NonNull DocumentFit fit, float t) {
+        fit.outline(t, mOutline);
+        float squared = DocumentFit.squared(t);
+        int alpha = Math.round(255 * (1f - squared));
+        if (alpha > 0) {
+            mPicturePaint.setAlpha(alpha);
+            mOverlayPaint.setAlpha(alpha);
+            drawPicture(canvas, picture, fit.mPictureToView);
+            mPicturePaint.setAlpha(255);
+            mOverlayPaint.setAlpha(255);
+        }
+        mOutlinePath.rewind();
+        mOutlinePath.moveTo(mOutline[0], mOutline[1]);
+        for (int i = 2; i < 8; i += 2) {
+            mOutlinePath.lineTo(mOutline[i], mOutline[i + 1]);
+        }
+        mOutlinePath.close();
+        if (squared > 0f && fit.warp(mOutline, mWarp)) {
+            int saved = canvas.save();
+            canvas.clipPath(mOutlinePath);
+            canvas.concat(mWarp);
+            drawPicture(canvas, picture, fit.mPictureToView);
+            canvas.restoreToCount(saved);
+        }
+        mOutlineScrim.set(mOutlinePath);
+        mOutlineScrim.setFillType(Path.FillType.INVERSE_EVEN_ODD);
+        canvas.drawPath(mOutlineScrim, mScrim);
+        canvas.drawPath(mOutlinePath, mFrame);
+    }
+
+    /** The frame's four corners in the view's pixels, clockwise from its top left. */
+    @NonNull
+    private float[] cropCornersInView() {
+        float[] corners = {mCrop.left, mCrop.top, mCrop.right, mCrop.top, mCrop.right,
+                mCrop.bottom, mCrop.left, mCrop.bottom};
+        mFrameToView.mapPoints(corners);
+        return corners;
+    }
+
     /** Draws the whole picture, the shape its four corners make, and their handles. */
     private void drawPerspective(@NonNull Canvas canvas, @NonNull Bitmap picture) {
+        if (mCornersFrom != null) {
+            if (motionTime() < Motion.MORPH_MILLIS) {
+                ViewCompat.postInvalidateOnAnimation(this);
+            } else {
+                mCornersFrom = null;
+            }
+        }
         drawPicture(canvas, picture, mPictureToView);
         float[] corners = cornersInView();
         Path shape = new Path();
@@ -902,8 +1138,8 @@ public class CropView extends View {
     @NonNull
     private float[] cornersInView() {
         Bitmap picture = mPicture;
-        float[] corners = Perspective.toPixels(mCorners, picture == null ? 0 : picture.getWidth(),
-                picture == null ? 0 : picture.getHeight());
+        float[] corners = Perspective.toPixels(shownCorners(),
+                picture == null ? 0 : picture.getWidth(), picture == null ? 0 : picture.getHeight());
         mPictureToView.mapPoints(corners);
         return corners;
     }
@@ -918,7 +1154,8 @@ public class CropView extends View {
             mTurnAnimator.cancel();
         }
         ValueAnimator animator = ValueAnimator.ofFloat(from, 0);
-        animator.setDuration(TURN_MILLIS);
+        animator.setDuration(Motion.CLOSE_MILLIS);
+        animator.setInterpolator(Motion::easeOut);
         animator.addUpdateListener(animation -> {
             mTurnProgress = (float) animation.getAnimatedValue();
             invalidate();
@@ -938,6 +1175,8 @@ public class CropView extends View {
         float y = event.getY();
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                // A new touch puts the motion away, as it does any highlight.
+                settle();
                 mDrag = mPerspectiveMode ? cornerAt(x, y) : dragAt(x, y);
                 mLastX = x;
                 mLastY = y;
