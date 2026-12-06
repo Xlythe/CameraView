@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A call control's icon: dark on the white disc while what it shows is on -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:color="#DE000000" android:state_activated="true" />
+    <item android:color="@android:color/white" />
+</selector>

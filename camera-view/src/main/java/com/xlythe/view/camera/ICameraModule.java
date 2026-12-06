@@ -447,6 +447,17 @@ public abstract class ICameraModule {
     }
 
     /**
+     * Runs once the camera last closed no longer draws into anything it was handed, which is
+     * when the view it showed in may let go of its texture. Most cameras stop drawing as they
+     * close.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    protected void runOnceClosed(@NonNull Runnable closed) {
+        closed.run();
+    }
+
+    /**
      * Detaches a custom surface, then runs {@code released} once the camera no longer fills it,
      * which is when its owner may close it. Most cameras stop with the detach.
      */
@@ -1528,8 +1539,9 @@ public abstract class ICameraModule {
             return null;
         }
         long exposureNs = exposureNs(exposure, fileExposureNs);
-        long fromNs = exposure.startNs - FrameMotion.MARGIN_NS;
-        long toNs = motionEndNs(exposure, fileExposureNs);
+        // As far as the nearest reading either side is looked for, which FrameMotion narrows.
+        long fromNs = exposure.startNs - FrameMotion.BRACKET_NS;
+        long toNs = exposure.startNs + exposureNs + exposure.skewNs + FrameMotion.BRACKET_NS;
         List<MotionHistory.Reading> readings = history.between(fromNs, toNs);
         if (readings.isEmpty()) {
             return null;

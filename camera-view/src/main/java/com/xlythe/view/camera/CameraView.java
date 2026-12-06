@@ -2730,7 +2730,7 @@ public class CameraView extends FrameLayout {
             // because the TextureView will continue to show a bitmap of the old view until the camera
             // is able to draw to it again. We'd rather clear the TextureView, but since there's no such
             // way, we destroy it instead.
-            removeView(mCameraView);
+            retireTextureView(mCameraView);
             addView(mCameraView = new TextureView(getContext()), 0 /* view position */);
             mCameraView.setSurfaceTextureListener(mSurfaceTextureListener);
             if (mExposureTools != null) {
@@ -2743,6 +2743,39 @@ public class CameraView extends FrameLayout {
 
         if (mOnCameraStateChangedListener != null) {
             mOnCameraStateChangedListener.onCameraClosed();
+        }
+    }
+
+    /**
+     * Takes a closed camera's view away, keeping its texture until the camera no longer draws
+     * into it, which for most cameras is as they close.
+     */
+    @MainThread
+    private void retireTextureView(@NonNull TextureView view) {
+        SurfaceTexture texture = view.getSurfaceTexture();
+        if (texture != null) {
+            view.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+                @Override
+                public void onSurfaceTextureAvailable(@NonNull SurfaceTexture surface, int width,
+                        int height) {}
+
+                @Override
+                public void onSurfaceTextureSizeChanged(@NonNull SurfaceTexture surface,
+                        int width, int height) {}
+
+                @Override
+                public boolean onSurfaceTextureDestroyed(@NonNull SurfaceTexture surface) {
+                    // Released below, once the camera lets it go.
+                    return false;
+                }
+
+                @Override
+                public void onSurfaceTextureUpdated(@NonNull SurfaceTexture surface) {}
+            });
+        }
+        removeView(view);
+        if (texture != null) {
+            mCameraModule.runOnceClosed(texture::release);
         }
     }
 

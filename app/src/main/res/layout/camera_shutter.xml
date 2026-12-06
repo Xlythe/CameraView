@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The shutter. @id/capture takes pictures (CameraFragment binds it); @id/record takes its place
+    in Video and Panorama, where a tap starts and another stops. @id/busy rings it while a night
+    picture or a panorama is processed.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="80dp"
+    android:layout_height="80dp">
+
+    <ImageButton
+        android:id="@id/capture"
+        style="@style/CameraShutter"
+        android:background="@drawable/shutter_photo"
+        android:contentDescription="@string/camera_take_picture" />
+
+    <ImageButton
+        android:id="@+id/record"
+        style="@style/CameraShutter"
+        android:background="@drawable/shutter_record"
+        android:contentDescription="@string/camera_record"
+        android:visibility="gone" />
+
+    <com.google.android.material.progressindicator.CircularProgressIndicator
+        android:id="@+id/busy"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:indeterminate="true"
+        android:visibility="gone"
+        app:indicatorColor="@android:color/white"
+        app:indicatorSize="80dp"
+        app:trackThickness="3dp" />
+
+</FrameLayout>
