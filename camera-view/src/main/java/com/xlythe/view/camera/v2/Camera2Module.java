@@ -4447,6 +4447,20 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
+     * The view's size as the camera's frames lie, width then height: turned a quarter where the
+     * preview is turned a quarter onto the view, as a portrait view is on a landscape sensor. A
+     * preview size is chosen to cover this, so the same view gets the same preview held either
+     * way up.
+     */
+    @NonNull
+    Size viewSizeInFrame() {
+        int width = getWidth();
+        int height = getHeight();
+        int turn = TransformMath.within360(getSensorOrientation() - getDisplayRotation());
+        return turn % 180 == 0 ? new Size(width, height) : new Size(height, width);
+    }
+
+    /**
      * The size an output takes on a phone whose outputs are cropped at any size but the one
      * CameraX tested; null on every other phone.
      */
