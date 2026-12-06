@@ -690,17 +690,23 @@ if (suggestion.getKind() == Suggestion.TEXT && suggestion.getWifiNetwork() != nu
 }
 ```
 
-To highlight something your app found in the same look, lay a HighlightView over the camera view
-at the same size and give it the area in the camera view's coordinates: a detector's box mapped
-through the frame's getFrameToViewTransform, or the corners text recognition reports. Brackets of
-light grow onto it, the rest of the preview dims, and the phone ticks as they land. A new area moves
-the highlight there; null lets it go. Its colour is the theme's colorControlActivated.
+To make something your app found glow, as a selected object does, lay a HighlightView over the
+camera view at the same size and give it the subject's outline: a Path in the camera view's
+coordinates, or a segmenter's mask with the matrix that maps it onto the view (such as the frame's
+getFrameToViewTransform). A seed of light grows onto the outline, the rest of the preview dims, and
+the phone ticks as it lands; a new outline moves the glow onto it, and null lets it go. To show a
+match first, give setMatch the picture it was read from and its four corners: they lift out of the
+preview, squared up and enlarged, and an outline set while the match is up grows out of it once it
+has been seen. Its colour is the theme's colorControlActivated.
 ```java
-mHighlightView.setHighlight(carBounds);
-mHighlightView.setHighlight(null);
+mHighlightView.setMatch(frame, plateCorners, frameToView);
+mHighlightView.setOutline(carMask, frameToView);
+mHighlightView.setOutline(null);
+mHighlightView.clearMatch();
 ```
 ```kotlin
-Highlight(area = carBounds, modifier = Modifier.fillMaxSize())
+Highlight(mask = carMask, maskToView = frameToView, match = plateMatch,
+    modifier = Modifier.fillMaxSize())
 ```
 
 Recognises the text the camera can see, on the device, and lets the user select and copy it.
