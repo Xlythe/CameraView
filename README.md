@@ -268,7 +268,11 @@ CameraFragment
 CameraFragment allows for simple use cases of CameraView without requiring much more logic than a
 layout xml file. Extend CameraFragment and override the required methods. Every picture and video
 it takes is filed in the gallery, and you'll be notified where via onImageSaved(Uri) and
-onVideoSaved(Uri).
+onVideoSaved(Uri). Its prompt asks for the camera and the microphone together, and the camera
+shows with the camera permission alone. Without the microphone, a hold on the capture button asks
+for it again, and the hold after it's allowed records. Once Android stops showing that dialog
+(after the second refusal), a hold takes a picture instead, as holding a shutter key does without
+the microphone.
 ```java
 public class MainFragment extends CameraFragment {
 
@@ -698,6 +702,25 @@ if (suggestion.getKind() == Suggestion.TEXT && suggestion.getWifiNetwork() != nu
   menu.add(Menu.NONE, R.id.join, 0, R.string.join).setIcon(R.drawable.ic_wifi)
       .setIntent(suggestion.getWifiNetwork().createJoinIntent());
 }
+```
+
+To make something your app found glow, as a selected object does, lay a HighlightView over the
+camera view at the same size and give it the subject's outline: a Path in the camera view's
+coordinates, or a segmenter's mask with the matrix that maps it onto the view (such as the frame's
+getFrameToViewTransform). A seed of light grows onto the outline, the rest of the preview dims, and
+the phone ticks as it lands; a new outline moves the glow onto it, and null lets it go. To show a
+match first, give setMatch the picture it was read from and its four corners: they lift out of the
+preview, squared up and enlarged, and an outline set while the match is up grows out of it once it
+has been seen. Its colour is the theme's colorControlActivated.
+```java
+mHighlightView.setMatch(frame, plateCorners, frameToView);
+mHighlightView.setOutline(carMask, frameToView);
+mHighlightView.setOutline(null);
+mHighlightView.clearMatch();
+```
+```kotlin
+Highlight(mask = carMask, maskToView = frameToView, match = plateMatch,
+    modifier = Modifier.fillMaxSize())
 ```
 
 Recognises the text the camera can see, on the device, and lets the user select and copy it.

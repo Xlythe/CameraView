@@ -87,6 +87,12 @@ public class CameraViewFilingTest {
         public void startRecording(File file) {
             videos.add(file);
         }
+
+        /** CameraFragment's hold records through this, to a new file as startRecording does. */
+        @Override
+        public void startRecordingForLibrary() {
+            videos.add(newCaptureFile(getContext(), ".mp4"));
+        }
     }
 
     /** Everything a listener heard. */
