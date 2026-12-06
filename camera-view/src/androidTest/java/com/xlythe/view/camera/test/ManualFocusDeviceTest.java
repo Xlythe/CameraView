@@ -60,8 +60,12 @@ public final class ManualFocusDeviceTest {
     /** How much screenshots are scaled down to compare them, which also forgives a pixel or two. */
     private static final int SCALE = 2;
 
-    /** How much brightness has to change near a mark for it to count as on an edge. */
-    private static final int EDGE = 60;
+    /**
+     * How much brightness has to change near a mark for it to count as on an edge: a step of 50,
+     * the one FocusPeaking marks at (its Sobel threshold of 200 on 0 to 255), on a screenshot
+     * scaled to about the width it samples at.
+     */
+    private static final int EDGE = 50;
 
     /** How far from a mark, in scaled pixels, an edge may be. */
     private static final int REACH = 5;
