@@ -697,6 +697,25 @@ if (suggestion.getKind() == Suggestion.TEXT && suggestion.getWifiNetwork() != nu
 }
 ```
 
+To make something your app found glow, as a selected object does, lay a HighlightView over the
+camera view at the same size and give it the subject's outline: a Path in the camera view's
+coordinates, or a segmenter's mask with the matrix that maps it onto the view (such as the frame's
+getFrameToViewTransform). A seed of light grows onto the outline, the rest of the preview dims, and
+the phone ticks as it lands; a new outline moves the glow onto it, and null lets it go. To show a
+match first, give setMatch the picture it was read from and its four corners: they lift out of the
+preview, squared up and enlarged, and an outline set while the match is up grows out of it once it
+has been seen. Its colour is the theme's colorControlActivated.
+```java
+mHighlightView.setMatch(frame, plateCorners, frameToView);
+mHighlightView.setOutline(carMask, frameToView);
+mHighlightView.setOutline(null);
+mHighlightView.clearMatch();
+```
+```kotlin
+Highlight(mask = carMask, maskToView = frameToView, match = plateMatch,
+    modifier = Modifier.fillMaxSize())
+```
+
 Recognises the text the camera can see, on the device, and lets the user select and copy it.
 Add the model for each script you read to your own dependencies:
 `com.google.mlkit:text-recognition` for Latin script, or `text-recognition-chinese`,
