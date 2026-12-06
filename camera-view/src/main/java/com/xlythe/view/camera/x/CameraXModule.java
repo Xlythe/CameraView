@@ -9,6 +9,7 @@ import android.content.ContextWrapper;
 import android.content.Intent;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureFailure;
@@ -138,6 +139,7 @@ import com.xlythe.view.camera.gl.HdrFrameRenderer;
 import com.xlythe.view.camera.FrameCalibration;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensGeometry;
+import com.xlythe.view.camera.LensOptics;
 import com.xlythe.view.camera.LensShifts;
 import com.xlythe.view.camera.ManualExposure;
 import com.xlythe.view.camera.MeteringAreas;
@@ -483,6 +485,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * on the main thread again on every rotation.</p>
      */
     private boolean mGlUnavailable;
+
+    /**
+     * The bound camera's calibration and zoom, for a renderer to project with. CameraX owns the
+     * requests, so the zoom is read back from its zoom state rather than from a request.
+     */
+    private final LensOptics.Geometry mLensGeometry = new LensOptics.Geometry();
 
     /** Whether the bound configuration can take a still while it records. */
     private boolean mSnapshotWhileRecording;
@@ -1750,6 +1758,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             try {
                 result.get();
                 mConfirmedZoomRatio = requested;
+                mLensGeometry.setZoomRatio(requested);
             } catch (ExecutionException e) {
                 if (e.getCause() instanceof CameraControl.OperationCanceledException) {
                     return;
@@ -5028,7 +5037,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (renderer == null && textureProvider == null) return;
         AtomicReference<FrameEffect> created = new AtomicReference<>();
         mFrameEffect = FrameEffect.create(FrameEffect.TARGETS, mMainExecutor, renderer,
-                textureProvider, effectCouldDrawHdr(),
+                textureProvider, mLensGeometry, effectCouldDrawHdr(),
                 error -> onFrameEffectFailed(created.get(), error));
         created.set(mFrameEffect);
         if (mFrameEffect == null) {
@@ -5094,7 +5103,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // Never bound itself: only the time-lapse effect made from it is. Its failure is
             // never a late one of an effect let go, so it is reported as from no effect.
             mTimeLapseHost = FrameEffect.create(FrameEffect.TARGETS, mMainExecutor, null,
-                    null, error -> onFrameEffectFailed(null, error));
+                    null, null /* geometrySource */, error -> onFrameEffectFailed(null, error));
             if (mTimeLapseHost == null) {
                 mGlUnavailable = true;
             }
@@ -5263,9 +5272,49 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @MainThread
     private void updateFrameEffectOrientation() {
+        updateLensGeometry();
         FrameEffect effect = mFrameEffect;
         if (effect != null) {
             effect.setShownOrientation(getRelativeCameraOrientation(), mFrontFacing);
+        }
+    }
+
+    /** Reads the bound camera's calibration and zoom into what the renderer projects with. */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @MainThread
+    private void updateLensGeometry() {
+        Camera camera = mActiveCamera;
+        if (camera == null) {
+            mLensGeometry.setCalibration(null);
+            return;
+        }
+        mLensGeometry.setCalibration(calibrationOf(camera));
+        ZoomState zoom = camera.getCameraInfo().getZoomState().getValue();
+        mLensGeometry.setZoomRatio(zoom == null ? 1f : zoom.getZoomRatio());
+    }
+
+    /**
+     * The calibration of a bound camera, or null where it cannot be read.
+     *
+     * <p>From the camera2 characteristics underneath, through the platform rather than through
+     * Camera2CameraInfo, which hands out single keys but not the whole set - and the calibration
+     * reads a dozen of them, several of which depend on each other.</p>
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @Nullable
+    private LensOptics calibrationOf(@NonNull Camera camera) {
+        try {
+            String cameraId = Camera2CameraInfo.from(camera.getCameraInfo()).getCameraId();
+            CameraManager manager =
+                    (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
+            if (manager == null) {
+                return null;
+            }
+            return LensOptics.from(manager.getCameraCharacteristics(cameraId));
+        } catch (CameraAccessException | IllegalArgumentException | IllegalStateException
+                | LinkageError error) {
+            Log.w(TAG, "Could not read the camera's calibration", error);
+            return null;
         }
     }
 

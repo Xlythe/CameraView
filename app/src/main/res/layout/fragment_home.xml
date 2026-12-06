@@ -105,6 +105,29 @@
         </LinearLayout>
 
         <LinearLayout
+            android:id="@+id/home_ar"
+            style="@style/HomeItem">
+
+            <ImageView
+                style="@style/HomeItemIcon"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_place" />
+
+            <LinearLayout style="@style/HomeItemText">
+
+                <TextView
+                    style="@style/HomeItemTitle"
+                    android:text="@string/home_ar" />
+
+                <TextView
+                    style="@style/HomeItemSummary"
+                    android:text="@string/home_ar_summary" />
+
+            </LinearLayout>
+
+        </LinearLayout>
+
+        <LinearLayout
             android:id="@+id/home_wear"
             style="@style/HomeItem">
 

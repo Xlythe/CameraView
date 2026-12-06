@@ -25,6 +25,7 @@ public class HomeFragmentTest {
                 {R.id.home_call, R.id.call_fragment},
                 {R.id.home_chat, R.id.chat_fragment},
                 {R.id.home_scan, R.id.qr_code_fragment},
+                {R.id.home_ar, R.id.ar_fragment},
                 {R.id.home_wear, R.id.wear_fragment},
         };
         for (int[] row : rows) {

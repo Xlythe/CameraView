@@ -218,4 +218,24 @@
     <!-- The scanner -->
     <string name="scan_hint">Point at a code</string>
     <string name="scan_close">Put the code back</string>
+
+    <!-- AR, which stands pillars of light in the room -->
+    <string name="home_ar">AR</string>
+    <string name="home_ar_summary">Stand a pillar of light in the room</string>
+    <string name="btn_capture">Capture</string>
+    <string name="btn_confirm">Confirm</string>
+    <string name="btn_cancel">Cancel</string>
+    <string name="btn_ar_on">AR</string>
+    <string name="btn_ar_off">Exit AR</string>
+    <string name="ar_initializing">Move the phone slowly to look around the room</string>
+    <string name="ar_tap_to_place">Tap the floor to stand a pillar of light there</string>
+    <string name="ar_too_dark">Too dark to see the room. Turn on a light</string>
+    <string name="ar_too_fast">Moving too fast. Slow down</string>
+    <string name="ar_too_plain">Point at something with more detail than a blank surface</string>
+    <string name="ar_no_surface">No surface found there yet. Keep looking around and tap again</string>
+    <string name="ar_placed_with_depth">Walk around it: things in front of the light hide it</string>
+    <string name="ar_placed_without_depth">Placed. This phone cannot measure depth, so nothing hides the light</string>
+    <string name="ar_unsupported">AR is not available on this phone</string>
+    <string name="ar_stopped">AR stopped</string>
+    <string name="ar_off">AR is off</string>
 </resources>
