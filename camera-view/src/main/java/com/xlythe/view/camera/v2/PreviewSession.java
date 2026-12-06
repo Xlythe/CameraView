@@ -214,8 +214,11 @@ class PreviewSession extends SessionImpl {
             if (verified != null) {
                 return verified;
             }
-            return chooseOptimalSize(
-                    getSizes(map), mCameraView.getWidth(), mCameraView.getHeight());
+            // In the frame's orientation: a portrait view on a landscape sensor otherwise asks
+            // for a stream taller than the sensor's, and on some phones the size that stands in
+            // is a cropped one, showing less than the camera's frames do.
+            Size view = mCameraView.viewSizeInFrame();
+            return chooseOptimalSize(getSizes(map), view.getWidth(), view.getHeight());
         }
 
         private Surface mSurface;
