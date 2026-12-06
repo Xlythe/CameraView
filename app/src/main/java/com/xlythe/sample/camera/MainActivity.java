@@ -11,6 +11,7 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.navigation.NavController;
+import androidx.navigation.NavDestination;
 import androidx.navigation.fragment.NavHostFragment;
 import androidx.navigation.ui.AppBarConfiguration;
 import androidx.navigation.ui.NavigationUI;
@@ -58,14 +59,17 @@ public class MainActivity extends AppCompatActivity {
         View appBar = findViewById(R.id.app_bar);
         View content = findViewById(R.id.nav_host_fragment);
         // The toolbar keeps screens clear of the status bar; this keeps them clear of the
-        // navigation bar. The camera lays its own controls out clear of both.
+        // navigation bar. The camera lays its own controls out clear of both, and the chat keeps
+        // clear of the navigation bar itself, since its camera reaches under it as a keyboard does.
         ViewCompat.setOnApplyWindowInsetsListener(content, (v, insets) -> {
             Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars()
                     | WindowInsetsCompat.Type.displayCutout());
+            NavDestination destination = navController.getCurrentDestination();
+            boolean chat = destination != null && destination.getId() == R.id.chat_fragment;
             if (appBar.getVisibility() == View.GONE) {
                 v.setPadding(0, 0, 0, 0);
             } else {
-                v.setPadding(bars.left, 0, bars.right, bars.bottom);
+                v.setPadding(bars.left, 0, bars.right, chat ? 0 : bars.bottom);
             }
             return insets;
         });

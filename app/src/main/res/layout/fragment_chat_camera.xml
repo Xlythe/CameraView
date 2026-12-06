@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    The chat's camera, in place of the keyboard. CameraFragment binds every id here: a tap on
+    @id/capture takes a photo and a hold records, @id/confirm sends what waits in the preview and
+    @id/cancel throws it away, and @id/progress and @id/duration follow a recording.
+-->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/camera_background"
+    android:theme="@style/ThemeOverlay.App.Camera"
+    tools:context=".ChatCameraFragment">
+
+    <include layout="@layout/camera_permissions" />
+
+    <FrameLayout
+        android:id="@id/layout_camera"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <com.xlythe.view.camera.CameraView
+            android:id="@id/camera"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <ProgressBar
+            android:id="@id/progress"
+            style="@style/ChatRecordingProgress" />
+
+        <ImageButton
+            android:id="@id/cancel"
+            style="@style/ChatCameraButton"
+            android:layout_gravity="top|start"
+            android:contentDescription="@string/chat_camera_cancel"
+            android:src="@drawable/ic_close" />
+
+        <TextView
+            android:id="@id/duration"
+            style="@style/RecordingTime"
+            android:layout_gravity="top|center_horizontal"
+            android:layout_marginTop="16dp" />
+
+        <FrameLayout
+            android:layout_width="64dp"
+            android:layout_height="64dp"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="16dp">
+
+            <ImageButton
+                android:id="@id/capture"
+                style="@style/CameraShutter"
+                android:background="@drawable/shutter_hold"
+                android:contentDescription="@string/chat_camera_capture"
+                android:foreground="@null" />
+
+        </FrameLayout>
+
+        <com.google.android.material.floatingactionbutton.FloatingActionButton
+            android:id="@id/confirm"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="20dp"
+            android:contentDescription="@string/chat_camera_send"
+            app:srcCompat="@drawable/ic_send" />
+
+        <CheckBox
+            android:id="@id/toggle"
+            style="@style/CameraLensToggle"
+            android:layout_gravity="bottom|end"
+            android:layout_margin="20dp" />
+
+    </FrameLayout>
+
+</FrameLayout>
