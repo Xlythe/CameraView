@@ -6,10 +6,13 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Parcelable;
 import android.util.SparseArray;
 
@@ -26,7 +29,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-/** The pro audio settings on CameraView: inputs, gain, mute, wind reduction and their state. */
+/**
+ * The pro audio settings on CameraView: inputs, gain, mute, wind reduction, the app's processor
+ * and their state.
+ */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 37)
 public class ProAudioCameraViewTest {
@@ -156,6 +162,58 @@ public class ProAudioCameraViewTest {
         assertFalse(camera.isRecordingPauseSupported());
         camera.setPitch(1f);
         assertTrue(camera.isRecordingPauseSupported());
+    }
+
+    /**
+     * The app's processor is set and read back, puts recordings on the path that reads the
+     * microphone, which refuses a pause as any processed sound does, and comes after the voice.
+     */
+    @Test
+    public void anAudioProcessorRunsAfterTheVoice() {
+        CameraView camera = new CameraView(activity);
+        assertNull(camera.getAudioProcessor());
+        AudioProcessor app = (samples, offset, count) -> { };
+        camera.setAudioProcessor(app);
+        assertSame(app, camera.getAudioProcessor());
+        assertTrue(camera.getProAudio().needsProcessing());
+        assertFalse(camera.isRecordingPauseSupported());
+
+        camera.setVoice(CameraView.VOICE_ROBOT);
+        ProAudio.Chain chain = camera.getProAudio().newChain(
+                new Handler(Looper.getMainLooper()));
+        assertSame(app, chain.getAppProcessor());
+
+        camera.setVoice(CameraView.VOICE_NONE);
+        camera.setAudioProcessor(null);
+        assertNull(camera.getAudioProcessor());
+        assertFalse(camera.getProAudio().needsProcessing());
+        assertTrue(camera.isRecordingPauseSupported());
+    }
+
+    /**
+     * A stream takes the processor its camera is set to as it starts, as a recording does; one
+     * already running keeps what it started with.
+     */
+    @Test
+    public void aStreamTakesItsCamerasProcessorAsItStarts() {
+        Shadows.shadowOf(activity.getApplication()).grantPermissions(
+                Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
+        CameraView camera = new CameraView(activity);
+        VideoStream.Params audioOnly = new VideoStream.Params.Builder()
+                .setVideoEnabled(false).build();
+        AudioProcessor app = (samples, offset, count) -> { };
+        camera.setAudioProcessor(app);
+
+        VideoStream processed = camera.stream(audioOnly);
+        camera.setAudioProcessor(null);
+        VideoStream plain = camera.stream(audioOnly);
+        try {
+            assertSame(app, processed.getAudioProcessor());
+            assertNull(plain.getAudioProcessor());
+        } finally {
+            processed.close();
+            plain.close();
+        }
     }
 
     private static AudioDeviceInfo input(int type) {

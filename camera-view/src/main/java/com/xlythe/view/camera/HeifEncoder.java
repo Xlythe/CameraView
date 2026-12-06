@@ -153,6 +153,75 @@ public final class HeifEncoder {
     }
 
     /**
+     * Encodes part of a picture into a HEIF file, which is overwritten, as {@link #encodeJpeg}
+     * encodes a whole JPEG: a row of tiles decoded at a time, within the bytes that part would
+     * take as a JPEG at the quality. The picture is any the platform decodes regions of, a JPEG
+     * or a HEIF. The pixels are written as they are stored; the picture's tags, its rotation
+     * among them, are the caller's to copy.
+     *
+     * @param region the part to encode, in the picture's stored pixels
+     * @param quality 0 to 100, as {@link Bitmap#compress} takes it
+     * @throws IOException if the picture can't be read, the device has no encoder for it, or
+     *     the encoder fails
+     */
+    @WorkerThread
+    static void encodeRegion(@NonNull File picture, @NonNull Rect region, int quality,
+            @NonNull File output) throws IOException {
+        long budget;
+        try (JpegPixels pixels = new JpegPixels(picture, region)) {
+            try {
+                budget = (long) (pixels.jpegBytesAt(quality) * HEIF_SHARE_OF_JPEG);
+            } catch (IOException noRegions) {
+                // A Galaxy Tab S11 Ultra's own HEIC decodes whole but not a region at a time.
+                Log.d(TAG, picture + " doesn't decode a region at a time; decoding it whole",
+                        noRegions);
+                budget = -1;
+            }
+            if (budget >= 0) {
+                encode(pixels, quality, false, budget, output);
+                return;
+            }
+        }
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        Bitmap whole = BitmapFactory.decodeFile(picture.getPath(), options);
+        if (whole == null) {
+            throw new IOException("Unable to decode " + picture);
+        }
+        Bitmap part = whole;
+        try {
+            part = Bitmap.createBitmap(whole, region.left, region.top, region.width(),
+                    region.height());
+            encode(new BitmapPixels(part), quality, false,
+                    (long) (jpegBytesAt(part, quality) * HEIF_SHARE_OF_JPEG), output);
+        } finally {
+            if (part != whole) {
+                part.recycle();
+            }
+            whole.recycle();
+        }
+    }
+
+    /**
+     * About how many bytes a picture would take as a JPEG at a quality, from its middle band, as
+     * {@link JpegPixels#jpegBytesAt} measures one it decodes.
+     */
+    private static long jpegBytesAt(@NonNull Bitmap picture, int quality) {
+        int bandHeight = Math.min(picture.getHeight(), TILE);
+        Bitmap band = Bitmap.createBitmap(picture, 0, (picture.getHeight() - bandHeight) / 2,
+                picture.getWidth(), bandHeight);
+        try {
+            CountingOutputStream counted = new CountingOutputStream();
+            band.compress(Bitmap.CompressFormat.JPEG, quality, counted);
+            return counted.count * picture.getHeight() / bandHeight;
+        } finally {
+            if (band != picture) {
+                band.recycle();
+            }
+        }
+    }
+
+    /**
      * The share of a JPEG's bytes a HEIF of the same picture is given: HEVC matches JPEG's
      * quality in about half. An encoder's own quality scale is no guide, since encoders differ:
      * a Pixel 6 Pro's at the top of its range wrote HEIFs two to six times the JPEG's size.
@@ -201,13 +270,16 @@ public final class HeifEncoder {
     }
 
     /**
-     * A JPEG decoded a band at a time: the full width, as tall as the band asked for. The tiles
-     * are read row by row, so each band is decoded once.
+     * A JPEG, or part of one, decoded a band at a time: the full width, as tall as the band asked
+     * for. The tiles are read row by row, so each band is decoded once. A HEIF decodes the same
+     * way.
      */
     @VisibleForTesting
     static final class JpegPixels implements Pixels, AutoCloseable {
         /** Decodes the bands. */
         private final BitmapRegionDecoder mDecoder;
+        /** The part of the picture these are, in its stored pixels. */
+        private final Rect mRegion;
         /** The band last decoded, or null before the first. */
         @Nullable
         private Bitmap mBand;
@@ -216,22 +288,37 @@ public final class HeifEncoder {
         private int mBandBottom;
 
         JpegPixels(@NonNull File jpeg) throws IOException {
+            this(jpeg, null);
+        }
+
+        /**
+         * @param region the part of the picture to read, in its stored pixels, or null for all
+         *     of it
+         * @throws IOException if the picture doesn't decode, or the part isn't inside it
+         */
+        JpegPixels(@NonNull File picture, @Nullable Rect region) throws IOException {
             mDecoder = Build.VERSION.SDK_INT >= 31
-                    ? BitmapRegionDecoder.newInstance(jpeg.getPath())
-                    : BitmapRegionDecoder.newInstance(jpeg.getPath(), false);
+                    ? BitmapRegionDecoder.newInstance(picture.getPath())
+                    : BitmapRegionDecoder.newInstance(picture.getPath(), false);
             if (mDecoder == null) {
-                throw new IOException("Unable to decode " + jpeg);
+                throw new IOException("Unable to decode " + picture);
             }
+            Rect whole = new Rect(0, 0, mDecoder.getWidth(), mDecoder.getHeight());
+            if (region != null && (region.isEmpty() || !whole.contains(region))) {
+                mDecoder.recycle();
+                throw new IOException(region + " isn't inside " + picture + "'s " + whole);
+            }
+            mRegion = region == null ? whole : new Rect(region);
         }
 
         @Override
         public int width() {
-            return mDecoder.getWidth();
+            return mRegion.width();
         }
 
         @Override
         public int height() {
-            return mDecoder.getHeight();
+            return mRegion.height();
         }
 
         @Override
@@ -245,7 +332,8 @@ public final class HeifEncoder {
                 int bottom = Math.min(height(), top + height);
                 BitmapFactory.Options options = new BitmapFactory.Options();
                 options.inPreferredConfig = Bitmap.Config.ARGB_8888;
-                mBand = mDecoder.decodeRegion(new Rect(0, top, width(), bottom), options);
+                mBand = mDecoder.decodeRegion(new Rect(mRegion.left, mRegion.top + top,
+                        mRegion.right, mRegion.top + bottom), options);
                 if (mBand == null) {
                     throw new IOException("Unable to decode rows " + top + " to " + bottom);
                 }
@@ -264,8 +352,8 @@ public final class HeifEncoder {
             int top = (height() - bandHeight) / 2;
             BitmapFactory.Options options = new BitmapFactory.Options();
             options.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            Bitmap band = mDecoder.decodeRegion(
-                    new Rect(0, top, width(), top + bandHeight), options);
+            Bitmap band = mDecoder.decodeRegion(new Rect(mRegion.left, mRegion.top + top,
+                    mRegion.right, mRegion.top + top + bandHeight), options);
             if (band == null) {
                 throw new IOException("Unable to decode the middle of the picture");
             }

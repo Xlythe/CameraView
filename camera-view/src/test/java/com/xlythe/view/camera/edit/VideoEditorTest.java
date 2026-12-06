@@ -8,6 +8,7 @@ import androidx.annotation.OptIn;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.transformer.Composition;
 
+import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.MediaTestFiles;
 
@@ -79,7 +80,7 @@ public class VideoEditorTest {
         VideoEditor editor = newEditor();
         editor.start();
 
-        exporter.callback.onCompleted();
+        exporter.callback.onCompleted(null);
 
         // The result is posted rather than handed back on whichever thread the export ended on.
         assertTrue(listener.edited.isEmpty());
@@ -88,6 +89,57 @@ public class VideoEditorTest {
         assertSame(output, listener.edited.get(0));
         assertEquals(0, listener.failures);
         assertFalse(editor.isRunning());
+    }
+
+    /** The listener hears the codec the export wrote the video in, by its MIME type. */
+    @Test
+    public void aFinishedExportSaysWhichCodecItWrote() {
+        VideoEditor editor = newEditor(new VideoEdits.Builder()
+                .setVideoCodec(CameraView.VideoCodec.AV1)
+                .build());
+        editor.start();
+
+        // The device had no AV1 encoder, and media3 fell back to HEVC.
+        exporter.callback.onCompleted("video/hevc");
+        ShadowLooper.shadowMainLooper().idle();
+
+        assertEquals(Collections.singletonList(CameraView.VideoCodec.HEVC), listener.codecs);
+        assertSame("the old method still hears of it", output, listener.edited.get(0));
+    }
+
+    /** A video in none of the codecs CameraView names is reported with none. */
+    @Test
+    public void anUnnamedCodecIsReportedAsNone() {
+        VideoEditor editor = newEditor();
+        editor.start();
+
+        exporter.callback.onCompleted("video/x-vnd.on2.vp9");
+        ShadowLooper.shadowMainLooper().idle();
+
+        assertEquals(1, listener.codecs.size());
+        assertNull(listener.codecs.get(0));
+    }
+
+    /** A listener written before the codec was reported hears of the file as it always has. */
+    @Test
+    public void anOldListenerHearsOfTheFile() {
+        List<File> heard = new ArrayList<>();
+        VideoEditor editor = newEditor();
+        editor.setOnVideoEditedListener(new VideoEditor.OnVideoEditedListener() {
+            @Override
+            public void onVideoEdited(File file) {
+                heard.add(file);
+            }
+
+            @Override
+            public void onFailure() {}
+        });
+        editor.start();
+
+        exporter.callback.onCompleted("video/avc");
+        ShadowLooper.shadowMainLooper().idle();
+
+        assertEquals(Collections.singletonList(output), heard);
     }
 
     @Test
@@ -209,7 +261,7 @@ public class VideoEditorTest {
         assertFalse(editor.isRunning());
 
         // media3 can still finish, or fail, an export that was cancelled a moment earlier.
-        exporter.callback.onCompleted();
+        exporter.callback.onCompleted(null);
         exporter.callback.onFailed(new IOException("cancelled"));
         ShadowLooper.shadowMainLooper().idle();
 
@@ -225,7 +277,7 @@ public class VideoEditorTest {
         assertEquals(0, exporter.cancelCount);
 
         editor.start();
-        exporter.callback.onCompleted();
+        exporter.callback.onCompleted(null);
         ShadowLooper.shadowMainLooper().idle();
         editor.cancel();
         assertEquals(0, exporter.cancelCount);
@@ -236,7 +288,7 @@ public class VideoEditorTest {
         VideoEditor finished = newEditor();
         finished.setOnVideoEditedListener(null);
         finished.start();
-        exporter.callback.onCompleted();
+        exporter.callback.onCompleted(null);
         ShadowLooper.shadowMainLooper().idle();
         assertFalse(finished.isRunning());
 
@@ -278,7 +330,7 @@ public class VideoEditorTest {
         VideoEditor editor = newEditor(new VideoEdits.Builder().setTimeRangeMs(0, 500).build());
         editor.start();
 
-        exporter.callback.onCompleted();
+        exporter.callback.onCompleted(null);
         ShadowLooper.shadowMainLooper().idle();
 
         assertEquals(1, listener.edited.size());
@@ -296,7 +348,7 @@ public class VideoEditorTest {
                 .setCrop(new RectF(0.25f, 0.25f, 0.75f, 0.75f)).build());
         editor.start();
 
-        exporter.callback.onCompleted();
+        exporter.callback.onCompleted(null);
         ShadowLooper.shadowMainLooper().idle();
 
         assertEquals(1, listener.edited.size());
@@ -311,7 +363,7 @@ public class VideoEditorTest {
         editor.setOnVideoEditedListener(listener);
         editor.start();
 
-        exporter.callback.onCompleted();
+        exporter.callback.onCompleted(null);
         assertTrue(editor.isRunning());
         editor.cancel();
         background.get(0).run();
@@ -398,7 +450,15 @@ public class VideoEditorTest {
 
     private static class RecordingListener implements VideoEditor.OnVideoEditedListener {
         final List<File> edited = new ArrayList<>();
+        /** The codec each edited file was reported with. */
+        final List<CameraView.VideoCodec> codecs = new ArrayList<>();
         int failures;
+
+        @Override
+        public void onVideoEdited(@NonNull File file, @Nullable CameraView.VideoCodec codec) {
+            codecs.add(codec);
+            VideoEditor.OnVideoEditedListener.super.onVideoEdited(file, codec);
+        }
 
         @Override
         public void onVideoEdited(File file) {

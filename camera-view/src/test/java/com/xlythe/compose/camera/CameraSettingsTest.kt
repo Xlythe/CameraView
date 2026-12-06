@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import com.xlythe.view.camera.AudioProcessor
 import com.xlythe.view.camera.Bracket
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraLens
@@ -238,6 +239,28 @@ class CameraSettingsTest {
 
         assertEquals(CameraView.VOICE_ROBOT, camera.voice)
         assertEquals(1.5f, camera.pitch)
+    }
+
+    /** The audio processor reaches the camera when it changes, and goes again with null. */
+    @Test
+    fun theAudioProcessorReachesTheCamera() {
+        val first = AudioProcessor { _, _, _ -> }
+        val second = AudioProcessor { _, _, _ -> }
+        val processor = mutableStateOf<AudioProcessor?>(first)
+        compose.setContent {
+            Camera(settings = rememberCameraSettings(), audioProcessor = processor.value)
+        }
+        compose.waitForIdle()
+        val camera = requireCameraView()
+        assertSame(first, camera.audioProcessor)
+
+        processor.value = second
+        compose.waitForIdle()
+        assertSame(second, camera.audioProcessor)
+
+        processor.value = null
+        compose.waitForIdle()
+        assertNull(camera.audioProcessor)
     }
 
     /** The white balance reaches the camera, and a null temperature hands it back to the preset. */
