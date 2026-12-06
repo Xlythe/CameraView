@@ -512,6 +512,25 @@ public final class FakeCamera2 {
     }
 
     /**
+     * Lets {@link #addLogicalBackCamera}'s lenses stream as the logical camera does, for a test that
+     * draws its streams from one: each says it is an ordinary camera and lists the same sizes.
+     */
+    public static void makeLensesStreamable(Context context) throws Exception {
+        CameraManager cameraManager = context.getSystemService(CameraManager.class);
+        CameraCharacteristics logical = cameraManager.getCameraCharacteristics(BACK_ID);
+        for (String id : PHYSICAL_IDS) {
+            ShadowCameraCharacteristics lens =
+                    Shadow.extract(cameraManager.getCameraCharacteristics(id));
+            lens.set(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES, new int[] {
+                    CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE});
+            lens.set(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP,
+                    logical.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP));
+            lens.set(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE,
+                    logical.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE));
+        }
+    }
+
+    /**
      * The S25 Ultra's four back lenses as physical cameras: the 2.2mm ultra-wide on a 5.712mm-wide
      * sensor, the 6.3mm main lens on 9.792mm, and telephotos of 7.9mm on 4.48mm and 18.6mm on
      * 5.712mm.

@@ -580,6 +580,26 @@ public class BackgroundReplacerTest {
         assertEquals(grey, replacer.getBackgroundLook());
     }
 
+    /** A background look with halation draws the frame's highlight map first, then the look. */
+    @Test
+    public void aBackgroundLooksHalationDrawsItsMapFirst() {
+        replacer.onRendererStarted();
+        replacer.setMask(mask(2, 1, 0f, 1f));
+        replacer.setBackgroundLook(new Look.Builder().setHalation(1f, 0.02f).build());
+
+        assertTrue(replacer.onDrawFrame(frame));
+
+        List<ShadowRecordingGles20.Draw> draws = ShadowRecordingGles20.draws();
+        ShadowRecordingGles20.Draw map = draws.get(draws.size() - 2);
+        ShadowRecordingGles20.Draw looked = draws.get(draws.size() - 1);
+        assertNotEquals("the map has a framebuffer of its own", 0, map.framebuffer);
+        assertArrayEquals(new int[] {0, 0, 135, 240}, map.viewport);
+        assertEquals(CAMERA_TEXTURE, map.externalTexture);
+        assertEquals(0, looked.framebuffer);
+        assertArrayEquals(new int[] {0, 0, 1080, 1920}, looked.viewport);
+        assertEquals(1f, ShadowRecordingGles20.uniform("uLookHalation")[0], 0f);
+    }
+
     /** Taking the look away gives the colour or image back, through the replacing program. */
     @Test
     public void clearingTheBackgroundLookGivesTheColourBack() {

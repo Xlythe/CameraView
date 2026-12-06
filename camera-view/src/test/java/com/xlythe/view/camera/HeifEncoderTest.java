@@ -3,13 +3,16 @@ package com.xlythe.view.camera;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.BitmapRegionDecoder;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.media.Image;
 
 import org.junit.Test;
@@ -21,6 +24,7 @@ import org.robolectric.annotation.GraphicsMode;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Random;
 
@@ -181,6 +185,64 @@ public class HeifEncoderTest {
                 }
             }
         }
+    }
+
+    /**
+     * Part of a picture read a band at a time gives the encoder that part's tiles, as a crop
+     * encodes it, and is measured as that part: a crop is given the bytes its own JPEG would take.
+     */
+    @Test
+    public void aPartOfAPictureGivesThatPartsTiles() throws Exception {
+        int width = 700;
+        int height = 530;
+        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                bitmap.setPixel(x, y, Color.rgb(x % 256, y % 256, (x + y) % 256));
+            }
+        }
+        File jpeg = jpeg(bitmap);
+        Rect region = new Rect(130, 70, 650, 330);
+        // The part as the decoder decodes it on its own: its edge blends colour only with what
+        // is inside it, so it isn't quite the whole picture's pixels there.
+        BitmapRegionDecoder decoder = BitmapRegionDecoder.newInstance(jpeg.getPath());
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        Bitmap part = decoder.decodeRegion(region, options);
+        decoder.recycle();
+
+        HeifEncoder.Grid grid = HeifEncoder.gridFor(region.width(), region.height());
+        int[] expected = new int[grid.tileWidth * grid.tileHeight];
+        int[] read = new int[expected.length];
+        try (HeifEncoder.JpegPixels whole = new HeifEncoder.JpegPixels(jpeg);
+                HeifEncoder.JpegPixels pixels = new HeifEncoder.JpegPixels(jpeg, region)) {
+            assertEquals(region.width(), pixels.width());
+            assertEquals(region.height(), pixels.height());
+            for (int row = 0; row < grid.rows; row++) {
+                for (int column = 0; column < grid.columns; column++) {
+                    int left = column * grid.tileWidth;
+                    int top = row * grid.tileHeight;
+                    HeifEncoder.readTile(part, left, top, grid.tileWidth, grid.tileHeight,
+                            expected);
+                    HeifEncoder.readTile(pixels, left, top, grid.tileWidth, grid.tileHeight,
+                            read);
+                    assertArrayEquals("tile " + column + ", " + row, expected, read);
+                }
+            }
+            assertTrue("a part costs less than the whole",
+                    pixels.jpegBytesAt(95) < whole.jpegBytesAt(95));
+        }
+    }
+
+    /** A part reaching outside the picture is refused rather than read. */
+    @Test
+    public void aPartOutsideThePictureIsRefused() throws Exception {
+        File jpeg = jpeg(Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888));
+
+        assertThrows(IOException.class,
+                () -> new HeifEncoder.JpegPixels(jpeg, new Rect(32, 0, 96, 48)));
+        assertThrows(IOException.class,
+                () -> new HeifEncoder.JpegPixels(jpeg, new Rect(10, 10, 10, 20)));
     }
 
     /**

@@ -68,6 +68,19 @@ public class VideoFormatsTest {
                 VideoFormats.mediaRecorderEncoder(CameraView.VideoCodec.AV1));
     }
 
+    /** A MIME type is read back as its codec, whatever its case, and one of no codec as none. */
+    @Test
+    public void eachTypeIsReadBackAsItsCodec() {
+        for (CameraView.VideoCodec codec : new CameraView.VideoCodec[] {
+                CameraView.VideoCodec.H264, CameraView.VideoCodec.HEVC,
+                CameraView.VideoCodec.AV1}) {
+            assertEquals(codec, VideoFormats.codecOf(VideoFormats.mimeType(codec)));
+        }
+        assertEquals(CameraView.VideoCodec.HEVC, VideoFormats.codecOf("VIDEO/HEVC"));
+        assertNull(VideoFormats.codecOf("video/x-vnd.on2.vp9"));
+        assertNull(VideoFormats.codecOf(null));
+    }
+
     /** A codec is offered where this device has an encoder for it, and AUTO always. */
     @Test
     public void theCodecsOfferedAreTheEncodersThisDeviceHas() {

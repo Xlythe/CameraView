@@ -8,6 +8,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.OptIn;
@@ -38,6 +39,7 @@ import com.google.common.collect.ImmutableSet;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.VideoDescription;
+import com.xlythe.view.camera.VideoFormats;
 
 import java.io.File;
 import java.io.IOException;
@@ -102,10 +104,11 @@ public class VideoEditor {
     // dropped rather than handed to a listener that has stopped expecting it.
     private final Exporter.Callback mCallback = new Exporter.Callback() {
         @Override
-        public void onCompleted() {
+        public void onCompleted(@Nullable String videoMimeType) {
             if (!mRunning) {
                 return;
             }
+            CameraView.VideoCodec codec = VideoFormats.codecOf(videoMimeType);
             mBackground.execute(() -> {
                 describePicture(mInput, mOutput, mEdits);
                 mMainHandler.post(() -> {
@@ -116,7 +119,7 @@ public class VideoEditor {
                     mRunning = false;
                     OnVideoEditedListener listener = mOnVideoEditedListener;
                     if (listener != null) {
-                        listener.onVideoEdited(mOutput);
+                        listener.onVideoEdited(mOutput, codec);
                     }
                 });
             });
@@ -139,7 +142,9 @@ public class VideoEditor {
      */
     public VideoEditor(Context context, File input, File output, VideoEdits edits) {
         this(context.getApplicationContext(), input, output, edits,
-                new TransformerExporter(context), VideoEditor::readDurationUs, BACKGROUND);
+                new TransformerExporter(context, VideoFormats.mimeType(edits.getVideoCodec()),
+                        edits.getVideoBitRate()),
+                VideoEditor::readDurationUs, BACKGROUND);
     }
 
     @VisibleForTesting
@@ -442,7 +447,7 @@ public class VideoEditor {
         // video track instead.
         EditedMediaItem.Builder item = new EditedMediaItem.Builder(mediaItem.build())
                 .setRemoveAudio(edits.isAudioRemoved())
-                .setEffects(new Effects(sound, toVideoEffects(input, startMs, edits)));
+                .setEffects(new Effects(sound, toVideoEffects(input, startMs, endMs, edits)));
         if (edits.getSpeed() != 1f) {
             // Sonic stretches the sound to the new pace without changing its pitch.
             item.setSpeed(new SpeedParameters(new ConstantSpeed(edits.getSpeed()),
@@ -479,13 +484,16 @@ public class VideoEditor {
      *
      * @param input the recording these frames are from
      * @param startMs where the clip of it starts
+     * @param endMs where the clip of it ends, or {@link VideoEdits#UNSET_TIME_MS}
      */
-    private static ImmutableList<Effect> toVideoEffects(File input, long startMs,
+    private static ImmutableList<Effect> toVideoEffects(File input, long startMs, long endMs,
             VideoEdits edits) {
         ImmutableList.Builder<Effect> effects = ImmutableList.builder();
 
         if (edits.isStabilized()) {
-            effects.add(new StabilizeEffect(input, startMs * 1000, edits.getSpeed()));
+            effects.add(new StabilizeEffect(input, startMs * 1000,
+                    endMs == VideoEdits.UNSET_TIME_MS ? Long.MAX_VALUE : endMs * 1000,
+                    edits.getSpeed()));
         }
 
         RectF crop = edits.getCrop();
@@ -564,11 +572,23 @@ public class VideoEditor {
 
     /**
      * Reports the edited file, with the same shape as
-     * {@link CameraView.OnVideoCapturedListener}. Both methods are called on the main thread.
+     * {@link CameraView.OnVideoCapturedListener}. Every method is called on the main thread.
      */
     public interface OnVideoEditedListener {
         void onVideoEdited(File file);
         void onFailure();
+
+        /**
+         * Reports the edited file with the codec its video was written in: the one
+         * {@link VideoEdits.Builder#setVideoCodec} asked for, or, where this device has no
+         * encoder for that one, the one it fell back to. Null where the video is in none of
+         * {@link CameraView.VideoCodec}'s codecs, as a VP9 video copied as it was is. The editor
+         * calls this in place of {@link #onVideoEdited(File)}, which it calls by default.
+         */
+        @MainThread
+        default void onVideoEdited(@NonNull File file, @Nullable CameraView.VideoCodec codec) {
+            onVideoEdited(file);
+        }
     }
 
     /** Reads how long a recording lasts, which a crossfade needs to lay out its clips. */
@@ -592,7 +612,8 @@ public class VideoEditor {
         void cancel();
 
         interface Callback {
-            void onCompleted();
+            /** The export finished, its video written in a MIME type, or null where it has none. */
+            void onCompleted(@Nullable String videoMimeType);
             void onFailed(Exception exception);
         }
     }

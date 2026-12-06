@@ -155,9 +155,6 @@ public class LegacyCameraModule extends ICameraModule {
     /** Whether {@link #mVideoRecorder} is paused. */
     private boolean mRecordingPaused;
 
-    /** Whether {@link #mVideoRecorder} records a time-lapse, which does not pause. */
-    private boolean mRecordingTimeLapse;
-
     /** Whether the platform's click is silenced so the library can play the app's sound. */
     private volatile boolean mPlaysOwnClick;
 
@@ -191,6 +188,12 @@ public class LegacyCameraModule extends ICameraModule {
      * busy camera.
      */
     private final Handler mHandler = new Handler(Looper.getMainLooper());
+
+    /**
+     * The longest the preview callback waits after a recording for it to be reported: a
+     * recording's file is reported within a second of its stop.
+     */
+    private static final long CALLBACK_AFTER_RECORDING_MILLIS = 5000;
 
     /**
      * How long an opened camera's auto-exposure and white balance run before a hold keeps them.
@@ -676,6 +679,26 @@ public class LegacyCameraModule extends ICameraModule {
             }
         }
         return best;
+    }
+
+    /**
+     * The capture rate a time-lapse the camera hands straight to the recorder is given: a quarter
+     * of a frame quicker than one frame in every {@code speed} at the recording's frame rate.
+     *
+     * <p>The recorder keeps the first frame taken at least one capture interval after the last
+     * frame it kept. Given exactly {@code speed} frames' time, a camera whose frames come a whole
+     * number to the interval, as at 15, 24, 30 or 60 frames a second, has one land a hair short
+     * of it about as often as not, and the recorder keeps the one after: at 15 frames a second, a
+     * sixth frame rather than a fifth, which plays twelve times as fast for ten. The recorder also
+     * takes a pause off the frames after it on the scale of the rate it was given, which then
+     * puts the first frame after a pause almost on top of the last before it. The quarter frame
+     * takes in timestamps that jitter, and still leaves out the frame before for a camera up to
+     * twice the recording's frame rate.</p>
+     */
+    @AnyThread
+    @VisibleForTesting
+    static double timeLapseCaptureRate(int frameRate, int speed) {
+        return frameRate / (speed - 0.25);
     }
 
     /** Whether one preview frame rate range suits {@link #previewFpsRange} better than another. */
@@ -1257,7 +1280,6 @@ public class LegacyCameraModule extends ICameraModule {
         mCamera.unlock();
         mVideoRecorder.setCamera(mCamera);
 
-        mRecordingTimeLapse = timeLapseSpeed > 1;
         // A time-lapse has no sound, since sound sped up that far is noise.
         sound &= timeLapseSpeed == 1;
         if (sound) {
@@ -1287,7 +1309,9 @@ public class LegacyCameraModule extends ICameraModule {
         if (timeLapseSpeed > 1) {
             // The camera hands its frames straight to the recorder, which keeps one in every
             // timeLapseSpeed of them itself.
-            TimeLapse.setUpRecorder(mVideoRecorder, profile, timeLapseSpeed, encoder);
+            TimeLapse.setUpRecorder(mVideoRecorder, profile, 1, encoder);
+            mVideoRecorder.setCaptureRate(
+                    timeLapseCaptureRate(profile.videoFrameRate, timeLapseSpeed));
         } else if (codec != CameraView.VideoCodec.AUTO || frameRate > 0 || !sound) {
             // setProfile sets the sound up too, which MediaRecorder refuses without a source, and
             // allows no other encoder or frame rate after it.
@@ -1509,6 +1533,12 @@ public class LegacyCameraModule extends ICameraModule {
                 // MediaRecorder keeps the frames captured until stop() is called.
                 onRecorderStopping();
                 mVideoRecorder.stop();
+                // A recording turns off the camera's preview callback, and leaves it off once
+                // stopped, though it is still set on this side. Turning it back on makes the
+                // camera build its streams again, which holds the main thread for 390 ms on a
+                // Pixel 6 Pro, so it waits until the recording has been reported rather than
+                // holding the recording's file back.
+                awaitRecordingReport();
                 showVideoConfirmation(mVideoFile);
             } catch (RuntimeException e) {
                 Log.e(TAG, "Failed to stop video recorder. This can happen if a video is stopped too quickly. :(", e);
@@ -1524,10 +1554,10 @@ public class LegacyCameraModule extends ICameraModule {
                 applyPreviewFpsRange(mCamera);
             }
             mHoldingFrameRate = false;
-            // A recording turns off the camera's preview callback and leaves it off once stopped,
-            // though it is still set on this side, so nothing reading preview frames would get
-            // another until the camera reopened. Setting it again turns it back on.
-            installPreviewCallback();
+            // A recording that couldn't be finished has nothing to report first.
+            if (!mCallbackAfterRecording) {
+                installPreviewCallback();
+            }
         } else {
             onVideoFailed(new CameraError.Unknown("No recording was running"));
         }
@@ -1539,19 +1569,57 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
+     * Whether the preview callback stays off until the recording just stopped is reported.
+     * Main thread only.
+     */
+    private boolean mCallbackAfterRecording;
+
+    /** Turns the preview callback back on for a recording never reported. */
+    private final Runnable mCallbackAfterRecordingTimeout = this::restorePreviewCallback;
+
+    /**
+     * Leaves the preview callback off until the recording just stopped is reported, or for at
+     * most {@link #CALLBACK_AFTER_RECORDING_MILLIS}, so that nothing reading preview frames goes
+     * without them for longer.
+     */
+    @MainThread
+    private void awaitRecordingReport() {
+        mCallbackAfterRecording = true;
+        mHandler.removeCallbacks(mCallbackAfterRecordingTimeout);
+        mHandler.postDelayed(mCallbackAfterRecordingTimeout, CALLBACK_AFTER_RECORDING_MILLIS);
+    }
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    @Override
+    protected void onVideoReported() {
+        restorePreviewCallback();
+    }
+
+    /** Turns the preview callback back on, if it waited for a recording to be reported. */
+    @MainThread
+    private void restorePreviewCallback() {
+        mHandler.removeCallbacks(mCallbackAfterRecordingTimeout);
+        if (!mCallbackAfterRecording) {
+            return;
+        }
+        mCallbackAfterRecording = false;
+        installPreviewCallback();
+    }
+
+    /**
      * MediaRecorder pauses from API 24, but until API 30 it resumes with the sound it had queued
      * before the pause still to encode. Stamped from before the pause, that sound lands behind
      * what was already written, the file's writer gives up on it, and stop() fails: the
      * recording is lost. So a recording pauses here from API 30.
      *
-     * <p>A time-lapse does not pause on any camera, so it doesn't here either: the speed it was
-     * started at answers while it records, and the speed the next recording takes otherwise.</p>
+     * <p>A time-lapse pauses as any recording does: MediaRecorder keeps its frames itself, and
+     * takes the time paused off them on the time-lapse's own scale.</p>
      */
     @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.R)
     @Override
     public boolean isRecordingPauseSupported() {
-        boolean timeLapse = mVideoRecorder != null ? mRecordingTimeLapse : getTimeLapseSpeed() > 1;
-        return Build.VERSION.SDK_INT >= 30 && !timeLapse;
+        return Build.VERSION.SDK_INT >= 30;
     }
 
     @MainThread
