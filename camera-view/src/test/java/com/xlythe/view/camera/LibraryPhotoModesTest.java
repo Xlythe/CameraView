@@ -362,6 +362,21 @@ public class LibraryPhotoModesTest {
                 CameraView.PanoramaMode.PANORAMA, () -> {}));
     }
 
+    /** A bracket takes pictures of its own too, so a mode refuses it as it does a burst. */
+    @Test
+    public void aBracketIsRefusedInAMode() {
+        cameraView.setLensFacing(CameraView.LensFacing.FRONT);
+        open();
+        cameraView.setPhotoMode(CameraView.PhotoMode.FACE_RETOUCH);
+        idle();
+        List<Integer> finished = new ArrayList<>();
+        cameraView.takeBracket(new File(context.getCacheDir(), "bracket"),
+                Bracket.exposure(-1, 0, 1), new Bracket.Callback() {
+                    @Override public void onBracketFinished(int count) { finished.add(count); }
+                });
+        assertEquals("refused at once", Collections.singletonList(0), finished);
+    }
+
     /** With no mode on, a picture is taken and reported exactly as it always was. */
     @Test
     public void withNoModeAPictureIsUntouched() throws Exception {

@@ -22,6 +22,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowBuild;
 import org.robolectric.shadows.ShadowCameraCharacteristics;
 import org.robolectric.shadows.ShadowCameraManager;
 
@@ -33,6 +34,28 @@ import java.util.Collections;
 public class UltraHdrSupportTest {
     @Test
     public void aCameraThatListsJpegRWritesUltraHdr() {
+        assertTrue(Camera2Module.writesUltraHdr(
+                characteristics(new Size[] {new Size(4000, 3000)}, null),
+                CameraView.ColorSpace.SRGB));
+    }
+
+    /**
+     * A Pixel whose build doesn't report the fix for its Ultra HDR colour tone writes none, as
+     * CameraX hides JPEG_R there; one whose build is listed as fixed writes it as before.
+     */
+    @Test
+    public void aPixelWritesUltraHdrOnlyWhereItsBuildHasTheFix() {
+        ShadowBuild.setBrand("google");
+        ShadowBuild.setManufacturer("Google");
+        ShadowBuild.setModel("Pixel 9");
+        ShadowBuild.setFingerprint(
+                "google/tokay/tokay:17/CP1A.260405.005/1234567:user/release-keys");
+        assertFalse(Camera2Module.writesUltraHdr(
+                characteristics(new Size[] {new Size(4000, 3000)}, null),
+                CameraView.ColorSpace.SRGB));
+
+        ShadowBuild.setFingerprint(
+                "google/tokay/tokay:16/BP3A.251005.004.B1/14042072:user/release-keys");
         assertTrue(Camera2Module.writesUltraHdr(
                 characteristics(new Size[] {new Size(4000, 3000)}, null),
                 CameraView.ColorSpace.SRGB));

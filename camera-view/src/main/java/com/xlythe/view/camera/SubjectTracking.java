@@ -131,7 +131,7 @@ final class SubjectTracking {
      * @return whether frames are running. False where this camera cannot track, where its
      *     frames are already taken by frame analysis, the barcode scanner, a sweep, a
      *     replaced background or a face mask, and while a photo mode is on, whose camera hands
-     *     out no frames.
+     *     out no frames. Framing analysis gives them up to tracking.
      */
     @MainThread
     boolean prepare() {
@@ -143,7 +143,12 @@ final class SubjectTracking {
                 || mModule.isPhotoModeOn()) {
             return false;
         }
+        // Tracking takes the frames framing analysis was reading, until it lets them go.
+        mView.suspendDetections();
         mFramesRunning = startFrames();
+        if (!mFramesRunning) {
+            mView.updateDetections();
+        }
         return mFramesRunning;
     }
 

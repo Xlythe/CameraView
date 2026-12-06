@@ -14,8 +14,9 @@ import java.nio.FloatBuffer;
 
 /**
  * A {@link FrameRenderer} that draws every frame through a {@link Look}, in the preview, the
- * recording and the pictures alike: a colour grade from a matrix, curves and a {@code .cube}
- * table, a vignette and film grain. The grain moves from frame to frame, as film's does.
+ * recording and the pictures alike: halation, a colour grade from a matrix, curves and a
+ * {@code .cube} table, a vignette and film grain. The grain moves from frame to frame, as film's
+ * does. A look with halation takes a second, small pass first, for the frame's highlights.
  *
  * <p>The look can be changed between frames without restarting anything.</p>
  */
@@ -33,6 +34,8 @@ public final class LookFilter implements FrameRenderer {
     private static final int VERTEX_COUNT = 4;
     /** The texture unit the look's table is read from; the camera frame is on unit 0. */
     private static final int TABLE_UNIT = 1;
+    /** The texture unit the halation's highlight map is read from. */
+    private static final int GLOW_UNIT = 2;
 
     /** Positions the quad, and passes on the camera coordinate and where in the output it is. */
     private static final String VERTEX_SHADER =
@@ -67,6 +70,8 @@ public final class LookFilter implements FrameRenderer {
 
     /** Draws the look's uniforms and table. */
     private final LookShader mShader = new LookShader();
+    /** Draws the highlight map a look with halation glows from. */
+    private final HalationPass mHalation = new HalationPass(false);
     /** The look the next frame is drawn with, or null to draw frames unchanged. */
     @Nullable private volatile Look mLook;
 
@@ -151,9 +156,10 @@ public final class LookFilter implements FrameRenderer {
             return false;
         }
 
+        int glow = look.getHalationAmount() > 0 ? mHalation.render(frame) : 0;
         GLES20.glViewport(0, 0, frame.getWidth(), frame.getHeight());
         GLES20.glUseProgram(mProgram);
-        mShader.bind(look, TABLE_UNIT, frame.getWidth(), frame.getHeight(),
+        mShader.bind(look, TABLE_UNIT, GLOW_UNIT, glow, frame.getWidth(), frame.getHeight(),
                 LookShader.seed(frame.getTimestampNanos()));
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, frame.getTextureName());
@@ -177,6 +183,8 @@ public final class LookFilter implements FrameRenderer {
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + TABLE_UNIT);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + GLOW_UNIT);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glUseProgram(0);
         return true;
@@ -189,6 +197,7 @@ public final class LookFilter implements FrameRenderer {
             mProgram = 0;
         }
         mShader.stop();
+        mHalation.stop();
         mVertices = null;
     }
 

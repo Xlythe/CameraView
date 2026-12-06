@@ -237,6 +237,106 @@ public class LookTest {
     }
 
     /** A 1D table of 1001 samples, each the square of where it is. */
+    /** A light glows red-orange around itself, and the dark far from it stays dark. */
+    @Test
+    public void halationGlowsWarmAroundALight() {
+        Bitmap picture = solid(96, 96, Color.BLACK);
+        paintSquare(picture, 44, 44, 8, Color.WHITE);
+
+        new Look.Builder().setHalation(1f, 0.1f).build().apply(picture);
+
+        int near = picture.getPixel(56, 48);
+        assertTrue("a glow beside the light: " + Integer.toHexString(near), Color.red(near) > 20);
+        assertTrue("warm: red over green over blue", Color.red(near) > Color.green(near)
+                && Color.green(near) > Color.blue(near));
+        assertEquals("the far corner stays black", Color.BLACK, picture.getPixel(2, 2));
+        assertEquals("the light stays white", Color.WHITE, picture.getPixel(48, 48));
+    }
+
+    /** Nothing bright, nothing glows: a mid-grey picture comes out as it went in. */
+    @Test
+    public void withoutHighlightsHalationChangesNothing() {
+        Bitmap picture = solid(40, 30, Color.rgb(128, 128, 128));
+        int[] before = pixels(picture);
+
+        new Look.Builder().setHalation(1f, 0.05f).build().apply(picture);
+
+        assertArrayEquals(before, pixels(picture));
+    }
+
+    /** The intensity scales the halation with the rest of the look. */
+    @Test
+    public void halationFollowsTheIntensity() {
+        Bitmap full = solid(96, 96, Color.BLACK);
+        paintSquare(full, 44, 44, 8, Color.WHITE);
+        Bitmap half = full.copy(Bitmap.Config.ARGB_8888, true);
+        Look look = new Look.Builder().setHalation(1f, 0.1f).build();
+
+        look.apply(full);
+        new Look.Builder(look).setIntensity(0.5f).build().apply(half);
+
+        assertEquals(Color.red(full.getPixel(56, 48)) / 2f, Color.red(half.getPixel(56, 48)), 2);
+    }
+
+    /**
+     * A light a couple of pixels across counts the same wherever it falls in a texel of the
+     * highlight map, so it glows on every frame rather than flickering as it moves.
+     */
+    @Test
+    public void aSmallLightCountsTheSameAnywhereInItsTexel() {
+        float first = 0;
+        for (int offset = 0; offset < Look.HALATION_SCALE; offset += 2) {
+            Bitmap picture = solid(32, 32, Color.BLACK);
+            paintSquare(picture, 8 + offset, 8 + offset, 2, Color.WHITE);
+            float[] map = Look.highlights(picture);
+            assertEquals(16, map.length);
+            float texel = map[1 * 4 + 1];
+            if (offset == 0) {
+                first = texel;
+                assertEquals("its share of the texel", 4f / 64f, texel, 1e-4f);
+            }
+            assertEquals("at offset " + offset, first, texel, 1e-4f);
+        }
+    }
+
+    /** The glow is strongest on the light and falls away from it. */
+    @Test
+    public void theGlowFallsAwayFromTheLight() {
+        Bitmap picture = solid(128, 128, Color.BLACK);
+        paintSquare(picture, 60, 60, 8, Color.WHITE);
+        Look.Glow glow = new Look.Builder().setHalation(1f, 0.1f).build().glow(picture);
+
+        float centre = glow.at(64, 64);
+        float near = glow.at(72, 64);
+        float far = glow.at(84, 64);
+        assertTrue(centre > near);
+        assertTrue(near > far);
+        assertEquals("nothing past the disc", 0f, glow.at(110, 64), 1e-4f);
+    }
+
+    @Test
+    public void halationIsPartOfTheLook() {
+        Look plain = new Look.Builder().build();
+        Look halated = new Look.Builder().setHalation(0.5f, 0.03f).build();
+        assertNotEquals(plain, halated);
+        assertEquals(halated, new Look.Builder(halated).build());
+        assertEquals(halated.hashCode(), new Look.Builder(halated).build().hashCode());
+        assertEquals(0.5f, halated.getHalationAmount(), TOLERANCE);
+        assertEquals(0.03f, halated.getHalationSize(), TOLERANCE);
+        assertThrows(IllegalArgumentException.class,
+                () -> new Look.Builder().setHalation(1.5f, 0.02f));
+        assertThrows(IllegalArgumentException.class,
+                () -> new Look.Builder().setHalation(0.5f, 0.2f));
+    }
+
+    private static void paintSquare(Bitmap bitmap, int left, int top, int side, int color) {
+        for (int y = top; y < top + side; y++) {
+            for (int x = left; x < left + side; x++) {
+                bitmap.setPixel(x, y, color);
+            }
+        }
+    }
+
     private static String squares1d() {
         StringBuilder text = new StringBuilder("LUT_1D_SIZE 1001\n");
         for (int i = 0; i <= 1000; i++) {
