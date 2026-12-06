@@ -15,7 +15,8 @@ import org.robolectric.shadows.ShadowMediaRecorder;
 
 /**
  * Remembers what a recording was told that Robolectric's shadow does not: where it was made,
- * whether it was given a microphone, the rate a time-lapse captures at, and whether it is paused.
+ * whether it was given a microphone, the rate a time-lapse captures at, whether it is paused, and
+ * which way its microphone was asked to listen.
  *
  * <p>MediaRecorder hands the location and the capture rate straight to the native recorder, and
  * Robolectric's shadow keeps no record of either, so without this neither can be seen at all. The
@@ -53,6 +54,9 @@ public class ShadowGeotaggingMediaRecorder extends ShadowMediaRecorder {
 
     /** How many times this recorder has been resumed. */
     private int mResumes;
+
+    /** The microphone direction this recorder was asked for, or -1 if it was asked for none. */
+    private int mMicrophoneDirection = -1;
 
     @Implementation(minSdk = 24)
     protected void pause() {
@@ -126,6 +130,17 @@ public class ShadowGeotaggingMediaRecorder extends ShadowMediaRecorder {
     @Implementation
     protected void setCaptureRate(double fps) {
         sCaptureRate = fps;
+    }
+
+    @Implementation(minSdk = 29)
+    protected boolean setPreferredMicrophoneDirection(int direction) {
+        mMicrophoneDirection = direction;
+        return true;
+    }
+
+    /** The microphone direction this recorder was asked for, or -1 if it was asked for none. */
+    public int getMicrophoneDirection() {
+        return mMicrophoneDirection;
     }
 
     /** The latitude and longitude the last recording was given, or null for none. */

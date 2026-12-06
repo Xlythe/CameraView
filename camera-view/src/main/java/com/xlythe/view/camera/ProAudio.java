@@ -1,6 +1,7 @@
 package com.xlythe.view.camera;
 
 import android.media.AudioDeviceInfo;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 
@@ -17,8 +18,9 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * What the app asks of a recording's sound beyond what the camera does on its own: an input, a
- * gain, mute, wind reduction, a level meter and a processor of its own, and the processors that
+ * What the app asks of a recording's and a stream's sound beyond what the camera does on its own:
+ * an input, a direction, a gain, mute, wind reduction, a level meter and a processor of its own,
+ * and the processors that
  * do them on a path that reads the microphone itself.
  *
  * <p>The settings are read as each buffer is processed, so a change reaches a recording at
@@ -63,7 +65,11 @@ final class ProAudio {
     /** Whether wind's rumble is cut. */
     private volatile boolean mWindReduction;
 
-    /** Hears the levels while a processed recording runs, or null for none. */
+    /** Which way the microphone listens, one of CameraView's {@code MICROPHONE_DIRECTION_}s. */
+    @CameraView.MicrophoneDirection
+    private volatile int mDirection = CameraView.MICROPHONE_DIRECTION_CAMERA;
+
+    /** Hears the levels while a processed recording or a stream runs, or null for none. */
     @Nullable
     private volatile CameraView.OnAudioLevelListener mLevelListener;
 
@@ -128,6 +134,27 @@ final class ProAudio {
     @AnyThread
     void setWindReductionEnabled(boolean enabled) {
         mWindReduction = enabled;
+    }
+
+    @AnyThread
+    @CameraView.MicrophoneDirection
+    int getDirection() {
+        return mDirection;
+    }
+
+    @AnyThread
+    void setDirection(@CameraView.MicrophoneDirection int direction) {
+        mDirection = direction;
+    }
+
+    /**
+     * Whether a direction other than the camera's was asked for, where the platform can choose
+     * one: from Android 10. Elsewhere the microphone listens the way the camera faces, as it
+     * would have.
+     */
+    @AnyThread
+    boolean hasDirection() {
+        return mDirection != CameraView.MICROPHONE_DIRECTION_CAMERA && Build.VERSION.SDK_INT >= 29;
     }
 
     @AnyThread
@@ -199,6 +226,24 @@ final class ProAudio {
         AudioProcessor app = mAppProcessor;
         return new Chain(this, mExtraProcessors, app == null ? null : new AppAudioProcessor(app),
                 main);
+    }
+
+    /**
+     * The processors for one stream: wind reduction, gain, mute and the level meter, as a
+     * recording's, but neither the library's own nor the app's, which a stream runs itself ahead
+     * of these as it is read. Each reads these settings as it goes, so a change reaches a
+     * running stream at once.
+     */
+    @AnyThread
+    @NonNull
+    AudioProcessor newStreamChain() {
+        return newStreamChain(new Handler(Looper.getMainLooper()));
+    }
+
+    @VisibleForTesting
+    @NonNull
+    Chain newStreamChain(@NonNull Handler main) {
+        return new Chain(this, Collections.<AudioProcessor>emptyList(), null, main);
     }
 
     /** A gain in dB as the factor each sample is multiplied by. */

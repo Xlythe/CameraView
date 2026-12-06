@@ -437,7 +437,9 @@ data class CameraState(
      * The physical lenses behind the camera, widest first, for [CameraSettings.lens], or empty
      * where there is no choice. See [CameraView.getLenses].
      */
-    val lenses: List<CameraLens> = emptyList()
+    val lenses: List<CameraLens> = emptyList(),
+    /** Whether [CameraSettings.microphoneDirection] can choose which way the microphone hears. */
+    val isMicrophoneDirectionSupported: Boolean = false
 )
 
 interface CameraController {
@@ -1530,7 +1532,8 @@ private fun CameraView.readCameraState(): CameraState {
         isManualFocusSupported = isManualFocusSupported,
         minimumFocusDistance = minimumFocusDistance,
         isFocusDistanceCalibrated = isFocusDistanceCalibrated,
-        lenses = lenses
+        lenses = lenses,
+        isMicrophoneDirectionSupported = isMicrophoneDirectionSupported
     )
 }
 
@@ -1861,6 +1864,7 @@ fun Camera(
         voice = settings.voice,
         pitch = settings.pitch,
         audioProcessor = audioProcessor,
+        microphoneDirection = settings.microphoneDirection,
         onAudioLevel = onAudioLevel,
         exposureLocked = settings.exposureLocked,
         whiteBalanceLocked = settings.whiteBalanceLocked,
@@ -2797,6 +2801,8 @@ private fun CameraImpl(
     @CameraView.Voice voice: Int = CameraView.VOICE_NONE,
     pitch: Float = 1f,
     audioProcessor: AudioProcessor? = null,
+    @CameraView.MicrophoneDirection microphoneDirection: Int =
+        CameraView.MICROPHONE_DIRECTION_CAMERA,
     onAudioLevel: ((peakDbfs: Float, rmsDbfs: Float) -> Unit)? = null,
     exposureLocked: Boolean = false,
     whiteBalanceLocked: Boolean = false,
@@ -3166,6 +3172,7 @@ private fun CameraImpl(
         view.voice = voice
         view.pitch = pitch
         view.audioProcessor = audioProcessor
+        view.microphoneDirection = microphoneDirection
         view.setOnAudioLevelListener(if (onAudioLevel != null) audioLevelListener else null)
         if (view.isExposureLocked != exposureLocked) {
             view.isExposureLocked = exposureLocked
