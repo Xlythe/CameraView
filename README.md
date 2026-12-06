@@ -261,7 +261,11 @@ CameraFragment
 CameraFragment allows for simple use cases of CameraView without requiring much more logic than a
 layout xml file. Extend CameraFragment and override the required methods. Every picture and video
 it takes is filed in the gallery, and you'll be notified where via onImageSaved(Uri) and
-onVideoSaved(Uri).
+onVideoSaved(Uri). Its prompt asks for the camera and the microphone together, and the camera
+shows with the camera permission alone. Without the microphone, a hold on the capture button asks
+for it again, and the hold after it's allowed records. Once Android stops showing that dialog
+(after the second refusal), a hold takes a picture instead, as holding a shutter key does without
+the microphone.
 ```java
 public class MainFragment extends CameraFragment {
 
