@@ -1711,6 +1711,16 @@ instead. The motion between frames is measured in the picture, which is less exa
 moving across most of the frame is taken for the camera. The clip is read through once before
 the export starts, so the export takes a few times as long.
 
+The edited video keeps the recording's codec where it can. Ask for another, one of
+getSupportedVideoCodecs, or a bit rate, and it is re-encoded: into HEVC, say, or smaller to share.
+Where this device has no encoder for the codec asked, it writes one it has, and the listener's
+onVideoEdited(File, VideoCodec) says which.
+```java
+new VideoEdits.Builder()
+    .setVideoCodec(CameraView.VideoCodec.HEVC)
+    .setVideoBitRate(4_000_000)
+    .build();
+```
 The recorded voice can be pitched up or down, and turned into a robot, an echo or a phone call,
 keeping its pace.
 ```java
