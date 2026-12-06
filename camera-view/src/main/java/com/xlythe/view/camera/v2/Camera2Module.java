@@ -5235,14 +5235,15 @@ public class Camera2Module extends ICameraModule {
 
     /**
      * An HDR recording drawn through an effect is written by an {@link HlgRecorder}, which
-     * reads the microphone itself, through the app's processors and from its input.
+     * reads the microphone itself, through the app's processors, from its input and its
+     * direction.
      */
     @Override
-    protected boolean recordsSoundItself(boolean processing, boolean input) {
+    protected boolean recordsSoundItself(boolean processing, boolean input, boolean direction) {
         if (Build.VERSION.SDK_INT >= 34 && recordsHdr() && getEffect() != null) {
             return true;
         }
-        return super.recordsSoundItself(processing, input);
+        return super.recordsSoundItself(processing, input, direction);
     }
 
     /** The stream a recording carries: the attached one, unless this camera has refused it. */

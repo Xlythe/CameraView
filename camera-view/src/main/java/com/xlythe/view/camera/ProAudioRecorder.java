@@ -198,6 +198,9 @@ final class ProAudioRecorder {
             if (Build.VERSION.SDK_INT >= 23 && mSettings.hasInput()) {
                 choose(record, mSettings.getInput());
             }
+            if (Build.VERSION.SDK_INT >= 29 && mSettings.hasDirection()) {
+                MicrophoneDirections.choose(record, mSettings.getDirection());
+            }
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
             encoder.configure(encoderFormat(mSampleRate, mChannelCount), null, null,
                     MediaCodec.CONFIGURE_FLAG_ENCODE);
