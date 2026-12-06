@@ -59,7 +59,8 @@ final class MotionSurface extends SessionImpl.CameraSurface {
     @MainThread
     @Override
     void initialize(StreamConfigurationMap map) {
-        Size size = chooseSize(map.getOutputSizes(MediaCodec.class), mPreviewSurface.mSize,
+        Size size = chooseSize(mCameraView.outputSizes(Camera2Quirks.Output.PRIVATE,
+                map.getOutputSizes(MediaCodec.class)), mPreviewSurface.mSize,
                 mRecorder.getMaxSize());
         if (size == null) {
             throw new IllegalStateException("The camera offers no size an encoder takes");

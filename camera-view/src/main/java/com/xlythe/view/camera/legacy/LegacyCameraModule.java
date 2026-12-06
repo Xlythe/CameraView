@@ -6,6 +6,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.ImageFormat;
 import android.graphics.Matrix;
 import android.graphics.Paint;
@@ -36,6 +37,7 @@ import com.xlythe.view.camera.Face;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.MeteringAreas;
+import com.xlythe.view.camera.MicrophoneDirections;
 import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.PreviewBarcodeScanner;
@@ -154,9 +156,6 @@ public class LegacyCameraModule extends ICameraModule {
     /** Whether {@link #mVideoRecorder} is paused. */
     private boolean mRecordingPaused;
 
-    /** Whether {@link #mVideoRecorder} records a time-lapse, which does not pause. */
-    private boolean mRecordingTimeLapse;
-
     /** Whether the platform's click is silenced so the library can play the app's sound. */
     private volatile boolean mPlaysOwnClick;
 
@@ -190,6 +189,12 @@ public class LegacyCameraModule extends ICameraModule {
      * busy camera.
      */
     private final Handler mHandler = new Handler(Looper.getMainLooper());
+
+    /**
+     * The longest the preview callback waits after a recording for it to be reported: a
+     * recording's file is reported within a second of its stop.
+     */
+    private static final long CALLBACK_AFTER_RECORDING_MILLIS = 5000;
 
     /**
      * How long an opened camera's auto-exposure and white balance run before a hold keeps them.
@@ -314,7 +319,9 @@ public class LegacyCameraModule extends ICameraModule {
             Camera.Parameters parameters = mCamera.getParameters();
             int cameraOrientation = getRelativeCameraOrientation();
             mCamera.setDisplayOrientation(cameraOrientation);
-            mPreviewSize = chooseOptimalPreviewSize(mCamera.getParameters().getSupportedPreviewSizes(), getWidth(), getHeight());
+            mPreviewSize = chooseOptimalPreviewSize(parameters.getSupportedPreviewSizes(),
+                    parameters.getSupportedPictureSizes(), getWidth(), getHeight(),
+                    cameraOrientation % 180 != 0);
             parameters.setPreviewSize(getPreviewWidth(), getPreviewHeight());
             parameters.setPictureFormat(ImageFormat.JPEG);
             parameters.setJpegQuality(stillJpegQuality());
@@ -345,7 +352,9 @@ public class LegacyCameraModule extends ICameraModule {
             mHandler.removeCallbacks(mSettleRunnable);
             mHandler.postDelayed(mSettleRunnable, SETTLE_MILLIS);
             onZoomRatioApplied(zoomRatio);
-            // A camera reopened for a lens switch is a new camera, with no callback on it.
+            // A camera reopened for a lens switch is a new camera, with no callback on it, and a
+            // stream carries on from its frames.
+            restartStreams();
             installPreviewCallback();
             // The view only waits on the first try, so a camera that opens on a later one, or in
             // place of one swapped out while it was being tried again, is announced from here.
@@ -671,6 +680,26 @@ public class LegacyCameraModule extends ICameraModule {
             }
         }
         return best;
+    }
+
+    /**
+     * The capture rate a time-lapse the camera hands straight to the recorder is given: a quarter
+     * of a frame quicker than one frame in every {@code speed} at the recording's frame rate.
+     *
+     * <p>The recorder keeps the first frame taken at least one capture interval after the last
+     * frame it kept. Given exactly {@code speed} frames' time, a camera whose frames come a whole
+     * number to the interval, as at 15, 24, 30 or 60 frames a second, has one land a hair short
+     * of it about as often as not, and the recorder keeps the one after: at 15 frames a second, a
+     * sixth frame rather than a fifth, which plays twelve times as fast for ten. The recorder also
+     * takes a pause off the frames after it on the scale of the rate it was given, which then
+     * puts the first frame after a pause almost on top of the last before it. The quarter frame
+     * takes in timestamps that jitter, and still leaves out the frame before for a camera up to
+     * twice the recording's frame rate.</p>
+     */
+    @AnyThread
+    @VisibleForTesting
+    static double timeLapseCaptureRate(int frameRate, int speed) {
+        return frameRate / (speed - 0.25);
     }
 
     /** Whether one preview frame rate range suits {@link #previewFpsRange} better than another. */
@@ -1252,7 +1281,6 @@ public class LegacyCameraModule extends ICameraModule {
         mCamera.unlock();
         mVideoRecorder.setCamera(mCamera);
 
-        mRecordingTimeLapse = timeLapseSpeed > 1;
         // A time-lapse has no sound, since sound sped up that far is noise.
         sound &= timeLapseSpeed == 1;
         if (sound) {
@@ -1273,6 +1301,9 @@ public class LegacyCameraModule extends ICameraModule {
             if (Build.VERSION.SDK_INT >= 28) {
                 Inputs.choose(mVideoRecorder, this);
             }
+            if (Build.VERSION.SDK_INT >= 29) {
+                MicrophoneDirections.choose(mVideoRecorder, getMicrophoneDirection());
+            }
         }
         mVideoRecorder.setVideoSource(MediaRecorder.VideoSource.DEFAULT);
         CamcorderProfile profile = chooseProfile();
@@ -1282,7 +1313,9 @@ public class LegacyCameraModule extends ICameraModule {
         if (timeLapseSpeed > 1) {
             // The camera hands its frames straight to the recorder, which keeps one in every
             // timeLapseSpeed of them itself.
-            TimeLapse.setUpRecorder(mVideoRecorder, profile, timeLapseSpeed, encoder);
+            TimeLapse.setUpRecorder(mVideoRecorder, profile, 1, encoder);
+            mVideoRecorder.setCaptureRate(
+                    timeLapseCaptureRate(profile.videoFrameRate, timeLapseSpeed));
         } else if (codec != CameraView.VideoCodec.AUTO || frameRate > 0 || !sound) {
             // setProfile sets the sound up too, which MediaRecorder refuses without a source, and
             // allows no other encoder or frame rate after it.
@@ -1504,6 +1537,12 @@ public class LegacyCameraModule extends ICameraModule {
                 // MediaRecorder keeps the frames captured until stop() is called.
                 onRecorderStopping();
                 mVideoRecorder.stop();
+                // A recording turns off the camera's preview callback, and leaves it off once
+                // stopped, though it is still set on this side. Turning it back on makes the
+                // camera build its streams again, which holds the main thread for 390 ms on a
+                // Pixel 6 Pro, so it waits until the recording has been reported rather than
+                // holding the recording's file back.
+                awaitRecordingReport();
                 showVideoConfirmation(mVideoFile);
             } catch (RuntimeException e) {
                 Log.e(TAG, "Failed to stop video recorder. This can happen if a video is stopped too quickly. :(", e);
@@ -1519,10 +1558,10 @@ public class LegacyCameraModule extends ICameraModule {
                 applyPreviewFpsRange(mCamera);
             }
             mHoldingFrameRate = false;
-            // A recording turns off the camera's preview callback and leaves it off once stopped,
-            // though it is still set on this side, so nothing reading preview frames would get
-            // another until the camera reopened. Setting it again turns it back on.
-            installPreviewCallback();
+            // A recording that couldn't be finished has nothing to report first.
+            if (!mCallbackAfterRecording) {
+                installPreviewCallback();
+            }
         } else {
             onVideoFailed(new CameraError.Unknown("No recording was running"));
         }
@@ -1534,19 +1573,57 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
+     * Whether the preview callback stays off until the recording just stopped is reported.
+     * Main thread only.
+     */
+    private boolean mCallbackAfterRecording;
+
+    /** Turns the preview callback back on for a recording never reported. */
+    private final Runnable mCallbackAfterRecordingTimeout = this::restorePreviewCallback;
+
+    /**
+     * Leaves the preview callback off until the recording just stopped is reported, or for at
+     * most {@link #CALLBACK_AFTER_RECORDING_MILLIS}, so that nothing reading preview frames goes
+     * without them for longer.
+     */
+    @MainThread
+    private void awaitRecordingReport() {
+        mCallbackAfterRecording = true;
+        mHandler.removeCallbacks(mCallbackAfterRecordingTimeout);
+        mHandler.postDelayed(mCallbackAfterRecordingTimeout, CALLBACK_AFTER_RECORDING_MILLIS);
+    }
+
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    @Override
+    protected void onVideoReported() {
+        restorePreviewCallback();
+    }
+
+    /** Turns the preview callback back on, if it waited for a recording to be reported. */
+    @MainThread
+    private void restorePreviewCallback() {
+        mHandler.removeCallbacks(mCallbackAfterRecordingTimeout);
+        if (!mCallbackAfterRecording) {
+            return;
+        }
+        mCallbackAfterRecording = false;
+        installPreviewCallback();
+    }
+
+    /**
      * MediaRecorder pauses from API 24, but until API 30 it resumes with the sound it had queued
      * before the pause still to encode. Stamped from before the pause, that sound lands behind
      * what was already written, the file's writer gives up on it, and stop() fails: the
      * recording is lost. So a recording pauses here from API 30.
      *
-     * <p>A time-lapse does not pause on any camera, so it doesn't here either: the speed it was
-     * started at answers while it records, and the speed the next recording takes otherwise.</p>
+     * <p>A time-lapse pauses as any recording does: MediaRecorder keeps its frames itself, and
+     * takes the time paused off them on the time-lapse's own scale.</p>
      */
     @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.R)
     @Override
     public boolean isRecordingPauseSupported() {
-        boolean timeLapse = mVideoRecorder != null ? mRecordingTimeLapse : getTimeLapseSpeed() > 1;
-        return Build.VERSION.SDK_INT >= 30 && !timeLapse;
+        return Build.VERSION.SDK_INT >= 30;
     }
 
     @MainThread
@@ -1601,12 +1678,18 @@ public class LegacyCameraModule extends ICameraModule {
         if (DEBUG) {
             Log.d(TAG, String.format("Focus: focus=%s, metering=%s", focus, metering));
         }
-        if (mCamera != null) {
+        if (mCamera == null) {
+            Log.w(TAG, "Attempted to set focus but no camera found");
+            return;
+        }
+        Rect focusedArea = mFocusedArea;
+        boolean focusable = false;
+        try {
             Camera.Parameters parameters = mCamera.getParameters();
             // A fixed-focus camera, as many front cameras are, still meters where it is asked.
             // Only the focus is left out, and with it the report, since no focus will answer it.
             List<String> focusModes = parameters.getSupportedFocusModes();
-            boolean focusable = focusModes != null
+            focusable = focusModes != null
                     && focusModes.contains(Camera.Parameters.FOCUS_MODE_AUTO);
             boolean meterable = parameters.getMaxNumMeteringAreas() > 0;
             if (!focusable && !meterable) {
@@ -1630,10 +1713,10 @@ public class LegacyCameraModule extends ICameraModule {
             } else if (meterable) {
                 parameters.setMeteringAreas(Collections.singletonList(new Camera.Area(metering, 1000)));
             }
-            // The scan below ends with the focus held there, in this mode.
-            mFocusHeld = holdsFocus() && mSettled;
 
             mCamera.setParameters(parameters);
+            // The scan below ends with the focus held there, in this mode.
+            mFocusHeld = holdsFocus() && mSettled;
             if (!focusable) {
                 return;
             }
@@ -1643,10 +1726,23 @@ public class LegacyCameraModule extends ICameraModule {
                 }
                 onFocusCompleted(success);
             });
+        } catch (RuntimeException e) {
+            // The camera service turns down parameters and autofocus while it is busy, as it can
+            // be under load, so the camera keeps the point it had.
+            Log.w(TAG, "The camera would not focus or meter there", e);
+            mFocusedArea = focusedArea;
+            if (!focusable) {
+                return;
+            }
+            // The scan cancelled above took any held focus with it.
+            mFocusHeld = false;
+            // Reported as a focus that came to nothing, as CameraX reports one its camera fails,
+            // so a reticle lets go now rather than wait out its timeout.
             onFocusRequested(focus);
-        } else {
-            Log.w(TAG, "Attempted to set focus but no camera found");
+            onFocusCompleted(false);
+            return;
         }
+        onFocusRequested(focus);
     }
 
     @Override
@@ -1654,8 +1750,13 @@ public class LegacyCameraModule extends ICameraModule {
         if (mCamera == null) {
             return false;
         }
-        List<String> modes = mCamera.getParameters().getSupportedFocusModes();
-        return modes != null && modes.contains(Camera.Parameters.FOCUS_MODE_AUTO);
+        try {
+            List<String> modes = mCamera.getParameters().getSupportedFocusModes();
+            return modes != null && modes.contains(Camera.Parameters.FOCUS_MODE_AUTO);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not tell whether the camera can focus", e);
+            return false;
+        }
     }
 
     /** Frames come from the preview callback, and the subject needs an area to focus or meter. */
@@ -2489,17 +2590,18 @@ public class LegacyCameraModule extends ICameraModule {
         return false;
     }
 
+    /**
+     * Feeds a stream the camera's preview frames, from now if the camera is open and otherwise
+     * from when it opens. It is kept across a lens switch, so the stream carries on.
+     */
     @RequiresApi(18)
     @Override
     protected void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+        if (!mSurfaceProviders.containsKey(surfaceProvider)) {
+            mSurfaceProviders.put(surfaceProvider, null);
+        }
         if (mCamera != null && mPreviewSize != null) {
-            LegacySurfaceHolder surfaceHolder = new LegacySurfaceHolder(getContext(), surfaceProvider, mPreviewSize.width, mPreviewSize.height, getSensorOrientation(), isUsingFrontFacingCamera());
-            mSurfaceProviders.put(surfaceProvider, surfaceHolder);
-            mStreamCallback = (data, camera) -> {
-                Canvas canvas = surfaceHolder.lockCanvas();
-                canvas.drawBitmap(toBitmap(data, camera), new Matrix(), new Paint());
-                surfaceHolder.unlockCanvasAndPost(canvas);
-            };
+            startStream(surfaceProvider);
             installPreviewCallback();
         }
     }
@@ -2507,12 +2609,69 @@ public class LegacyCameraModule extends ICameraModule {
     @RequiresApi(18)
     @Override
     protected void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+        boolean attached = mSurfaceProviders.containsKey(surfaceProvider);
         LegacySurfaceHolder surfaceHolder = mSurfaceProviders.remove(surfaceProvider);
         if (surfaceHolder != null) {
             surfaceHolder.close();
+        }
+        if (attached) {
             mStreamCallback = null;
             installPreviewCallback();
         }
+    }
+
+    /**
+     * Feeds the attached streams from the camera just opened, as after a lens switch, before its
+     * preview callback goes on.
+     */
+    private void restartStreams() {
+        if (Build.VERSION.SDK_INT < 18 || mCamera == null || mPreviewSize == null) {
+            return;
+        }
+        for (VideoRecorder.SurfaceProvider surfaceProvider
+                : new ArrayList<>(mSurfaceProviders.keySet())) {
+            startStream(surfaceProvider);
+        }
+    }
+
+    /**
+     * Draws the open camera's preview frames into a stream.
+     *
+     * <p>A stream is set up for the frames of the camera it started on, and its receiver shows
+     * them turned and mirrored as that camera's are. So a stream that started on another lens
+     * keeps the surface it has, which is told the camera has started afresh, and each frame is
+     * drawn turned, mirrored and scaled to show there as the new lens would show it.</p>
+     */
+    @RequiresApi(18)
+    private void startStream(@NonNull VideoRecorder.SurfaceProvider surfaceProvider) {
+        Camera.Size size = mPreviewSize;
+        if (size == null) {
+            return;
+        }
+        int orientation = getSensorOrientation();
+        boolean front = isUsingFrontFacingCamera();
+        LegacySurfaceHolder holder = mSurfaceProviders.get(surfaceProvider);
+        if (holder == null) {
+            holder = new LegacySurfaceHolder(getContext(), surfaceProvider, size.width,
+                    size.height, orientation, front);
+            mSurfaceProviders.put(surfaceProvider, holder);
+        } else {
+            holder.renew();
+        }
+        Matrix matrix = StreamFrames.toStream(size.width, size.height, orientation, front,
+                holder.getWidth(), holder.getHeight(), holder.getCameraOrientation(),
+                holder.isUsingFrontFacingCamera());
+        boolean asWritten = matrix.isIdentity();
+        Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        LegacySurfaceHolder target = holder;
+        mStreamCallback = (data, camera) -> {
+            Canvas canvas = target.lockCanvas();
+            if (!asWritten) {
+                canvas.drawColor(Color.BLACK);
+            }
+            canvas.drawBitmap(toBitmap(data, camera), matrix, paint);
+            target.unlockCanvasAndPost(canvas);
+        };
     }
 
     /**
@@ -2685,25 +2844,93 @@ public class LegacyCameraModule extends ICameraModule {
         return mPreviewSize.height;
     }
 
-    private static Camera.Size chooseOptimalPreviewSize(List<Camera.Size> choices, int width, int height) {
+    /**
+     * The preview size for a view of the given size: the smallest listed size that covers it.
+     *
+     * <p>The view is compared as it stands first, so wherever a size covers it that way, the
+     * choice is the one this always made. Where none does, a size in the sensor's shape is taken:
+     * the smallest that covers the view in the sensor's orientation, which the camera lists its
+     * sizes in, or else the largest. Some cameras fill a stream of another shape with the whole
+     * sensor squeezed, or crop it otherwise than its metering areas assume, while one in the
+     * sensor's shape shows what the areas cover; centred in the view, it shows as much of the
+     * scene as any other. Only a camera with no size in the sensor's shape takes the size closest
+     * to the view's, the largest of those equally close.</p>
+     *
+     * @param pictures the picture sizes, the largest of which has the sensor's shape
+     * @param turned whether the preview is turned a quarter turn to reach the display
+     */
+    private static Camera.Size chooseOptimalPreviewSize(List<Camera.Size> choices,
+            @Nullable List<Camera.Size> pictures, int width, int height, boolean turned) {
         if (DEBUG) {
             Log.d(TAG, String.format("Initializing PreviewSurface with width=%s and height=%s", width, height));
         }
-        // Collect the supported resolutions that are at least as big as the preview Surface
+        Camera.Size covering = smallestCovering(choices, width, height);
+        if (covering != null) {
+            return covering;
+        }
+        int frameWidth = turned ? height : width;
+        int frameHeight = turned ? width : height;
+        List<Camera.Size> shaped = inSensorShape(choices, pictures);
+        if (!shaped.isEmpty()) {
+            covering = smallestCovering(shaped, frameWidth, frameHeight);
+            return covering != null ? covering : Collections.max(shaped, new CompareSizesByArea());
+        }
+        Log.w(TAG, "No preview size has the sensor's shape; taking the closest to the view's");
+        return closestInShape(choices, frameWidth, frameHeight);
+    }
+
+    /** The sizes in the shape of the largest picture size, which is the sensor's. */
+    private static List<Camera.Size> inSensorShape(List<Camera.Size> choices,
+            @Nullable List<Camera.Size> pictures) {
+        List<Camera.Size> shaped = new ArrayList<>();
+        if (pictures == null || pictures.isEmpty()) {
+            return shaped;
+        }
+        Camera.Size sensor = Collections.max(pictures, new CompareSizesByArea());
+        for (Camera.Size option : choices) {
+            // Within 1%, since a sensor's full size can be a few pixels off its shape: a Pixel 6
+            // Pro's 4080x3072 is 4:3 to 0.4%. This is |w / h - sensor.w / sensor.h| <= 0.01,
+            // multiplied through by 100 * h * sensor.h.
+            long distance = Math.abs(
+                    (long) option.width * sensor.height - (long) option.height * sensor.width);
+            if (100 * distance <= (long) option.height * sensor.height) {
+                shaped.add(option);
+            }
+        }
+        return shaped;
+    }
+
+    /** The smallest size at least as wide and as tall as given, or null when none is. */
+    @Nullable
+    private static Camera.Size smallestCovering(List<Camera.Size> choices, int width, int height) {
         List<Camera.Size> bigEnough = new ArrayList<>();
         for (Camera.Size option : choices) {
             if (option.width >= width && option.height >= height) {
                 bigEnough.add(option);
             }
         }
+        return bigEnough.isEmpty() ? null : Collections.min(bigEnough, new CompareSizesByArea());
+    }
 
-        // Pick the smallest of those, assuming we found any
-        if (bigEnough.size() > 0) {
-            return Collections.min(bigEnough, new CompareSizesByArea());
-        } else {
-            Log.e(TAG, "Couldn't find any suitable preview size");
-            return choices.get(0);
+    /**
+     * The size whose shape is closest to the given one's, the largest of those equally close. The
+     * shapes are compared in whole numbers, so sizes of exactly the same shape tie.
+     */
+    private static Camera.Size closestInShape(List<Camera.Size> choices, int width, int height) {
+        Comparator<Camera.Size> byArea = new CompareSizesByArea();
+        Camera.Size best = choices.get(0);
+        for (Camera.Size option : choices) {
+            // Each is |w / h - width / height|, multiplied through by option.h * best.h * height.
+            long distance = Math.abs((long) option.width * height - (long) option.height * width)
+                    * best.height;
+            long bestDistance = Math.abs((long) best.width * height - (long) best.height * width)
+                    * option.height;
+            if (distance < bestDistance
+                    || (distance == bestDistance && byArea.compare(option, best) > 0)) {
+                best = option;
+            }
         }
+        return best;
     }
 
     private static class CompareSizesByArea implements Comparator<Camera.Size> {

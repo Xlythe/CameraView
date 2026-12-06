@@ -18,7 +18,7 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.rule.GrantPermissionRule;
 
 import com.xlythe.view.camera.CameraView;
-import com.xlythe.view.camera.PcmProcessor;
+import com.xlythe.view.camera.AudioProcessor;
 
 import org.junit.After;
 import org.junit.Assume;
@@ -40,13 +40,16 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Pro audio in real recordings on every backend: a known tone stands in for the microphone, put
  * ahead of the recording's processors through the library's own processor seam, and the file's
  * sound track is decoded and measured against what the gain, mute and wind reduction should
- * have made of it. The level listener is checked against the same tone as it records.
+ * have made of it. The level listener is checked against the same tone as it records. The app's
+ * own processor is set as an app sets it, and is checked to reach the file ahead of the gain and
+ * to hear the voice.
  */
 @RunWith(Parameterized.class)
 public final class ProAudioDeviceTest {
@@ -97,7 +100,7 @@ public final class ProAudioDeviceTest {
     }
 
     /** Replaces the microphone's sound with a sine at {@link #TONE} of full scale. */
-    private static final class Tone implements PcmProcessor {
+    private static final class Tone implements AudioProcessor {
         /** The tone's frequency. */
         private final double mHz;
 
@@ -110,18 +113,31 @@ public final class ProAudioDeviceTest {
         /** How many frames the tone has made. */
         private long mFrame;
 
+        /** How many times it was started. */
+        final AtomicInteger started = new AtomicInteger();
+
+        /** How many times it was stopped. */
+        final AtomicInteger stopped = new AtomicInteger();
+
         Tone(double hz) {
             mHz = hz;
         }
 
         @Override
-        public void configure(int sampleRate, int channelCount) {
+        public void onAudioStarted(int sampleRate, int channelCount) {
             mRate = sampleRate;
             mChannels = Math.max(1, channelCount);
+            mFrame = 0;
+            started.incrementAndGet();
         }
 
         @Override
-        public void process(@NonNull short[] samples, int offset, int count) {
+        public void onAudioStopped() {
+            stopped.incrementAndGet();
+        }
+
+        @Override
+        public void onProcessAudio(@NonNull short[] samples, int offset, int count) {
             for (int i = 0; i < count; i += mChannels) {
                 short value = (short) Math.round(TONE * 32767
                         * Math.sin(2 * Math.PI * mHz * mFrame / mRate));
@@ -130,6 +146,45 @@ public final class ProAudioDeviceTest {
                 }
                 mFrame++;
             }
+        }
+    }
+
+    /** An app's processor that changes nothing, and keeps the first channel of what it hears. */
+    private static final class Listener implements AudioProcessor {
+        /** The samples a second it was started at. */
+        volatile int rate = 1;
+
+        /** The channels the samples are interleaved by. */
+        private int mChannels = 1;
+
+        /** The first channel of what it heard, up to two seconds at 48 kHz. */
+        private final short[] mHeard = new short[96_000];
+
+        /** How many of {@link #mHeard} are filled. */
+        volatile int count;
+
+        @Override
+        public void onAudioStarted(int sampleRate, int channelCount) {
+            rate = sampleRate;
+            mChannels = Math.max(1, channelCount);
+            count = 0;
+        }
+
+        @Override
+        public void onProcessAudio(@NonNull short[] samples, int offset, int count) {
+            int heard = this.count;
+            for (int i = offset; i < offset + count && heard < mHeard.length; i += mChannels) {
+                mHeard[heard++] = samples[i];
+            }
+            this.count = heard;
+        }
+
+        /** How strong a frequency is in what it heard, as {@link Recorded#level} measures. */
+        double level(double frequency) {
+            Recorded heard = new Recorded();
+            heard.samples = Arrays.copyOf(mHeard, count);
+            heard.rate = rate;
+            return heard.level(frequency);
         }
     }
 
@@ -199,6 +254,94 @@ public final class ProAudioDeviceTest {
     }
 
     /**
+     * A robot voice moves a 1 kHz tone 50 Hz up and down and leaves nothing at 1 kHz, in the
+     * file as decoded, and the sound still lasts the movie.
+     */
+    @Test
+    public void aRobotVoiceIsRecorded() throws Exception {
+        Recorded recorded = record(new Tone(1000),
+                camera -> camera.setVoice(CameraView.VOICE_ROBOT));
+        assumeAFullMovie(recorded);
+        double at = recorded.level(1000);
+        double below = recorded.level(950);
+        double above = recorded.level(1050);
+        Log.i(TAG, backend + String.format(Locale.US, " robot voice on a 1 kHz tone: 950 Hz %.4f,"
+                + " 1 kHz %.4f, 1050 Hz %.4f of full scale; sound track %d ms of a %d ms movie",
+                below, at, above, recorded.audioMillis, recorded.videoMillis));
+        assertTrue("nothing left at 1 kHz", at < 0.1 * below);
+        assertEquals("each side band carries half", below, above, 0.25 * below);
+        assertEquals(TONE / 2, below, TONE / 4);
+        assertTrue("the sound lasts the movie",
+                Math.abs(recorded.audioMillis - recorded.videoMillis) < 250);
+    }
+
+    /** Raised an octave, a 440 Hz tone is recorded at 880 Hz, with nothing left at 440. */
+    @Test
+    public void aPitchIsRecorded() throws Exception {
+        Recorded recorded = record(new Tone(440), camera -> camera.setPitch(2f));
+        assumeAFullMovie(recorded);
+        double at = recorded.level(440);
+        double raised = recorded.level(880);
+        Log.i(TAG, backend + String.format(Locale.US, " pitch 2 on a 440 Hz tone: 440 Hz %.4f,"
+                + " 880 Hz %.4f of full scale; sound track %d ms of a %d ms movie", at, raised,
+                recorded.audioMillis, recorded.videoMillis));
+        assertEquals(TONE, raised, TONE / 4);
+        assertTrue("nothing left at 440 Hz", at < 0.05 * raised);
+    }
+
+    /**
+     * The app's own processor reaches the file on every backend, ahead of the gain and the
+     * meter: its -6 dBFS tone, in place of the microphone, at -6 dB of gain, records at -12 dBFS
+     * peak and -15 dBFS RMS, as the meter reads it.
+     */
+    @Test
+    public void anAppsProcessorIsRecordedAheadOfTheGain() throws Exception {
+        List<float[]> levels = new ArrayList<>();
+        Tone app = new Tone(1000);
+        Recorded recorded = record(null, camera -> {
+            camera.setAudioProcessor(app);
+            camera.setAudioGain(-6f);
+            camera.setOnAudioLevelListener((peak, rms) -> levels.add(new float[] {peak, rms}));
+        });
+        int heard = onMain(levels::size);
+        float[] level = onMain(() -> levels.get(levels.size() / 2));
+        Log.i(TAG, backend + String.format(Locale.US, " app's tone at -6 dB: meter peak %.2f,"
+                + " RMS %.2f; file %.2f dBFS RMS over %d ms; started %d, stopped %d",
+                level[0], level[1], recorded.rmsDbfs, recorded.decodedMillis, app.started.get(),
+                app.stopped.get()));
+        assertTrue("levels were heard: " + heard, heard >= 20);
+        assertEquals(-12.04f, level[0], 0.5f);
+        assertEquals(-15.05f, level[1], 0.5f);
+        assertEquals("started once", 1, app.started.get());
+        assertEquals("stopped once", 1, app.stopped.get());
+        assumeAFullMovie(recorded);
+        assertEquals(-15.05, recorded.rmsDbfs, 1.0);
+        assertEquals(TONE / 2, recorded.level(1000), TONE / 8);
+    }
+
+    /**
+     * The app's processor hears the voice: with a robot voice on the tone, what it is handed has
+     * nothing left at 1 kHz.
+     */
+    @Test
+    public void anAppsProcessorHearsTheVoice() throws Exception {
+        Listener app = new Listener();
+        Recorded recorded = record(new Tone(1000), camera -> {
+            camera.setVoice(CameraView.VOICE_ROBOT);
+            camera.setAudioProcessor(app);
+        });
+        double at = app.level(1000);
+        double below = app.level(950);
+        Log.i(TAG, backend + String.format(Locale.US, " what the app heard of a robot 1 kHz"
+                + " tone: 950 Hz %.4f, 1 kHz %.4f of full scale, over %d samples at %d Hz",
+                below, at, app.count, app.rate));
+        assertTrue("the app heard " + app.count + " samples", app.count > app.rate);
+        assertTrue("the app heard the robot, nothing at 1 kHz", at < 0.1 * below);
+        assumeAFullMovie(recorded);
+        assertTrue("the robot is recorded", recorded.level(1000) < 0.1 * recorded.level(950));
+    }
+
+    /**
      * Skips a recording whose camera stopped giving frames partway, as the API 28 emulator's
      * does: a movie under half the recording is too short to measure a level over. The sound is
      * recorded apart from the picture, so that is the camera's doing; sound short of a full
@@ -208,6 +351,23 @@ public final class ProAudioDeviceTest {
         Assume.assumeTrue("the camera stopped giving frames: a " + recorded.videoMillis
                 + " ms movie from " + RECORD_MILLIS + " ms of recording",
                 recorded.videoMillis >= RECORD_MILLIS / 2);
+    }
+
+    /**
+     * A microphone direction records on every backend: Camera2 and the old API ask MediaRecorder
+     * for it from Android 10, and CameraX, which can't, records the sound apart. Either way the
+     * file has a sound track as long as the movie.
+     */
+    @Test
+    public void aMicrophoneDirectionRecords() throws Exception {
+        Recorded recorded = record(null, camera -> camera.setMicrophoneDirection(
+                CameraView.MICROPHONE_DIRECTION_TOWARDS_USER));
+        Log.i(TAG, backend + String.format(Locale.US, " towards the user: sound track %d ms of"
+                + " a %d ms movie", recorded.audioMillis, recorded.videoMillis));
+        assertTrue("a sound track", recorded.audioMillis > 0);
+        assumeAFullMovie(recorded);
+        assertTrue("the sound lasts the movie: " + recorded.audioMillis + " against "
+                + recorded.videoMillis, Math.abs(recorded.audioMillis - recorded.videoMillis) < 250);
     }
 
     /** With nothing asked of the sound, the recording still has its sound track. */
@@ -238,6 +398,30 @@ public final class ProAudioDeviceTest {
 
         /** How long the video track says it is. */
         long videoMillis;
+
+        /** The first channel's decoded samples, away from the ends. */
+        short[] samples = new short[0];
+
+        /** The decoded samples a second. */
+        int rate = 1;
+
+        /**
+         * How strong a frequency is in the first channel, by the Goertzel algorithm: a sine's
+         * amplitude, as a fraction of full scale.
+         */
+        double level(double frequency) {
+            double coefficient = 2 * Math.cos(2 * Math.PI * frequency / rate);
+            double previous = 0;
+            double before = 0;
+            for (short sample : samples) {
+                double value = sample / 32768.0 + coefficient * previous - before;
+                before = previous;
+                previous = value;
+            }
+            double power = previous * previous + before * before
+                    - coefficient * previous * before;
+            return samples.length == 0 ? 0 : 2 * Math.sqrt(Math.max(0, power)) / samples.length;
+        }
     }
 
     private interface Setup {
@@ -246,7 +430,7 @@ public final class ProAudioDeviceTest {
 
     /** Records with the tone in place of the microphone, and decodes the result. */
     @NonNull
-    private Recorded record(@Nullable PcmProcessor tone, @NonNull Setup setup) throws Exception {
+    private Recorded record(@Nullable AudioProcessor tone, @NonNull Setup setup) throws Exception {
         File file = File.createTempFile("pro-audio", ".mp4",
                 ApplicationProvider.getApplicationContext().getCacheDir());
         AtomicReference<File> saved = new AtomicReference<>();
@@ -398,6 +582,12 @@ public final class ProAudioDeviceTest {
             counted++;
         }
         assertNotNull(all);
+        int measured = Math.max(0, (all.length - 2 * skip) / Math.max(1, channels));
+        result.samples = new short[measured];
+        for (int frame = 0; frame < measured; frame++) {
+            result.samples[frame] = all[skip + frame * channels];
+        }
+        result.rate = rate;
         result.decodedMillis = counted * 1000L / Math.max(1, rate * channels);
         result.rmsDbfs = counted == 0 || squares == 0 ? Double.NEGATIVE_INFINITY
                 : 20 * Math.log10(Math.sqrt(squares / counted) / 32768);

@@ -12,6 +12,7 @@ import android.graphics.Color;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.exifinterface.media.ExifInterface;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
@@ -142,12 +143,18 @@ public final class ManualFocusDeviceTest {
                     }
                 }
             }
-            int onAnEdge = onAnEdge(with, marks);
             double moved = moved(before, with, marks);
+            // Marks are judged against the scene they are drawn over and, where it hasn't moved
+            // since, against the scene before peaking was on: inside a thick cluster every
+            // neighbour is a mark, which hides the edge under it in the first.
+            Bitmap plain = moved(without, with, marks) < STILL ? without : null;
+            int onAnEdge = onAnEdge(with, plain, marks);
+            int onAnEdgeUnderMarks = onAnEdge(with, null, marks);
             int pixels = width * height;
-            Log.i(TAG, String.format(Locale.US, "%s: %d of %d pixels marked, %d on an edge;"
-                            + " %d already the colour %08x; %.1f%% of the scene moved", backend,
-                    marked, pixels, onAnEdge, alreadyThatColour, color, 100 * moved));
+            Log.i(TAG, String.format(Locale.US, "%s: %d of %d pixels marked, %d on an edge (%d"
+                            + " judged under the marks alone); %d already the colour %08x;"
+                            + " %.1f%% of the scene moved", backend, marked, pixels, onAnEdge,
+                    onAnEdgeUnderMarks, alreadyThatColour, color, 100 * moved));
             Assume.assumeTrue(backend + " shows a scene with no edges",
                     marked > 0 || edges(without) > pixels / 1000);
             assertTrue(backend + " marked " + marked + " pixels", marked >= pixels / 1000);
@@ -332,13 +339,18 @@ public final class ManualFocusDeviceTest {
 
     /**
      * How many marks lie on an edge of the picture they are drawn over: somewhere within a few
-     * pixels, its brightness, leaving out the marks themselves, changes sharply. A soft preview's
-     * edges spread over several pixels, so a few pixels is the reach.
+     * pixels, its brightness, leaving out the marks themselves, changes sharply, or the plain
+     * picture's does there. A soft preview's edges spread over several pixels, so a few pixels is
+     * the reach.
+     *
+     * @param plain the same scene with no marks drawn, or null to judge by the marked one alone
      */
-    private static int onAnEdge(@NonNull Bitmap picture, @NonNull boolean[] marks) {
+    private static int onAnEdge(@NonNull Bitmap picture, @Nullable Bitmap plain,
+            @NonNull boolean[] marks) {
         int width = picture.getWidth();
         int height = picture.getHeight();
         int[] luma = luma(picture);
+        int[] plainLuma = plain == null ? null : luma(plain);
         int count = 0;
         for (int y = 0; y < height; y++) {
             for (int x = 0; x < width; x++) {
@@ -356,12 +368,26 @@ public final class ManualFocusDeviceTest {
                         }
                     }
                 }
-                if (highest - lowest >= EDGE) {
+                if (highest - lowest >= EDGE
+                        || (plainLuma != null && edgeNear(plainLuma, width, height, x, y))) {
                     count++;
                 }
             }
         }
         return count;
+    }
+
+    /** Whether a picture's brightness changes sharply within reach of a pixel. */
+    private static boolean edgeNear(@NonNull int[] luma, int width, int height, int x, int y) {
+        int lowest = 255;
+        int highest = 0;
+        for (int ny = Math.max(0, y - REACH); ny <= Math.min(height - 1, y + REACH); ny++) {
+            for (int nx = Math.max(0, x - REACH); nx <= Math.min(width - 1, x + REACH); nx++) {
+                lowest = Math.min(lowest, luma[ny * width + nx]);
+                highest = Math.max(highest, luma[ny * width + nx]);
+            }
+        }
+        return highest - lowest >= EDGE;
     }
 
     /** How many pixels of a picture lie on a sharp edge. */

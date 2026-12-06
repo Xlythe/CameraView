@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The lens toggle: the switch icon on a round control -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/camera_control_background" />
+    <item
+        android:width="28dp"
+        android:height="28dp"
+        android:drawable="@drawable/ic_switch_camera"
+        android:gravity="center" />
+</layer-list>

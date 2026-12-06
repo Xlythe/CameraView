@@ -35,8 +35,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.xlythe.view.camera.AudioProcessor
 import com.xlythe.view.camera.Barcode
 import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.Bracket
+import com.xlythe.view.camera.CameraLens
 import com.xlythe.view.camera.CameraReadings
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
@@ -45,9 +48,11 @@ import com.xlythe.view.camera.FrameStream
 import com.xlythe.view.camera.Histogram
 import com.xlythe.view.camera.MotionStream
 import com.xlythe.view.camera.ICameraModule
+import com.xlythe.view.camera.Suggestion
 import com.xlythe.view.camera.VideoStream
 import com.xlythe.view.camera.Waveform
 import com.xlythe.view.camera.ZoomPreset
+import com.xlythe.view.camera.suggestionFlow
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
 import com.xlythe.view.camera.gl.ColorLut
@@ -148,7 +153,8 @@ enum class AspectRatio {
     AUTO,
     VIEW,
     RATIO_4_3,
-    RATIO_16_9
+    RATIO_16_9,
+    RATIO_1_1
 }
 
 /**
@@ -377,8 +383,8 @@ data class CameraState(
     val isRecordingPaused: Boolean = false,
     /**
      * Whether [CameraController.pauseRecording] can pause a recording on this camera: the one
-     * running, or else one started with the settings as they stand. A time-lapse doesn't pause on
-     * any camera, nor, on some, does an HDR recording while frames are drawn.
+     * running, or else one started with the settings as they stand. Every camera can from API 30,
+     * and pause a time-lapse drawn through GL from API 24.
      */
     val isRecordingPauseSupported: Boolean = false,
     /**
@@ -426,7 +432,14 @@ data class CameraState(
      * Whether this camera's focus distances are in diopters. Where it is false they are only
      * ordered, from 0, the farthest, to [minimumFocusDistance], the closest.
      */
-    val isFocusDistanceCalibrated: Boolean = false
+    val isFocusDistanceCalibrated: Boolean = false,
+    /**
+     * The physical lenses behind the camera, widest first, for [CameraSettings.lens], or empty
+     * where there is no choice. See [CameraView.getLenses].
+     */
+    val lenses: List<CameraLens> = emptyList(),
+    /** Whether [CameraSettings.microphoneDirection] can choose which way the microphone hears. */
+    val isMicrophoneDirectionSupported: Boolean = false
 )
 
 interface CameraController {
@@ -492,6 +505,30 @@ interface CameraController {
 
     /** Ends a burst before its count. Pictures already being taken still arrive. */
     fun stopBurst()
+
+    /**
+     * Takes one picture per step of [bracket], each a step apart in exposure or focus, and files
+     * each where the gallery looks, reporting it to [onImageSaved] with what it was taken at, then
+     * how many there were to [onFinished]. See [CameraView.takeBracket]. A bracket that can't
+     * start finishes at once with 0, as does one asked of a controller written before this.
+     */
+    fun takeBracket(
+        bracket: Bracket,
+        onImageSaved: (uri: Uri, step: Float) -> Unit = { _, _ -> },
+        onFinished: (count: Int) -> Unit = {}
+    ) {
+        onFinished(0)
+    }
+
+    /** Takes a bracket into [directory] instead, reporting each picture's file to [onImageCaptured]. */
+    fun takeBracket(
+        directory: File,
+        bracket: Bracket,
+        onImageCaptured: (file: File, step: Float) -> Unit = { _, _ -> },
+        onFinished: (count: Int) -> Unit = {}
+    ) {
+        onFinished(0)
+    }
 
     /**
      * Cancels a picture or recording counting down to [CameraSettings.captureDelayMillis], which
@@ -577,6 +614,8 @@ interface CameraController {
 
     /** Discards a video awaiting confirmation, deleting its file. */
     fun rejectVideo()
+    @Deprecated("Set CameraSettings.detections to Suggestion.BARCODE and take Camera's " +
+        "onSuggestions, which offer each code in view once, with its corners.")
     fun enterBarcodeScanner(listener: (List<Barcode>) -> Unit, @Barcode.Format vararg formats: Int)
 
     /**
@@ -896,6 +935,51 @@ private class CameraControllerImpl(
             ?: Log.e(TAG, "View not available for stopBurst")
     }
 
+    override fun takeBracket(
+        bracket: Bracket,
+        onImageSaved: (uri: Uri, step: Float) -> Unit,
+        onFinished: (count: Int) -> Unit
+    ) {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for takeBracket")
+            onFinished(0)
+            return
+        }
+        view.takeBracket(bracket, object : Bracket.Callback {
+            override fun onBracketImageSaved(uri: Uri, step: Float) {
+                onImageSaved(uri, step)
+            }
+
+            override fun onBracketFinished(count: Int) {
+                onFinished(count)
+            }
+        })
+    }
+
+    override fun takeBracket(
+        directory: File,
+        bracket: Bracket,
+        onImageCaptured: (file: File, step: Float) -> Unit,
+        onFinished: (count: Int) -> Unit
+    ) {
+        val view = getView()
+        if (view == null) {
+            Log.e(TAG, "View not available for takeBracket")
+            onFinished(0)
+            return
+        }
+        view.takeBracket(directory, bracket, object : Bracket.Callback {
+            override fun onBracketImageCaptured(file: File, step: Float) {
+                onImageCaptured(file, step)
+            }
+
+            override fun onBracketFinished(count: Int) {
+                onFinished(count)
+            }
+        })
+    }
+
     override suspend fun capturePicture(file: File?): CaptureResult {
         val view = getView() ?: return CaptureResult.Failure(
             CameraError.Cancelled("The camera has left the composition"))
@@ -1027,6 +1111,9 @@ private class CameraControllerImpl(
             ?: Log.e(TAG, "View not available for rejectVideo")
     }
 
+    @Deprecated("Set CameraSettings.detections to Suggestion.BARCODE and take Camera's " +
+        "onSuggestions.")
+    @Suppress("DEPRECATION")
     @RequiresPermission(Manifest.permission.CAMERA)
     override fun enterBarcodeScanner(listener: (List<Barcode>) -> Unit, @Barcode.Format vararg formats: Int) {
         startBarcodeScanner(CameraView.BarcodeDetectorListener { barcodes -> listener(barcodes) },
@@ -1444,7 +1531,9 @@ private fun CameraView.readCameraState(): CameraState {
         },
         isManualFocusSupported = isManualFocusSupported,
         minimumFocusDistance = minimumFocusDistance,
-        isFocusDistanceCalibrated = isFocusDistanceCalibrated
+        isFocusDistanceCalibrated = isFocusDistanceCalibrated,
+        lenses = lenses,
+        isMicrophoneDirectionSupported = isMicrophoneDirectionSupported
     )
 }
 
@@ -1521,6 +1610,7 @@ private fun AspectRatio.toCameraView() = when (this) {
     AspectRatio.VIEW -> CameraView.AspectRatio.VIEW
     AspectRatio.RATIO_4_3 -> CameraView.AspectRatio.RATIO_4_3
     AspectRatio.RATIO_16_9 -> CameraView.AspectRatio.RATIO_16_9
+    AspectRatio.RATIO_1_1 -> CameraView.AspectRatio.RATIO_1_1
 }
 
 private fun PictureFormat.toCameraView() = when (this) {
@@ -1625,6 +1715,9 @@ private fun Extension.toCameraView() = when (this) {
  *  parameters rather than settings.
  * @param cameraTextureProvider Creates the texture the camera writes its frames into, or null for
  *  the library's own.
+ * @param audioProcessor Changes the sound from the camera's microphone on its way to recordings
+ *  and streams that start afterwards, after [CameraSettings.voice] and [CameraSettings.pitch]
+ *  and before [CameraSettings.audioGain], or null to leave it as it is. See [AudioProcessor].
  * @param onShutter Called as a picture is exposed, before it is saved.
  * @param onImageCaptured Receives a picture from [CameraController.takePicture] given a file.
  * @param onImageSaved Receives where a picture from [CameraController.takePicture] without a file
@@ -1649,6 +1742,14 @@ private fun Extension.toCameraView() = when (this) {
  *  default, counts none.
  * @param onWaveform Receives the preview's waveform, at most ten times a second: for each column
  *  of what it shows, how many pixels sit at each level of luma. Null, the default, counts none.
+ * @param onSuggestions Called with everything in view that [CameraSettings.detections] notices,
+ *  each time it changes, as [CameraView.SuggestionListener] hears it.
+ * @param onCreateSuggestionActions Called as a suggestion comes into view, to add an item to the
+ *  menu for each action to offer on it. The camera draws them beside it as round buttons with the
+ *  items' icons, as [CameraView.setSuggestionActionCallback] describes. Null, as by default, to
+ *  draw nothing.
+ * @param onSuggestionActionClicked Called as one of those actions is pressed, returning whether
+ *  it was handled; if not, the item's intent, if it has one, is started.
  */
 @RequiresPermission(Manifest.permission.CAMERA)
 @Composable
@@ -1658,6 +1759,7 @@ fun Camera(
     modifier: Modifier = Modifier,
     frameRenderer: FrameRenderer? = null,
     cameraTextureProvider: CameraTextureProvider? = null,
+    audioProcessor: AudioProcessor? = null,
     onShutter: () -> Unit = {},
     onImageConfirmation: () -> Unit = {},
     onImageCaptured: (file: File) -> Unit = {},
@@ -1676,6 +1778,10 @@ fun Camera(
     onAudioLevel: ((peakDbfs: Float, rmsDbfs: Float) -> Unit)? = null,
     onHistogram: ((histogram: Histogram) -> Unit)? = null,
     onWaveform: ((waveform: Waveform) -> Unit)? = null,
+    onSuggestions: (suggestions: List<Suggestion>) -> Unit = {},
+    onCreateSuggestionActions: ((suggestion: Suggestion, menu: Menu) -> Unit)? = null,
+    onSuggestionActionClicked: (suggestion: Suggestion, item: MenuItem) -> Boolean =
+        { _, _ -> false },
 ) {
     val zoomSync = remember { ZoomSync() }
     val context = LocalContext.current
@@ -1739,6 +1845,10 @@ fun Camera(
         aspectRatio = settings.aspectRatio,
         onCountdown = onCountdown,
         onCountdownCancelled = onCountdownCancelled,
+        detections = settings.detections,
+        onSuggestions = onSuggestions,
+        onCreateSuggestionActions = onCreateSuggestionActions,
+        onSuggestionActionClicked = onSuggestionActionClicked,
         gridEnabled = settings.gridEnabled,
         levelEnabled = settings.levelEnabled,
         barcodeHighlightEnabled = settings.barcodeHighlightEnabled,
@@ -1751,6 +1861,10 @@ fun Camera(
         audioGain = settings.audioGain,
         audioMuted = settings.audioMuted,
         windNoiseReductionEnabled = settings.windNoiseReductionEnabled,
+        voice = settings.voice,
+        pitch = settings.pitch,
+        audioProcessor = audioProcessor,
+        microphoneDirection = settings.microphoneDirection,
         onAudioLevel = onAudioLevel,
         exposureLocked = settings.exposureLocked,
         whiteBalanceLocked = settings.whiteBalanceLocked,
@@ -1769,6 +1883,7 @@ fun Camera(
         focusDistance = settings.focusDistance,
         focusPeakingEnabled = settings.focusPeakingEnabled,
         focusPeakingColor = settings.focusPeakingColor,
+        lens = settings.lens,
         controller = bound,
         state = published,
         onShutter = onShutter,
@@ -1820,7 +1935,9 @@ fun Camera(
  * @param maxVideoSize The maximum video size in bytes.
  * @param imageConfirmationEnabled Requires images to be confirmed via {@link CameraController#confirmPicture()} before saved. A preview of the image will be displayed.
  * @param videoConfirmationEnabled Requires videos to be confirmed via {@link CameraController#confirmVideo()} before saved. A preview of the video will be displayed.
- * @param matchPreviewAspectRatioEnabled Attempts to match image and video outputs to the preview aspect ratio.
+ * @param matchPreviewAspectRatioEnabled Attempts to match image and video outputs to the preview aspect ratio,
+ *  cutting each to the part of the camera's frame the view shows. On the old camera API a recording
+ *  keeps the size the camera writes, because the camera feeds the recorder directly.
  * @param zoomRatio The zoom in the camera's own terms, where 1 is the main lens, from
  *  [CameraState.minZoomRatio] to [CameraState.maxZoomRatio]. Null leaves the zoom to the camera,
  *  which is what [pinchToZoom] drives. A ratio reaches the camera when it changes, so an
@@ -1992,6 +2109,10 @@ fun Camera(
         captureDelayMillis = 0,
         onCountdown = {},
         onCountdownCancelled = {},
+        detections = 0,
+        onSuggestions = {},
+        onCreateSuggestionActions = null,
+        onSuggestionActionClicked = { _, _ -> false },
         gridEnabled = gridEnabled,
         levelEnabled = levelEnabled,
         barcodeHighlightEnabled = barcodeHighlightEnabled,
@@ -2499,6 +2620,10 @@ fun Camera(
         captureDelayMillis = 0,
         onCountdown = {},
         onCountdownCancelled = {},
+        detections = 0,
+        onSuggestions = {},
+        onCreateSuggestionActions = null,
+        onSuggestionActionClicked = { _, _ -> false },
         gridEnabled = false,
         levelEnabled = false,
         barcodeHighlightEnabled = false,
@@ -2657,6 +2782,10 @@ private fun CameraImpl(
     aspectRatio: AspectRatio = AspectRatio.AUTO,
     onCountdown: (remainingMillis: Long) -> Unit,
     onCountdownCancelled: () -> Unit,
+    @Suggestion.Kind detections: Int,
+    onSuggestions: (suggestions: List<Suggestion>) -> Unit,
+    onCreateSuggestionActions: ((suggestion: Suggestion, menu: Menu) -> Unit)?,
+    onSuggestionActionClicked: (suggestion: Suggestion, item: MenuItem) -> Boolean,
     gridEnabled: Boolean,
     levelEnabled: Boolean,
     barcodeHighlightEnabled: Boolean,
@@ -2669,6 +2798,11 @@ private fun CameraImpl(
     audioGain: Float = 0f,
     audioMuted: Boolean = false,
     windNoiseReductionEnabled: Boolean = false,
+    @CameraView.Voice voice: Int = CameraView.VOICE_NONE,
+    pitch: Float = 1f,
+    audioProcessor: AudioProcessor? = null,
+    @CameraView.MicrophoneDirection microphoneDirection: Int =
+        CameraView.MICROPHONE_DIRECTION_CAMERA,
     onAudioLevel: ((peakDbfs: Float, rmsDbfs: Float) -> Unit)? = null,
     exposureLocked: Boolean = false,
     whiteBalanceLocked: Boolean = false,
@@ -2687,6 +2821,7 @@ private fun CameraImpl(
     focusDistance: Float? = null,
     focusPeakingEnabled: Boolean = false,
     focusPeakingColor: Color = Color.Unspecified,
+    lens: CameraLens? = null,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -2734,6 +2869,9 @@ private fun CameraImpl(
         CameraView.OnCameraReadingsListener { readings -> currentOnReadings?.invoke(readings) }
     }
     val currentOnAudioLevel by rememberUpdatedState(onAudioLevel)
+    val currentOnSuggestions by rememberUpdatedState(onSuggestions)
+    val currentOnCreateSuggestionActions by rememberUpdatedState(onCreateSuggestionActions)
+    val currentOnSuggestionActionClicked by rememberUpdatedState(onSuggestionActionClicked)
     val currentState by rememberUpdatedState(state)
     // Installed only while a callback is given, since a level listener is what makes a recording
     // measure its sound.
@@ -2850,6 +2988,27 @@ private fun CameraImpl(
 
     val frameEffects = remember { FrameEffectSync() }
     val pictureFormats = remember { PictureFormatSync() }
+
+    // What detections notice goes to the latest onSuggestions, for as long as the view is shown.
+    LaunchedEffect(cameraView) {
+        cameraView.suggestionFlow().collect { suggestions -> currentOnSuggestions(suggestions) }
+    }
+
+    // The view draws actions for suggestions while there's a callback to offer them, which reads
+    // the latest lambdas as each suggestion comes.
+    val offersSuggestionActions = onCreateSuggestionActions != null
+    DisposableEffect(cameraView, offersSuggestionActions) {
+        cameraView.setSuggestionActionCallback(if (!offersSuggestionActions) null else
+            object : CameraView.SuggestionActionCallback {
+                override fun onCreateSuggestionActions(suggestion: Suggestion, menu: Menu) {
+                    currentOnCreateSuggestionActions?.invoke(suggestion, menu)
+                }
+
+                override fun onSuggestionActionClicked(suggestion: Suggestion, item: MenuItem) =
+                    currentOnSuggestionActionClicked(suggestion, item)
+            })
+        onDispose { cameraView.setSuggestionActionCallback(null) }
+    }
 
     // Cache our camera controller.
     val cameraController = remember(cameraView) {
@@ -2977,6 +3136,9 @@ private fun CameraImpl(
         view.isShutterSoundEnabled = shutterSoundEnabled
         view.shutterSound = shutterSound
         view.captureDelay = captureDelayMillis
+        if (view.detections != detections) {
+            view.setDetections(detections)
+        }
         if (view.aspectRatio != aspectRatio.toCameraView()) {
             view.aspectRatio = aspectRatio.toCameraView()
         }
@@ -3007,6 +3169,10 @@ private fun CameraImpl(
         view.audioGain = audioGain
         view.isAudioMuted = audioMuted
         view.isWindNoiseReductionEnabled = windNoiseReductionEnabled
+        view.voice = voice
+        view.pitch = pitch
+        view.audioProcessor = audioProcessor
+        view.microphoneDirection = microphoneDirection
         view.setOnAudioLevelListener(if (onAudioLevel != null) audioLevelListener else null)
         if (view.isExposureLocked != exposureLocked) {
             view.isExposureLocked = exposureLocked
@@ -3037,6 +3203,10 @@ private fun CameraImpl(
         view.isFocusPeakingEnabled = focusPeakingEnabled
         view.applyFocusPeakingColor(
             if (focusPeakingColor.isSpecified) focusPeakingColor.toArgb() else null)
+        // Picking one reconfigures the camera, so only a change reaches the view.
+        if (view.lens != lens) {
+            view.lens = lens
+        }
         frameEffects.update(view, frameRenderer, cameraTextureProvider)
         // What the camera can do depends on what it has just been asked for - a lens, a photo
         // mode and a zoom each change the answers - so the snapshot is taken after the settings

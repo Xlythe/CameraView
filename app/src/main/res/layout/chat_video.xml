@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A video you sent, its first frame under a play button, which opens in the viewer -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="@dimen/chat_picture_width"
+    android:layout_height="@dimen/chat_picture_height"
+    android:layout_gravity="end"
+    android:layout_marginTop="8dp"
+    android:contentDescription="@string/chat_video"
+    android:focusable="true"
+    android:foreground="?attr/selectableItemBackground">
+
+    <com.google.android.material.imageview.ShapeableImageView
+        android:id="@+id/thumbnail"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="?attr/colorSurfaceContainerHigh"
+        android:importantForAccessibility="no"
+        android:scaleType="centerCrop"
+        app:shapeAppearance="@style/ShapeAppearance.App.Bubble" />
+
+    <ImageView
+        android:layout_width="56dp"
+        android:layout_height="56dp"
+        android:layout_gravity="center"
+        android:background="@drawable/camera_control_background"
+        android:importantForAccessibility="no"
+        android:scaleType="center"
+        android:src="@drawable/ic_play"
+        app:tint="@android:color/white" />
+
+</FrameLayout>

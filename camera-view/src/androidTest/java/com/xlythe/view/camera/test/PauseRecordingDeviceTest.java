@@ -14,6 +14,7 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemClock;
@@ -29,6 +30,8 @@ import androidx.test.rule.GrantPermissionRule;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.MotionAccess;
+import com.xlythe.view.camera.gl.ColorFilter;
+import com.xlythe.view.camera.gl.ColorMatrix;
 
 import org.junit.After;
 import org.junit.Assume;
@@ -88,6 +91,13 @@ public final class PauseRecordingDeviceTest {
     private static final String KEEP_ARGUMENT = "keepRecordings";
 
     /**
+     * How long after a pause was asked for a recorder may still keep frames, in nanoseconds: a
+     * fifth of a second. CameraX's Recorder handles the pause on its own thread, which was 112 ms
+     * late on an API 28 emulator.
+     */
+    private static final long KEPT_AFTER_PAUSE_NS = 200_000_000L;
+
+    /**
      * The longest gap allowed between two frames or two sound samples, in microseconds. A slow
      * emulator drops frames now and then, which leaves gaps of a few frames; a pause left in the
      * file would be a gap of the whole pause.
@@ -100,6 +110,22 @@ public final class PauseRecordingDeviceTest {
      * that ran on through a pause would be a pause longer.
      */
     private static final long MAX_DRIFT_US = 300_000;
+
+    /** How many times faster than it happened the time-lapse plays. */
+    private static final int TIME_LAPSE_SPEED = 10;
+
+    /** How long each stretch of the time-lapse runs. */
+    private static final long TIME_LAPSE_STRETCH_MILLIS = 4_000;
+
+    /** How long the time-lapse is paused for. */
+    private static final long TIME_LAPSE_PAUSE_MILLIS = 4_000;
+
+    /**
+     * The longest gap allowed between two of the time-lapse's frames, in microseconds. Its frames
+     * play a frame apart, 33 ms at 30 frames a second, and a camera that stalls leaves a gap of a
+     * few; the pause left in would be a gap of the pause at the time-lapse's speed, 400 ms.
+     */
+    private static final long MAX_TIME_LAPSE_GAP_US = 150_000;
 
     /** How long the recording runs on either side of the pause the motion is measured across. */
     private static final long MOTION_RECORD_MILLIS = 4_000;
@@ -274,6 +300,125 @@ public final class PauseRecordingDeviceTest {
                         && durationMillis > recordedMillis - RECORD_MILLIS);
     }
 
+    /**
+     * A paused time-lapse plays straight through, as long as the time recorded at its speed,
+     * with nothing of the pause in it: its frames are a frame apart either side of the pause.
+     */
+    @Test
+    public void aPausedTimeLapsePlaysStraightThrough() throws Exception {
+        File file = newFile();
+        Recording recording = new Recording();
+        long startMillis;
+        long recordedMillis = 0;
+        try (ActivityScenario<CameraTestActivity> scenario = open(recording)) {
+            CameraView camera = recording.camera;
+            onMain(() -> camera.setTimeLapseSpeed(TIME_LAPSE_SPEED));
+            Assume.assumeTrue(backend + " cannot pause a time-lapse on this device",
+                    onMain(camera::isRecordingPauseSupported));
+            startMillis = startRecording(camera, file);
+            recordedMillis += hold(TIME_LAPSE_STRETCH_MILLIS);
+            onMain(camera::pauseRecording);
+            assertTrue("the time-lapse did not pause on " + backend,
+                    onMain(camera::isRecordingPaused));
+            hold(TIME_LAPSE_PAUSE_MILLIS);
+            onMain(camera::resumeRecording);
+            assertFalse(onMain(camera::isRecordingPaused));
+            recordedMillis += hold(TIME_LAPSE_STRETCH_MILLIS);
+            onMain(camera::stopRecording);
+            assertTrue("the time-lapse never reported on " + backend,
+                    recording.finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            onMain(() -> camera.setTimeLapseSpeed(1));
+            scenario.onActivity(activity -> activity.getCameraView().close());
+        }
+        File saved = recording.saved.get();
+        assertNotNull(backend + " reported a failure for a paused time-lapse", saved);
+        keep(saved, "time-lapse");
+
+        Tracks tracks = Tracks.of(saved);
+        Log.i(TAG, String.format(Locale.US, "%s time-lapse: started in %d ms, recorded %d ms,"
+                + " paused %d ms; %s", backend, startMillis, recordedMillis,
+                TIME_LAPSE_PAUSE_MILLIS, tracks));
+        assertTrue(backend + " kept no frames of the time-lapse", tracks.video.size() > 2);
+        assertTrue("a time-lapse has no sound", tracks.audio.isEmpty());
+        assertTrue(backend + " left the pause in the time-lapse: " + tracks,
+                tracks.largestGap(tracks.video) <= MAX_TIME_LAPSE_GAP_US);
+        // The time recorded at ten times the speed, give or take the start: no longer than the
+        // pause would make it, and no shorter than losing a stretch would.
+        long durationUs = tracks.end(tracks.video) - tracks.video.get(0);
+        long longestUs = (startMillis + recordedMillis + TIME_LAPSE_PAUSE_MILLIS / 2) * 1_000
+                / TIME_LAPSE_SPEED;
+        long shortestUs = (recordedMillis - TIME_LAPSE_STRETCH_MILLIS / 2) * 1_000
+                / TIME_LAPSE_SPEED;
+        assertTrue(backend + "'s time-lapse plays " + durationUs + " us after starting in "
+                        + startMillis + " ms and recording " + recordedMillis + " ms",
+                durationUs < longestUs && durationUs > shortestUs);
+    }
+
+    /**
+     * A paused HDR recording drawn through a filter, which Camera2 writes through its own HLG
+     * recorder, plays straight through with its sound in time, as an SDR one does. Only a camera
+     * that streams HLG beside an 8-bit stream records one, from Android 14: none of the
+     * emulators.
+     */
+    @Test
+    public void aPausedHdrRecordingThroughAFilterPlaysStraightThrough() throws Exception {
+        Assume.assumeTrue("an HDR recording through a filter is Android 14 and up",
+                Build.VERSION.SDK_INT >= 34);
+        File file = newFile();
+        Recording recording = new Recording();
+        long startMillis;
+        long recordedMillis = 0;
+        try (ActivityScenario<CameraTestActivity> scenario = open(recording)) {
+            CameraView camera = recording.camera;
+            onMain(() -> {
+                camera.setFrameRenderer(new ColorFilter(ColorMatrix.identity()));
+                camera.setDynamicRange(CameraView.DynamicRange.HDR);
+            });
+            Thread.sleep(2_000);
+            Assume.assumeTrue("no HDR recording through a filter on " + backend,
+                    onMain(() -> camera.isDynamicRangeSupported(CameraView.DynamicRange.HDR)));
+            Assume.assumeTrue(backend + " cannot pause a recording on this device",
+                    onMain(camera::isRecordingPauseSupported));
+            startMillis = startRecording(camera, file);
+            for (int i = 0; i < 2; i++) {
+                recordedMillis += hold(RECORD_MILLIS);
+                onMain(camera::pauseRecording);
+                assertTrue("pause " + (i + 1) + " did not take on " + backend,
+                        onMain(camera::isRecordingPaused));
+                hold(PAUSE_MILLIS);
+                onMain(camera::resumeRecording);
+            }
+            recordedMillis += hold(RECORD_MILLIS);
+            onMain(camera::stopRecording);
+            assertTrue("the recording never reported on " + backend,
+                    recording.finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            onMain(() -> {
+                camera.setDynamicRange(CameraView.DynamicRange.SDR);
+                camera.setFrameRenderer(null);
+            });
+            scenario.onActivity(activity -> activity.getCameraView().close());
+        }
+        File saved = recording.saved.get();
+        assertNotNull(backend + " reported a failure for a paused HDR recording", saved);
+
+        Tracks tracks = Tracks.of(saved);
+        Log.i(TAG, String.format(Locale.US, "%s HDR: started in %d ms, recorded %d ms, paused"
+                + " %d ms; %s", backend, startMillis, recordedMillis, 2 * PAUSE_MILLIS, tracks));
+        assertTrue(backend + " recorded no frames", tracks.video.size() > 1);
+        assertTrue(backend + " recorded no sound", tracks.audio.size() > 1);
+        assertTrue(backend + " left a hole in the picture: " + tracks,
+                tracks.largestGap(tracks.video) <= MAX_GAP_US);
+        assertTrue(backend + " left a hole in the sound: " + tracks,
+                tracks.largestGap(tracks.audio) <= MAX_GAP_US);
+        assertTrue(backend + " picture and sound drifted apart: " + tracks,
+                Math.abs(tracks.end(tracks.video) - tracks.end(tracks.audio)) <= MAX_DRIFT_US);
+        long durationMillis = tracks.end(tracks.video) / 1000;
+        assertTrue(backend + " is " + durationMillis + " ms long after starting in " + startMillis
+                        + " ms and recording " + recordedMillis + " ms",
+                durationMillis < startMillis + recordedMillis + PAUSE_MILLIS / 2
+                        && durationMillis > recordedMillis - RECORD_MILLIS);
+    }
+
     /** A recording stopped while paused is finished, holding what was recorded before it. */
     @Test
     public void aRecordingStoppedWhilePausedIsFinished() throws Exception {
@@ -432,8 +577,21 @@ public final class PauseRecordingDeviceTest {
                 events.speeds, SAMPLE_TOLERANCE_NS);
         Match framesBefore = Match.clearest(frameNs, true, MIN_STRETCH_FRAMES, heard,
                 FRAME_TOLERANCES_NS);
-        Match framesAfter = Match.clearest(frameNs, false, MIN_STRETCH_FRAMES, heard,
-                FRAME_TOLERANCES_NS);
+        // Only the frames from after the pause place it. A slow encoder can write fewer than a
+        // stretch's worth of them, and the last stretch would then reach back past the pause.
+        long[] afterPause = framesAfter(frameNs, paused - framesBefore.offsetNs);
+        Log.i(TAG, String.format(Locale.US, "%s: the movie holds %d frames from after the pause",
+                backend, afterPause.length));
+        int heardAfter = 0;
+        for (long frame : heard) {
+            heardAfter += frame >= resuming ? 1 : 0;
+        }
+        Assume.assumeTrue(String.format(Locale.US, "%s wrote only %d frames after the pause, too"
+                        + " few to place it: the camera delivered %d after the resume, of %d in"
+                        + " all", backend, afterPause.length, heardAfter, heard.length),
+                afterPause.length >= MIN_MATCHED);
+        Match framesAfter = Match.clearest(afterPause, false,
+                Math.min(MIN_STRETCH_FRAMES, afterPause.length), heard, FRAME_TOLERANCES_NS);
         long frameIntervalNs = medianInterval(frameNs);
         // How much later each sample was read than the frame the movie shows with it was
         // captured.
@@ -479,6 +637,15 @@ public final class PauseRecordingDeviceTest {
         Assume.assumeTrue(backend + " kept no motion from the pause, but its frames come too"
                         + " evenly to place: " + framesBefore + " / " + framesAfter,
                 framesBefore.isClear() && framesAfter.isClear());
+        // An emulator's camera can stop for seconds at a time. Too few frames after the pause
+        // then leave where the recorder left it out unplaceable, and that says nothing of the
+        // library.
+        long stalledNs = longestInterval(heard);
+        Assume.assumeTrue(String.format(Locale.US, "%s's motion moved %.1f ms against its frames"
+                        + " at the pause, but the camera stopped for %.0f ms, as an emulator's"
+                        + " camera does when its HAL stalls", backend, (after - before) / 1e6,
+                stalledNs / 1e6),
+                Math.abs(after - before) <= frameIntervalNs || stalledNs <= MAX_GAP_US * 1000);
         assertTrue(String.format(Locale.US, "%s's motion moved %.1f ms against its frames at the"
                         + " pause", backend, (after - before) / 1e6),
                 Math.abs(after - before) <= frameIntervalNs);
@@ -866,6 +1033,31 @@ public final class PauseRecordingDeviceTest {
     }
 
     /** The median gap between neighbouring times, in their unit. */
+    /**
+     * The movie's frames from after a pause: those it shows over {@link #KEPT_AFTER_PAUSE_NS}
+     * later than where the pause began, past any the recorder kept from before it handled it.
+     *
+     * @param pausedNs where the pause began on the movie's clock, as its frames before it place
+     *     the moment it was asked for
+     */
+    @NonNull
+    private static long[] framesAfter(@NonNull long[] frameNs, long pausedNs) {
+        int from = 0;
+        while (from < frameNs.length && frameNs[from] <= pausedNs + KEPT_AFTER_PAUSE_NS) {
+            from++;
+        }
+        return Arrays.copyOfRange(frameNs, from, frameNs.length);
+    }
+
+    /** The longest time between two neighbouring times, rising, or 0 with fewer than two. */
+    private static long longestInterval(@NonNull long[] times) {
+        long longest = 0;
+        for (int i = 1; i < times.length; i++) {
+            longest = Math.max(longest, times[i] - times[i - 1]);
+        }
+        return longest;
+    }
+
     private static long medianInterval(@NonNull long[] times) {
         long[] gaps = new long[times.length - 1];
         for (int i = 1; i < times.length; i++) {

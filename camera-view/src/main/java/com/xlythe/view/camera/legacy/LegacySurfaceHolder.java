@@ -158,6 +158,37 @@ public class LegacySurfaceHolder implements SurfaceHolder {
     return mSurface;
   }
 
+  /** The width the stream was asked for at, in the camera's frames it started on. */
+  int getWidth() {
+    return mWidth;
+  }
+
+  /** The height the stream was asked for at. */
+  int getHeight() {
+    return mHeight;
+  }
+
+  /** How far the frames of the camera it started on are turned clockwise to be shown. */
+  int getCameraOrientation() {
+    return mCameraOrientation;
+  }
+
+  /** Whether the camera it started on was a front one, whose frames are shown mirrored. */
+  boolean isUsingFrontFacingCamera() {
+    return mIsUsingFrontFacingCamera;
+  }
+
+  /**
+   * Tells the stream a camera has started afresh on it, as after a lens switch, by asking for
+   * the surface again, so it sends a key frame. The surface stays the stream's, as it was.
+   */
+  void renew() {
+    if (mSurface != null) {
+      mSurface = mSurfaceProvider.getSurface(mWidth, mHeight, mCameraOrientation,
+              mIsUsingFrontFacingCamera);
+    }
+  }
+
   public void close() {
     setKeepScreenOn(false);
     if (mSurface != null) {

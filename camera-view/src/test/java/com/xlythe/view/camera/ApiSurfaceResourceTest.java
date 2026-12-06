@@ -175,6 +175,38 @@ public class ApiSurfaceResourceTest {
         assertEquals("a scanner that never started cannot have found anything", 0, batches.get());
     }
 
+    /**
+     * Detections attach a frame stream while the camera is open, so one left behind when they
+     * are turned off, or when the camera closes under them, shows up as a reader held per round.
+     */
+    @Test
+    public void turningDetectionsOnAndOffTenTimesHoldsNothing() {
+        cameraView.open();
+        idle();
+        int readersWhileOpen = ShadowInjectableImageReader.openReaderCount();
+
+        for (int round = 0; round < ROUNDS; round++) {
+            cameraView.setDetections(Suggestion.DOCUMENT);
+            idle();
+            cameraView.setDetections(0);
+            idle();
+        }
+        assertEquals("detections held per round are detections held forever",
+                readersWhileOpen, ShadowInjectableImageReader.openReaderCount());
+
+        cameraView.setDetections(Suggestion.DOCUMENT);
+        for (int round = 0; round < ROUNDS; round++) {
+            cameraView.close();
+            idle();
+            cameraView.open();
+            idle();
+        }
+        cameraView.setDetections(0);
+        idle();
+        assertEquals("a camera reopened under detections holds what it held",
+                readersWhileOpen, ShadowInjectableImageReader.openReaderCount());
+    }
+
     /** Leaving a scanner that was never entered is a no-op rather than a crash. */
     @Test
     public void leavingAScannerThatWasNeverEnteredIsHarmless() {

@@ -243,15 +243,16 @@ maxExposureTime, or null for auto], focusDistance [diopters from 0 to minimumFoc
 for autofocus], focusPeakingEnabled [boolean], focusPeakingColor [a colour, or Color.Unspecified for
 the theme's accent], exposureLocked [boolean], whiteBalanceLocked [boolean], focusLocked [boolean], metering [matrix, centerWeighted, spot], audioInput [one of audioInputs, or
 null for the camera's microphone], audioGain [-60 to 30 dB], audioMuted [boolean],
-windNoiseReductionEnabled [boolean], zebraEnabled [boolean], zebraThreshold [0 to 1, 0.95 by
-default], zebraColor [Color, or Unspecified for the theme's], falseColorEnabled [boolean],
-videoFrameRate [0, or one of supportedVideoFrameRates], videoCodec [auto, h264, hevc, av1],
-videoBitRate [bits a second, or 0 for the camera's own] and timecodeEnabled [boolean]. Camera also
-takes onReadings [CameraReadings: ISO, exposure time, focus distance and colour temperature, for a
-pro readout], frameRenderer [FrameRenderer, see Filters and masks below], cameraTextureProvider
-[CameraTextureProvider], onAudioLevel [see Sound below], and onHistogram and onWaveform [see
-Exposure tools below]. Not every camera can do all of these, so CameraState below says which this
-one supports.
+windNoiseReductionEnabled [boolean], microphoneDirection [one of CameraView's MICROPHONE_DIRECTION_
+constants], zebraEnabled [boolean], zebraThreshold [0 to 1, 0.95 by default], zebraColor [Color, or
+Unspecified for the theme's], falseColorEnabled [boolean], videoFrameRate [0, or one of
+supportedVideoFrameRates], videoCodec [auto, h264, hevc, av1], videoBitRate [bits a second, or 0 for
+the camera's own], timecodeEnabled [boolean] and lens [one of lenses, or null to switch lenses with
+the zoom]. Camera also takes onReadings [CameraReadings: ISO, exposure time, focus distance and
+colour temperature, for a pro readout], frameRenderer [FrameRenderer, see Filters and masks below],
+cameraTextureProvider [CameraTextureProvider], audioProcessor [AudioProcessor, see Sound below],
+onAudioLevel [see Sound below], and onHistogram and onWaveform [see Exposure tools below]. Not every
+camera can do all of these, so CameraState below says which this one supports.
 
 ### CameraState
 The controller's state says what the camera can do and what it is doing. It is null until a camera
@@ -275,8 +276,8 @@ supportedSlowMotionFrameRates, supportedWhiteBalances, isColorTemperatureSupport
 minColorTemperature, maxColorTemperature, isManualExposureSupported, minIso, maxIso,
 minExposureTime, maxExposureTime, isManualFocusSupported, minimumFocusDistance,
 isFocusDistanceCalibrated, audioInputs, isWindNoiseReductionSupported,
-supportedStabilizationModes, supportedNoiseReductions, supportedSharpenings, supportedVideoFrameRates
-and supportedVideoCodecs.
+supportedStabilizationModes, supportedNoiseReductions, supportedSharpenings, supportedVideoFrameRates,
+supportedVideoCodecs and lenses.
 
 ### The controller
 Camera's methods are rather straight forward, and they're named as CameraView's are. The sections
@@ -479,6 +480,22 @@ while it runs, and a tone when it ends. Confirmation does not apply, and a burst
 while the picture format is RAW or RAW_JPEG. In HEIF, where each picture is encoded from the
 camera's JPEG, they're reported as they're encoded, so more slowly than they're taken.
 
+### Brackets
+Takes one picture per step of a Bracket: an exposure bracket, a number of stops from what the
+camera meters, for an HDR merge, or a focus bracket, in diopters, for a focus stack. Each step is
+set and settles before its picture, and each picture is reported with what it was taken at, which
+can differ from the step where the camera's range runs out. The exposure is stepped through the ISO
+and exposure time where the camera exposes by hand, and otherwise through exposure compensation. A
+focus bracket needs isManualFocusSupported(). The settings the bracket stepped are put back once it
+ends. Like startBurst, takeBracket files into the gallery, or into a directory given as the first
+argument.
+```java
+mCameraView.takeBracket(Bracket.exposure(-2, 0, 2), new Bracket.Callback() {
+  @Override public void onBracketImageSaved(Uri uri, float ev) { merge.add(uri, ev); }
+  @Override public void onBracketFinished(int count) { merge.run(); }
+});
+```
+
 ### Pictures while recording
 takePicture works during a recording on a camera that can hold a preview, a recording and a still
 at once, which most can. Ask before showing the button; where it is false the picture is refused
@@ -535,9 +552,10 @@ ended, and startRecording(file, listener) writes to a file instead of the galler
 recordVideo() suspends for the same result.
 
 Pauses a recording and carries it on into the same file, which plays straight through the pause.
-stopRecording() finishes a paused recording as it does any other. A time-lapse doesn't pause, nor,
-on some cameras, does an HDR recording while frames are drawn, or one whose sound takes a gain, a
-mute, wind reduction or a level listener.
+stopRecording() finishes a paused recording as it does any other. A time-lapse pauses too, and
+plays straight through. On some cameras, a recording whose sound takes a gain, a mute, wind
+reduction, a level listener, a voice, a pitch, an audio processor or a microphone direction doesn't
+pause.
 ```java
 if (mCameraView.isRecordingPauseSupported()) {
   mCameraView.pauseRecording();
@@ -618,7 +636,39 @@ mCameraView.startRecording();
 mCameraView.setAudioMuted(true);
 ```
 Set the gain, mute, wind reduction or the listener before a recording starts. While one of them is
-in use, changes to the others reach the recording at once.
+in use, changes to the others reach the recording at once. Streams take the same input, gain, mute,
+wind reduction and listener, and a running stream hears each change at once, so a call mutes
+without starting over.
+
+setMicrophoneDirection points the microphone towards the user or away from them, whichever lens
+records: a vlogger filming with the back camera keeps the microphone on their own voice. By default
+it listens the way the camera faces. isMicrophoneDirectionSupported says whether the device can.
+```java
+mCameraView.setMicrophoneDirection(CameraView.MICROPHONE_DIRECTION_TOWARDS_USER);
+```
+
+setVoice changes the voice as it is spoken, into a robot, an echo or a phone call, and setPitch
+raises or lowers it up to an octave, keeping its pace. They're set once, for the camera's one
+microphone, and apply to everything that starts afterwards: recordings and streams. A pitch puts
+the sound a few tens of milliseconds behind the picture.
+```java
+mCameraView.setVoice(CameraView.VOICE_ROBOT);
+mCameraView.setPitch(1.5f);
+```
+For a sound of your own, such as a reverb, a noise gate or a voice changer, set an AudioProcessor.
+It changes the microphone's 16-bit samples in place, a buffer at a time on a background thread,
+after the voice and pitch and before the gain and mute, for recordings and streams that start
+afterwards. onAudioStarted gives each one's rate and channel count, so an effect starts afresh, and
+onAudioStopped follows its last buffer.
+```java
+mCameraView.setAudioProcessor(new AudioProcessor() {
+  @Override public void onProcessAudio(short[] samples, int offset, int count) {
+    for (int i = offset; i < offset + count; i++) {
+      if (Math.abs(samples[i]) < 300) samples[i] = 0; // a simple noise gate
+    }
+  }
+});
+```
 
 
 Controlling the camera
@@ -656,7 +706,9 @@ mCameraView.setOnCameraStateChangedListener(listener);
 setAspectRatio(AspectRatio) sets the shape of pictures and recordings, apart from the preview,
 which keeps filling the view. AUTO, the default, leaves it to matchPreviewAspectRatio as before;
 VIEW takes the view's shape; RATIO_4_3 and RATIO_16_9 take the largest size of that shape the
-quality allows.
+quality allows. RATIO_1_1 takes a picture at 4:3 and crops it to its centre square; a recording
+stays 4:3, and so does an Ultra HDR picture or a motion photo, whose gain map or clip a crop would
+lose.
 
 ### Zoom
 Zoom is a ratio in the camera's own terms, where 1 is the main lens. getMinZoomRatio is below 1 on
@@ -680,6 +732,21 @@ wherever it has got to.
 
 setZoomLevel and getZoomLevel cover the same range as a position from 0 to getMaxZoomLevel, on a
 log scale, for a slider.
+
+### Lenses
+getLenses lists the physical lenses behind the camera in use, widest first, from Android 9: its
+ultra-wide, main lens and telephoto, each with its zoom ratio, its focal length and its 35
+mm-equivalent focal length. It is empty where there is no choice. setLens draws the preview,
+pictures and recordings from that lens alone, and the zoom stays at the lens's own ratio until
+setLens(null) lets the camera switch lenses as it zooms again.
+```java
+for (CameraLens lens : mCameraView.getLenses()) {
+  Button button = new Button(context);
+  button.setText(lens.getEquivalentFocalLength() + " mm");
+  button.setOnClickListener(v -> mCameraView.setLens(lens));
+  lensBar.addView(button);
+}
+```
 
 ### Focus
 Tapping the preview focuses the camera there. CameraView draws nothing for it, because an app with
@@ -905,12 +972,14 @@ the top of the preview, the recording and the picture, and left stays left, from
 and however the phone is held; only the camera's own frame turns and mirrors to match the preview.
 frame.getWidth and frame.getHeight are the size of that upright picture.
 
-A Look is a finished filter: a colour grade from a matrix, tone curves and a .cube lookup table,
-then a vignette and film grain. LookFilter draws one live, and the grain moves as film's does.
-setIntensity takes it from none to full.
+A Look is a finished filter: halation, the warm glow film shows around bright lights, then a
+colour grade from a matrix, tone curves and a .cube lookup table, then a vignette and film grain.
+LookFilter draws one live, and the grain moves as film's does. setIntensity takes it from none to
+full.
 ```java
 ColorLut lut = ColorLut.fromCube(getAssets().open("film.cube"));
 Look look = new Look.Builder()
+    .setHalation(0.6f, 0.02f)
     .setToneCurve(ToneCurve.fade(0.3f))
     .setLut(lut)
     .setVignette(0.4f, 0.5f)
@@ -1090,6 +1159,40 @@ picture and give that to the edit as its overlay.
 Bitmap overlay = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
 translated.draw(new Canvas(overlay));
 PictureEdits edits = new PictureEdits.Builder().setOverlay(overlay).build();
+```
+
+### Suggestions
+setDetections notices codes and documents while a shot is framed, and the listener hears what's in
+view, each thing once, with its corners on the view. Give it actions and the camera draws them
+beside the thing, as the barcode highlight does: brackets of light on its corners and round buttons
+with your icons. One thing's actions are out at a time, with those of anything it lies on; they
+follow it, subtle, while the camera moves, settle once it holds still, and go back into it when it
+leaves view. Titles are read out by accessibility services; an item's intent opens when the press
+isn't handled.
+```java
+mCameraView.setDetections(Suggestion.BARCODE | Suggestion.DOCUMENT);
+mCameraView.addSuggestionListener(suggestions -> { ... });
+mCameraView.setSuggestionActionCallback(new CameraView.SuggestionActionCallback() {
+  @Override public void onCreateSuggestionActions(Suggestion suggestion, Menu menu) {
+    if (suggestion.getKind() == Suggestion.DOCUMENT) {
+      menu.add(Menu.NONE, R.id.scan, 0, R.string.scan).setIcon(R.drawable.ic_scan);
+    }
+  }
+  @Override public boolean onSuggestionActionClicked(Suggestion suggestion, MenuItem item) { ... }
+});
+```
+In Compose, set CameraSettings.detections and pass onSuggestions, onCreateSuggestionActions and
+onSuggestionActionClicked to Camera.
+
+Add Suggestion.TEXT, with an ML Kit text model in your dependencies, and the text on a page, card or
+sticker is a suggestion too: getText() is what it reads, getWifiNetwork() the network a sticker
+names. Its menu already holds the system's own actions on the phone numbers, addresses and links in
+it, such as Call and Map, after yours.
+```java
+if (suggestion.getKind() == Suggestion.TEXT && suggestion.getWifiNetwork() != null) {
+  menu.add(Menu.NONE, R.id.join, 0, R.string.join).setIcon(R.drawable.ic_wifi)
+      .setIntent(suggestion.getWifiNetwork().createJoinIntent());
+}
 ```
 
 ### Faces
@@ -1523,18 +1626,39 @@ cubic in, out or in-out, or a spring.
 ```java
 mOverlayView.setTime(player.getCurrentPosition(), TimeUnit.MILLISECONDS);
 ```
-A recording from CameraView can be steadied from the camera's motion recorded with it: the shake
-is taken out and the intended movement kept, with each frame cropped by 5% on every side.
+A video can be steadied: the shake is taken out and the intended movement kept, with each frame
+cropped by 5% on every side.
 ```java
 new VideoEdits.Builder().setStabilized(true).build();
+```
+A recording from CameraView is steadied from the camera's motion recorded with it. A video
+without that motion, such as one from another camera app, is steadied from its own frames
+instead. The motion between frames is measured in the picture, which is less exact: a subject
+moving across most of the frame is taken for the camera. The clip is read through once before
+the export starts, so the export takes a few times as long.
+
+The edited video keeps the recording's codec where it can. Ask for another, one of
+getSupportedVideoCodecs, or a bit rate, and it is re-encoded: into HEVC, say, or smaller to share.
+Where this device has no encoder for the codec asked, it writes one it has, and the listener's
+onVideoEdited(File, VideoCodec) says which.
+```java
+new VideoEdits.Builder()
+    .setVideoCodec(CameraView.VideoCodec.HEVC)
+    .setVideoBitRate(4_000_000)
+    .build();
 ```
 The recorded voice can be pitched up or down, and turned into a robot, an echo or a phone call,
 keeping its pace.
 ```java
 new VideoEdits.Builder()
     .setPitch(1.5f)
-    .setVoice(VideoEdits.VOICE_ROBOT)
+    .setVoice(CameraView.VOICE_ROBOT)
     .build();
+```
+The same AudioProcessor changes an export's sound, once the clips are joined and any music is
+mixed in.
+```java
+new VideoEdits.Builder().setAudioProcessor(noiseGate).build();
 ```
 
 
@@ -1737,16 +1861,13 @@ slowdown sooner.
 ```java
 stream.reportVideoReceived(totalBytesReceived);
 ```
-The voice a stream sends can be changed as it is spoken, into a robot, an echo or a phone call,
-the same voices a video export offers. It keeps its timing, so it stays in step with the picture.
-```java
-new VideoStream.Params.Builder().setVoice(VideoStream.VOICE_ROBOT).build();
-```
-Its pitch can be raised or lowered as it is spoken, up to an octave either way, keeping its pace.
-This delays the sound by a few tens of milliseconds.
-```java
-new VideoStream.Params.Builder().setPitch(1.5f).build();
-```
+A stream carries on through a lens switch: the new lens's picture follows in the same stream, at
+the stream's size and the right way up, from a key frame, so whoever plays it goes on playing.
+A stream sends the voice, pitch and audio processor the camera is set to as it starts, from the
+input and in the direction it is set to, and takes its gain, mute, wind reduction and level listener
+as they change (see [Sound](#sound)), as a recording does. It keeps its timing, so it stays in
+step with the picture.
+
 In Compose, pass the same parameters to `cameraController.stream(params)`.
 
 

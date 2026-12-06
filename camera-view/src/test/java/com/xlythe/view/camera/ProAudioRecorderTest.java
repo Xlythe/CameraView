@@ -172,12 +172,12 @@ public class ProAudioRecorderTest {
         AtomicLong heard = new AtomicLong();
         audio.setLevelListener((peak, rms) -> heard.incrementAndGet());
         AtomicBoolean stall = new AtomicBoolean();
-        audio.addProcessor(new PcmProcessor() {
+        audio.addProcessor(new AudioProcessor() {
             @Override
-            public void configure(int sampleRate, int channelCount) {}
+            public void onAudioStarted(int sampleRate, int channelCount) {}
 
             @Override
-            public void process(@NonNull short[] samples, int offset, int count) {
+            public void onProcessAudio(@NonNull short[] samples, int offset, int count) {
                 if (stall.getAndSet(false)) {
                     try {
                         Thread.sleep(1_000);

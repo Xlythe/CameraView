@@ -12,6 +12,7 @@ import android.graphics.Matrix;
 import android.media.FakeImage;
 import android.media.Image;
 import android.media.ImageReader;
+import android.os.Looper;
 import android.util.Size;
 import android.view.Surface;
 
@@ -69,7 +70,7 @@ public class FrameStreamTest {
      * stream is the one calling attachSurface, so a backend that asked on the caller's thread
      * would deadlock. Real backends ask from their camera thread.</p>
      */
-    private static final class FakeCanvas implements VideoRecorder.Canvas {
+    private static class FakeCanvas implements VideoRecorder.Canvas {
         private final int mWidth;
         private final int mHeight;
         private final int mOrientation;
@@ -285,6 +286,32 @@ public class FrameStreamTest {
         assertTrue("the backend has to be told the surface is going",
                 canvas.detached.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         assertFalse(stream.isAnalyzing());
+    }
+
+    /**
+     * Closed on the main thread, the stream lets the camera go before close() returns, so a
+     * session rebuilt without it is on its way before anything asked for next. The pump's own
+     * detach waits on the main thread, which close() holds while it waits for the pump.
+     */
+    @Test
+    public void closingOnTheMainThreadLetsTheCameraGoAtOnce() throws Exception {
+        List<Thread> detachedOn = new CopyOnWriteArrayList<>();
+        FakeCanvas canvas = new FakeCanvas(640, 480, 0, false) {
+            @Override
+            public void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+                detachedOn.add(Thread.currentThread());
+                super.detachSurface(surfaceProvider);
+            }
+        };
+        FrameStream stream = start(canvas, frame -> {}, new FrameStream.Params());
+        awaitReader(canvas);
+        assertSame("the test runs on the main thread", Looper.getMainLooper().getThread(),
+                Thread.currentThread());
+
+        stream.close();
+
+        assertFalse("told before close() returned", detachedOn.isEmpty());
+        assertSame("by the main thread itself", Thread.currentThread(), detachedOn.get(0));
     }
 
     @Test
@@ -627,6 +654,36 @@ public class FrameStreamTest {
     }
 
     /**
+     * Once the stream stops, a frame handed over goes straight back, even while the backend is
+     * still letting go of the surface, which can take a while.
+     */
+    @Test
+    public void aFrameHandedOverWhileTheBackendLetsGoGoesStraightBack() throws Exception {
+        HandingCanvas canvas = new HandingCanvas();
+        CountDownLatch letGo = new CountDownLatch(1);
+        canvas.holdDetach = letGo;
+        FrameCollector frames = new FrameCollector();
+        FrameStream stream = start(canvas, frames, new FrameStream.Params());
+        FrameStream.FrameSurfaceProvider provider = canvas.awaitProvider();
+        Release first = new Release();
+        provider.offerFrame(FakeImage.yuv(320, 240), 0, false, first);
+        frames.await(1);
+        assertTrue(first.await(1));
+
+        stream.close();
+        assertTrue("the backend is told the stream is going",
+                canvas.detached.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        Release during = new Release();
+        provider.offerFrame(FakeImage.yuv(320, 240), 0, false, during);
+        int released = during.count();
+        letGo.countDown();
+
+        assertEquals("a frame handed over while the backend lets go goes straight back",
+                1, released);
+        assertEquals("and is not analyzed", 1, frames.count());
+    }
+
+    /**
      * A backend that moves between the surface and reading frames itself, as CameraX does when
      * analysis takes over the stream for a recording and gives it back after, keeps the frames
      * coming from both, each labelled as its source said. The reader stays open while frames are
@@ -669,6 +726,8 @@ public class FrameStreamTest {
         private final CountDownLatch mAttached = new CountDownLatch(1);
         /** Counted down once the stream detaches. */
         final CountDownLatch detached = new CountDownLatch(1);
+        /** Holds the detach until counted down, as a backend slow to let go does, or null. */
+        volatile CountDownLatch holdDetach;
 
         @Override
         public void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
@@ -679,6 +738,10 @@ public class FrameStreamTest {
         @Override
         public void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
             detached.countDown();
+            CountDownLatch hold = holdDetach;
+            if (hold != null) {
+                awaitQuietly(hold);
+            }
         }
 
         /** The provider the stream attached, which a frame stream's always is. */

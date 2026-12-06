@@ -21,8 +21,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.toArgb
+import com.xlythe.view.camera.CameraLens
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.ICameraModule
+import com.xlythe.view.camera.Suggestion
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.nanoseconds
 
@@ -257,22 +259,23 @@ class CameraSettings {
     var exposureTime by mutableStateOf<Duration?>(null)
 
     /**
-     * The sound input recordings are made from, one of [CameraState.audioInputs], or null for the
-     * microphone the camera chooses. Read as each recording starts. It is saved by its id, which
-     * finds it again after a rotation while it stays connected.
+     * The sound input recordings and streams are made from, one of [CameraState.audioInputs], or
+     * null for the microphone the camera chooses. Read as each recording and stream starts. It is
+     * saved by its id, which finds it again after a rotation while it stays connected.
      */
     var audioInput by mutableStateOf<AudioDeviceInfo?>(null)
 
     /**
-     * The level recordings are made at, in dB from -60 to 30; 0 records the sound as the
-     * microphone gives it. Gain, [audioMuted], [windNoiseReductionEnabled] and an onAudioLevel
-     * callback each reach a recording already running if one of them was in use as it started.
+     * The level recordings and streams are made at, in dB from -60 to 30; 0 records the sound as
+     * the microphone gives it. Gain, [audioMuted], [windNoiseReductionEnabled] and an onAudioLevel
+     * callback each reach a stream already running, and a recording if one of them was in use as
+     * it started.
      */
     @get:FloatRange(from = -60.0, to = 30.0)
     @setparam:FloatRange(from = -60.0, to = 30.0)
     var audioGain by mutableFloatStateOf(0f)
 
-    /** Whether recordings are silenced, keeping their sound track. */
+    /** Whether recordings and streams are silenced, keeping their sound. */
     var audioMuted by mutableStateOf(false)
 
     /**
@@ -280,6 +283,34 @@ class CameraSettings {
      * [CameraState.isWindNoiseReductionSupported].
      */
     var windNoiseReductionEnabled by mutableStateOf(false)
+
+    /**
+     * The voice the camera's microphone feeds: [CameraView.VOICE_NONE] for the voice as spoken,
+     * or a robot, an echo or a phone line, the same voices a video export gives. Read as each
+     * recording and each stream from [CameraController.stream] starts.
+     */
+    @get:CameraView.Voice
+    @setparam:CameraView.Voice
+    var voice by mutableIntStateOf(CameraView.VOICE_NONE)
+
+    /**
+     * The pitch of the voice the camera's microphone feeds, from [CameraView.MIN_PITCH] to
+     * [CameraView.MAX_PITCH]: 2 is an octave up, 0.5 an octave down, 1 the voice as spoken.
+     * [voice] is applied to the pitched sound. Read as each recording and each stream starts.
+     */
+    @get:FloatRange(from = 0.5, to = 2.0)
+    @setparam:FloatRange(from = 0.5, to = 2.0)
+    var pitch by mutableFloatStateOf(1f)
+
+    /**
+     * Which way the microphone listens for recordings and streams:
+     * [CameraView.MICROPHONE_DIRECTION_CAMERA] the way the camera faces, or towards or away from
+     * the user, on a camera with [CameraState.isMicrophoneDirectionSupported]. Read as each
+     * recording and stream starts.
+     */
+    @get:CameraView.MicrophoneDirection
+    @setparam:CameraView.MicrophoneDirection
+    var microphoneDirection by mutableIntStateOf(CameraView.MICROPHONE_DIRECTION_CAMERA)
 
     /** The id of the input saved with the settings, found again once a camera shows them. */
     private var restoredAudioInputId: Int? = null
@@ -381,6 +412,21 @@ class CameraSettings {
      */
     var focusPeakingColor by mutableStateOf(Color.Unspecified)
 
+    /**
+     * The lens every stream comes from, one of [CameraState.lenses], or null for the camera to
+     * switch lenses as it zooms. See [CameraView.setLens].
+     */
+    var lens by mutableStateOf<CameraLens?>(null)
+
+    /**
+     * What the camera notices while a shot is framed, for [Camera]'s onSuggestions: any of
+     * [Suggestion.BARCODE], [Suggestion.DOCUMENT] and [Suggestion.TEXT], or 0 for nothing. See
+     * [CameraView.setDetections].
+     */
+    @get:Suggestion.Kind
+    @setparam:Suggestion.Kind
+    var detections by mutableIntStateOf(0)
+
     companion object {
         /** Where zebra stripes start unless [zebraThreshold] says otherwise. */
         const val DEFAULT_ZEBRA_THRESHOLD = 0.95f
@@ -421,6 +467,10 @@ class CameraSettings {
                     it.photoMode.name,
                     it.focusDistance, it.focusPeakingEnabled,
                     if (it.focusPeakingColor.isSpecified) it.focusPeakingColor.toArgb() else null,
+                    it.voice, it.pitch,
+                    it.lens,
+                    it.detections,
+                    it.microphoneDirection,
                 )
             },
             restore = { saved ->
@@ -485,6 +535,11 @@ class CameraSettings {
                     focusDistance = saved[56] as Float?
                     focusPeakingEnabled = saved[57] as Boolean
                     focusPeakingColor = (saved[58] as Int?)?.let { Color(it) } ?: Color.Unspecified
+                    voice = saved[59] as Int
+                    pitch = saved[60] as Float
+                    lens = saved[61] as CameraLens?
+                    detections = saved[62] as Int
+                    microphoneDirection = saved[63] as Int
                 }
             },
         )

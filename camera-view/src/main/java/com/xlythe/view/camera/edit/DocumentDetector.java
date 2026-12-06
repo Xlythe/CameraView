@@ -6,6 +6,7 @@ import android.graphics.Color;
 import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
 
 import java.util.ArrayDeque;
@@ -26,11 +27,16 @@ import java.util.Map;
  * the picture; its corners are the four points of its outline that enclose the most area. A bar
  * is a band from the picture's edge whose rows are mostly one colour, which ends sharply, read
  * at full size.</p>
+ *
+ * <p>The camera's framing analysis reads pages from its frames' brightness through
+ * {@link #find(int[], int, int)}, shrunk to the same size.</p>
+ *
+ * @hide
  */
-final class DocumentDetector {
-    /** The longest side the picture is shrunk to. */
-    @VisibleForTesting
-    static final int SIZE = 256;
+@RestrictTo(RestrictTo.Scope.LIBRARY)
+public final class DocumentDetector {
+    /** The longest side the picture is shrunk to, and the most a brightness image passed in has. */
+    public static final int SIZE = 256;
 
     /** The least share of the picture a page takes. */
     private static final float MIN_PAGE_SHARE = 0.08f;
@@ -82,9 +88,24 @@ final class DocumentDetector {
             int c = pixels[i];
             luma[i] = (Color.red(c) * 299 + Color.green(c) * 587 + Color.blue(c) * 114) / 1000;
         }
+        Page page = find(luma, width, height);
+        return page == null ? null : page.corners;
+    }
+
+    /**
+     * The page or card in a brightness image no more than {@link #SIZE} pixels across, or null
+     * if there is none to find.
+     *
+     * @param luma each pixel's brightness, 0 to 255, row by row
+     */
+    @AnyThread
+    @Nullable
+    public static Page find(@NonNull int[] luma, int width, int height) {
         int threshold = otsu(luma);
         float[] best = null;
         int bestArea = 0;
+        float bestFill = 0;
+        boolean bestBright = false;
         for (int bright = 0; bright < 2; bright++) {
             boolean[] mask = new boolean[luma.length];
             for (int i = 0; i < luma.length; i++) {
@@ -107,8 +128,68 @@ final class DocumentDetector {
             }
             best = quad;
             bestArea = area;
+            bestFill = (float) Math.min(1, area / areaOf(quad));
+            bestBright = bright == 1;
         }
-        return best == null ? null : toFractions(best, width, height);
+        if (best == null) {
+            return null;
+        }
+        float[] fractions = toFractions(best, width, height);
+        if (fractions == null) {
+            return null;
+        }
+        return new Page(fractions, bestFill, contrast(luma, threshold, bestBright));
+    }
+
+    /**
+     * How far apart the page's shade and its surroundings' are, from 0 to 1: the mean brightness
+     * on the page's side of the threshold against the mean on the other.
+     */
+    private static float contrast(@NonNull int[] luma, int threshold, boolean brightPage) {
+        long pageSum = 0;
+        long restSum = 0;
+        int pageCount = 0;
+        int restCount = 0;
+        for (int value : luma) {
+            if ((value > threshold) == brightPage) {
+                pageSum += value;
+                pageCount++;
+            } else {
+                restSum += value;
+                restCount++;
+            }
+        }
+        if (pageCount == 0 || restCount == 0) {
+            return 0f;
+        }
+        return Math.abs(pageSum / (float) pageCount - restSum / (float) restCount) / 255f;
+    }
+
+    /**
+     * A page found in a brightness image, and how cleanly it stands out.
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public static final class Page {
+        /** Its corners as fractions of the image, clockwise from the top left, each x then y. */
+        @NonNull
+        public final float[] corners;
+
+        /**
+         * How much of what its corners enclose the page fills, from 0.85, the least a page
+         * found has, to 1: a true four-sided page fills nearly all of it.
+         */
+        public final float fill;
+
+        /** How far apart its shade and its surroundings' are, from 0 to 1. */
+        public final float contrast;
+
+        Page(@NonNull float[] corners, float fill, float contrast) {
+            this.corners = corners;
+            this.fill = fill;
+            this.contrast = contrast;
+        }
     }
 
     /**

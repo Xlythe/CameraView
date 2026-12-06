@@ -119,6 +119,7 @@ class PreviewSession extends SessionImpl {
         CaptureRequest.Builder builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
         builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
         applyAeMode(builder, true /* withFlashStrategy */);
+        applyAeTargetFpsRange(builder);
         applyManualExposure(builder, PREVIEW_FRAME_NANOS);
         applyExposureCompensation(builder);
         applyManualFocus(builder);
@@ -196,8 +197,28 @@ class PreviewSession extends SessionImpl {
         }
 
         private List<Size> getSizes(StreamConfigurationMap map) {
-            Size[] supported = map.getOutputSizes(SurfaceTexture.class);
+            Size[] supported = mCameraView.outputSizes(Camera2Quirks.Output.PRIVATE,
+                    map.getOutputSizes(SurfaceTexture.class));
             return filter(supported, mCameraView.getPreviewSizeCap(Arrays.asList(supported)));
+        }
+
+        /**
+         * The size the preview takes: the one it is required to be, or on a phone whose outputs
+         * are cropped at other sizes the one CameraX tested there, or else the best for the view.
+         */
+        private Size chooseSize(StreamConfigurationMap map) {
+            if (mRequiredSize != null) {
+                return mRequiredSize;
+            }
+            Size verified = mCameraView.verifiedSize(Camera2Quirks.Output.PRIVATE);
+            if (verified != null) {
+                return verified;
+            }
+            // In the frame's orientation: a portrait view on a landscape sensor otherwise asks
+            // for a stream taller than the sensor's, and on some phones the size that stands in
+            // is a cropped one, showing less than the camera's frames do.
+            Size view = mCameraView.viewSizeInFrame();
+            return chooseOptimalSize(getSizes(map), view.getWidth(), view.getHeight());
         }
 
         private Surface mSurface;
@@ -238,8 +259,7 @@ class PreviewSession extends SessionImpl {
         void initialize(StreamConfigurationMap map, boolean recordsHdr, boolean framesHdr,
                 boolean hlgIntoEffect) {
             if (DEBUG) Log.d(TAG, "Initializing PreviewSession");
-            super.initialize(mRequiredSize != null ? mRequiredSize
-                    : chooseOptimalSize(getSizes(map), mCameraView.getWidth(), mCameraView.getHeight()));
+            super.initialize(chooseSize(map));
 
             SurfaceTexture texture = mCameraView.getSurfaceTexture();
             if (texture == null) {

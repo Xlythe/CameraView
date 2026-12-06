@@ -1,10 +1,11 @@
 package com.xlythe.sample.camera;
 
-import android.annotation.SuppressLint;
+import android.Manifest;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -20,6 +21,10 @@ import androidx.annotation.DrawableRes;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.StringRes;
+import androidx.core.content.ContextCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import com.xlythe.fragment.camera.CameraFragment;
 import com.xlythe.view.camera.Barcode;
@@ -28,8 +33,9 @@ import com.xlythe.view.camera.CameraView;
 import java.util.List;
 
 /**
- * QrCodeFragment demonstrates integrated barcode and QR code scanning using CameraView.
- * The library abstracts ML Kit barcode scanning directly into the camera lifecycle.
+ * A scanner, as a scanner app has. CameraFragment opens the camera; the library's barcode
+ * highlight follows each code it finds and lifts the one that holds still, or is tapped, with
+ * round actions beside it, and the card says what the lifted code holds.
  */
 public class QrCodeFragment extends CameraFragment {
     /** The action that suits what a code holds: open its link, call its number, and so on. */
@@ -39,8 +45,13 @@ public class QrCodeFragment extends CameraFragment {
     /** Shares what a code says. */
     private static final int ACTION_SHARE = Menu.FIRST + 2;
 
+    /** The camera, which scans and draws the highlight. */
     private CameraView mCameraView;
+
+    /** Says what the lifted code holds. */
     private View mSuggestionCard;
+
+    /** The card's text. */
     private TextView mSuggestionText;
 
     @Override
@@ -50,6 +61,16 @@ public class QrCodeFragment extends CameraFragment {
         mSuggestionCard = view.findViewById(R.id.suggestion_card);
         mSuggestionText = view.findViewById(R.id.suggestion_text);
         view.findViewById(R.id.suggestion_close).setOnClickListener(v -> closeSuggestion());
+        // The preview runs under the system bars; the hint and the card stay clear of them.
+        View controls = view.findViewById(R.id.scan_controls);
+        int padding = controls.getPaddingLeft();
+        ViewCompat.setOnApplyWindowInsetsListener(controls, (v, windowInsets) -> {
+            Insets insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars()
+                    | WindowInsetsCompat.Type.displayCutout());
+            v.setPadding(padding + insets.left, padding + insets.top,
+                    padding + insets.right, padding + insets.bottom);
+            return windowInsets;
+        });
         return view;
     }
 
@@ -59,10 +80,12 @@ public class QrCodeFragment extends CameraFragment {
      * once it holds still or is tapped. That's when the card says what the code holds, and the
      * actions for it float beside the code itself. Both go when the code is put back.
      */
-    @SuppressLint("MissingPermission")
     @Override
     public void onCameraOpened() {
-        if (Build.VERSION.SDK_INT >= 19) {
+        // CameraFragment showed the camera once it was granted, but it can be revoked while the
+        // app is in the background.
+        if (Build.VERSION.SDK_INT >= 19 && ContextCompat.checkSelfPermission(requireContext(),
+                Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             mCameraView.enterBarcodeScanner(new CameraView.BarcodeDetectorListener() {
                 @Override
                 public void onBarcodeFound(List<Barcode> barcodes) {
@@ -114,8 +137,8 @@ public class QrCodeFragment extends CameraFragment {
             primary(menu, R.string.qr_action_open, R.drawable.ic_open_in_new,
                     new Intent(Intent.ACTION_VIEW, Uri.parse(url.getUrl())));
         } else if (wifi != null && wifi.getSsid() != null) {
-            // Joining is the app's to do, in onAction.
-            primary(menu, R.string.qr_action_wifi, R.drawable.ic_wifi, null);
+            // The system's own panel saves the network, filled in.
+            primary(menu, R.string.qr_action_wifi, R.drawable.ic_wifi, wifi.createJoinIntent());
         } else if (phone != null && phone.getNumber() != null) {
             primary(menu, R.string.qr_action_call, R.drawable.ic_call,
                     new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + phone.getNumber())));
@@ -150,8 +173,8 @@ public class QrCodeFragment extends CameraFragment {
     }
 
     /**
-     * Takes an action on the chosen code, which then goes back. Copying and joining a network
-     * are handled here; the rest open what their intents name, which the library starts.
+     * Takes an action on the chosen code, which then goes back. Copying is handled here; the rest
+     * open what their intents name, which the library starts.
      */
     private boolean onAction(@NonNull Barcode barcode, @NonNull MenuItem item) {
         closeSuggestion();
@@ -159,11 +182,6 @@ public class QrCodeFragment extends CameraFragment {
             ClipboardManager clipboard = (ClipboardManager) requireContext().getSystemService(Context.CLIPBOARD_SERVICE);
             clipboard.setPrimaryClip(ClipData.newPlainText(null, text(barcode)));
             Toast.makeText(requireContext(), R.string.qr_copied, Toast.LENGTH_SHORT).show();
-            return true;
-        }
-        Barcode.WiFi wifi = barcode.getWifi();
-        if (item.getItemId() == ACTION_PRIMARY && item.getIntent() == null && wifi != null) {
-            Toast.makeText(requireContext(), getString(R.string.qr_joining_wifi, wifi.getSsid()), Toast.LENGTH_SHORT).show();
             return true;
         }
         return false;

@@ -17,6 +17,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
+import java.util.Random;
 
 /**
  * Recordings made on the device under test with its own encoder: grey, with a white bar along
@@ -47,6 +48,16 @@ final class VideoEditSyntheticRecording {
      */
     static boolean write(@NonNull File file, @NonNull String mime, int width, int height,
             int fps, int frames, int rotation) throws IOException {
+        return write(file, mime, width, height, fps, frames, rotation, false);
+    }
+
+    /**
+     * Writes a recording as {@link #write(File, String, int, int, int, int, int)} does, or, when
+     * {@code noisy}, one whose grey is speckled with fresh noise every frame, which no encoder
+     * can squeeze below the bit rate it is given, so an encoder's rate shows in its file.
+     */
+    static boolean write(@NonNull File file, @NonNull String mime, int width, int height,
+            int fps, int frames, int rotation, boolean noisy) throws IOException {
         MediaFormat format = MediaFormat.createVideoFormat(mime, width, height);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
@@ -88,7 +99,7 @@ final class VideoEditSyntheticRecording {
                             if (image == null) {
                                 throw new IOException(name + " gave no input image");
                             }
-                            draw(image, queued);
+                            draw(image, queued, noisy);
                             codec.queueInputBuffer(in, 0, size, timeUs, 0);
                             queued++;
                         }
@@ -124,8 +135,8 @@ final class VideoEditSyntheticRecording {
         return true;
     }
 
-    /** Draws frame n: grey, with the bar at 4(n + 1) pixels across. */
-    private static void draw(@NonNull Image image, int n) {
+    /** Draws frame n: grey, speckled when noisy, with the bar at 4(n + 1) pixels across. */
+    private static void draw(@NonNull Image image, int n, boolean noisy) {
         Rect crop = image.getCropRect();
         int width = crop.width();
         int height = crop.height();
@@ -137,9 +148,19 @@ final class VideoEditSyntheticRecording {
         for (int x = barLeft; x < barLeft + BAR_STEP && x < width; x++) {
             barred[x] = WHITE;
         }
+        Random noise = new Random(n);
+        byte[] speckled = new byte[width];
         for (int y = 0; y < height; y++) {
             boolean bar = y >= BAR_TOP && y < BAR_TOP + 20;
-            putRow(luma, crop.left, crop.top + y, bar ? barred : grey);
+            byte[] row = bar ? barred : grey;
+            if (noisy) {
+                for (int x = 0; x < width; x++) {
+                    speckled[x] = (byte) Math.max(16,
+                            Math.min(235, (row[x] & 0xFF) + noise.nextInt(64) - 32));
+                }
+                row = speckled;
+            }
+            putRow(luma, crop.left, crop.top + y, row);
         }
         byte[] neutral = new byte[width / 2];
         Arrays.fill(neutral, NEUTRAL);
