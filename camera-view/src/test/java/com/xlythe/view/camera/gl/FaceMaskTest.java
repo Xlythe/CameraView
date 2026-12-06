@@ -46,7 +46,7 @@ public class FaceMaskTest {
     public void setUp() {
         ShadowRecordingGles20.reset();
         frame = new GlFrame(new OesTextureProgram());
-        frame.set(CAMERA_TEXTURE, GlMath.identity(), 1080, 1920, 5_000L,
+        frame.set(CAMERA_TEXTURE, GlMath.identity(), GlMath.identity(), null, 1080, 1920, 5_000L,
                 new int[] {0, 0, 1080, 1920});
         texture = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
         mask = new FaceMask(texture);
@@ -448,7 +448,7 @@ public class FaceMaskTest {
         int depth = ShadowRecordingGles20.renderbufferFormats().keySet().iterator().next();
         int framebuffer = ShadowRecordingGles20.elementDraws().get(1).framebuffer;
 
-        frame.set(CAMERA_TEXTURE, GlMath.identity(), 720, 1280, 5_000L,
+        frame.set(CAMERA_TEXTURE, GlMath.identity(), GlMath.identity(), null, 720, 1280, 5_000L,
                 new int[] {0, 0, 720, 1280});
         mask.onDrawFrame(frame);
         assertTrue("a new size remakes it", ShadowRecordingGles20.isFramebufferDeleted(

@@ -19,6 +19,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -204,5 +205,10 @@ class ComposeControllersTest {
         controller.setSubjectTrackingListener({ heard.add("tracked") }, { heard.add("lost") })
         controller.setSubjectTrackingListener(null)
         assertTrue(heard.isEmpty())
+
+        // A controller written before AR existed still compiles, and declines it.
+        assertFalse(controller.enterAr())
+        controller.exitAr()
+        assertNull(controller.addArAnchor(0f, 0f))
     }
 }

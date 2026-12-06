@@ -56,6 +56,7 @@ import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensGeometry;
+import com.xlythe.view.camera.LensOptics;
 import com.xlythe.view.camera.ManualExposure;
 import com.xlythe.view.camera.MeteringAreas;
 import com.xlythe.view.camera.SegmentationAnalyzer;
@@ -423,6 +424,12 @@ public class Camera2Module extends ICameraModule {
     private boolean mGlUnavailable;
 
     /**
+     * The open camera's calibration and zoom, for a renderer to project with. Kept up to date
+     * whether or not anything is drawing, so an effect that starts later finds it ready.
+     */
+    private final LensOptics.Geometry mLensGeometry = new LensOptics.Geometry();
+
+    /**
      * Whether the recording being made, or the last one made, is mirrored in the file.
      *
      * <p>Decided by each recording rather than once for the camera, because a front recording
@@ -506,8 +513,7 @@ public class Camera2Module extends ICameraModule {
             return false;
         }
         FrameRenderer renderer = effectRenderer();
-        CameraTextureProvider provider = getDrawingTextureProvider();
-        boolean wanted = renderer != null || provider != null;
+        boolean wanted = wantsEffect();
         boolean hdrAllowed = wanted && allowsHdrEffect();
         boolean log = hdrAllowed && getDynamicRange() == CameraView.DynamicRange.LOG;
         FrameRenderThread running = mEffect;
@@ -527,8 +533,7 @@ public class Camera2Module extends ICameraModule {
         }
         if (wanted) {
             FrameRenderThread effect = new FrameRenderThread("CameraViewCamera2Renderer");
-            effect.setCameraTextureProvider(provider);
-            effect.setFrameRenderer(renderer);
+            configureEffect(effect);
             effect.setHdrInputAllowed(hdrAllowed);
             effect.setLogEncoding(log);
             if (effect.start()) {
@@ -548,6 +553,51 @@ public class Camera2Module extends ICameraModule {
         // going to the outgoing session, which has the other output.
         mAwaitingStillSession = true;
         return true;
+    }
+
+    /** Whether the frames have to go through GL, which they do while anything draws them. */
+    @MainThread
+    boolean wantsEffect() {
+        return effectRenderer() != null || getDrawingTextureProvider() != null;
+    }
+
+    /** Readies a pipeline that has not started yet, which is when its texture is decided. */
+    @MainThread
+    void configureEffect(@NonNull FrameRenderThread effect) {
+        effect.setCameraTextureProvider(getDrawingTextureProvider());
+        effect.setFrameRenderer(effectRenderer());
+        effect.setGeometrySource(mLensGeometry);
+    }
+
+    /**
+     * The session a camera runs while it is not recording: the preview and pictures, beside the
+     * attached stream if one is.
+     */
+    @MainThread
+    @NonNull
+    Session createIdleSession() {
+        return newPictureSession();
+    }
+
+    /**
+     * What the camera device reports to, given the callback this module would use. A camera
+     * shared with another client wraps it in that client's.
+     */
+    @NonNull
+    CameraDevice.StateCallback wrapDeviceCallback(@NonNull CameraDevice.StateCallback callback) {
+        return callback;
+    }
+
+    /** The open camera, or null while none is. */
+    @Nullable
+    CameraDevice getCameraDevice() {
+        return mCameraDevice;
+    }
+
+    /** The session the camera is running, or null while none is configured. */
+    @Nullable
+    Session getActiveSession() {
+        return mActiveSession;
     }
 
     /** The pipeline, for the sessions that have to point the camera at it. */
@@ -1057,7 +1107,7 @@ public class Camera2Module extends ICameraModule {
             // A recording keeps its session; the one after it is built to fit. A stream is rebuilt
             // like any other session, as master now does for settings.
             if (mCameraDevice != null && mActiveSession != null && !isRecordingSession()) {
-                setSession(newPictureSession());
+                setSession(createIdleSession());
             }
         }
 
@@ -1161,7 +1211,7 @@ public class Camera2Module extends ICameraModule {
                 mCameraDevice = cameraDevice;
                 Session reopenedFor = mSessionAfterReopen;
                 mSessionAfterReopen = null;
-                setSession(reopenedFor != null ? reopenedFor : newPictureSession());
+                setSession(reopenedFor != null ? reopenedFor : createIdleSession());
             }
 
             @Override
@@ -1214,7 +1264,8 @@ public class Camera2Module extends ICameraModule {
             mBesideOthers = OpenCameras.claim(mHolder, mActiveCamera, concurrentCameraIds())
                     == OpenCameras.BESIDE;
             if (DEBUG) Log.d(TAG, "Opening camera " + mActiveCamera);
-            mCameraManager.openCamera(mActiveCamera, createStateCallback(generation), mHandler);
+            mCameraManager.openCamera(
+                    mActiveCamera, wrapDeviceCallback(createStateCallback(generation)), mHandler);
         } catch (CameraAccessException e) {
             // A camera in use is reported both here and to onError. Retrying moves the generation
             // on, so the onError that follows is ignored as stale.
@@ -1439,6 +1490,7 @@ public class Camera2Module extends ICameraModule {
             if (map == null) {
                 throw new IllegalStateException("Camera has no stream configuration map");
             }
+            mLensGeometry.setCalibration(LensOptics.from(characteristics));
             session.initialize(map);
 
             if (Build.VERSION.SDK_INT >= 31 && session instanceof ExtensionSession) {
@@ -1801,11 +1853,11 @@ public class Camera2Module extends ICameraModule {
      * form of createCaptureSession. The older call is kept for everything else rather than
      * replaced: it is the path every device this library has ever run on uses, and it has nothing
      * to gain from being rewritten for a feature that is not in play.</p>
- *
+     *
      * <p>A slow-motion recording takes a constrained high-speed session instead, which names
      * neither, so it is always sRGB and SDR.</p>
      */
-    private void createCaptureSession(@NonNull Session session,
+    void createCaptureSession(@NonNull Session session,
             @NonNull CameraCaptureSession.StateCallback callback) throws CameraAccessException {
         CameraDevice device = mCameraDevice;
         if (device == null) {
@@ -3128,6 +3180,9 @@ public class Camera2Module extends ICameraModule {
         }
         CameraCharacteristics characteristics =
                 mCameraManager.getCameraCharacteristics(getActiveCamera());
+        // The ratio means the same whether the camera zooms by ratio or by a centred crop, so
+        // that is what a renderer projects with either way.
+        mLensGeometry.setZoomRatio(mZoomRatio);
         if (zoomRatioRange(characteristics) != null) {
             session.setZoomRatio(mZoomRatio);
             session.setCropRegion(null);
@@ -3289,7 +3344,7 @@ public class Camera2Module extends ICameraModule {
         // recording, which a rebuild would end. The session after it is built with the new
         // quality.
         if (mActiveSession != null && !isRecordingSession()) {
-            setSession(newPictureSession());
+            setSession(createIdleSession());
         }
     }
 
@@ -4643,7 +4698,7 @@ public class Camera2Module extends ICameraModule {
                 startPendingBurst();
                 return;
             }
-            setSession(newPictureSession());
+            setSession(createIdleSession());
         });
     }
 
@@ -5260,7 +5315,7 @@ public class Camera2Module extends ICameraModule {
         mIsRecording = false;
         mRecordingPaused = false;
         expectPreviewTransition();
-        setSession(newPictureSession());
+        setSession(createIdleSession());
     }
 
     @Override
@@ -5445,7 +5500,7 @@ public class Camera2Module extends ICameraModule {
         if (mStreamProvider == surfaceProvider) {
             mStreamProvider = null;
             if (!isRecording()) {
-                setSession(newPictureSession());
+                setSession(createIdleSession());
             }
         }
         released.run();
