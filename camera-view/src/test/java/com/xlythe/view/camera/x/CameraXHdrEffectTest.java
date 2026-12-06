@@ -95,7 +95,7 @@ public class CameraXHdrEffectTest {
 
     private FrameEffect create(boolean hdrInputAllowed) {
         FrameEffect effect = FrameEffect.create(FrameEffect.TARGETS, Runnable::run,
-                new LibraryRenderer(), null, hdrInputAllowed, error -> {
+                new LibraryRenderer(), null, null, hdrInputAllowed, error -> {
                     throw new AssertionError("CameraX reported an error", error);
                 });
         assertNotNull("Robolectric's EGL should give the effect a context", effect);

@@ -48,7 +48,8 @@ public class ColorFilterTest {
     public void setUp() {
         ShadowRecordingGles20.reset();
         frame = new GlFrame(new OesTextureProgram());
-        frame.set(CAMERA_TEXTURE, quarterTurn, 640, 480, 1_000L, new int[] {0, 0, 640, 480});
+        frame.set(CAMERA_TEXTURE, quarterTurn, GlMath.identity(), null, 640, 480, 1_000L,
+                new int[] {0, 0, 640, 480});
     }
 
     /** A filter given a matrix is drawn with exactly that matrix. */
@@ -170,7 +171,8 @@ public class ColorFilterTest {
         filter.onRendererStarted();
         filter.onDrawFrame(frame);
         GlFrame hlg = new GlFrame(new OesTextureProgram());
-        hlg.setHlg(77, quarterTurn, 640, 480, 1_000L, new int[] {0, 0, 640, 480});
+        hlg.setHlg(77, quarterTurn, GlMath.identity(), null, 640, 480, 1_000L,
+                new int[] {0, 0, 640, 480});
 
         assertTrue(filter.onDrawFrame(hlg));
 
@@ -201,7 +203,8 @@ public class ColorFilterTest {
         ColorFilter filter = new ColorFilter(ColorMatrix.sepia());
         filter.onRendererStarted();
         GlFrame hlg = new GlFrame(new OesTextureProgram());
-        hlg.setHlg(77, quarterTurn, 640, 480, 1_000L, new int[] {0, 0, 640, 480});
+        hlg.setHlg(77, quarterTurn, GlMath.identity(), null, 640, 480, 1_000L,
+                new int[] {0, 0, 640, 480});
         filter.onDrawFrame(hlg);
         int program = ShadowRecordingGles20.draws().get(0).program;
 
