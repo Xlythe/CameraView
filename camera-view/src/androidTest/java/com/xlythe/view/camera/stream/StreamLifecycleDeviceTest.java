@@ -126,14 +126,14 @@ public final class StreamLifecycleDeviceTest {
     }
 
     /**
-     * Switching lenses mid-stream: the audio carries on, and the video, which belongs to the
-     * session the switch replaces, stops - as it always has, which is why the sample app starts
-     * a new stream when it switches. The new stream is negotiated and arrives.
+     * Switching lenses mid-stream: the audio carries on, and so does the video, now from the new
+     * lens, in the same stream, so the receiver sees no new negotiation and the app starts no new
+     * stream. {@link StreamLensSwitchDeviceTest} checks the frames after the switch on every
+     * backend.
      */
     @Test
-    public void aCameraSwitchKeepsTheAudioAndANewStreamCarriesTheVideo() throws Exception {
+    public void aCameraSwitchKeepsTheAudioAndTheVideo() throws Exception {
         AtomicReference<Receiver> received = new AtomicReference<>();
-        AtomicReference<Receiver> restarted = new AtomicReference<>();
         AtomicLong framesBefore = new AtomicLong();
         AtomicLong audioBefore = new AtomicLong();
         AtomicReference<Boolean> hasFront = new AtomicReference<>(false);
@@ -154,30 +154,18 @@ public final class StreamLifecycleDeviceTest {
             receiver.snapshot("end");
             stream.close();
             receiver.awaitEnd();
-
-            // What the sample app does on a switch.
-            VideoStream again =
-                    onMain(() -> camera.stream(params(VideoStream.getPlaybackCapabilities())));
-            Receiver fresh = new Receiver(again, "after-switch");
-            restarted.set(fresh);
-            SystemClock.sleep(5_000);
-            fresh.snapshot("end");
-            again.close();
-            fresh.awaitEnd();
         });
 
         Assume.assumeTrue("this device has only one camera", hasFront.get());
         Receiver receiver = received.get();
+        long framesAfter = receiver.encodedFrames.get() - framesBefore.get();
         report("camera-switch", receiver + String.format(Locale.US,
                 ", %d frames and %dms of audio in the 4s after the switch",
-                receiver.encodedFrames.get() - framesBefore.get(),
-                receiver.audioMillis() - audioBefore.get()));
-        report("camera-switch-new-stream", restarted.get().toString());
+                framesAfter, receiver.audioMillis() - audioBefore.get()));
         assertTrue("audio stopped after the switch",
                 receiver.audioMillis() - audioBefore.get() >= 2_500);
-        assertEquals(expectedCodec(), restarted.get().codec());
-        assertTrue(restarted.get().toString(), restarted.get().encodedFrames.get() >= 10);
-        assertTrue(restarted.get().toString(), restarted.get().audioMillis() >= 2_500);
+        assertTrue("video stopped after the switch: " + framesAfter, framesAfter >= 15);
+        assertEquals(expectedCodec(), receiver.codec());
     }
 
     /**
