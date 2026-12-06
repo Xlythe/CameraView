@@ -4,8 +4,10 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
+import android.graphics.SurfaceTexture;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
@@ -32,7 +34,10 @@ import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -462,6 +467,160 @@ public class VideoRecorderTest {
                 && thread.getState() != Thread.State.TERMINATED
                 && System.currentTimeMillis() < deadline) {
             Thread.sleep(10);
+        }
+    }
+
+    /**
+     * A camera that starts afresh on the same lens gets the same surface, and the encoder sends a
+     * key frame. Another lens's frames end the session: the camera writes into what it had until
+     * the next session is attached, which sets an encoder up for them through a bridge made for
+     * the stream's own size, turn and mirror. Back on the stream's own lens, the next session
+     * writes into its encoder straight, and the bridge is let go.
+     */
+    @Test
+    public void anotherLensStartsASessionThroughABridge() throws Exception {
+        SwitchingCanvas canvas = new SwitchingCanvas();
+        VideoRecorder recorder = new VideoRecorder(canvas, new ByteArrayOutputStream());
+        FakeBridges bridges = new FakeBridges();
+        recorder.setBridgeFactory(bridges);
+        recorder.start();
+        VideoRecorder.SurfaceProvider first = canvas.next();
+
+        Surface back = ask(first, 1280, 720, 90, false);
+        assertFalse("the first ask sets the encoder up", recorder.isKeyFrameWanted());
+        assertSame(back, ask(first, 1280, 720, 90, false));
+        assertTrue("a camera starting afresh asks for a key frame", recorder.isKeyFrameWanted());
+        assertSame("until the next session, what it had", back,
+                ask(first, 1280, 720, 270, true));
+        assertTrue(bridges.started.isEmpty());
+
+        VideoRecorder.SurfaceProvider second = canvas.next();
+        Surface front = ask(second, 1280, 720, 270, true);
+        assertEquals(1, bridges.started.size());
+        FakeBridge bridge = bridges.started.get(0);
+        assertSame(bridge.surface, front);
+        assertEquals(new VideoRecorder.Geometry(1280, 720, 90, false), bridge.stream);
+        assertEquals(new VideoRecorder.Geometry(1280, 720, 270, true), bridge.camera);
+        assertSame("the same lens keeps its bridge", front, ask(second, 1280, 720, 270, true));
+        assertEquals(1, bridges.started.size());
+
+        assertSame(front, ask(second, 640, 480, 90, false));
+        assertEquals("the bridge takes the camera's own size until then", "640x480",
+                bridge.resizedTo);
+        VideoRecorder.SurfaceProvider third = canvas.next();
+        assertTrue("the session ending lets the bridge go",
+                bridge.released.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        ask(third, 640, 480, 90, false);
+        assertEquals("the stream's own lens needs none", 1, bridges.started.size());
+        recorder.stop();
+    }
+
+    /**
+     * Where no bridge can be made, a session on another lens writes into its encoder as the
+     * camera writes, as before.
+     */
+    @Test
+    public void withNoBridgeTheFramesGoAsTheyAre() throws Exception {
+        SwitchingCanvas canvas = new SwitchingCanvas();
+        VideoRecorder recorder = new VideoRecorder(canvas, new ByteArrayOutputStream());
+        recorder.setBridgeFactory((encoder, stream, camera) -> null);
+        recorder.start();
+        VideoRecorder.SurfaceProvider first = canvas.next();
+        Surface back = ask(first, 1280, 720, 90, false);
+        assertSame(back, ask(first, 1280, 720, 270, true));
+        VideoRecorder.SurfaceProvider second = canvas.next();
+        ask(second, 1280, 720, 270, true);
+        assertTrue("the encoder runs on", recorder.isRecording());
+        recorder.stop();
+    }
+
+    /**
+     * A session's encoder takes the camera's size turned into the stream's own orientation, and
+     * the stream's turn and mirror, whichever lens it starts on.
+     */
+    @Test
+    public void aSessionIsEncodedTheStreamsWayUp() {
+        VideoRecorder.Geometry shape = new VideoRecorder.Geometry(1280, 720, 90, false);
+        assertEquals(new VideoRecorder.Geometry(640, 480, 90, false), VideoRecorder.encodedGeometry(
+                new VideoRecorder.Geometry(640, 480, 270, true), shape));
+        assertEquals(new VideoRecorder.Geometry(640, 480, 90, false), VideoRecorder.encodedGeometry(
+                new VideoRecorder.Geometry(480, 640, 0, false), shape));
+        assertEquals(shape, VideoRecorder.encodedGeometry(shape, shape));
+    }
+
+    /** Asks for a surface from a thread of its own, as a backend does, and waits for it. */
+    private static Surface ask(VideoRecorder.SurfaceProvider provider, int width, int height,
+            int orientation, boolean flipped) throws Exception {
+        AtomicReference<Surface> surface = new AtomicReference<>();
+        Thread camera = new Thread(() -> surface.set(
+                provider.getSurface(width, height, orientation, flipped)), "SwitchingCamera");
+        camera.start();
+        camera.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
+        assertFalse("the ask never came back", camera.isAlive());
+        return surface.get();
+    }
+
+    /** A canvas that hands each session's provider to the test to ask, as backends ask. */
+    private static final class SwitchingCanvas implements VideoRecorder.Canvas {
+        final BlockingQueue<VideoRecorder.SurfaceProvider> attached = new LinkedBlockingQueue<>();
+
+        @Override
+        public void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+            attached.add(surfaceProvider);
+        }
+
+        /** The next session's provider, once it is attached. */
+        VideoRecorder.SurfaceProvider next() throws InterruptedException {
+            VideoRecorder.SurfaceProvider provider =
+                    attached.poll(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            assertNotNull("no session was attached", provider);
+            return provider;
+        }
+
+        @Override
+        public void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {}
+    }
+
+    /** Makes bridges that only note what they were made for and whether they were let go. */
+    private static final class FakeBridges implements VideoRecorder.BridgeFactory {
+        final List<FakeBridge> started = new CopyOnWriteArrayList<>();
+
+        @Override
+        public VideoRecorder.Bridge start(Surface encoder, VideoRecorder.Geometry stream,
+                VideoRecorder.Geometry camera) {
+            FakeBridge bridge = new FakeBridge(stream, camera);
+            started.add(bridge);
+            return bridge;
+        }
+    }
+
+    /** A bridge that draws nothing. */
+    private static final class FakeBridge implements VideoRecorder.Bridge {
+        final VideoRecorder.Geometry stream;
+        final VideoRecorder.Geometry camera;
+        final Surface surface = new Surface(new SurfaceTexture(0));
+        final CountDownLatch released = new CountDownLatch(1);
+        /** The size it was last told the camera writes, or null. */
+        volatile String resizedTo;
+
+        FakeBridge(VideoRecorder.Geometry stream, VideoRecorder.Geometry camera) {
+            this.stream = stream;
+            this.camera = camera;
+        }
+
+        @Override
+        public Surface getSurface() {
+            return surface;
+        }
+
+        @Override
+        public void resize(int width, int height) {
+            resizedTo = width + "x" + height;
+        }
+
+        @Override
+        public void release() {
+            released.countDown();
         }
     }
 
