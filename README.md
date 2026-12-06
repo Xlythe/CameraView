@@ -14,7 +14,7 @@ Where to Download
 -----------------
 ```groovy
 dependencies {
-  implementation 'com.xlythe:camera-view:3.0.0'
+  implementation 'com.xlythe:camera-view:3.1.0'
 }
 ```
 
@@ -32,6 +32,8 @@ A few features use a library only if you add it, and report that they're unsuppo
   which plays HLS but not DASH.
 
 Version 3.0 adds Compose camera controls, frame analysis and effects, and picture and video editing. The picture editor can convert formats and adjust quality. The video editor supports trimming, scaling, rotation and audio edits. See the [3.0.0 release notes](https://github.com/Xlythe/CameraView/releases/tag/3.0.0).
+
+Version 3.1 adds manual controls, pro audio, suggestions for what's in frame, and CameraX's device workarounds in the Camera2 backend. Nothing from 3.0 is removed. See the [3.1.0 release notes](https://github.com/Xlythe/CameraView/releases/tag/3.1.0).
 
 If your minSdk is below 24, build the library from source with `-Pcameraview.core=true`. That build
 covers API 14 and up, and leaves out the parts that cannot reach that far back: barcode scanning
@@ -1561,8 +1563,8 @@ because it carries a native decoder, which an app that never shows JPEG XL shoul
 Add it beside camera-view, at the same version:
 ```groovy
 dependencies {
-  implementation 'com.xlythe:camera-view:3.0.0'
-  implementation 'com.xlythe:camera-view-jxl:3.0.0'
+  implementation 'com.xlythe:camera-view:3.1.0'
+  implementation 'com.xlythe:camera-view-jxl:3.1.0'
 }
 ```
 There is nothing to call. The picture shows upright, in HDR where the device can, and its
