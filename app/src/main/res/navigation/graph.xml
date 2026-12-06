@@ -25,6 +25,12 @@
         tools:layout="@layout/fragment_call" />
 
     <fragment
+        android:id="@+id/chat_fragment"
+        android:name="com.xlythe.sample.camera.ChatFragment"
+        android:label="@string/chat_contact"
+        tools:layout="@layout/fragment_chat" />
+
+    <fragment
         android:id="@+id/qr_code_fragment"
         android:name="com.xlythe.sample.camera.QrCodeFragment"
         android:label="@string/home_scan"

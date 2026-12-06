@@ -149,13 +149,13 @@ fun nextTimerDelay(delayMillis: Long): Long =
     TIMER_DELAYS.getOrNull(TIMER_DELAYS.indexOf(delayMillis) + 1) ?: TIMER_DELAYS[0]
 
 /** Behind each control over the preview, dark enough that white reads over a white scene. */
-private val ControlFill = Color(0x8C000000)
+internal val ControlFill = Color(0x8C000000)
 
 /** Fades the preview darker towards the camera's bars. */
 private val Scrim = Color(0x99000000)
 
 /** The recording's time, and the record button. */
-private val RecordRed = Color(0xFFE53935)
+internal val RecordRed = Color(0xFFE53935)
 
 /** An icon that's on, such as Pro while its panel shows. */
 private val Lit = Color(0xFFFFD54F)
@@ -170,10 +170,7 @@ fun CameraScreen(onView: (Uri) -> Unit) {
     val context = LocalContext.current
     // Counts the user's answers, so the check below runs again after each.
     var answers by remember { mutableIntStateOf(0) }
-    val permissions = remember {
-        (Permissions.REQUIRED_PERMISSIONS + Permissions.OPTIONAL_PERMISSIONS).distinct()
-            .toTypedArray()
-    }
+    val permissions = remember { cameraPermissions() }
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()) { answers++ }
     LaunchedEffect(Unit) {
@@ -193,6 +190,10 @@ fun CameraScreen(onView: (Uri) -> Unit) {
     }
 }
 
+/** What the camera asks for: the library's required permissions, and its optional ones. */
+internal fun cameraPermissions(): Array<String> =
+    (Permissions.REQUIRED_PERMISSIONS + Permissions.OPTIONAL_PERMISSIONS).distinct().toTypedArray()
+
 private fun hasCameraPermissions(context: Context): Boolean =
     listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO).all {
         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
@@ -200,7 +201,7 @@ private fun hasCameraPermissions(context: Context): Boolean =
 
 /** Asks for the camera and microphone, which the camera can't open without. */
 @Composable
-private fun PermissionPrompt(onAllow: () -> Unit) {
+internal fun PermissionPrompt(onAllow: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().background(Color.Black).padding(32.dp),
         verticalArrangement = Arrangement.Center,
@@ -666,7 +667,7 @@ private fun Shutter(mode: CameraMode, active: Boolean, busy: Boolean, onClick: (
 
 /** Switches between the front and back lenses. */
 @Composable
-private fun LensToggle(enabled: Boolean, onClick: () -> Unit) {
+internal fun LensToggle(enabled: Boolean, onClick: () -> Unit) {
     IconButton(
         onClick = onClick,
         enabled = enabled,
@@ -704,8 +705,8 @@ private fun RecordingTime(paused: Boolean, modifier: Modifier = Modifier) {
 }
 
 /** A number of minutes or seconds as a clock shows it, as two digits. */
-private fun twoDigits(value: Long): String = value.toString().padStart(2, '0')
+internal fun twoDigits(value: Long): String = value.toString().padStart(2, '0')
 
-private fun toast(context: Context, message: String) {
+internal fun toast(context: Context, message: String) {
     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
 }
