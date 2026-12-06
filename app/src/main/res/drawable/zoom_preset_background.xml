@@ -1,13 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- A zoom preset: a white disc while it's the nearest to the zoom -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_selected="true">
         <shape android:shape="oval">
             <solid android:color="#E6FFFFFF" />
         </shape>
     </item>
-    <item>
-        <shape android:shape="oval">
-            <solid android:color="#66000000" />
-        </shape>
-    </item>
+    <item android:drawable="@android:color/transparent" />
 </selector>

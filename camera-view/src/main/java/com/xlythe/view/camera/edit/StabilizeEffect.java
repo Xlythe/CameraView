@@ -28,12 +28,13 @@ import java.util.Arrays;
 /**
  * Steadies one recording's frames from its motion track, as {@link VideoStabilizer} works out:
  * each frame is drawn through its own homography, cropped by the stabilizer's margin and scaled
- * back to its size. A recording with no motion track is drawn as it is.
+ * back to its size. A recording with no motion track is steadied from the motion measured in its
+ * own frames instead, as {@link FrameStabilizer} works out from {@link MeasuredMotion}.
  *
  * <p>Before steadying, the recording's gyroscope is matched against the motion in its own
  * frames ({@link MotionSync}), which finds how far the track is out of step and the picture's
- * focal length. Where the match is weak, the recording is drawn as it is: a track that does not
- * fit its frames would shake them more, not less.</p>
+ * focal length. Where the match is weak, the recording is steadied from its frames too: a track
+ * that does not fit its frames would shake them more, not less.</p>
  *
  * <p>The frames arrive with media3's timestamps, which start wherever the composition puts the
  * recording. The first frame to arrive is the recording's first at or after the clip's start,
@@ -50,6 +51,9 @@ final class StabilizeEffect implements GlEffect {
     /** Where the clip of it starts, in microseconds on its clock. */
     private final long mStartUs;
 
+    /** Where the clip of it ends, in microseconds on its clock, or {@link Long#MAX_VALUE}. */
+    private final long mEndUs;
+
     /** How much faster than recorded the clip plays. */
     private final float mSpeed;
 
@@ -59,8 +63,20 @@ final class StabilizeEffect implements GlEffect {
      * @param speed how much faster than recorded the clip plays
      */
     StabilizeEffect(@NonNull File file, long startUs, float speed) {
+        this(file, startUs, Long.MAX_VALUE, speed);
+    }
+
+    /**
+     * @param file the recording whose frames these are
+     * @param startUs where the clip of it starts, in microseconds
+     * @param endUs where the clip of it ends, in microseconds, or {@link Long#MAX_VALUE} for the
+     *     end of the recording
+     * @param speed how much faster than recorded the clip plays
+     */
+    StabilizeEffect(@NonNull File file, long startUs, long endUs, float speed) {
         mFile = file;
         mStartUs = startUs;
+        mEndUs = endUs;
         mSpeed = speed;
     }
 
@@ -71,6 +87,10 @@ final class StabilizeEffect implements GlEffect {
 
     long getStartUs() {
         return mStartUs;
+    }
+
+    long getEndUs() {
+        return mEndUs;
     }
 
     float getSpeed() {
@@ -135,16 +155,43 @@ final class StabilizeEffect implements GlEffect {
      */
     @VisibleForTesting
     static int arrivalTurn(@NonNull RecordedMotion motion, int width, int height) {
-        int rotation = motion.getRotation();
+        return arrivalTurn(motion.getRotation(), motion.getWidth(), motion.getHeight(), width,
+                height);
+    }
+
+    /**
+     * How far the picture arriving at the effect is turned clockwise from how the file stores
+     * it, as {@link #arrivalTurn(RecordedMotion, int, int)} says, from the file's turn and the
+     * stored picture's size.
+     */
+    @VisibleForTesting
+    static int arrivalTurn(int rotation, int storedWidth, int storedHeight, int width,
+            int height) {
         boolean sideways = rotation % 180 != 0;
-        if (sideways && width == motion.getHeight() && height == motion.getWidth()) {
+        if (sideways && width == storedHeight && height == storedWidth) {
             return rotation;
         }
-        if (width == motion.getWidth() && height == motion.getHeight()) {
+        if (width == storedWidth && height == storedHeight) {
             // A half turn keeps the size, and the decoder that turns a quarter turns that too.
             return sideways ? 0 : rotation;
         }
         return -1;
+    }
+
+    /**
+     * Whether a recording is steadied from its motion track: it has one, its frames arrive in a
+     * shape the track's picture turns to, and its gyroscope matches its frames. Otherwise it is
+     * steadied from the motion measured in its frames.
+     *
+     * @param motion the recording's motion track, or null for none
+     * @param turn how far its frames arrive turned, or -1 where the track's picture cannot turn
+     *     to their shape; see {@link #arrivalTurn(RecordedMotion, int, int)}
+     * @param sync how well its gyroscope matches its frames, or null where that was not tried
+     */
+    @VisibleForTesting
+    static boolean steadiesFromTrack(@Nullable RecordedMotion motion, int turn,
+            @Nullable MotionSync.Result sync) {
+        return motion != null && turn >= 0 && sync != null && sync.trusted;
     }
 
     /**
@@ -214,8 +261,11 @@ final class StabilizeEffect implements GlEffect {
         /** The program that draws each frame. */
         @NonNull private final GlProgram mProgram;
 
-        /** The recording's motion, or null where it has none to steady it by. */
-        @Nullable private RecordedMotion mMotion;
+        /**
+         * When the recording shows each frame, rising, for the frames being steadied, or null
+         * where none are.
+         */
+        @Nullable private long[] mFrameTimesUs;
 
         /**
          * Each of the recording's frames' homographies in texture coordinates, for its first
@@ -250,22 +300,25 @@ final class StabilizeEffect implements GlEffect {
         @Override
         public Size configure(int inputWidth, int inputHeight) {
             mHomographies = null;
+            mFrameTimesUs = null;
+            mReadout = new float[] {0, 0, 0};
             mFirstArrivalUs = -1;
+            RecordedMotion motion;
             try {
-                mMotion = RecordedMotion.read(mEffect.getFile());
+                motion = RecordedMotion.read(mEffect.getFile());
             } catch (IOException | RuntimeException e) {
                 Log.w(TAG, "Unable to read the motion of " + mEffect.getFile(), e);
-                mMotion = null;
+                motion = null;
             }
-            RecordedMotion motion = mMotion;
             int turn = motion == null ? -1 : arrivalTurn(motion, inputWidth, inputHeight);
             MotionSync.Result sync = motion == null || turn < 0 ? null
                     : sync(mEffect.getFile(), motion, mEffect.getStartUs());
-            if (motion == null || turn < 0 || !sync.trusted) {
-                Log.w(TAG, "Leaving " + mEffect.getFile() + " as it is: "
+            if (!steadiesFromTrack(motion, turn, sync)) {
+                Log.w(TAG, "Steadying " + mEffect.getFile() + " from its frames: "
                         + (motion == null ? "it has no motion track" : turn < 0
                         ? "its frames arrive at " + inputWidth + "x" + inputHeight
                         : "its gyroscope does not match its frames (" + sync + ")"));
+                steadyFromFrames(inputWidth, inputHeight);
             } else {
                 Log.d(TAG, "Matched " + mEffect.getFile().getName() + ": " + sync);
                 double[][][] homographies = VideoStabilizer.rowHomographies(motion, turn,
@@ -278,6 +331,7 @@ final class StabilizeEffect implements GlEffect {
                     }
                 }
                 mHomographies = texture;
+                mFrameTimesUs = motion.getFrameTimesUs();
                 mReadout = VideoStabilizer.readoutAxis(motion.getPictureTurn(),
                         motion.isMirrored(), turn);
                 mFirstIndex = firstFrameFrom(motion.getFrameTimesUs(), mEffect.getStartUs());
@@ -291,18 +345,60 @@ final class StabilizeEffect implements GlEffect {
             return new Size(inputWidth, inputHeight);
         }
 
+        /**
+         * Measures the clip's motion from its own frames and works out each frame's homography
+         * from it, or leaves the frames as they are where it cannot be measured. The whole clip
+         * is decoded and measured before its first frame is drawn, since each frame's correction
+         * depends on the frames after it too.
+         */
+        @WorkerThread
+        private void steadyFromFrames(int inputWidth, int inputHeight) {
+            File file = mEffect.getFile();
+            long endUs = mEffect.getEndUs();
+            MeasuredMotion measured = MeasuredMotion.read(file, mEffect.getStartUs(), endUs);
+            int turn = measured == null ? -1 : arrivalTurn(measured.rotation, measured.width,
+                    measured.height, inputWidth, inputHeight);
+            if (measured == null || turn < 0 || measured.frameTimesUs.length < 2) {
+                Log.w(TAG, "Leaving " + file + " as it is: " + (measured == null
+                        ? "its frames could not be decoded" : turn < 0
+                        ? "its frames arrive at " + inputWidth + "x" + inputHeight
+                        : "it has too few frames"));
+                return;
+            }
+            double[][] homographies = FrameStabilizer.homographies(measured.frameTimesUs,
+                    measured.motions, turn, inputWidth, inputHeight);
+            float[][][] texture = new float[homographies.length][2][];
+            for (int i = 0; i < homographies.length; i++) {
+                float[] whole = VideoStabilizer.textureHomography(homographies[i], inputWidth,
+                        inputHeight);
+                texture[i][0] = whole;
+                texture[i][1] = whole;
+            }
+            mHomographies = texture;
+            mFrameTimesUs = measured.frameTimesUs;
+            // The measured clip starts at its own first frame.
+            mFirstIndex = 0;
+            int missing = 0;
+            for (double[] motion : measured.motions) {
+                missing += motion == null ? 1 : 0;
+            }
+            Log.d(TAG, "Steadying " + homographies.length + " frames of " + file.getName()
+                    + " from its frames, arriving at " + inputWidth + "x" + inputHeight
+                    + " turned " + turn + ", " + missing + " of them unmeasured");
+        }
+
         @WorkerThread
         @Override
         public void drawFrame(int inputTexId, long presentationTimeUs)
                 throws VideoFrameProcessingException {
             float[][] homography = {IDENTITY, IDENTITY};
             float[][][] homographies = mHomographies;
-            RecordedMotion motion = mMotion;
-            if (homographies != null && motion != null) {
+            long[] frameTimesUs = mFrameTimesUs;
+            if (homographies != null && frameTimesUs != null) {
                 if (mFirstArrivalUs < 0) {
                     mFirstArrivalUs = presentationTimeUs;
                 }
-                homography = homographies[frameAt(motion.getFrameTimesUs(), mFirstIndex,
+                homography = homographies[frameAt(frameTimesUs, mFirstIndex,
                         mFirstArrivalUs, presentationTimeUs, mEffect.getSpeed())];
             }
             try {

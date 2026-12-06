@@ -513,19 +513,27 @@ public class CameraXHarnessTest {
         }
         assertFalse(module.isRecording());
 
-        // A time-lapse doesn't pause. The next recording's speed answers until one runs, and then
-        // the speed the running one started at.
+        // A time-lapse pauses its schedule, not the Recording, which would take the time paused
+        // off frames stamped on the compressed schedule and put them behind the ones before.
         module.setTimeLapseSpeed(10);
-        assertFalse("the next recording is a time-lapse", module.isRecordingPauseSupported());
+        assertTrue("the next recording is a time-lapse, which pauses",
+                module.isRecordingPauseSupported());
         module.setTimeLapseSpeed(1);
         Recording timeLapse = mock(Recording.class);
+        TimeLapse schedule = new TimeLapse(10, 30);
         ReflectionHelpers.setField(module, "mVideoRecording", timeLapse);
-        ReflectionHelpers.setField(module, "mTimeLapse", new TimeLapse(10, 30));
+        ReflectionHelpers.setField(module, "mTimeLapse", schedule);
         try {
-            assertFalse("the running time-lapse answers", module.isRecordingPauseSupported());
+            assertTrue(module.isRecordingPauseSupported());
             module.pauseRecording();
             verify(timeLapse, never()).pause();
+            assertTrue(module.isRecordingPaused());
+            assertTrue("the schedule is paused",
+                    ReflectionHelpers.<Boolean>getField(schedule, "mPaused"));
+            module.resumeRecording();
+            verify(timeLapse, never()).resume();
             assertFalse(module.isRecordingPaused());
+            assertFalse(ReflectionHelpers.<Boolean>getField(schedule, "mPaused"));
         } finally {
             ReflectionHelpers.setField(module, "mVideoRecording", null);
             ReflectionHelpers.setField(module, "mTimeLapse", null);

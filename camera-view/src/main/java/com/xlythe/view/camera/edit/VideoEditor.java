@@ -447,7 +447,7 @@ public class VideoEditor {
         // video track instead.
         EditedMediaItem.Builder item = new EditedMediaItem.Builder(mediaItem.build())
                 .setRemoveAudio(edits.isAudioRemoved())
-                .setEffects(new Effects(sound, toVideoEffects(input, startMs, edits)));
+                .setEffects(new Effects(sound, toVideoEffects(input, startMs, endMs, edits)));
         if (edits.getSpeed() != 1f) {
             // Sonic stretches the sound to the new pace without changing its pitch.
             item.setSpeed(new SpeedParameters(new ConstantSpeed(edits.getSpeed()),
@@ -484,13 +484,16 @@ public class VideoEditor {
      *
      * @param input the recording these frames are from
      * @param startMs where the clip of it starts
+     * @param endMs where the clip of it ends, or {@link VideoEdits#UNSET_TIME_MS}
      */
-    private static ImmutableList<Effect> toVideoEffects(File input, long startMs,
+    private static ImmutableList<Effect> toVideoEffects(File input, long startMs, long endMs,
             VideoEdits edits) {
         ImmutableList.Builder<Effect> effects = ImmutableList.builder();
 
         if (edits.isStabilized()) {
-            effects.add(new StabilizeEffect(input, startMs * 1000, edits.getSpeed()));
+            effects.add(new StabilizeEffect(input, startMs * 1000,
+                    endMs == VideoEdits.UNSET_TIME_MS ? Long.MAX_VALUE : endMs * 1000,
+                    edits.getSpeed()));
         }
 
         RectF crop = edits.getCrop();

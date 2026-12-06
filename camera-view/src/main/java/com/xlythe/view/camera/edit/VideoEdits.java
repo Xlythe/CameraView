@@ -56,7 +56,7 @@ public final class VideoEdits {
     /** The size of the canvas the items are placed on, stretched over each frame. */
     private final float mOverlayCanvasWidth;
     private final float mOverlayCanvasHeight;
-    /** Whether each recording is steadied from the camera motion recorded with it. */
+    /** Whether each recording is steadied, from its recorded motion or else its frames. */
     private final boolean mStabilized;
     /** The effect on the recorded voice. */
     @CameraView.Voice private final int mVoice;
@@ -272,7 +272,7 @@ public final class VideoEdits {
         @NonNull private List<Overlay> mOverlays = Collections.emptyList();
         private float mOverlayCanvasWidth;
         private float mOverlayCanvasHeight;
-        /** Whether each recording is steadied from the camera motion recorded with it. */
+        /** Whether each recording is steadied, from its recorded motion or else its frames. */
         private boolean mStabilized;
         @CameraView.Voice private int mVoice = CameraView.VOICE_NONE;
         private float mPitch = 1f;
@@ -397,10 +397,17 @@ public final class VideoEdits {
         }
 
         /**
-         * Steadies each recording from the camera's motion recorded with it, as CameraView
-         * records with every video: the camera's shake is taken out and its intended movement
+         * Steadies each recording: the camera's shake is taken out and its intended movement
          * kept. Each frame is cropped by 5% on every side to leave room to move it, and scaled
-         * back to its size. A recording with no camera motion is left as it is.
+         * back to its size.
+         *
+         * <p>A recording is steadied from the camera's motion recorded with it, as CameraView
+         * records with every video, where that motion matches its frames. Otherwise, as for a
+         * video from another camera app, the motion from each frame to the next is measured in
+         * the picture and the shake taken out of that. Measured motion is less exact: a subject
+         * moving across most of the frame is taken for the camera, and a sensor's rolling
+         * shutter is left as it is. The whole clip is then decoded once before the export
+         * starts, which makes the export take a few times as long.</p>
          */
         public Builder setStabilized(boolean stabilized) {
             mStabilized = stabilized;

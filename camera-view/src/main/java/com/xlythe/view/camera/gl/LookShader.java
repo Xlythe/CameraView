@@ -9,8 +9,9 @@ import androidx.annotation.VisibleForTesting;
 import java.nio.ByteBuffer;
 
 /**
- * The part of a fragment shader that draws a {@link Look}, and the uniforms and table texture it
- * reads, shared by {@link LookFilter} and {@link BackgroundReplacer}.
+ * The part of a fragment shader that draws a {@link Look}, and the uniforms and textures it
+ * reads, shared by {@link LookFilter} and {@link BackgroundReplacer}: the baked grade's table,
+ * and for halation, the highlight map {@link HalationPass} draws.
  *
  * <p>GLES 2.0 has no 3D textures, so the baked grade is uploaded as its blue slices side by side,
  * {@value Look#TABLE_SIZE} squares in a row, and read as two bilinear lookups in neighbouring
@@ -21,17 +22,36 @@ import java.nio.ByteBuffer;
 final class LookShader {
     /**
      * The shader functions: {@code look(colour, position)} takes a colour from 0 to 1 and where
-     * it is, from 0 to 1 across the output, and returns the colour with the look applied. The
-     * texture unit and the four uniforms are set by {@link #bind}. A program that uses this
-     * declares {@code precision highp float} where the device has it: a table 1089 texels wide
-     * is read to the half texel, finer than mediump resolves.
+     * it is, from 0 to 1 across the output, and returns the colour with the look applied, its
+     * halation included. The texture units and the uniforms are set by {@link #bind}. A program
+     * that uses this declares {@code precision highp float} where the device has it: a table
+     * 1089 texels wide is read to the half texel, finer than mediump resolves.
      */
     static final String FUNCTIONS =
             "uniform sampler2D uLookTable;\n"
+            // the highlight map halation glows from
+            + "uniform sampler2D uLookGlow;\n"
             // width, height, grain seed, and whether there is a table
             + "uniform vec4 uLookShape;\n"
             // vignette amount, vignette start, grain amount, grain size in pixels
             + "uniform vec4 uLookTexture;\n"
+            // halation amount, its radius across and up as shares of the output, and unused
+            + "uniform vec4 uLookHalation;\n"
+            // the glow at a point: the highlight map read in a disc on a golden-angle spiral,
+            // weighted towards the middle, as Look#disc reads it
+            + "float lookGlow(vec2 position) {\n"
+            + "  float sum = 0.0;\n"
+            + "  float total = 0.0;\n"
+            + "  for (int i = 0; i < " + Look.HALATION_TAPS + "; i++) {\n"
+            + "    float r = sqrt((float(i) + 0.5) / " + Look.HALATION_TAPS + ".0);\n"
+            + "    float angle = float(i) * " + (float) (Math.PI * (3 - Math.sqrt(5))) + ";\n"
+            + "    float weight = 1.0 - 0.75 * r * r;\n"
+            + "    vec2 tap = position + vec2(cos(angle), sin(angle)) * r * uLookHalation.yz;\n"
+            + "    sum += weight * texture2D(uLookGlow, tap).r;\n"
+            + "    total += weight;\n"
+            + "  }\n"
+            + "  return sum / total;\n"
+            + "}\n"
             + "vec3 lookUpTable(vec3 colour) {\n"
             + "  float size = " + Look.TABLE_SIZE + ".0;\n"
             + "  vec3 c = clamp(colour, 0.0, 1.0) * (size - 1.0);\n"
@@ -58,6 +78,11 @@ final class LookShader {
             + "  return mix(upper, lower, s.y);\n"
             + "}\n"
             + "vec3 look(vec3 colour, vec2 position) {\n"
+            + "  if (uLookHalation.x > 0.0) {\n"
+            + "    colour += lookGlow(position) * uLookHalation.x * vec3("
+            + Look.HALATION_TINT[0] + ", " + Look.HALATION_TINT[1] + ", "
+            + Look.HALATION_TINT[2] + ");\n"
+            + "  }\n"
             + "  if (uLookShape.w > 0.5) {\n"
             + "    colour = lookUpTable(colour);\n"
             + "  }\n"
@@ -87,6 +112,10 @@ final class LookShader {
     private int mShapeHandle;
     /** The location of the vignette and grain. */
     private int mTextureHandle;
+    /** The location of the highlight map sampler. */
+    private int mGlowHandle;
+    /** The location of the halation's amount and radius. */
+    private int mHalationHandle;
     /** The 2D texture the table is uploaded into, or 0 before {@link #start}. */
     private int mTable;
     /** The look whose table is uploaded, or null before one is. */
@@ -97,6 +126,8 @@ final class LookShader {
         mTableHandle = GLES20.glGetUniformLocation(program, "uLookTable");
         mShapeHandle = GLES20.glGetUniformLocation(program, "uLookShape");
         mTextureHandle = GLES20.glGetUniformLocation(program, "uLookTexture");
+        mGlowHandle = GLES20.glGetUniformLocation(program, "uLookGlow");
+        mHalationHandle = GLES20.glGetUniformLocation(program, "uLookHalation");
         int[] names = new int[1];
         GLES20.glGenTextures(1, names, 0);
         if (names[0] == 0) {
@@ -121,9 +152,19 @@ final class LookShader {
      * not the one there.
      *
      * @param unit the texture unit to read the table from, such as 1 for GL_TEXTURE1
+     * @param glowUnit the texture unit to read the highlight map from, which is bound even with
+     *     no map, so the sampler never shares a unit with the camera's external texture
+     * @param glow the highlight map {@link HalationPass} drew, or 0 to draw without halation
      * @param seed which grain pattern to draw; a new one each frame makes the grain move
      */
-    void bind(@NonNull Look look, int unit, int width, int height, float seed) {
+    void bind(@NonNull Look look, int unit, int glowUnit, int glow, int width, int height,
+            float seed) {
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + glowUnit);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glow);
+        GLES20.glUniform1i(mGlowHandle, glowUnit);
+        float[] radius = look.halationRadius(width, height);
+        GLES20.glUniform4fv(mHalationHandle, 1, new float[] {
+                glow == 0 ? 0f : look.getHalationAmount(), radius[0], radius[1], 0f}, 0);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0 + unit);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mTable);
         boolean graded = look.hasGrade();
