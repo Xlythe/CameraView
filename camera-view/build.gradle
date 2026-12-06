@@ -6,7 +6,7 @@ plugins {
     id 'signing'
     id 'jacoco'
     id 'org.jetbrains.kotlin.plugin.compose' version '2.3.21'
-    id 'com.gradleup.nmcp' version '1.5.0'
+    id 'com.gradleup.nmcp'
     id 'io.github.takahirom.roborazzi' version '1.70.0'
 }
 

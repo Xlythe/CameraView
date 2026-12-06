@@ -4,7 +4,7 @@ plugins {
     id 'com.android.library'
     id 'maven-publish'
     id 'signing'
-    id 'com.gradleup.nmcp' version '1.5.0'
+    id 'com.gradleup.nmcp'
 }
 
 Properties projectProperties = new Properties()
