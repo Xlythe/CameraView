@@ -31,6 +31,11 @@ buildscript {
     }
 }
 
+plugins {
+    // Declared once, so every module that publishes shares one copy of the plugin and its services.
+    id 'com.gradleup.nmcp' version '1.5.0' apply false
+}
+
 allprojects {
     repositories {
         google {
