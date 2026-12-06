@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import com.xlythe.view.camera.ArAnchor
 import com.xlythe.view.camera.Barcode
+import com.xlythe.view.camera.Bracket
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
@@ -103,6 +104,17 @@ internal class HoistedCameraController : CameraController {
         target("stopBurst")?.stopBurst()
     }
 
+    override fun takeBracket(bracket: Bracket, onImageSaved: (uri: Uri, step: Float) -> Unit,
+            onFinished: (count: Int) -> Unit) {
+        target("takeBracket")?.takeBracket(bracket, onImageSaved, onFinished) ?: onFinished(0)
+    }
+
+    override fun takeBracket(directory: File, bracket: Bracket,
+            onImageCaptured: (file: File, step: Float) -> Unit, onFinished: (count: Int) -> Unit) {
+        target("takeBracket")?.takeBracket(directory, bracket, onImageCaptured, onFinished)
+            ?: onFinished(0)
+    }
+
     override fun cancelCapture() {
         target("cancelCapture")?.cancelCapture()
     }
@@ -181,6 +193,9 @@ internal class HoistedCameraController : CameraController {
         target("rejectVideo")?.rejectVideo()
     }
 
+    @Deprecated("Set CameraSettings.detections to Suggestion.BARCODE and take Camera's " +
+        "onSuggestions.")
+    @Suppress("DEPRECATION")
     override fun enterBarcodeScanner(listener: (List<Barcode>) -> Unit,
             @Barcode.Format vararg formats: Int) {
         target("enterBarcodeScanner")?.enterBarcodeScanner(listener, *formats)

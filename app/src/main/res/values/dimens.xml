@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The last capture's thumbnail, round, beside the shutter -->
+    <dimen name="last_capture_size">48dp</dimen>
+
+    <!-- The chat's camera, until the keyboard has shown how tall it is -->
+    <dimen name="chat_panel_height">280dp</dimen>
+
+    <!-- A photo or video sent in the chat -->
+    <dimen name="chat_picture_width">200dp</dimen>
+    <dimen name="chat_picture_height">267dp</dimen>
+</resources>

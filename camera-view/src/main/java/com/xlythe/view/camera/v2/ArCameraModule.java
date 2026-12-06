@@ -24,6 +24,7 @@ import androidx.annotation.VisibleForTesting;
 
 import com.xlythe.view.camera.ArAnchor;
 import com.xlythe.view.camera.Barcode;
+import com.xlythe.view.camera.CameraLens;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ar.ArCoreSession;
 import com.xlythe.view.camera.ar.ArMath;
@@ -415,6 +416,13 @@ public class ArCameraModule extends Camera2Module {
         return new float[] {1f};
     }
 
+    /** ARCore tracks with the lens it picks, so AR offers none to choose. */
+    @NonNull
+    @Override
+    public List<CameraLens> getLenses() {
+        return Collections.emptyList();
+    }
+
     @Override
     public boolean hasFlash() {
         return false;
@@ -504,5 +512,15 @@ public class ArCameraModule extends Camera2Module {
     @Override
     public synchronized boolean isExtensionSupported(CameraView.Extension extension) {
         return extension == CameraView.Extension.NONE;
+    }
+
+    /**
+     * ARCore's session is the only one AR runs, so no photo mode's session is built in its place,
+     * whatever mode was asked for before AR started.
+     */
+    @AnyThread
+    @Override
+    protected boolean offersOwnPhotoMode(@CameraView.PhotoMode int photoMode) {
+        return false;
     }
 }

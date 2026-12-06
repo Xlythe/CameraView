@@ -12,8 +12,12 @@ import androidx.annotation.WorkerThread;
 import java.util.Arrays;
 
 /**
- * A finished look for a picture, the way a premium filter is built: a colour grade, then a
- * vignette, then film grain.
+ * A finished look for a picture, the way a premium filter is built: halation, then a colour
+ * grade, then a vignette, then film grain.
+ *
+ * <p>Halation is the warm glow film shows around bright lights, where light passes through the
+ * emulsion, reflects off the film's base and exposes the red layer again from behind. It's
+ * drawn from the picture's highlights, spread in a disc around them and tinted red-orange.</p>
  *
  * <p>The grade is a {@link ColorMatrix}, then a {@link ToneCurve}, then a {@link ColorLut}, each
  * optional, and all of it baked into one 3D table of {@value #TABLE_SIZE} samples a side, which
@@ -37,6 +41,27 @@ public final class Look {
     /** The largest grain, as a share of the picture's shorter side. */
     private static final float MAX_GRAIN_SIZE = 0.05f;
 
+    /** The widest halation, as a share of the picture's shorter side. */
+    private static final float MAX_HALATION_SIZE = 0.1f;
+
+    /**
+     * How many pixels each side of a texel of the highlight map covers. The glow is soft, so
+     * it's read from a map this much smaller than the picture, on the GPU and here alike.
+     */
+    static final int HALATION_SCALE = 8;
+
+    /** How bright a pixel has to be, by its luma from 0 to 1, before it glows. */
+    static final float HALATION_THRESHOLD = 0.8f;
+
+    /** The glow's colour: film's red layer, exposed again from behind. */
+    static final float[] HALATION_TINT = {1f, 0.36f, 0.12f};
+
+    /** How many points of the highlight map the glow at each pixel reads, in a disc. */
+    static final int HALATION_TAPS = 16;
+
+    /** The golden angle, in radians, which spreads the disc's points evenly. */
+    private static final double GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
+
     /** The colour matrix, as {@link ColorMatrix} makes one, or null for none. */
     @Nullable private final float[] mColorMatrix;
     /** The tone curves, or null for none. */
@@ -53,6 +78,10 @@ public final class Look {
     private final float mGrain;
     /** How large a grain is, as a share of the picture's shorter side. */
     private final float mGrainSize;
+    /** How strong the halation is, from 0 to 1, before the intensity. */
+    private final float mHalation;
+    /** How far the halation spreads, as a share of the picture's shorter side. */
+    private final float mHalationSize;
     /** The grade baked into a table, made the first time it is asked for; guarded by this. */
     @Nullable private float[] mTable;
 
@@ -65,6 +94,8 @@ public final class Look {
         mVignetteStart = builder.mVignetteStart;
         mGrain = builder.mGrain;
         mGrainSize = builder.mGrainSize;
+        mHalation = builder.mHalation;
+        mHalationSize = builder.mHalationSize;
     }
 
     /**
@@ -72,13 +103,15 @@ public final class Look {
      * mutable; its alpha is left as it is.
      *
      * <p>The grain is the same every time for the same picture, but it is not the grain a live
-     * preview of it showed, which moves from frame to frame.</p>
+     * preview of it showed, which moves from frame to frame. The halation is drawn as the GPU
+     * draws it, from the same highlight map and the same disc, to within a level or two.</p>
      */
     @WorkerThread
     public void apply(@NonNull Bitmap bitmap) {
         int width = bitmap.getWidth();
         int height = bitmap.getHeight();
         float[] table = hasGrade() ? table() : null;
+        Glow glow = getHalationAmount() > 0 ? glow(bitmap) : null;
         int[] row = new int[width];
         float[] rgb = new float[3];
         for (int y = 0; y < height; y++) {
@@ -88,6 +121,12 @@ public final class Look {
                 rgb[0] = Color.red(color) / 255f;
                 rgb[1] = Color.green(color) / 255f;
                 rgb[2] = Color.blue(color) / 255f;
+                if (glow != null) {
+                    float strength = glow.at(x + 0.5f, y + 0.5f) * getHalationAmount();
+                    for (int channel = 0; channel < 3; channel++) {
+                        rgb[channel] += strength * HALATION_TINT[channel];
+                    }
+                }
                 apply(table, rgb, x + 0.5f, y + 0.5f, width, height, 0f);
                 row[x] = Color.argb(Color.alpha(color), Math.round(rgb[0] * 255),
                         Math.round(rgb[1] * 255), Math.round(rgb[2] * 255));
@@ -124,6 +163,159 @@ public final class Look {
         float weight = 1 - midTone * midTone;
         for (int channel = 0; channel < 3; channel++) {
             rgb[channel] = clamp(rgb[channel] + grain * weight);
+        }
+    }
+
+    /**
+     * The picture's halation before its strength: its highlight map, as {@link HalationPass}
+     * renders it, then read in a disc around each of the map's texels, as {@link LookShader}
+     * reads it around each pixel.
+     */
+    @WorkerThread
+    @NonNull
+    Glow glow(@NonNull Bitmap bitmap) {
+        int width = bitmap.getWidth();
+        int height = bitmap.getHeight();
+        float[] highlights = highlights(bitmap);
+        int mapWidth = mapSize(width);
+        int mapHeight = mapSize(height);
+        float[] radius = halationRadius(width, height);
+        float[] glow = new float[highlights.length];
+        for (int my = 0; my < mapHeight; my++) {
+            for (int mx = 0; mx < mapWidth; mx++) {
+                // The texel's centre as a share of the picture, measured from the bottom as GL's
+                // output is, so the disc's points fall where the shader's do.
+                float u = (mx + 0.5f) / mapWidth;
+                float v = 1 - (my + 0.5f) / mapHeight;
+                glow[my * mapWidth + mx] = disc(highlights, mapWidth, mapHeight, u, v, radius);
+            }
+        }
+        return new Glow(glow, mapWidth, mapHeight, width, height);
+    }
+
+    /**
+     * The picture's highlight map: each texel the average over its {@link #HALATION_SCALE}
+     * square of how far past {@link #HALATION_THRESHOLD} the picture is, each two by two pixels
+     * averaged before the threshold, as the GPU's bilinear reads average them.
+     */
+    @WorkerThread
+    @NonNull
+    static float[] highlights(@NonNull Bitmap bitmap) {
+        int width = bitmap.getWidth();
+        int height = bitmap.getHeight();
+        int mapWidth = mapSize(width);
+        int mapHeight = mapSize(height);
+        int[] pixels = new int[width * height];
+        bitmap.getPixels(pixels, 0, width, 0, 0, width, height);
+        float[] map = new float[mapWidth * mapHeight];
+        int half = HALATION_SCALE / 2;
+        for (int my = 0; my < mapHeight; my++) {
+            for (int mx = 0; mx < mapWidth; mx++) {
+                float sum = 0;
+                int count = 0;
+                for (int qy = 0; qy < half; qy++) {
+                    for (int qx = 0; qx < half; qx++) {
+                        int x = Math.min(width - 1, mx * HALATION_SCALE + 2 * qx);
+                        int y = Math.min(height - 1, my * HALATION_SCALE + 2 * qy);
+                        int x1 = Math.min(width - 1, x + 1);
+                        int y1 = Math.min(height - 1, y + 1);
+                        float luma = (lumaOf(pixels[y * width + x]) + lumaOf(pixels[y * width + x1])
+                                + lumaOf(pixels[y1 * width + x]) + lumaOf(pixels[y1 * width + x1]))
+                                / 4;
+                        sum += highlight(luma);
+                        count++;
+                    }
+                }
+                map[my * mapWidth + mx] = sum / count;
+            }
+        }
+        return map;
+    }
+
+    /** How far past the threshold a luma is, from 0 to 1. */
+    static float highlight(float luma) {
+        return Math.max(0, luma - HALATION_THRESHOLD) / (1 - HALATION_THRESHOLD);
+    }
+
+    /** A highlight map's side for a picture's side: an eighth, rounded up. */
+    static int mapSize(int side) {
+        return Math.max(1, (side + HALATION_SCALE - 1) / HALATION_SCALE);
+    }
+
+    /**
+     * How far the halation spreads across and up a picture, as shares of its width and height:
+     * the same distance in pixels both ways.
+     */
+    @NonNull
+    float[] halationRadius(int width, int height) {
+        float pixels = mHalationSize * Math.min(width, height);
+        return new float[] {pixels / width, pixels / height};
+    }
+
+    /**
+     * The glow at a point of a highlight map: its points in a disc around the point, on a
+     * golden-angle spiral, weighted towards the middle, as {@link LookShader}'s
+     * {@code lookGlow} reads them.
+     *
+     * @param u across, as a share of the map
+     * @param v up from the bottom, as a share of the map
+     * @param radius the disc's radius across and up, as shares of the map
+     */
+    static float disc(@NonNull float[] map, int width, int height, float u, float v,
+            @NonNull float[] radius) {
+        float sum = 0;
+        float total = 0;
+        for (int i = 0; i < HALATION_TAPS; i++) {
+            float r = (float) Math.sqrt((i + 0.5) / HALATION_TAPS);
+            double angle = i * GOLDEN_ANGLE;
+            float weight = 1 - 0.75f * r * r;
+            float tapU = u + (float) Math.cos(angle) * r * radius[0];
+            float tapV = v + (float) Math.sin(angle) * r * radius[1];
+            sum += weight * bilinear(map, width, height, tapU * width - 0.5f,
+                    (1 - tapV) * height - 0.5f);
+            total += weight;
+        }
+        return sum / total;
+    }
+
+    /** A map read between texels, held to its edge as a GL texture clamped to its edge is. */
+    static float bilinear(@NonNull float[] map, int width, int height, float x, float y) {
+        x = Math.max(0, Math.min(width - 1, x));
+        y = Math.max(0, Math.min(height - 1, y));
+        int x0 = (int) Math.floor(x);
+        int y0 = (int) Math.floor(y);
+        int x1 = Math.min(width - 1, x0 + 1);
+        int y1 = Math.min(height - 1, y0 + 1);
+        float fx = x - x0;
+        float fy = y - y0;
+        float top = map[y0 * width + x0] * (1 - fx) + map[y0 * width + x1] * fx;
+        float bottom = map[y1 * width + x0] * (1 - fx) + map[y1 * width + x1] * fx;
+        return top * (1 - fy) + bottom * fy;
+    }
+
+    /** A picture's glow before its strength, at its map's resolution, read between texels. */
+    static final class Glow {
+        /** The glow at each texel, row major from the top. */
+        private final float[] mMap;
+        /** The map's size, in texels. */
+        private final int mMapWidth;
+        private final int mMapHeight;
+        /** The picture's size, in pixels. */
+        private final int mWidth;
+        private final int mHeight;
+
+        Glow(@NonNull float[] map, int mapWidth, int mapHeight, int width, int height) {
+            mMap = map;
+            mMapWidth = mapWidth;
+            mMapHeight = mapHeight;
+            mWidth = width;
+            mHeight = height;
+        }
+
+        /** The glow at a point of the picture, in its pixels from the top left. */
+        float at(float x, float y) {
+            return bilinear(mMap, mMapWidth, mMapHeight, x / mWidth * mMapWidth - 0.5f,
+                    y / mHeight * mMapHeight - 0.5f);
         }
     }
 
@@ -209,6 +401,18 @@ public final class Look {
         return mGrainSize;
     }
 
+    /** How strong the halation is, with the intensity applied. */
+    @AnyThread
+    float getHalationAmount() {
+        return mHalation * mIntensity;
+    }
+
+    /** How far the halation spreads, as a share of the picture's shorter side. */
+    @AnyThread
+    float getHalationSize() {
+        return mHalationSize;
+    }
+
     /**
      * How much of the vignette a point gets: none inside the start, all of it at the corners,
      * smoothly between, measured as a circle in the picture's own proportions.
@@ -266,6 +470,12 @@ public final class Look {
         return 0.299f * rgb[0] + 0.587f * rgb[1] + 0.114f * rgb[2];
     }
 
+    /** A packed colour's brightness, from 0 to 1, by the same weights. */
+    private static float lumaOf(int color) {
+        return (0.299f * Color.red(color) + 0.587f * Color.green(color)
+                + 0.114f * Color.blue(color)) / 255f;
+    }
+
     private static float smoothstep(float from, float to, float value) {
         float t = clamp((value - from) / (to - from));
         return t * t * (3 - 2 * t);
@@ -289,13 +499,16 @@ public final class Look {
                 && Float.compare(mVignette, look.mVignette) == 0
                 && Float.compare(mVignetteStart, look.mVignetteStart) == 0
                 && Float.compare(mGrain, look.mGrain) == 0
-                && Float.compare(mGrainSize, look.mGrainSize) == 0;
+                && Float.compare(mGrainSize, look.mGrainSize) == 0
+                && Float.compare(mHalation, look.mHalation) == 0
+                && Float.compare(mHalationSize, look.mHalationSize) == 0;
     }
 
     @Override
     public int hashCode() {
         return Arrays.hashCode(new Object[] {Arrays.hashCode(mColorMatrix), mToneCurve, mLut,
-                mIntensity, mVignette, mVignetteStart, mGrain, mGrainSize});
+                mIntensity, mVignette, mVignetteStart, mGrain, mGrainSize, mHalation,
+                mHalationSize});
     }
 
     @NonNull
@@ -303,7 +516,8 @@ public final class Look {
     public String toString() {
         return "Look{matrix=" + (mColorMatrix != null) + ", curve=" + (mToneCurve != null)
                 + ", lut=" + mLut + ", intensity=" + mIntensity + ", vignette=" + mVignette
-                + "@" + mVignetteStart + ", grain=" + mGrain + "@" + mGrainSize + "}";
+                + "@" + mVignetteStart + ", grain=" + mGrain + "@" + mGrainSize
+                + ", halation=" + mHalation + "@" + mHalationSize + "}";
     }
 
     /** Builds a look. Nothing changes until something is set. */
@@ -324,6 +538,10 @@ public final class Look {
         private float mGrain;
         /** How large a grain is. */
         private float mGrainSize = 0.002f;
+        /** How strong the halation is. */
+        private float mHalation;
+        /** How far the halation spreads. */
+        private float mHalationSize = 0.02f;
 
         /** Starts with nothing changed. */
         public Builder() {}
@@ -338,6 +556,8 @@ public final class Look {
             mVignetteStart = look.mVignetteStart;
             mGrain = look.mGrain;
             mGrainSize = look.mGrainSize;
+            mHalation = look.mHalation;
+            mHalationSize = look.mHalationSize;
         }
 
         /**
@@ -407,6 +627,23 @@ public final class Look {
                 @FloatRange(from = 0, to = MAX_GRAIN_SIZE) float size) {
             mGrain = checked(amount, 0, 1, "Grain");
             mGrainSize = checked(size, 0, MAX_GRAIN_SIZE, "Grain size");
+            return this;
+        }
+
+        /**
+         * Adds halation: a red-orange glow around the picture's brightest parts, as film shows
+         * around lights.
+         *
+         * @param amount how strong it is, from none at 0 to 1, where a light at full white adds
+         *     its whole tint around itself
+         * @param size how far it spreads, as a share of the picture's shorter side, up to 0.1;
+         *     0.02 is a soft halo round a street light
+         */
+        @NonNull
+        public Builder setHalation(@FloatRange(from = 0, to = 1) float amount,
+                @FloatRange(from = 0, to = MAX_HALATION_SIZE) float size) {
+            mHalation = checked(amount, 0, 1, "Halation");
+            mHalationSize = checked(size, 0, MAX_HALATION_SIZE, "Halation size");
             return this;
         }
 

@@ -294,6 +294,7 @@ public class ArCameraModuleTest {
         assertEquals(1f, module.getMinZoomRatio(), 0f);
         assertEquals(1f, module.getMaxZoomRatio(), 0f);
         assertArrayEquals(new float[] {1f}, module.getZoomPresets(), 0f);
+        assertTrue("no lens to choose, so setLens rebuilds nothing", module.getLenses().isEmpty());
         assertTrue(module.isPictureFormatSupported(CameraView.PictureFormat.JPEG));
         assertFalse(module.isPictureFormatSupported(CameraView.PictureFormat.RAW));
         assertTrue(module.isColorSpaceSupported(CameraView.ColorSpace.SRGB));
@@ -302,6 +303,8 @@ public class ArCameraModuleTest {
         assertFalse(module.isDynamicRangeSupported(CameraView.DynamicRange.HDR));
         assertTrue(module.isExtensionSupported(CameraView.Extension.NONE));
         assertFalse(module.isExtensionSupported(CameraView.Extension.HDR));
+        assertFalse("no photo mode's session replaces the tracker's",
+                module.offersOwnPhotoMode(CameraView.PhotoMode.NIGHT));
         assertFalse(module.startSegmentation(mask -> {}));
         assertFalse(module.startBarcodeScanner(barcodes -> {}, 0));
         assertFalse("asking for no faces is no change", module.setFaceDetectionEnabled(true));

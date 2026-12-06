@@ -80,16 +80,25 @@ public class VideoStream implements Closeable {
   @CameraView.Voice private final int mVoice;
   /** The pitch of the voice the stream sends, likewise: 1 as spoken. */
   private final float mPitch;
+  /**
+   * What the app asks of its camera's microphone beyond the voice, which the stream reads as it
+   * goes; null for a stream from elsewhere.
+   */
+  @Nullable private final ProAudio mProAudio;
+  /** The app's processor the stream's sound goes through, likewise, or null for none. */
+  @Nullable private final AudioProcessor mAudioProcessor;
 
   @RequiresPermission(allOf = {
           Manifest.permission.CAMERA,
           Manifest.permission.RECORD_AUDIO
   })
   private VideoStream(ICameraModule cameraModule, Params params, @CameraView.Voice int voice,
-          float pitch) {
+          float pitch, @Nullable ProAudio audio, @Nullable AudioProcessor audioProcessor) {
     mInputType = InputType.CAMERA_MODULE;
     mVoice = voice;
     mPitch = pitch;
+    mProAudio = audio;
+    mAudioProcessor = audioProcessor;
 
     AudioRecorder audioRecorder = null;
     PipedInputStream audioInputStream = null;
@@ -113,7 +122,12 @@ public class VideoStream implements Closeable {
                         params.isAutomaticGainControlEnabled(),
                         audioMeter,
                         voice,
-                        pitch));
+                        pitch,
+                        inputOf(audio),
+                        audio == null || !audio.hasDirection()
+                                ? CameraView.MICROPHONE_DIRECTION_CAMERA : audio.getDirection(),
+                        audioProcessor,
+                        audio == null ? null : audio.newStreamChain()));
         audioRecorder.start();
       }
 
@@ -164,6 +178,8 @@ public class VideoStream implements Closeable {
     // Another device's stream arrives with whatever voice it was sent with.
     mVoice = CameraView.VOICE_NONE;
     mPitch = 1f;
+    mProAudio = null;
+    mAudioProcessor = null;
 
     mAudioRecorder = null;
     mVideoRecorder = null;
@@ -229,6 +245,12 @@ public class VideoStream implements Closeable {
     Log.d(TAG, "VideoStream closed");
   }
 
+  /** The input the app chose for the microphone, an AudioDeviceInfo, or null for its own. */
+  @Nullable
+  private static Object inputOf(@Nullable ProAudio audio) {
+    return audio != null && Build.VERSION.SDK_INT >= 23 ? audio.getInput() : null;
+  }
+
   private static void closeQuietly(@Nullable InputStream inputStream) {
     if (inputStream == null) {
       return;
@@ -251,6 +273,20 @@ public class VideoStream implements Closeable {
   @VisibleForTesting
   float getPitch() {
     return mPitch;
+  }
+
+  /** What the app asks of its camera's microphone beyond the voice, which the stream reads. */
+  @VisibleForTesting
+  @Nullable
+  ProAudio getProAudio() {
+    return mProAudio;
+  }
+
+  /** The app's processor the stream's sound goes through, as its camera was set to. */
+  @VisibleForTesting
+  @Nullable
+  AudioProcessor getAudioProcessor() {
+    return mAudioProcessor;
   }
 
   public boolean hasAudio() {
@@ -299,6 +335,13 @@ public class VideoStream implements Closeable {
     @CameraView.Voice private int mVoice = CameraView.VOICE_NONE;
     /** The pitch the camera's microphone is set to, likewise. */
     private float mPitch = 1f;
+    /**
+     * What the app asks of the camera's microphone beyond its voice, which a stream from it
+     * reads: its input, direction, gain, mute, wind reduction and level meter. Null for none.
+     */
+    @Nullable private ProAudio mProAudio;
+    /** The app's processor the camera's microphone is set to, likewise, or null for none. */
+    @Nullable private AudioProcessor mAudioProcessor;
 
     Builder setParams(Params params) {
       mParams = Objects.requireNonNull(params, "Stream params cannot be null");
@@ -309,6 +352,18 @@ public class VideoStream implements Closeable {
     Builder setVoice(@CameraView.Voice int voice, float pitch) {
       mVoice = voice;
       mPitch = pitch;
+      return this;
+    }
+
+    /** What the app asks of the camera's microphone beyond its voice, which the stream reads. */
+    Builder setProAudio(@NonNull ProAudio audio) {
+      mProAudio = audio;
+      return this;
+    }
+
+    /** The app's processor the camera's microphone is set to, which the stream's sound takes. */
+    Builder setAudioProcessor(@Nullable AudioProcessor audioProcessor) {
+      mAudioProcessor = audioProcessor;
       return this;
     }
 
@@ -347,7 +402,8 @@ public class VideoStream implements Closeable {
     public VideoStream build() {
       switch (mInputType) {
         case CAMERA_MODULE:
-          return new VideoStream(mCameraModule, mParams, mVoice, mPitch);
+          return new VideoStream(mCameraModule, mParams, mVoice, mPitch, mProAudio,
+                  mAudioProcessor);
         case INPUT_STREAM:
           return new VideoStream(mAudioStream, mVideoStream);
         case UNKNOWN:

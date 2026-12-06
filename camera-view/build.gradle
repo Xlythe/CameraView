@@ -54,6 +54,8 @@ android {
         // Feeds play through media3 only where the full build has it.
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/Media3FeedPlayer.java'
         sourceSets.main.kotlin.filter.exclude '**/com/xlythe/compose/**'
+        // The suggestion Flow needs kotlinx.coroutines, which comes with Compose.
+        sourceSets.main.kotlin.filter.exclude '**/com/xlythe/view/camera/Suggestions.kt'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXBarcodeAnalyzer.java'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXSegmentationAnalyzer.java'
         sourceSets.main.java.filter.exclude '**/com/xlythe/view/camera/CameraXFrameAnalyzer.java'

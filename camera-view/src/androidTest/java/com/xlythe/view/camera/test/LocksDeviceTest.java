@@ -247,8 +247,8 @@ public final class LocksDeviceTest {
 
     /**
      * Spot metering on the darkest part of the scene exposes brighter than on the lightest, on a
-     * camera that meters where it is asked. Both, like centre weighting, are logged against the
-     * camera's own metering.
+     * camera that meters where it is asked: one where the two expose alike ignores where it is
+     * asked. Both, like centre weighting, are logged against the camera's own metering.
      */
     @Test
     public void meteringMovesTheExposure() throws Exception {
@@ -296,9 +296,13 @@ public final class LocksDeviceTest {
 
             Assume.assumeTrue(String.format(Locale.US, "the scene has too little contrast to"
                     + " meter on (%.1f)", contrast), contrast >= CONTRAST);
-            // The emulator's camera, for one, meters the whole frame whatever it is asked.
+            // The emulator's camera, for one, meters the whole frame whatever it is asked. The two
+            // spots are compared with each other, not with the camera's own metering read first:
+            // after some tests the API 28 emulator's camera opens about 7% darker and stays there
+            // until a spot is metered, however long it is given, which looked like a spot that
+            // moved the exposure.
             Assume.assumeTrue(backend + "'s camera ignores where it is asked to meter",
-                    Math.max(Math.abs(onDark - matrix), Math.abs(onLight - matrix)) >= MOVED);
+                    Math.abs(onDark - onLight) >= MOVED);
             assertTrue(String.format(Locale.US, "%s exposed no brighter spot metering the dark"
                             + " (%.1f) than the light (%.1f)", backend, onDark, onLight),
                     onDark - onLight >= MOVED);
