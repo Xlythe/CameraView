@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
 import android.content.Context;
 import android.content.pm.PackageManager;
@@ -17,8 +18,10 @@ import android.util.Log;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.accessibility.AccessibilityNodeInfo;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
@@ -37,106 +40,307 @@ import java.io.BufferedReader;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.util.ArrayDeque;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * CameraFragment on a device whose app holds the camera permission and not the microphone's
- * (#450): the camera shows, the first hold asks for the microphone, and once it is granted the
- * next hold records.
+ * CameraFragment's permissions on a device (#450), answered in the system's own dialogs: the
+ * prompt asks for the camera and the microphone together, the camera shows with the camera
+ * alone, a hold without the microphone asks for it again, and once Android stops asking a hold
+ * takes a picture.
  *
  * <p>Revoking a permission from a running app ends its process, which here is the test's own, so
- * the test can't take the microphone away itself. It runs on an install made without granting
- * permissions, with only the camera granted before it starts, and skips otherwise. It grants the
- * microphone itself, as the person would in the dialog the hold brings up.</p>
+ * no test can take a permission back. Each one starts from an install that holds neither the
+ * camera nor the microphone and has never been asked for them, and skips otherwise: run each on
+ * its own, after {@code pm revoke} and {@code pm clear-permission-flags ... user-set user-fixed}
+ * for both.</p>
  */
 @RunWith(AndroidJUnit4.class)
 public final class CameraFragmentPermissionDeviceTest {
     /** The tag this logs under. */
     private static final String TAG = "FragmentPermissions";
-    /** How long the camera, the dialog and the video are each given. */
+    /** How long the camera, a dialog and a capture are each given. */
     private static final long TIMEOUT_SECONDS = 20;
-    /** How long the recording runs. */
+    /** How long a recording runs. */
     private static final long RECORD_MILLIS = 2_000;
+    /** How long a hold is watched for a dialog that shouldn't come. */
+    private static final long NO_DIALOG_MILLIS = 3_000;
+    /** The permission dialog's button that allows while the app is in use. */
+    private static final String ALLOW = "permission_allow_foreground_only_button";
+    /** The permission dialog's button that turns the permission down. */
+    private static final String DENY = "permission_deny_button";
 
     @Before
-    public void startWithTheCameraAlone() {
+    public void startWithNothingGranted() {
         DeviceState.assumeATestableCamera();
-        Assume.assumeTrue("runtime permissions start at API 23", Build.VERSION.SDK_INT >= 23);
+        Assume.assumeTrue("the dialogs start at API 23", Build.VERSION.SDK_INT >= 23);
         Context context = ApplicationProvider.getApplicationContext();
-        Assume.assumeFalse("install the test without granting permissions (no -g), so it starts"
-                        + " without the microphone",
-                granted(context, Manifest.permission.RECORD_AUDIO));
-        if (!granted(context, Manifest.permission.CAMERA)) {
-            automation().grantRuntimePermission(context.getPackageName(),
-                    Manifest.permission.CAMERA);
-        }
-        assertTrue(granted(context, Manifest.permission.CAMERA));
+        Assume.assumeFalse("install the test without granting permissions (no -g), and revoke"
+                        + " them between tests",
+                granted(context, Manifest.permission.CAMERA)
+                        || granted(context, Manifest.permission.RECORD_AUDIO));
+        // The dialog's buttons are found by id, which accessibility reports only when asked.
+        UiAutomation automation = automation();
+        AccessibilityServiceInfo info = automation.getServiceInfo();
+        info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+        automation.setServiceInfo(info);
     }
 
+    /** The microphone turned down at the prompt is asked for on the first hold, then records. */
     @Test
-    public void theCameraShowsWithoutTheMicrophoneWhichTheFirstHoldAsksFor() throws Exception {
+    public void aMicrophoneTurnedDownAtThePromptIsAskedForOnTheFirstHold() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
         try (ActivityScenario<FragmentTestActivity> scenario =
                      ActivityScenario.launch(FragmentTestActivity.class)) {
-            AtomicReference<TestCameraFragment> fragment = new AtomicReference<>();
-            scenario.onActivity(activity -> fragment.set(activity.getFragment()));
-            assertTrue("the camera opens with the camera permission alone",
-                    fragment.get().opened.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
-            scenario.onActivity(activity -> {
-                View root = fragment.get().requireView();
-                assertEquals(View.VISIBLE, root.findViewById(R.id.layout_camera).getVisibility());
-                assertEquals(View.GONE,
-                        root.findViewById(R.id.layout_permissions).getVisibility());
-            });
+            TestCameraFragment fragment = fragmentOf(scenario);
+            answerThePrompt(scenario, fragment, ALLOW, DENY);
+            assertTrue(granted(context, Manifest.permission.CAMERA));
+            assertFalse(granted(context, Manifest.permission.RECORD_AUDIO));
+            assertCameraShown(scenario, fragment);
 
-            // The first hold asks for the microphone, which brings up the system's dialog.
-            hold(scenario, fragment.get(), 0);
-            String dialog = awaitTopActivity("permission", TIMEOUT_SECONDS);
-            Log.i(TAG, "the first hold brought up " + dialog);
-            assertTrue("the first hold asks for the microphone: " + dialog,
-                    dialog.contains("permission"));
-            assertEquals("and records nothing", 0, fragment.get().recordStarts.get());
-
-            // The person allows it.
-            automation().grantRuntimePermission(context.getPackageName(),
-                    Manifest.permission.RECORD_AUDIO);
-            SystemClock.sleep(1_000);
-            if (resumedActivity().toLowerCase(Locale.US).contains("permission")) {
-                // Granted outside it, the dialog is still up, and goes back to the app.
-                shell("input keyevent KEYCODE_BACK");
-            }
-            long deadline = SystemClock.uptimeMillis()
-                    + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
-            while (fragment.get().permissionResults.get() == 0
-                    && SystemClock.uptimeMillis() < deadline) {
-                SystemClock.sleep(100);
-            }
-            assertEquals("the answer comes back to the fragment", 1,
-                    fragment.get().permissionResults.get());
+            // The first hold asks for the microphone again, in the system's dialog.
+            hold(scenario, fragment, 0);
+            answerDialog(ALLOW);
+            awaitResults(fragment, 2);
             assertEquals(Arrays.asList(Manifest.permission.RECORD_AUDIO),
-                    Arrays.asList(fragment.get().lastResultPermissions.get()));
-            AtomicBoolean cameraShown = new AtomicBoolean();
-            scenario.onActivity(activity -> cameraShown.set(fragment.get().requireView()
-                    .findViewById(R.id.layout_camera).getVisibility() == View.VISIBLE));
-            assertTrue("the camera stays", cameraShown.get());
-            awaitCameraOpen(scenario, fragment.get());
+                    Arrays.asList(fragment.lastResultPermissions.get()));
+            assertTrue(granted(context, Manifest.permission.RECORD_AUDIO));
+            assertEquals("the hold that asked records nothing", 0, fragment.recordStarts.get());
+            assertEquals("and takes nothing", 0, fragment.pictures.get());
+            assertCameraShown(scenario, fragment);
 
-            // The next hold records, with sound.
-            hold(scenario, fragment.get(), RECORD_MILLIS);
-            assertEquals("the next hold records", 1, fragment.get().recordStarts.get());
-            assertTrue("the video is filed", fragment.get().videoSaved.await(TIMEOUT_SECONDS,
-                    TimeUnit.SECONDS));
-            Uri video = fragment.get().savedVideo.get();
-            assertNotNull(video);
-            Log.i(TAG, "the second hold recorded " + video);
-            assertEquals(0, fragment.get().failures.get());
-            assertTrue("the video was ours to delete",
-                    context.getContentResolver().delete(video, null, null) > 0);
+            // The next hold records.
+            recordAndDelete(scenario, fragment);
+            assertEquals("nothing more is asked", 2, fragment.permissionResults.get());
         }
+    }
+
+    /** Allowing both at the prompt means the first hold records and nothing is asked again. */
+    @Test
+    public void allowingBothAtThePromptNeverAsksAgain() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        try (ActivityScenario<FragmentTestActivity> scenario =
+                     ActivityScenario.launch(FragmentTestActivity.class)) {
+            TestCameraFragment fragment = fragmentOf(scenario);
+            answerThePrompt(scenario, fragment, ALLOW, ALLOW);
+            assertTrue(granted(context, Manifest.permission.CAMERA));
+            assertTrue(granted(context, Manifest.permission.RECORD_AUDIO));
+            assertCameraShown(scenario, fragment);
+
+            recordAndDelete(scenario, fragment);
+            assertEquals("nothing is asked after the prompt", 1,
+                    fragment.permissionResults.get());
+        }
+    }
+
+    /**
+     * Turned down at the prompt and again on a hold, the microphone is no longer asked for by
+     * Android, and the hold after takes a picture, as a shutter key's hold does without it.
+     */
+    @Test
+    public void onceAndroidStopsAskingAHoldTakesAPicture() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        try (ActivityScenario<FragmentTestActivity> scenario =
+                     ActivityScenario.launch(FragmentTestActivity.class)) {
+            TestCameraFragment fragment = fragmentOf(scenario);
+            answerThePrompt(scenario, fragment, ALLOW, DENY);
+            assertCameraShown(scenario, fragment);
+
+            // The second refusal, in the dialog the first hold brings up, takes nothing.
+            hold(scenario, fragment, 0);
+            answerDialog(DENY);
+            awaitResults(fragment, 2);
+            assertFalse(granted(context, Manifest.permission.RECORD_AUDIO));
+            awaitCameraOpen(scenario, fragment);
+            SystemClock.sleep(1_000);
+            assertEquals("the person answered a question, so nothing is taken", 0,
+                    fragment.pictures.get());
+
+            // Android answers the next hold's request itself, and the hold takes a picture.
+            hold(scenario, fragment, 0);
+            assertFalse("Android shows no dialog after the second refusal",
+                    sawADialog(NO_DIALOG_MILLIS));
+            awaitResults(fragment, 3);
+            assertTrue("the hold's picture is filed",
+                    fragment.imageSaved.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            assertEquals(1, fragment.pictures.get());
+            assertEquals(0, fragment.recordStarts.get());
+            assertEquals(0, fragment.failures.get());
+            Uri image = fragment.savedImage.get();
+            assertNotNull(image);
+            Log.i(TAG, "the hold took " + image);
+            assertTrue("the picture was ours to delete",
+                    context.getContentResolver().delete(image, null, null) > 0);
+        }
+    }
+
+    @NonNull
+    private static TestCameraFragment fragmentOf(
+            @NonNull ActivityScenario<FragmentTestActivity> scenario) {
+        AtomicReference<TestCameraFragment> fragment = new AtomicReference<>();
+        scenario.onActivity(activity -> fragment.set(activity.getFragment()));
+        return fragment.get();
+    }
+
+    /**
+     * Taps the prompt and answers its dialogs: the camera's, the microphone's, then turns down
+     * whatever else it asks for.
+     */
+    private static void answerThePrompt(@NonNull ActivityScenario<FragmentTestActivity> scenario,
+            @NonNull TestCameraFragment fragment, @NonNull String camera,
+            @NonNull String microphone) {
+        AtomicBoolean promptShown = new AtomicBoolean();
+        scenario.onActivity(activity -> {
+            View root = fragment.requireView();
+            promptShown.set(root.findViewById(R.id.layout_permissions).getVisibility()
+                    == View.VISIBLE);
+            root.findViewById(R.id.request_permissions).performClick();
+        });
+        assertTrue("without the camera the prompt shows", promptShown.get());
+        answerDialog(camera);
+        answerDialog(microphone);
+        // Location, and media on API 33, are optional.
+        while (fragment.permissionResults.get() == 0 && answerDialogIfShown(DENY)) {
+            Log.i(TAG, "turned down an optional permission");
+        }
+        awaitResults(fragment, 1);
+        Log.i(TAG, "the prompt asked for "
+                + Arrays.toString(fragment.lastResultPermissions.get()));
+        assertTrue("the prompt asks for the microphone with the camera",
+                Arrays.asList(fragment.lastResultPermissions.get())
+                        .contains(Manifest.permission.RECORD_AUDIO));
+    }
+
+    /** Waits for the system's permission dialog and taps this button on it. */
+    private static void answerDialog(@NonNull String button) {
+        assertNotNull("the permission dialog shows with " + button,
+                awaitButton(button, TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS)));
+        assertTrue(answerDialogIfShown(button));
+    }
+
+    /**
+     * Taps this button on the permission dialog if one shows within a few seconds, and waits for
+     * the dialog to move on.
+     */
+    private static boolean answerDialogIfShown(@NonNull String button) {
+        AccessibilityNodeInfo node = awaitButton(button, NO_DIALOG_MILLIS);
+        if (node == null) {
+            return false;
+        }
+        String before = dialogMessage();
+        Log.i(TAG, "tapping " + button + " on \"" + before + "\"");
+        assertTrue(node.performAction(AccessibilityNodeInfo.ACTION_CLICK));
+        long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+        while (SystemClock.uptimeMillis() < deadline) {
+            String now = dialogMessage();
+            if (now == null || !now.equals(before)) {
+                return true;
+            }
+            SystemClock.sleep(100);
+        }
+        throw new AssertionError("the dialog stayed on \"" + before + "\"");
+    }
+
+    /** The permission dialog's message, or null once no dialog shows. */
+    @Nullable
+    private static String dialogMessage() {
+        AccessibilityNodeInfo message = find("permission_message");
+        return message == null || message.getText() == null ? null
+                : message.getText().toString();
+    }
+
+    /** Waits up to this long for the permission dialog to show this button. */
+    @Nullable
+    private static AccessibilityNodeInfo awaitButton(@NonNull String button, long millis) {
+        long deadline = SystemClock.uptimeMillis() + millis;
+        while (SystemClock.uptimeMillis() < deadline) {
+            AccessibilityNodeInfo node = find(button);
+            if (node != null) {
+                return node;
+            }
+            SystemClock.sleep(100);
+        }
+        return null;
+    }
+
+    /** Whether the permission dialog shows within this long. */
+    private static boolean sawADialog(long millis) {
+        return awaitButton(DENY, millis) != null;
+    }
+
+    /** The node in the active window with this id, whatever package the dialog is built as. */
+    @Nullable
+    private static AccessibilityNodeInfo find(@NonNull String id) {
+        AccessibilityNodeInfo root = automation().getRootInActiveWindow();
+        if (root == null) {
+            return null;
+        }
+        Deque<AccessibilityNodeInfo> nodes = new ArrayDeque<>();
+        nodes.add(root);
+        while (!nodes.isEmpty()) {
+            AccessibilityNodeInfo node = nodes.poll();
+            String name = node.getViewIdResourceName();
+            if (name != null && name.endsWith(":id/" + id) && node.isVisibleToUser()) {
+                return node;
+            }
+            for (int i = 0; i < node.getChildCount(); i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child != null) {
+                    nodes.add(child);
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Waits for this many permission results to have reached the fragment. */
+    private static void awaitResults(@NonNull TestCameraFragment fragment, int count) {
+        long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+        while (fragment.permissionResults.get() < count
+                && SystemClock.uptimeMillis() < deadline) {
+            SystemClock.sleep(100);
+        }
+        assertEquals("the answer comes back to the fragment", count,
+                fragment.permissionResults.get());
+    }
+
+    /** Checks the camera shows in place of the prompt, and waits for it to open. */
+    private static void assertCameraShown(
+            @NonNull ActivityScenario<FragmentTestActivity> scenario,
+            @NonNull TestCameraFragment fragment) {
+        AtomicBoolean shown = new AtomicBoolean();
+        scenario.onActivity(activity -> {
+            View root = fragment.requireView();
+            shown.set(root.findViewById(R.id.layout_camera).getVisibility() == View.VISIBLE
+                    && root.findViewById(R.id.layout_permissions).getVisibility() == View.GONE);
+        });
+        assertTrue("the camera shows", shown.get());
+        awaitCameraOpen(scenario, fragment);
+    }
+
+    /** Holds the capture button to record, checks the video is filed, and deletes it. */
+    private static void recordAndDelete(@NonNull ActivityScenario<FragmentTestActivity> scenario,
+            @NonNull TestCameraFragment fragment) throws IOException, InterruptedException {
+        int starts = fragment.recordStarts.get();
+        hold(scenario, fragment, RECORD_MILLIS);
+        assertEquals("the hold records", starts + 1, fragment.recordStarts.get());
+        assertTrue("the video is filed",
+                fragment.videoSaved.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        assertFalse("no dialog came up",
+                resumedActivity().toLowerCase(Locale.US).contains("permission"));
+        Uri video = fragment.savedVideo.get();
+        assertNotNull(video);
+        Log.i(TAG, "the hold recorded " + video);
+        assertEquals(0, fragment.failures.get());
+        assertEquals(0, fragment.pictures.get());
+        assertTrue("the video was ours to delete",
+                ApplicationProvider.getApplicationContext().getContentResolver()
+                        .delete(video, null, null) > 0);
     }
 
     /** Holds the capture button past a long press, then for {@code millis} more, and lets go. */
@@ -158,7 +362,7 @@ public final class CameraFragmentPermissionDeviceTest {
         event.recycle();
     }
 
-    /** Waits for the camera to be open again, once the dialog has gone. */
+    /** Waits for the camera to be open, once any dialog has gone. */
     private static void awaitCameraOpen(@NonNull ActivityScenario<FragmentTestActivity> scenario,
             @NonNull TestCameraFragment fragment) {
         long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
@@ -171,23 +375,7 @@ public final class CameraFragmentPermissionDeviceTest {
             }
             SystemClock.sleep(100);
         }
-        throw new AssertionError("the camera did not open again");
-    }
-
-    /** Waits for the resumed activity's name to contain this, and says what it is. */
-    @NonNull
-    private static String awaitTopActivity(@NonNull String part, long seconds)
-            throws IOException {
-        long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(seconds);
-        String top = "";
-        while (SystemClock.uptimeMillis() < deadline) {
-            top = resumedActivity();
-            if (top.toLowerCase(Locale.US).contains(part)) {
-                return top;
-            }
-            SystemClock.sleep(200);
-        }
-        return top;
+        throw new AssertionError("the camera did not open");
     }
 
     /** The activity the system has resumed, as the activity manager names it. */

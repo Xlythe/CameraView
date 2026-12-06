@@ -36,6 +36,11 @@ public final class TestCameraFragment extends CameraFragment {
     final AtomicReference<Uri> savedVideo = new AtomicReference<>();
     /** How many captures failed. */
     final AtomicInteger failures = new AtomicInteger();
+    /** How many pictures the capture button took. */
+    final AtomicInteger pictures = new AtomicInteger();
+    /** Counted down once a picture is filed in the gallery, and where. */
+    final CountDownLatch imageSaved = new CountDownLatch(1);
+    final AtomicReference<Uri> savedImage = new AtomicReference<>();
 
     @Override
     public View onCreateView(@NonNull LayoutInflater inflater, @Nullable ViewGroup container,
@@ -78,6 +83,17 @@ public final class TestCameraFragment extends CameraFragment {
         lastResultPermissions.set(permissions);
         permissionResults.incrementAndGet();
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+    }
+
+    @Override
+    protected void onTakePicture() {
+        pictures.incrementAndGet();
+    }
+
+    @Override
+    public void onImageSaved(@NonNull Uri uri) {
+        savedImage.set(uri);
+        imageSaved.countDown();
     }
 
     @Override
