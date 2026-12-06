@@ -7,6 +7,7 @@ import androidx.annotation.IntRange;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.xlythe.view.camera.AudioProcessor;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.TransformMath;
 
@@ -66,6 +67,8 @@ public final class VideoEdits {
     @NonNull private final CameraView.VideoCodec mVideoCodec;
     /** The bit rate the video is written at, in bits a second, or 0 for the encoder's own. */
     private final int mVideoBitRate;
+    /** The app's processor the exported sound goes through, or null for none. */
+    @Nullable private final AudioProcessor mAudioProcessor;
 
     private VideoEdits(@NonNull Builder builder) {
         this.mStartMs = builder.mStartMs;
@@ -90,6 +93,7 @@ public final class VideoEdits {
         this.mPitch = builder.mPitch;
         this.mVideoCodec = builder.mVideoCodec;
         this.mVideoBitRate = builder.mVideoBitRate;
+        this.mAudioProcessor = builder.mAudioProcessor;
     }
 
     /** Where the clip starts, in milliseconds from the start of the recording. */
@@ -217,6 +221,15 @@ public final class VideoEdits {
         return mVideoBitRate;
     }
 
+    /**
+     * The processor of the app's own the exported sound goes through, or null for none. See
+     * {@link Builder#setAudioProcessor}.
+     */
+    @Nullable
+    public AudioProcessor getAudioProcessor() {
+        return mAudioProcessor;
+    }
+
     /** A recording joined after the first, and the part of it to keep. Clips are immutable. */
     /** Whether each recording is steadied; see {@link Builder#setStabilized}. */
     public boolean isStabilized() {
@@ -280,6 +293,8 @@ public final class VideoEdits {
         @NonNull private CameraView.VideoCodec mVideoCodec = CameraView.VideoCodec.AUTO;
         /** The bit rate the video is written at, in bits a second, or 0 for the encoder's own. */
         private int mVideoBitRate = CameraView.VIDEO_BIT_RATE_AUTO;
+        /** The app's processor the exported sound goes through, or null for none. */
+        @Nullable private AudioProcessor mAudioProcessor;
 
         /**
          * Keeps only the part of the recording between two timestamps.
@@ -460,6 +475,19 @@ public final class VideoEdits {
             return this;
         }
 
+        /**
+         * Runs the exported sound through a processor of your own, such as the one
+         * {@link CameraView#setAudioProcessor} records with: once the clips are joined, each with
+         * its {@link #setVoice voice} and {@link #setPitch pitch}, and any music is mixed in. It
+         * is started before the export's first sample and stopped after its last, on a
+         * background thread; see {@link AudioProcessor}. Null, the default, leaves the sound as it
+         * is.
+         */
+        public Builder setAudioProcessor(@Nullable AudioProcessor processor) {
+            mAudioProcessor = processor;
+            return this;
+        }
+
         public VideoEdits build() {
             if (mAudioRemoved && mAudioSource != null) {
                 throw new IllegalStateException("Cannot both remove the audio track and replace it");
@@ -472,6 +500,10 @@ public final class VideoEdits {
                     && (mAudioRemoved || mAudioSource != null)) {
                 throw new IllegalStateException(
                         "A voice changes the recorded sound, which is removed or replaced");
+            }
+            if (mAudioProcessor != null && mAudioRemoved) {
+                throw new IllegalStateException(
+                        "An audio processor changes the sound, which is removed");
             }
             if (mVoice < CameraView.VOICE_NONE || mVoice > CameraView.VOICE_PHONE) {
                 throw new IllegalArgumentException("No such voice: " + mVoice);

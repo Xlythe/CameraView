@@ -3689,7 +3689,7 @@ public class CameraView extends FrameLayout {
      * does.</p>
      *
      * <p>On some cameras a recording whose sound takes a gain, a mute, wind reduction, a level
-     * listener, a voice or a pitch doesn't pause. While one of those records this is false, and
+     * listener, a voice, a pitch or an audio processor doesn't pause. While one of those records this is false, and
      * {@link #pauseRecording()} leaves it recording and {@link #isRecordingPaused()} false. While
      * a recording runs this answers for it, and while nothing records, for a recording started
      * with the settings as they stand.</p>
@@ -3763,7 +3763,8 @@ public class CameraView extends FrameLayout {
 
     /**
      * Starts a video stream. The stream will continue until {@link VideoStream#close} is called.
-     * Its sound takes the {@link #setVoice voice} and {@link #setPitch pitch} set as it starts.
+     * Its sound takes the {@link #setVoice voice}, {@link #setPitch pitch} and
+     * {@link #setAudioProcessor audio processor} set as it starts.
      *
      * <p>It carries on through a lens switch: the new lens's frames follow in the same stream, at
      * its size and shown the right way up, from a key frame, so the receiver goes on playing.</p>
@@ -3796,6 +3797,7 @@ public class CameraView extends FrameLayout {
         return new VideoStream.Builder().attach(mCameraModule).setParams(params)
                 .setVoice(voice == null ? VOICE_NONE : voice.getVoice(),
                         voice == null ? 1f : voice.getPitch())
+                .setAudioProcessor(mProAudio.getAppProcessor())
                 .build();
     }
 
@@ -6719,6 +6721,33 @@ public class CameraView extends FrameLayout {
         }
     }
 
+    /**
+     * Runs the sound the camera's microphone feeds through a processor of the app's own, such as
+     * a reverb, a noise gate or a voice changer, on its way to everything that starts from now:
+     * recordings, and streams from {@link #stream}. It runs after the {@link #setVoice voice} and
+     * {@link #setPitch pitch}, and before the gain, mute, wind reduction and the level meter.
+     * Null, the default, leaves the sound as it is.
+     *
+     * <p>Like a voice, a processor records the sound apart from the picture on every backend, and
+     * joins it to the movie as the recording finishes; that needs Android 4.1, as a gain does, so
+     * before it recordings are made without the processor. See {@link AudioProcessor} for the
+     * thread it is called on and the samples it is handed.</p>
+     */
+    @MainThread
+    public void setAudioProcessor(@Nullable AudioProcessor processor) {
+        if (postedToMainThread("setAudioProcessor", () -> setAudioProcessor(processor))) {
+            return;
+        }
+        mProAudio.setAppProcessor(processor);
+    }
+
+    /** Returns the app's processor for the microphone's sound. See {@link #setAudioProcessor}. */
+    @MainThread
+    @Nullable
+    public AudioProcessor getAudioProcessor() {
+        return mProAudio.getAppProcessor();
+    }
+
     /** What the app asks of recordings' sound beyond what the camera does on its own. */
     @NonNull
     ProAudio getProAudio() {
@@ -6727,14 +6756,15 @@ public class CameraView extends FrameLayout {
 
     /**
      * Puts a processor between the microphone and the encoder of recordings that start from
-     * now, ahead of the gain, mute, wind reduction and the level meter. Recordings it reaches
-     * take the path that reads the microphone itself.
+     * now, in turn with the voice, and ahead of the app's processor, the gain, mute, wind
+     * reduction and the level meter. Recordings it reaches take the path that reads the
+     * microphone itself.
      *
      * @hide
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
-    public void addSoundProcessor(@NonNull PcmProcessor processor) {
+    public void addSoundProcessor(@NonNull AudioProcessor processor) {
         mProAudio.addProcessor(processor);
     }
 
@@ -6745,7 +6775,7 @@ public class CameraView extends FrameLayout {
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
-    public void removeSoundProcessor(@NonNull PcmProcessor processor) {
+    public void removeSoundProcessor(@NonNull AudioProcessor processor) {
         mProAudio.removeProcessor(processor);
     }
 

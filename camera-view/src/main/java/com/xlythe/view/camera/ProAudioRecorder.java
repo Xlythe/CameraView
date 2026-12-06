@@ -93,9 +93,12 @@ final class ProAudioRecorder {
     @NonNull
     private final ProAudio mSettings;
 
-    /** The processors the sound goes through, in order. */
+    /**
+     * The processors the sound goes through, in order, started and stopped on the reading
+     * thread.
+     */
     @NonNull
-    private final PcmProcessor mProcessors;
+    private final AudioProcessor mProcessors;
 
     /** Where the encoded frames are kept until the movie is finished. */
     @NonNull
@@ -200,7 +203,6 @@ final class ProAudioRecorder {
                     MediaCodec.CONFIGURE_FLAG_ENCODE);
             encoder.start();
             OutputStream out = new BufferedOutputStream(new FileOutputStream(mFrames));
-            mProcessors.configure(mSampleRate, mChannelCount);
             record.startRecording();
             mRecord = record;
             mEncoder = encoder;
@@ -285,6 +287,7 @@ final class ProAudioRecorder {
         long lastLimitCheck = Long.MIN_VALUE / 2;
         long tailDeadline = -1;
         try {
+            mProcessors.onAudioStarted(mSampleRate, mChannelCount);
             while (true) {
                 if (!mRunning) {
                     long now = System.nanoTime() / 1_000_000;
@@ -308,7 +311,7 @@ final class ProAudioRecorder {
                 if (mStartNs < 0) {
                     mStartNs = firstSampleNs(record, framesRead + read / mChannelCount);
                 }
-                mProcessors.process(samples, 0, read);
+                mProcessors.onProcessAudio(samples, 0, read);
                 pcm.clear();
                 pcm.asShortBuffer().put(samples, 0, read);
                 long timeUs = framesRead * 1_000_000 / mSampleRate;
@@ -331,6 +334,11 @@ final class ProAudioRecorder {
             Log.w(TAG, "The sound stopped being recorded", e);
             mFailed = true;
         } finally {
+            try {
+                mProcessors.onAudioStopped();
+            } catch (RuntimeException e) {
+                Log.w(TAG, "The sound's processors failed to stop", e);
+            }
             try {
                 out.close();
             } catch (IOException e) {
