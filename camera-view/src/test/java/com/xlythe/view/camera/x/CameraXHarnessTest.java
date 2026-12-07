@@ -56,6 +56,7 @@ import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.FakeLocation;
 import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.MotionRecorderAccess;
+import com.xlythe.view.camera.SegmenterUnavailableTest;
 import com.xlythe.view.camera.gl.TimeLapse;
 import com.xlythe.view.camera.shadow.ShadowAnnouncingCameraManager;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
@@ -91,6 +92,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.Shadows;
+import org.robolectric.shadows.ShadowLog;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowSystemClock;
 import org.robolectric.util.ReflectionHelpers;
@@ -693,6 +695,11 @@ public class CameraXHarnessTest {
         assertFalse("and so does text recognition",
                 module.startTextRecognizer(text -> {}, TextRecognizer.SCRIPT_LATIN));
         module.stopTextRecognizer();
+        // The segmenter declines too, and says it is unavailable rather than blaming the device.
+        ShadowLog.clear();
+        assertFalse("and so does the segmenter", module.startSegmentation(mask -> {}));
+        SegmenterUnavailableTest.assertReportedUnavailable();
+        module.stopSegmentation();
 
         // And a stop that matches a start that never happened is harmless.
         module.stopBarcodeScanner();

@@ -57,6 +57,14 @@ public final class SegmentationAnalyzer implements FrameStream.Analyzer, Closeab
     private static final String ML_KIT_CLASS = "com.google.mlkit.vision.segmentation.Segmentation";
 
     /**
+     * What every backend logs when ML Kit cannot build the segmenter. The model ships inside the
+     * app, so this is ML Kit's setup failing, as when it was never initialised or a minifier
+     * dropped its components, and the words stay clear of blaming the device.
+     */
+    public static final String UNAVAILABLE =
+            "ML Kit's selfie segmenter is unavailable: ML Kit could not build its client";
+
+    /**
      * The longest side of a frame the segmenter is given, on every backend.
      *
      * <p>The selfie model reads a frame of about 256 pixels a side, so a larger frame buys no

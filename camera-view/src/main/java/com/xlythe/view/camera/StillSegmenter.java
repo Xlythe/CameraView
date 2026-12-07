@@ -49,8 +49,9 @@ final class StillSegmenter {
                     .setDetectorMode(SelfieSegmenterOptions.SINGLE_IMAGE_MODE)
                     .build());
         } catch (RuntimeException | LinkageError error) {
-            // The model comes from Play services; a device without them cannot segment.
-            Log.w(TAG, "This device cannot segment a picture", error);
+            // As for the live segmenter: the model ships inside the app, so this is ML Kit
+            // unable to build the client, not a device unable to segment.
+            Log.w(TAG, SegmentationAnalyzer.UNAVAILABLE, error);
             return null;
         }
         try {
