@@ -77,6 +77,7 @@ public class CameraViewStateTest {
         cameraView.setStabilizationEnabled(true);
         cameraView.setTimeLapseSpeed(30);
         cameraView.setMotionPhotoEnabled(true);
+        cameraView.setLocationTaggingEnabled(false);
         cameraView.setSlowMotionFrameRate(240);
         cameraView.setVideoFrameRate(24);
         cameraView.setVideoCodec(CameraView.VideoCodec.HEVC);
@@ -107,6 +108,7 @@ public class CameraViewStateTest {
         assertTrue(restored.isStabilizationEnabled());
         assertEquals(30, restored.getTimeLapseSpeed());
         assertTrue(restored.isMotionPhotoEnabled());
+        assertFalse(restored.isLocationTaggingEnabled());
         assertEquals(240, restored.getSlowMotionFrameRate());
         assertEquals(24, restored.getVideoFrameRate());
         assertEquals(CameraView.VideoCodec.HEVC, restored.getVideoCodec());

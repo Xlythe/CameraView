@@ -447,6 +447,8 @@ public class CameraView extends FrameLayout {
     private static final String EXTRA_PITCH = "pitch";
     /** Saved-state key for the way the microphone listens. */
     private static final String EXTRA_MICROPHONE_DIRECTION = "microphone_direction";
+    /** Saved-state key for whether captures are tagged with where they were taken. */
+    private static final String EXTRA_LOCATION_TAGGING = "location_tagging";
 
     /**
      * The lifecycle state of the camera and its preview surface.
@@ -1446,6 +1448,8 @@ public class CameraView extends FrameLayout {
             setTorchEnabled(a.getBoolean(R.styleable.CameraView_torchEnabled, isTorchEnabled()));
             setLowLightBoostEnabled(a.getBoolean(R.styleable.CameraView_lowLightBoostEnabled, isLowLightBoostEnabled()));
             setMotionPhotoEnabled(a.getBoolean(R.styleable.CameraView_motionPhotoEnabled, isMotionPhotoEnabled()));
+            setLocationTaggingEnabled(a.getBoolean(
+                    R.styleable.CameraView_locationTaggingEnabled, isLocationTaggingEnabled()));
             mFocusReticleEnabled = a.getBoolean(R.styleable.CameraView_focusReticleEnabled, true);
             mBarcodeHighlightEnabled = a.getBoolean(
                     R.styleable.CameraView_barcodeHighlightEnabled, false);
@@ -1630,6 +1634,7 @@ public class CameraView extends FrameLayout {
         state.putInt(EXTRA_VOICE, getVoice());
         state.putFloat(EXTRA_PITCH, getPitch());
         state.putInt(EXTRA_MICROPHONE_DIRECTION, getMicrophoneDirection());
+        state.putBoolean(EXTRA_LOCATION_TAGGING, isLocationTaggingEnabled());
         if (mImagePendingConfirmation != null) {
             state.putString(EXTRA_PENDING_IMAGE_FILE_PATH, mImagePendingConfirmation.getAbsolutePath());
             String[] paths = new String[mImagePendingFiles.size()];
@@ -1726,6 +1731,7 @@ public class CameraView extends FrameLayout {
             setPitch(state.getFloat(EXTRA_PITCH, 1f));
             setMicrophoneDirection(state.getInt(EXTRA_MICROPHONE_DIRECTION,
                     MICROPHONE_DIRECTION_CAMERA));
+            setLocationTaggingEnabled(state.getBoolean(EXTRA_LOCATION_TAGGING, true));
 
 
             if (state.containsKey(EXTRA_PENDING_IMAGE_FILE_PATH)) {
@@ -2671,6 +2677,28 @@ public class CameraView extends FrameLayout {
     @NonNull
     LocationTracker getLocationTracker() {
         return mLocationTracker;
+    }
+
+    /**
+     * Tags pictures and recordings with where they were taken, which the camera does only while
+     * the app holds a location permission. On by default. Off, the camera neither follows the
+     * location nor tags any capture with it, for an app that holds the permission for something
+     * else: an app that finds nearby devices, say, whose photos would otherwise carry its
+     * users' whereabouts.
+     */
+    @MainThread
+    public void setLocationTaggingEnabled(boolean enabled) {
+        if (postedToMainThread("setLocationTaggingEnabled",
+                () -> setLocationTaggingEnabled(enabled))) {
+            return;
+        }
+        mLocationTracker.setEnabled(enabled);
+    }
+
+    /** Returns whether captures are tagged with where they were taken. */
+    @MainThread
+    public boolean isLocationTaggingEnabled() {
+        return mLocationTracker.isEnabled();
     }
 
     /** Read by {@link ICameraModule#getAmbientConditions}, for a capture to record. */

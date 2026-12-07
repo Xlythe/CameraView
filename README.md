@@ -86,6 +86,11 @@ The following permissions are required in your AndroidManfiest.xml
 <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
 ```
 
+While the app holds a location permission, every picture and video is tagged with where it was
+taken. An app that holds one for something else turns that off with
+`setLocationTaggingEnabled(false)` or `camera:locationTaggingEnabled="false"`, and CameraFragment
+then leaves location out of its prompt.
+
 ### CameraView
 CameraView is a View that simplifies the Android Camera APIs. Like any other Android View, it can
 be inflated within an xml layout resource and obtained in an Activity/Fragment via
