@@ -19,7 +19,8 @@ trimming, scaling, rotation and audio edits. See the
 
 Version 3.1 adds AR, manual controls, pro audio, suggestions for what's in frame, and CameraX's
 device workarounds in the Camera2 backend. Nothing from 3.0 is removed. See the
-[3.1.0 release notes](https://github.com/Xlythe/CameraView/releases/tag/3.1.0).
+[3.1.0 release notes](https://github.com/Xlythe/CameraView/releases/tag/3.1.0), and the
+[3.1.1 release notes](https://github.com/Xlythe/CameraView/releases/tag/3.1.1) for its fixes.
 
 - [Getting started](#getting-started)
 - [Compose](#compose)
@@ -43,7 +44,7 @@ layout. That's all it takes to show a preview and take a picture.
 ### Where to Download
 ```groovy
 dependencies {
-  implementation 'com.xlythe:camera-view:3.1.0'
+  implementation 'com.xlythe:camera-view:3.1.1'
 }
 ```
 
@@ -1524,8 +1525,8 @@ because it carries a native decoder, which an app that never shows JPEG XL shoul
 Add it beside camera-view, at the same version:
 ```groovy
 dependencies {
-  implementation 'com.xlythe:camera-view:3.1.0'
-  implementation 'com.xlythe:camera-view-jxl:3.1.0'
+  implementation 'com.xlythe:camera-view:3.1.1'
+  implementation 'com.xlythe:camera-view-jxl:3.1.1'
 }
 ```
 There is nothing to call. The picture shows upright, in HDR where the device can, and its
