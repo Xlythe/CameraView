@@ -802,6 +802,8 @@ public class Camera2Module extends ICameraModule {
             throw new NullPointerException("listener cannot be null");
         }
         if (!isFrameAnalysisSupported()) {
+            // The one case that is this camera's: the segmenter has no frames to read.
+            Log.w(TAG, "This camera cannot hand its frames to the segmenter");
             return false;
         }
         stopSegmentation();
@@ -809,10 +811,12 @@ public class Camera2Module extends ICameraModule {
         try {
             analyzer = new SegmentationAnalyzer(listener, mHandler::post);
         } catch (RuntimeException | LinkageError error) {
-            // The model is delivered by Play services and its client is built here, so a device
-            // without it fails at construction. Reported rather than thrown: a camera library
-            // may not take an app down because a vision dependency is missing.
-            Log.w(TAG, "This device cannot segment", error);
+            // The model ships inside the app, so what fails here is ML Kit, which builds the
+            // client from components it registers as the app starts: it was never initialised,
+            // or a minifier dropped the components. That is the app's setup, not the device, and
+            // the log says so. Reported rather than thrown: a camera library may not take an app
+            // down because a vision dependency is missing.
+            Log.w(TAG, SegmentationAnalyzer.UNAVAILABLE, error);
             return false;
         }
         try {
