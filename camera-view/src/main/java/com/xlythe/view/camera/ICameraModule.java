@@ -1729,9 +1729,18 @@ public abstract class ICameraModule {
     public abstract boolean isRecordingPaused();
 
     /**
-     * Informs the CameraView to pause and show the taken video
+     * Informs the CameraView to pause and show the taken video, or that the recording failed if
+     * its file was never finished.
      */
     public void showVideoConfirmation(File file) {
+        // A recorder can say it stopped cleanly and leave no movie header, as MediaRecorder does
+        // on Android 9 when mediaserver dies at a duration limit, and nothing can play that file.
+        if (file != null && VideoFormats.isUnfinished(file)) {
+            Log.e(TAG, "The recording " + file + " was left unfinished");
+            onVideoFailed(CameraErrors.writeFailed("The recording was left unfinished", file,
+                    null));
+            return;
+        }
         attachVideoMetadata(file);
         ProAudioRecorder sound = Build.VERSION.SDK_INT >= 16 ? mOwnSound : null;
         mOwnSound = null;
