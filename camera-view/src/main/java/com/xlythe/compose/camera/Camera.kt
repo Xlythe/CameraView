@@ -1978,6 +1978,7 @@ fun Camera(
         focusPeakingEnabled = settings.focusPeakingEnabled,
         focusPeakingColor = settings.focusPeakingColor,
         lens = settings.lens,
+        locationTaggingEnabled = settings.locationTaggingEnabled,
         controller = bound,
         state = published,
         onShutter = onShutter,
@@ -2916,6 +2917,7 @@ private fun CameraImpl(
     focusPeakingEnabled: Boolean = false,
     focusPeakingColor: Color = Color.Unspecified,
     lens: CameraLens? = null,
+    locationTaggingEnabled: Boolean = true,
     controller: MutableState<CameraController?>,
     state: MutableState<CameraState?>,
     onShutter: () -> Unit,
@@ -3290,6 +3292,7 @@ private fun CameraImpl(
         view.videoCodec = videoCodec.toCameraView()
         view.videoBitRate = videoBitRate
         view.isTimecodeEnabled = timecodeEnabled
+        view.isLocationTaggingEnabled = locationTaggingEnabled
         val diopters = focusDistance ?: CameraView.FOCUS_DISTANCE_AUTO
         if (view.focusDistance != diopters) {
             view.focusDistance = diopters

@@ -201,6 +201,7 @@ public class CameraViewAttributesTest {
                 .addAttribute(R.attr.stabilizationEnabled, "true")
                 .addAttribute(R.attr.lowLightBoostEnabled, "true")
                 .addAttribute(R.attr.motionPhotoEnabled, "true")
+                .addAttribute(R.attr.locationTaggingEnabled, "false")
                 .addAttribute(R.attr.exposureCompensation, "2"));
         CameraView torch = from(builder -> builder
                 .addAttribute(R.attr.torchEnabled, "true"));
@@ -208,6 +209,7 @@ public class CameraViewAttributesTest {
         assertTrue(view.isStabilizationEnabled());
         assertTrue(view.isLowLightBoostEnabled());
         assertTrue(view.isMotionPhotoEnabled());
+        assertFalse(view.isLocationTaggingEnabled());
         assertEquals(2, view.getExposureCompensation());
         assertTrue(torch.isTorchEnabled());
     }
@@ -226,6 +228,7 @@ public class CameraViewAttributesTest {
         assertFalse(view.isVideoConfirmationEnabled());
         assertEquals(CameraView.DynamicRange.SDR, view.getDynamicRange());
         assertFalse(view.isMotionPhotoEnabled());
+        assertTrue(view.isLocationTaggingEnabled());
         assertEquals(CameraView.Extension.NONE, view.getExtension());
         assertEquals(CameraView.PhotoMode.NONE, view.getPhotoMode());
         assertEquals(ICameraModule.DEFAULT_PICTURE_QUALITY, view.getPictureQuality());

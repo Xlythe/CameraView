@@ -3,8 +3,10 @@ package com.xlythe.view.camera;
 import static com.xlythe.view.camera.FakeLocation.LATITUDE;
 import static com.xlythe.view.camera.FakeLocation.LONGITUDE;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyFloat;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -270,6 +272,52 @@ public class LocationTrackerTest {
         tracker.stop();
         tracker.refresh();
         assertEquals(0, FakeLocation.listeners(context));
+    }
+
+    /** An app that holds the permission for something else can turn tagging off. */
+    @Test
+    public void turnedOffNothingIsFollowedOrTaggedThoughPermitted() {
+        FakeLocation.grantFine(context);
+        FakeLocation.setLastKnown(context, LocationManager.GPS_PROVIDER,
+                FakeLocation.fix(LocationManager.GPS_PROVIDER, LATITUDE, LONGITUDE, 5));
+        tracker.setEnabled(false);
+
+        tracker.start();
+        tracker.refresh();
+
+        assertFalse(tracker.isEnabled());
+        assertEquals("nothing may listen", 0, FakeLocation.listeners(context));
+        assertNull("and nothing may be tagged", tracker.getLocation());
+    }
+
+    /** Turned off while the camera is open, it stops listening and forgets; on, it listens again. */
+    @Test
+    public void turningOffWhileStartedStopsListeningAndOnResumes() {
+        FakeLocation.grantFine(context);
+        tracker.start();
+        FakeLocation.deliver(context,
+                FakeLocation.fix(LocationManager.GPS_PROVIDER, LATITUDE, LONGITUDE, 5));
+        assertNotNull(tracker.getLocation());
+
+        tracker.setEnabled(false);
+        assertEquals(0, FakeLocation.listeners(context));
+        assertNull(tracker.getLocation());
+
+        tracker.setEnabled(true);
+        assertTrue(tracker.isEnabled());
+        assertEquals(2, FakeLocation.listeners(context));
+    }
+
+    /** Turned on while the camera is closed, it waits for the camera to open to listen. */
+    @Test
+    public void turningOnWhileStoppedWaitsForTheStart() {
+        FakeLocation.grantFine(context);
+        tracker.setEnabled(false);
+        tracker.setEnabled(true);
+        assertEquals(0, FakeLocation.listeners(context));
+
+        tracker.start();
+        assertEquals(2, FakeLocation.listeners(context));
     }
 
     /** The permission can go between our check and the call that needs it. */

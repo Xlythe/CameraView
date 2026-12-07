@@ -56,6 +56,9 @@
         <attr name="torchEnabled" format="boolean" />
         <attr name="lowLightBoostEnabled" format="boolean" />
         <attr name="motionPhotoEnabled" format="boolean" />
+        <!-- Tags captures with where they were taken, while the app holds a location
+             permission. True when unset. -->
+        <attr name="locationTaggingEnabled" format="boolean" />
         <attr name="shutterSoundEnabled" format="boolean" />
         <attr name="shutterSound" format="reference" />
         <attr name="focusReticleEnabled" format="boolean" />

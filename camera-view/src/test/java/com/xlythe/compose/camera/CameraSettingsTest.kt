@@ -154,6 +154,7 @@ class CameraSettingsTest {
             lens = CameraLens.of("0", "6", 2.74f, 7.9f, 5.6f)
             detections = Suggestion.BARCODE or Suggestion.DOCUMENT
             microphoneDirection = CameraView.MICROPHONE_DIRECTION_AWAY_FROM_USER
+            locationTaggingEnabled = false
         }
 
         restoration.emulateSavedInstanceStateRestore()
@@ -223,6 +224,25 @@ class CameraSettingsTest {
         assertEquals(CameraView.VOICE_ECHO, after.voice)
         assertEquals(0.75f, after.pitch)
         assertEquals(CameraView.MICROPHONE_DIRECTION_AWAY_FROM_USER, after.microphoneDirection)
+        assertEquals(false, after.locationTaggingEnabled)
+    }
+
+    /** Location tagging reaches the camera when it is turned off, and back on. */
+    @Test
+    fun locationTaggingReachesTheCamera() {
+        val settings = CameraSettings()
+        compose.setContent { Camera(settings = settings) }
+        compose.waitForIdle()
+        val camera = requireCameraView()
+        assertTrue("on by default", camera.isLocationTaggingEnabled)
+
+        settings.locationTaggingEnabled = false
+        compose.waitForIdle()
+        assertFalse(camera.isLocationTaggingEnabled)
+
+        settings.locationTaggingEnabled = true
+        compose.waitForIdle()
+        assertTrue(camera.isLocationTaggingEnabled)
     }
 
     /** The microphone direction reaches the camera when it changes, and back again. */
