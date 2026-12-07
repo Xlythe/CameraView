@@ -245,8 +245,17 @@ def rangedModules = [
         'androidx.media3:media3-exoplayer-hls',
         'androidx.media3:media3-exoplayer-dash',
 ] as Set
-configurations.configureEach {
-    resolutionStrategy.componentSelection.all { selection ->
+// The tests run against whichever MediaPipe the range resolves to, the newest; this pins them to
+// another, -Pcameraview.tasksVision=1.2.3 for the floor, without touching what an app resolves.
+def tasksVisionForTests = findProperty('cameraview.tasksVision')
+configurations.configureEach { configuration ->
+    if (tasksVisionForTests && (configuration.name.contains('AndroidTest')
+            || configuration.name.contains('UnitTest'))) {
+        configuration.resolutionStrategy.force(
+                "com.google.mediapipe:tasks-vision:$tasksVisionForTests",
+                "com.google.mediapipe:tasks-core:$tasksVisionForTests")
+    }
+    configuration.resolutionStrategy.componentSelection.all { selection ->
         def candidate = selection.candidate
         // toString(): a GString hashes differently from a String, so the set never matches it.
         if ("${candidate.group}:${candidate.module}".toString() in rangedModules
