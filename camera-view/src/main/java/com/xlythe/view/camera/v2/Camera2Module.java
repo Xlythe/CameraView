@@ -999,6 +999,13 @@ public class Camera2Module extends ICameraModule {
     private Session mNextSession;
 
     /**
+     * The session the camera is moving on from while its camera session stops on the closing
+     * thread, or null. {@link #mNextSession} is built once it is done. Main thread only.
+     */
+    @Nullable
+    private Retirement mRetirement;
+
+    /**
      * The currently active session. See {@link PictureSession} and {@link VideoSession}.
      */
     @Nullable
@@ -1168,6 +1175,14 @@ public class Camera2Module extends ICameraModule {
 
     /** How long a capture waits for the session its format needs before it is failed. */
     private static final long PENDING_PICTURE_TIMEOUT_MILLIS = 5000;
+
+    /**
+     * How long the next session waits for the one before it to stop its captures. A HAL whose
+     * abort never returns would otherwise leave the camera with no session; going on is safe, as
+     * a new camera session closes the one before it.
+     */
+    @VisibleForTesting
+    static final long RETIRE_TIMEOUT_MILLIS = 1000;
 
     /**
      * How long a new session's auto-exposure and white balance have to settle before a hold keeps
@@ -1401,7 +1416,17 @@ public class Camera2Module extends ICameraModule {
         // A session asked for now is newer than one still waiting for the session before it to
         // close: a recording started as a stream comes or goes, say, outranks the session the
         // stream asked for.
+        Session waiting = mNextSession;
         mNextSession = null;
+        if (waiting != null && waiting != requested) {
+            closeSession(waiting);
+        }
+        if (mRetirement != null && mIsOpen && mCameraDevice != null) {
+            // The session before is still letting go of the surfaces this one may want, such as
+            // the preview's, so this one waits for it.
+            mNextSession = requested;
+            return;
+        }
         if (mIsOpen && mCameraDevice == null && mSessionAfterReopen != null) {
             // The camera is closing to open again for a session; this newer one takes its place,
             // as it would have followed it on a camera that stays open.
@@ -1432,19 +1457,10 @@ public class Camera2Module extends ICameraModule {
                     && (session instanceof ExtensionSession
                             || mActiveSession instanceof ExtensionSession
                             || mRegisteringSession instanceof ExtensionSession));
-            if (mCaptureSession != null) {
-                mCaptureSession.stopRepeating();
-                // Aborting gets the next session configured sooner, but on a few phones it
-                // crashes the camera, so there the old session finishes its captures first.
-                if (!Camera2Quirks.ABORT_CAPTURES_CRASHES.matches(getCameraCharacteristics())) {
-                    try {
-                        mCaptureSession.abortCaptures();
-                    } catch (CameraAccessException | RuntimeException e) {
-                        Log.e(TAG, "Failed to abort captures", e);
-                    }
-                }
-                mCaptureSession.close();
-                mCaptureSession = null;
+            CameraCaptureSession captureSession = mCaptureSession;
+            mCaptureSession = null;
+            List<Session> retired = new ArrayList<>(2);
+            if (captureSession != null) {
                 hasPreviousState = true;
             }
             if (mRegisteringSession != null) {
@@ -1454,7 +1470,7 @@ public class Camera2Module extends ICameraModule {
                 session.setMeteringRectangle(mRegisteringSession.getMeteringRectangle());
                 session.setCropRegion(mRegisteringSession.getCropRegion());
 
-                mRegisteringSession.close();
+                retired.add(mRegisteringSession);
                 mRegisteringSession = null;
                 hasPreviousState = true;
             }
@@ -1463,22 +1479,20 @@ public class Camera2Module extends ICameraModule {
                 session.setMeteringRectangle(mActiveSession.getMeteringRectangle());
                 session.setCropRegion(mActiveSession.getCropRegion());
 
-                mActiveSession.close();
+                retired.add(mActiveSession);
                 mActiveSession = null;
                 hasPreviousState = true;
             }
             if (hasPreviousState) {
-                if (Camera2Quirks.reopensForNewSession(getCameraCharacteristics(), photoMode)) {
-                    reopenFor(session);
-                } else {
+                boolean reopen = Camera2Quirks.reopensForNewSession(getCameraCharacteristics(),
+                        photoMode);
+                if (!reopen) {
                     mNextSession = session;
-                    mHandler.post(() -> {
-                        if (mNextSession != session) {
-                            closeSession(session);
-                            return;
-                        }
-                        setSession(session);
-                    });
+                }
+                // Before reopening, so the device closes after the camera session it ran.
+                retire(captureSession, retired);
+                if (reopen) {
+                    reopenFor(session);
                 }
                 return;
             }
@@ -1569,6 +1583,83 @@ public class Camera2Module extends ICameraModule {
                 return;
             }
             failSession(session, null, "Failed to create capture session", e);
+        }
+    }
+
+    /**
+     * Lets go of the sessions the camera is moving on from. Their camera session stops its
+     * captures and closes on the closing thread, where aborting them waits for the HAL to flush,
+     * which took up to a tenth of a second on the main thread. The sessions' own surfaces are
+     * released back here once it has, as the camera may draw into them until then, and then
+     * {@link #mNextSession} is built.
+     */
+    @MainThread
+    private void retire(@Nullable CameraCaptureSession captureSession,
+            @NonNull List<Session> sessions) {
+        Retirement retirement = new Retirement(sessions);
+        mRetirement = retirement;
+        mHandler.postDelayed(retirement, RETIRE_TIMEOUT_MILLIS);
+        // Aborting gets the next session configured sooner, but on a few phones it crashes the
+        // camera, so there the old session finishes its captures first.
+        boolean abort = captureSession != null
+                && !Camera2Quirks.ABORT_CAPTURES_CRASHES.matches(getCameraCharacteristics());
+        DeviceCloser.retire(captureSession, abort, () -> mHandler.post(retirement::finish));
+    }
+
+    /** Builds the session that waited for the one before it, if one still waits. */
+    @MainThread
+    private void startNextSession() {
+        Session next = mNextSession;
+        if (next == null) {
+            return;
+        }
+        mNextSession = null;
+        setSession(next);
+    }
+
+    /**
+     * Sessions the camera has moved on from, released once their camera session has stopped on
+     * the closing thread, or once {@link #RETIRE_TIMEOUT_MILLIS} has passed, whichever is first.
+     * As a {@link Runnable}, the timeout.
+     */
+    private final class Retirement implements Runnable {
+        /** The sessions whose surfaces the stopping camera session drew into. */
+        @NonNull
+        private final List<Session> mSessions;
+        /** Whether {@link #finish} has run, after which neither the timeout nor the thread do. */
+        private boolean mFinished;
+
+        Retirement(@NonNull List<Session> sessions) {
+            mSessions = sessions;
+        }
+
+        @MainThread
+        @Override
+        public void run() {
+            if (!mFinished) {
+                Log.w(TAG, "The last session's captures did not stop within "
+                        + RETIRE_TIMEOUT_MILLIS + " ms; going on without them");
+                finish();
+            }
+        }
+
+        /** Releases the sessions and builds the one waiting for them. */
+        @MainThread
+        void finish() {
+            if (mFinished) {
+                return;
+            }
+            mFinished = true;
+            mHandler.removeCallbacks(this);
+            if (mRetirement == this) {
+                mRetirement = null;
+            }
+            for (Session session : mSessions) {
+                closeSession(session);
+            }
+            if (mRetirement == null) {
+                startNextSession();
+            }
         }
     }
 
