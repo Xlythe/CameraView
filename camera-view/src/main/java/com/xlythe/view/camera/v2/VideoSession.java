@@ -997,7 +997,13 @@ class VideoSession extends PictureSession {
         /** Ends a recording whose maximum duration this session keeps, once it is reached. */
         private final Runnable mSessionDurationLimitReached = () -> {
             Log.w(TAG, "Max duration for recording reached");
-            finishLimitedRecording();
+            if (mTimeLapse != null) {
+                // The renderer kept no frame past the limit, so the stop comes after the last.
+                finishLimitedRecording();
+            } else if (mIsRecordingVideo && mCameraView.isRecording()) {
+                // The recorder still runs, so this is an ordinary stop, at the video's last frame.
+                mCameraView.stopRecording();
+            }
         };
 
         /**
@@ -1171,7 +1177,7 @@ class VideoSession extends PictureSession {
                 CameraView.VideoCodec codec = videoCodec();
                 long maxDuration = mCameraView.getMaxVideoDuration();
                 mSessionDurationLimitMillis = sessionDurationLimitMillis(
-                        mTimeLapseSpeed, maxDuration, Build.VERSION.SDK_INT);
+                        maxDuration, Build.VERSION.SDK_INT);
                 mMediaRecorder = new MediaRecorder();
                 // Sound the app asked for more of than MediaRecorder gives is recorded apart from
                 // the picture, which MediaRecorder then records alone. A time-lapse or slow
@@ -1275,21 +1281,41 @@ class VideoSession extends PictureSession {
          * The maximum duration, in milliseconds of video, at which this session ends a recording
          * itself rather than telling the recorder, or 0 to tell the recorder.
          *
-         * <p>A time-lapse on Android 8 to 11. There, a surface recording that reaches its limit
+         * <p>Any recording on Android 8 to 11. There, a surface recording that reaches its limit
          * can crash mediaserver: the recorder stops its encoder, and the stop() that has to follow
          * to finish the file hands that encoder a stop time, dereferencing it if it has already
-         * drained and been released. A time-lapse's frames come too far apart to keep the encoder
-         * busy, so it has drained by then every time.</p>
+         * drained and been released. The file is left without its movie header. A time-lapse's
+         * frames come too far apart to keep the encoder busy, so it has drained by then every
+         * time, and on the Android 9 emulator an ordinary recording's has too. Before Android 8,
+         * stop() hands the encoder no stop time, and from Android 12 it checks the encoder is
+         * still there.</p>
          *
          * @param maxDurationMillis the recording's maximum duration, 0 or less for none
          */
         @VisibleForTesting
-        static long sessionDurationLimitMillis(int timeLapseSpeed, long maxDurationMillis,
-                int sdkInt) {
-            if (timeLapseSpeed <= 1 || sdkInt < 26 || sdkInt >= 31) {
+        static long sessionDurationLimitMillis(long maxDurationMillis, int sdkInt) {
+            if (sdkInt < 26 || sdkInt >= 31) {
                 return 0;
             }
             return Math.max(maxDurationMillis, 0);
+        }
+
+        /**
+         * How long a recording runs, in milliseconds, to reach a duration of video: a
+         * time-lapse's video plays faster than it was taken, and slow motion's slower.
+         *
+         * @param slowMotionFrameRate the frames a second slow motion is taken at, or 0
+         */
+        @VisibleForTesting
+        static long recordingMillisFor(long videoMillis, int timeLapseSpeed,
+                int slowMotionFrameRate) {
+            if (timeLapseSpeed > 1) {
+                return videoMillis * timeLapseSpeed;
+            }
+            if (slowMotionFrameRate > SlowMotion.PLAYBACK_FRAME_RATE) {
+                return videoMillis * SlowMotion.PLAYBACK_FRAME_RATE / slowMotionFrameRate;
+            }
+            return videoMillis;
         }
 
         /**
@@ -1501,9 +1527,10 @@ class VideoSession extends PictureSession {
                     mTimeLapse.start();
                 }
                 if (mSessionDurationLimitMillis > 0) {
-                    // How long it takes to record that much of a time-lapse. A renderer's
-                    // time-lapse keeps no frame past the limit, so a late stop adds none.
-                    mLimitRemainingMillis = mSessionDurationLimitMillis * mTimeLapseSpeed;
+                    // How long it takes to record that much video. A renderer's time-lapse keeps
+                    // no frame past the limit, so a late stop adds none.
+                    mLimitRemainingMillis = recordingMillisFor(mSessionDurationLimitMillis,
+                            mTimeLapseSpeed, mHighSpeed == null ? 0 : mHighSpeed.getFrameRate());
                     mLimitCountedFrom = SystemClock.uptimeMillis();
                     mCameraView.getHandler().postDelayed(mSessionDurationLimitReached,
                             mLimitRemainingMillis);
