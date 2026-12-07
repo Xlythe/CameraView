@@ -1981,6 +1981,10 @@ class PictureSession extends PreviewSession {
             }
             if (mLocation != null) {
                 exif.attachLocation(mLocation);
+            } else {
+                // We never ask the camera for a fix, so a location its own Exif carries is one of
+                // its defaults, such as the emulator's 0, 0, and not where the picture was taken.
+                exif.removeLocation();
             }
         }
 

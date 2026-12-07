@@ -34,7 +34,8 @@ import static com.xlythe.view.camera.ICameraModule.TAG;
  *
  * <p>We never ask for a permission. We listen only if the app already holds one, and a capture is
  * only tagged while it still does. A permission granted while the camera is open is picked up by
- * {@link #refresh}.</p>
+ * {@link #refresh}. An app that holds one for something else turns tagging off with
+ * {@link #setEnabled}, and then we neither listen nor tag.</p>
  */
 final class LocationTracker {
     /**
@@ -80,7 +81,7 @@ final class LocationTracker {
         @Override
         public void onLocationChanged(@NonNull Location location) {
             // An update already queued when stop() unregistered us can still be delivered.
-            if (mStarted) {
+            if (mStarted && mEnabled) {
                 offer(location);
             }
         }
@@ -105,6 +106,12 @@ final class LocationTracker {
     /** Whether the camera is open, so that we follow whatever we have the permission for. */
     private boolean mStarted;
 
+    /**
+     * Whether captures are tagged, as the app chose. Written on the main thread, and read from
+     * whichever thread a capture finishes on.
+     */
+    private volatile boolean mEnabled = true;
+
     /** The providers we are registered with. Main thread only. */
     private final List<String> mFollowed = new ArrayList<>(PROVIDERS.length);
 
@@ -121,16 +128,18 @@ final class LocationTracker {
             return;
         }
         mStarted = true;
-        follow();
+        if (mEnabled) {
+            follow();
+        }
     }
 
     /**
      * Listens to any provider the app has been granted the permission for since we started, such
-     * as GPS once approximate location becomes precise. Does nothing while stopped.
+     * as GPS once approximate location becomes precise. Does nothing while stopped or turned off.
      */
     @MainThread
     void refresh() {
-        if (mStarted) {
+        if (mStarted && mEnabled) {
             follow();
         }
     }
@@ -142,6 +151,35 @@ final class LocationTracker {
             return;
         }
         mStarted = false;
+        unfollow();
+    }
+
+    /**
+     * Turns tagging on or off. Off, we stop listening at once and {@link #getLocation} answers
+     * null, whatever permission the app holds; on again, we listen while the camera is open.
+     */
+    @MainThread
+    void setEnabled(boolean enabled) {
+        if (mEnabled == enabled) {
+            return;
+        }
+        mEnabled = enabled;
+        if (!enabled) {
+            unfollow();
+        } else if (mStarted) {
+            follow();
+        }
+    }
+
+    /** Whether captures are tagged. See {@link #setEnabled}. */
+    @AnyThread
+    boolean isEnabled() {
+        return mEnabled;
+    }
+
+    /** Unregisters from every provider, and forgets what we heard. */
+    @MainThread
+    private void unfollow() {
         if (!mFollowed.isEmpty()) {
             removeUpdates();
             mFollowed.clear();
@@ -164,7 +202,7 @@ final class LocationTracker {
     }
 
     /**
-     * Where to tag a capture, or null when that is not known or not ours to read.
+     * Where to tag a capture, or null when that is not known, not ours to read, or tagging is off.
      *
      * <p>The best fix we have heard since starting, or the best the system already has when we
      * have heard nothing, as straight after a permission is granted. Either way it is no more than
@@ -174,7 +212,7 @@ final class LocationTracker {
     @AnyThread
     @Nullable
     Location getLocation() {
-        if (mLocationManager == null) {
+        if (mLocationManager == null || !mEnabled) {
             return null;
         }
         Location best = mBestLocation;

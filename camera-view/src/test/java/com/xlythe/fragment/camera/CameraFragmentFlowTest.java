@@ -198,6 +198,25 @@ public class CameraFragmentFlowTest {
         assertTrue(asked.contains(Manifest.permission.ACCESS_FINE_LOCATION));
     }
 
+    /** A camera that doesn't tag location has the prompt leave location out. */
+    @Test
+    public void thePromptLeavesOutLocationTheCameraDoesNotTag() {
+        FullFragment fragment = given(false);
+        ((CameraView) view(fragment, R.id.camera)).setLocationTaggingEnabled(false);
+
+        view(fragment, R.id.request_permissions).performClick();
+        idle();
+
+        ShadowActivity.PermissionsRequest request =
+                Shadows.shadowOf(activity).getLastRequestedPermission();
+        assertNotNull(request);
+        List<String> asked = Arrays.asList(request.requestedPermissions);
+        assertTrue(asked.contains(Manifest.permission.CAMERA));
+        assertTrue(asked.contains(Manifest.permission.RECORD_AUDIO));
+        assertFalse(asked.contains(Manifest.permission.ACCESS_FINE_LOCATION));
+        assertFalse(asked.contains(Manifest.permission.ACCESS_COARSE_LOCATION));
+    }
+
     /** Allowing the camera and turning the microphone down at the prompt shows the camera. */
     @Test
     public void allowingTheCameraButNotTheMicrophoneShowsTheCamera() {

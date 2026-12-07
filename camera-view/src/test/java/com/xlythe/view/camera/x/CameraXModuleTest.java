@@ -583,6 +583,30 @@ public final class CameraXModuleTest {
     }
 
     /**
+     * A capture with no location to tag keeps none the camera wrote of its own accord, as the
+     * emulator's camera writes 0, 0 where nothing asked it for a fix.
+     */
+    @Test
+    public void aCaptureWithoutALocationKeepsNoneTheCameraWrote() throws IOException {
+        File file = File.createTempFile("camerax", ".jpg");
+        file.deleteOnExit();
+        Files.write(file.toPath(), ExifFixtures.exifJpeg(false));
+        ExifInterface camera = new ExifInterface(file.getAbsolutePath());
+        camera.setLatLong(0, 0);
+        camera.saveAttributes();
+        assertNotNull(new ExifInterface(file.getAbsolutePath()).getLatLong());
+
+        CameraXModule.writeExif(RuntimeEnvironment.getApplication(), file, null,
+                new ExifCaptureParameters());
+
+        ExifInterface saved = new ExifInterface(file.getAbsolutePath());
+        assertNull(saved.getLatLong());
+        assertNull(saved.getAttribute(ExifInterface.TAG_GPS_LATITUDE));
+        assertNotNull("the rest of the Exif is still written",
+                saved.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL));
+    }
+
+    /**
      * MAX asks for the largest still the camera gives, slow sizes included, whatever the view's
      * shape: on a 4:3 view held to a 4K bound it used to settle for 1920x1440 on a 12 MP sensor.
      */
