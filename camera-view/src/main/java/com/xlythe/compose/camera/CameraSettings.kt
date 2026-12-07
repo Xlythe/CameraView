@@ -427,6 +427,13 @@ class CameraSettings {
     @setparam:Suggestion.Kind
     var detections by mutableIntStateOf(0)
 
+    /**
+     * Whether pictures and recordings are tagged with where they were taken, which the camera
+     * does only while the app holds a location permission. See
+     * [CameraView.setLocationTaggingEnabled].
+     */
+    var locationTaggingEnabled by mutableStateOf(true)
+
     companion object {
         /** Where zebra stripes start unless [zebraThreshold] says otherwise. */
         const val DEFAULT_ZEBRA_THRESHOLD = 0.95f
@@ -471,6 +478,7 @@ class CameraSettings {
                     it.lens,
                     it.detections,
                     it.microphoneDirection,
+                    it.locationTaggingEnabled,
                 )
             },
             restore = { saved ->
@@ -540,6 +548,7 @@ class CameraSettings {
                     lens = saved[61] as CameraLens?
                     detections = saved[62] as Int
                     microphoneDirection = saved[63] as Int
+                    locationTaggingEnabled = saved[64] as Boolean
                 }
             },
         )
