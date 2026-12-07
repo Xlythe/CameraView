@@ -613,7 +613,8 @@ public final class CameraXModuleTest {
     @Test
     public void aMaxStillIsTheLargestOfAnyShape() {
         ResolutionSelector selector = CameraXModule.imageResolutionSelector(
-                CameraView.Quality.MAX, AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY);
+                CameraView.Quality.MAX, AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY,
+                false /* keepsRatio */);
 
         assertEquals(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY,
                 selector.getResolutionStrategy());
@@ -626,13 +627,39 @@ public final class CameraXModuleTest {
     }
 
     /**
+     * A MAX still with a ratio asked for is the largest of that ratio, since no view port crops
+     * it: 16:9 on the API 37 emulator, which lists 1280x720 and 1280x960, came out 4:3 when the
+     * sizes were put largest first.
+     */
+    @Test
+    public void aMaxStillWithARatioIsTheLargestOfThatRatio() {
+        ResolutionSelector selector = CameraXModule.imageResolutionSelector(
+                CameraView.Quality.MAX, AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY,
+                true /* keepsRatio */);
+
+        assertEquals(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY,
+                selector.getResolutionStrategy());
+        assertEquals(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE,
+                selector.getAllowedResolutionMode());
+        // CameraX hands the filter the sizes of the asked ratio first, largest first.
+        assertEquals(Arrays.asList(new Size(1280, 720), new Size(1280, 960)),
+                selector.getResolutionFilter().filter(Arrays.asList(new Size(1280, 720),
+                        new Size(1280, 960)), 90));
+        assertEquals(Arrays.asList(new Size(4000, 2252), new Size(3840, 2160),
+                        new Size(4080, 3060), new Size(1920, 1440)),
+                selector.getResolutionFilter().filter(Arrays.asList(new Size(4000, 2252),
+                        new Size(3840, 2160), new Size(4080, 3060), new Size(1920, 1440)), 90));
+    }
+
+    /**
      * Every other quality stays bounded, at the rate the camera streams at, with the sizes within
      * its bound ahead of the shape the aspect ratio strategy prefers.
      */
     @Test
     public void otherStillsKeepTheirBound() {
         ResolutionSelector selector = CameraXModule.imageResolutionSelector(
-                CameraView.Quality.HIGH, AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY);
+                CameraView.Quality.HIGH, AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY,
+                false /* keepsRatio */);
 
         assertEquals(new Size(1920, 1080), selector.getResolutionStrategy().getBoundSize());
         assertEquals(ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER,
@@ -675,7 +702,7 @@ public final class CameraXModuleTest {
     public void aStillBesideAnalysisIsHeldToTheSizesKeptFramesAllow() {
         ResolutionSelector selector = CameraXModule.imageResolutionSelector(
                 CameraView.Quality.HIGH, AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY,
-                Collections.singletonList(new Size(1440, 1080)));
+                Collections.singletonList(new Size(1440, 1080)), false /* keepsRatio */);
 
         assertEquals(new Size(1920, 1080), selector.getResolutionStrategy().getBoundSize());
         assertEquals(Collections.singletonList(new Size(1440, 1080)),
@@ -716,7 +743,7 @@ public final class CameraXModuleTest {
     public void aHeldMaxStillIsTheLargestItMayTake() {
         ResolutionSelector selector = CameraXModule.imageResolutionSelector(
                 CameraView.Quality.MAX, AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY,
-                Arrays.asList(new Size(1920, 1080), new Size(4000, 3000)));
+                Arrays.asList(new Size(1920, 1080), new Size(4000, 3000)), false /* keepsRatio */);
 
         assertEquals(Arrays.asList(new Size(4000, 3000), new Size(1920, 1080)),
                 selector.getResolutionFilter().filter(Arrays.asList(new Size(1920, 1080),
