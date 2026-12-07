@@ -6,6 +6,7 @@ import android.media.Image;
 import android.os.Build;
 import android.util.Log;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
@@ -21,7 +22,6 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Finds the faces in camera frames, or in a picture, for a {@link FaceMask}: each face's 478
@@ -101,8 +101,11 @@ public final class FaceTracker implements FrameStream.Analyzer, Closeable {
     private final FaceTopology mTopology;
     /** Hears each frame's faces, on the thread the frame arrived on. */
     @Nullable private final Listener mListener;
-    /** Whether {@link #close} has been called, after which nothing is reported. */
-    private final AtomicBoolean mClosed = new AtomicBoolean();
+    /**
+     * Lets frames reach the model until {@link #close}, after which nothing is reported, and
+     * releases the model once the frame it is reading is done.
+     */
+    private final ReleaseGate mGate = new ReleaseGate();
     /**
      * The timestamp last given to the model, which a video's must exceed. Analysis thread only.
      */
@@ -179,9 +182,19 @@ public final class FaceTracker implements FrameStream.Analyzer, Closeable {
      */
     @WorkerThread
     public void track(@NonNull Image image, int rotationDegrees, boolean mirrored) {
-        if (mClosed.get()) {
+        if (!mGate.enter()) {
             return;
         }
+        try {
+            trackWhileOpen(image, rotationDegrees, mirrored);
+        } finally {
+            mGate.exit();
+        }
+    }
+
+    /** {@link #track}, once the gate has let the frame through. */
+    @WorkerThread
+    private void trackWhileOpen(@NonNull Image image, int rotationDegrees, boolean mirrored) {
         long timestampNanos = image.getTimestamp();
         Bitmap upright;
         try {
@@ -198,7 +211,7 @@ public final class FaceTracker implements FrameStream.Analyzer, Closeable {
         int width = upright.getWidth();
         int height = upright.getHeight();
         upright.recycle();
-        if (found == null || mClosed.get()) {
+        if (found == null || mGate.isClosed()) {
             return;
         }
         Listener listener = mListener;
@@ -217,7 +230,14 @@ public final class FaceTracker implements FrameStream.Analyzer, Closeable {
     @WorkerThread
     @NonNull
     public TrackedFaces findFaces(@NonNull Bitmap upright) {
-        Found found = mClosed.get() ? null : detect(upright, 0);
+        Found found = null;
+        if (mGate.enter()) {
+            try {
+                found = detect(upright, 0);
+            } finally {
+                mGate.exit();
+            }
+        }
         return new TrackedFaces(mTopology,
                 found == null ? Collections.<float[]>emptyList() : found.landmarks,
                 found == null ? null : found.expressions,
@@ -225,12 +245,15 @@ public final class FaceTracker implements FrameStream.Analyzer, Closeable {
                 upright.getHeight(), false /* mirrored */, 0);
     }
 
-    /** Releases the model. Frames that arrive afterwards are ignored. */
+    /**
+     * Releases the model, returning at once: MediaPipe's teardown, and the frame the model may be
+     * reading, are waited for on {@link ModelReleases}' thread. Frames that arrive afterwards are
+     * ignored.
+     */
+    @AnyThread
     @Override
     public void close() {
-        if (mClosed.compareAndSet(false, true)) {
-            mLandmarker.close();
-        }
+        mGate.closeThenRelease(mLandmarker::close);
     }
 
     /** The model's answer, or null, logged, when it failed. */

@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -48,6 +49,11 @@ import java.util.concurrent.atomic.AtomicReference;
 public class FrameStreamTest {
     /** How long a test waits for the pump thread to get somewhere. */
     private static final long TIMEOUT_SECONDS = 5;
+    /**
+     * Within this a close that waits for nothing has returned: two thirds of the 300 ms close()
+     * waits for the pump, which a close that waited would take at the least.
+     */
+    private static final long CLOSED_AT_ONCE_MILLIS = 200;
 
     private final List<FrameStream> mStreams = Collections.synchronizedList(new ArrayList<>());
 
@@ -784,6 +790,74 @@ public class FrameStreamTest {
         while (latch.getCount() > 0 && System.nanoTime() < deadline) {
             try {
                 latch.await(10, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Closed without waiting, as the main thread turns an effect off, the stream returns while
+     * the analyzer is still reading a frame, well inside the time close() waits for it, and hands
+     * the analyzer nothing more. The frame stays the analyzer's until it is done.
+     */
+    @Test
+    public void closingWithoutWaitingReturnsWhileTheAnalyzerReadsAFrame() throws Exception {
+        FakeCanvas canvas = new FakeCanvas(640, 480, 0, false);
+        CountDownLatch analyzing = new CountDownLatch(1);
+        CountDownLatch finish = new CountDownLatch(1);
+        AtomicInteger read = new AtomicInteger();
+        FrameStream stream = start(canvas, frame -> {
+            read.incrementAndGet();
+            analyzing.countDown();
+            holdThroughInterrupts(finish);
+        }, new FrameStream.Params());
+        ImageReader reader = awaitReader(canvas);
+        FakeImage image = FakeImage.yuv(640, 480);
+        ShadowInjectableImageReader.offerImage(reader, image);
+        assertTrue(analyzing.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+
+        long start = System.nanoTime();
+        stream.closeWithoutWaiting();
+        long took = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+
+        assertTrue("returned in " + took + " ms, waiting for nothing",
+                took < CLOSED_AT_ONCE_MILLIS);
+        assertEquals("while the analyzer still reads", 1, finish.getCount());
+        assertFalse(stream.isAnalyzing());
+        assertFalse("the frame is still the analyzer's", image.isClosed());
+        assertTrue("the camera is told the surface is going",
+                canvas.detaching.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        ShadowInjectableImageReader.offerImage(reader, FakeImage.yuv(640, 480));
+        finish.countDown();
+        assertTrue("the frame goes once the analyzer is done", awaitClosed(image));
+        assertTrue("and the reader with it", awaitOpenReaders(0));
+        assertEquals("no frame is handed over after closing", 1, read.get());
+    }
+
+    /** A closed stream stays closed: starting it again hands the analyzer nothing. */
+    @Test
+    public void aClosedStreamCannotBeStartedAgain() throws Exception {
+        FakeCanvas canvas = new FakeCanvas(640, 480, 0, false);
+        FrameStream stream = start(canvas, frame -> {}, new FrameStream.Params());
+        awaitReader(canvas);
+        stream.close();
+
+        stream.start();
+
+        assertFalse(stream.isAnalyzing());
+    }
+
+    /** Holds an analyzer until the latch opens, through the interrupt a close sends the pump. */
+    private static void holdThroughInterrupts(CountDownLatch finish) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS);
+        boolean interrupted = false;
+        while (finish.getCount() > 0 && System.nanoTime() < deadline) {
+            try {
+                finish.await(10, TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
                 interrupted = true;
             }

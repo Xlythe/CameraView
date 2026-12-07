@@ -277,6 +277,12 @@ public final class FrameStream implements Closeable {
     private final AtomicReference<VideoRecorder.SurfaceProvider> mAttached =
             new AtomicReference<>();
 
+    /**
+     * Lets frames reach the analyzer until the stream is closed, so none is handed over once
+     * closing returns, even by a pump that has yet to notice.
+     */
+    private final ReleaseGate mDelivery = new ReleaseGate();
+
     @RequiresApi(19)
     FrameStream(@NonNull VideoRecorder.Canvas canvas, @Nullable CameraView cameraView,
             @NonNull Params params, @NonNull Analyzer analyzer) {
@@ -327,6 +333,11 @@ public final class FrameStream implements Closeable {
     /** Starts the thread that reads frames. Does nothing if already started. */
     @RequiresApi(19)
     private void startPump() {
+        if (mDelivery.isClosed()) {
+            // Its frames would never reach the analyzer: each start takes a stream of its own.
+            Log.w(TAG, "A closed FrameStream cannot be started again");
+            return;
+        }
         if (!mIsAlive.compareAndSet(false, true)) {
             Log.w(TAG, "FrameStream is already running");
             return;
@@ -340,9 +351,43 @@ public final class FrameStream implements Closeable {
     /** Stops delivering frames and waits briefly for the thread to notice. */
     @Override
     public void close() {
+        Thread thread = stop();
+        if (thread == null) {
+            return;
+        }
+        try {
+            thread.join(300);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Stops delivering frames as {@link #close} does, but returns at once: a frame the analyzer
+     * is reading finishes on the stream's thread, and no other is handed to it. For a stream the
+     * main thread turns off, whose analyzer lets its own model go once that frame is done.
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public void closeWithoutWaiting() {
+        stop();
+    }
+
+    /**
+     * Stops delivering frames and tells the thread pulling them to end.
+     *
+     * @return that thread, for the caller to wait for, or null when there is none other than the
+     *     caller's own
+     */
+    @AnyThread
+    @Nullable
+    private Thread stop() {
         mIsAlive.set(false);
-        // The pump's own detach waits on the main thread, which is waiting for the pump below,
-        // so from the main thread the camera is let go of now: a session rebuilt without the
+        mDelivery.close();
+        // The pump's own detach waits on the main thread, which close() then waits for the pump
+        // on, so from the main thread the camera is let go of now: a session rebuilt without the
         // stream is then on its way before anything asked for next, which waits for it.
         VideoRecorder.SurfaceProvider attached = mAttached.get();
         // Only the pump, from API 19, attaches anything.
@@ -352,14 +397,10 @@ public final class FrameStream implements Closeable {
         }
         Thread thread = mThread.getAndSet(null);
         if (thread == null || thread == Thread.currentThread()) {
-            return;
+            return null;
         }
         thread.interrupt();
-        try {
-            thread.join(300);
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-        }
+        return thread;
     }
 
     @RequiresApi(19)
@@ -490,14 +531,22 @@ public final class FrameStream implements Closeable {
         }
     }
 
-    /** Hands one frame to the analyzer, which may throw without ending the stream. */
+    /**
+     * Hands one frame to the analyzer, which may throw without ending the stream, unless the
+     * stream has been closed.
+     */
     @RequiresApi(19)
     @WorkerThread
     private void analyze(@NonNull Image image, int orientation, boolean flipped) {
+        if (!mDelivery.enter()) {
+            return;
+        }
         try {
             mAnalyzer.onFrame(new Frame(image, orientation, flipped));
         } catch (RuntimeException error) {
             Log.w(TAG, "Frame analysis failed", error);
+        } finally {
+            mDelivery.exit();
         }
     }
 

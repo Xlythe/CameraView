@@ -2,8 +2,12 @@ package com.xlythe.view.camera;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.media.FakeImage;
@@ -28,6 +32,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The Camera2 segmenter holds each frame until the model has read it, and reports what the model
@@ -51,14 +56,17 @@ public class SegmentationAnalyzerTest {
     private final CountDownLatch handedOver = new CountDownLatch(1);
     /** The masks the analyzer reported, in order. */
     private final List<SegmentationMask> masks = new CopyOnWriteArrayList<>();
+    /** Stands in for ML Kit's segmenter, recording how it is released. */
+    private Segmenter segmenter;
     private SegmentationAnalyzer analyzer;
 
     @Before
     public void setUp() {
+        ModelReleases.setReleaser(null);
         // ML Kit reads its context to make an InputImage.
         MlKitForTests.bringUp();
         task = new TaskCompletionSource<>();
-        Segmenter segmenter = Mockito.mock(Segmenter.class);
+        segmenter = Mockito.mock(Segmenter.class);
         when(segmenter.process(any(InputImage.class))).thenAnswer(invocation -> {
             handedOver.countDown();
             return task.getTask();
@@ -70,6 +78,35 @@ public class SegmentationAnalyzerTest {
     public void tearDown() {
         analyzer.close();
         MlKitForTests.takeDown();
+        ModelReleases.setReleaser(null);
+    }
+
+    /**
+     * Closing returns at once, while the model reads a frame, and releases the model on a thread
+     * of its own once that frame is done, rather than under it.
+     */
+    @Test
+    public void closingReleasesTheModelOffThisThreadOnceItsFrameIsRead() throws Exception {
+        AtomicReference<Thread> releasedOn = new AtomicReference<>();
+        doAnswer(invocation -> {
+            releasedOn.set(Thread.currentThread());
+            return null;
+        }).when(segmenter).close();
+        Thread stream = analyze(FakeImage.yuv(4, 2));
+        assertTrue("the model was never handed the frame",
+                handedOver.await(JOIN_MILLIS, TimeUnit.MILLISECONDS));
+
+        analyzer.close();
+
+        assertFalse("not released under the frame being read",
+                ModelReleases.awaitReleased(STILL_WAITING_MILLIS, TimeUnit.MILLISECONDS));
+        verify(segmenter, never()).close();
+        task.setResult(modelMask(1, 1, 1f));
+        stream.join(JOIN_MILLIS);
+        assertTrue(ModelReleases.awaitReleased(JOIN_MILLIS, TimeUnit.MILLISECONDS));
+        verify(segmenter).close();
+        assertNotSame("on a thread of its own", Thread.currentThread(), releasedOn.get());
+        assertTrue("and the frame's mask was not reported", masks.isEmpty());
     }
 
     @Test

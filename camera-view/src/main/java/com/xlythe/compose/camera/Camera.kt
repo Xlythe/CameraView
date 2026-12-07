@@ -729,6 +729,10 @@ interface CameraController {
         params: FrameStream.Params = FrameStream.Params()
     ): Boolean
 
+    /**
+     * Stops the analyzer [startFrameAnalysis] started. Returns at once: a frame the analyzer is
+     * reading finishes on its own thread, and no other is handed to it.
+     */
     fun stopFrameAnalysis()
 
     /**
