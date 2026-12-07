@@ -32,33 +32,34 @@ final class FramingText implements FramingAnalysis.TextReader {
     /** How long a read may take before it is logged as slow. It is waited for regardless. */
     private static final long SLOW_READ_MILLIS = 10_000;
 
-    /** The model, which {@link #mReader} reads with and {@link #close} closes. */
-    private final com.google.mlkit.vision.text.TextRecognizer mClient;
-
-    /** Reads frames turned so that the model boxes their text right. */
-    private final TextReader mReader;
+    /**
+     * The model, built off the main thread, which makes this, and closed by {@link #close}. Its
+     * reader reads frames turned so that the model boxes their text right.
+     */
+    private final TextClient mClient;
 
     /** Ensures the model is closed exactly once. */
     private final AtomicBoolean mClosed = new AtomicBoolean();
 
     /**
      * @param script the model to read with, which the app includes
-     * @throws RuntimeException or a {@link LinkageError} where ML Kit cannot build the model's
-     *     client on this device, which the caller takes as no text
+     * @throws RuntimeException or a {@link LinkageError} where ML Kit was never initialised,
+     *     which the caller takes as no text. The model's client is built off the caller's
+     *     thread, and a client that cannot be built reads nothing.
      */
     FramingText(@TextRecognizer.Script int script) {
-        mClient = MlKitText.client(script);
-        mReader = new TextReader(mClient);
+        mClient = new TextClient(script);
     }
 
     @Override
     @WorkerThread
     @Nullable
     public RecognizedText read(@NonNull Image image, int rotationDegrees) {
-        if (mClosed.get()) {
+        TextReader reader = reader();
+        if (reader == null) {
             return null;
         }
-        return await(mReader.read(image, rotationDegrees));
+        return await(reader.read(image, rotationDegrees));
     }
 
     @Override
@@ -66,17 +67,31 @@ final class FramingText implements FramingAnalysis.TextReader {
     @Nullable
     public RecognizedText readNv21(@NonNull byte[] nv21, int width, int height,
             int rotationDegrees) {
-        if (mClosed.get()) {
+        TextReader reader = reader();
+        if (reader == null) {
             return null;
         }
         Task<TextReader.Read> task;
         try {
-            task = mReader.read(nv21, width, height, rotationDegrees);
+            task = reader.read(nv21, width, height, rotationDegrees);
         } catch (RuntimeException error) {
             Log.w(TAG, "A preview frame's text could not be read", error);
             return null;
         }
         return await(task);
+    }
+
+    /**
+     * The reader, waiting for the client while it is built, which only the first frame does.
+     * Null once closed, or where the client could not be built.
+     */
+    @WorkerThread
+    @Nullable
+    private TextReader reader() {
+        if (mClosed.get()) {
+            return null;
+        }
+        return mClient.awaitReader();
     }
 
     /**

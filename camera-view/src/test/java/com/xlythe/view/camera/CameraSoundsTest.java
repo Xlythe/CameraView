@@ -21,6 +21,9 @@ import org.robolectric.shadows.ShadowCamera;
 import org.robolectric.shadows.ShadowMediaActionSound;
 import org.robolectric.shadows.ShadowSoundPool;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /** The camera's sounds play when wanted, and always where the platform says they must. */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37})
@@ -38,6 +41,7 @@ public class CameraSoundsTest {
 
     @After
     public void tearDown() {
+        CameraSounds.setLoader(Runnable::run);
         sounds.release();
         ShadowCamera.clearCameraInfo();
     }
@@ -144,6 +148,86 @@ public class CameraSoundsTest {
 
         assertEquals(1, ShadowMediaActionSound.getPlayCount(MediaActionSound.SHUTTER_CLICK));
         assertEquals(null, sounds.getShutterSoundPool());
+    }
+
+    /**
+     * Loading reads each sound's file, so nothing loads on the caller's thread, which opens the
+     * camera on the main thread. A click asked for meanwhile plays once the sounds have loaded.
+     */
+    @Test
+    public void soundsLoadOffTheCallersThread() {
+        List<Runnable> loads = new ArrayList<>();
+        CameraSounds.setLoader(loads::add);
+        sounds.setShutterSound(CUSTOM_SOUND);
+
+        sounds.load(context);
+        sounds.play(context, MediaActionSound.SHUTTER_CLICK, true);
+
+        assertEquals("the platform's sounds, the app's, and the click wait", 3, loads.size());
+        assertEquals(0, ShadowMediaActionSound.getPlayCount(MediaActionSound.SHUTTER_CLICK));
+        runAll(loads);
+        assertEquals(1, ShadowMediaActionSound.getPlayCount(MediaActionSound.SHUTTER_CLICK));
+        assertFalse("the app's sound had not loaded when asked for",
+                shadowPool().wasResourcePlayed(CUSTOM_SOUND));
+    }
+
+    /** Sounds load once, however often they are asked for while loading. */
+    @Test
+    public void soundsLoadOnce() {
+        List<Runnable> loads = new ArrayList<>();
+        CameraSounds.setLoader(loads::add);
+
+        sounds.load(context);
+        sounds.load(context);
+
+        assertEquals(1, loads.size());
+    }
+
+    /**
+     * A camera released while its sounds load lets them go, and a tone it asked for meanwhile
+     * stays silent. The next camera loads its own.
+     */
+    @Test
+    public void soundsLoadedAfterReleaseAreLetGo() {
+        List<Runnable> loads = new ArrayList<>();
+        CameraSounds.setLoader(loads::add);
+        sounds.load(context);
+        sounds.play(context, MediaActionSound.START_VIDEO_RECORDING, true);
+
+        sounds.release();
+        runAll(loads);
+
+        assertEquals(0,
+                ShadowMediaActionSound.getPlayCount(MediaActionSound.START_VIDEO_RECORDING));
+        sounds.play(context, MediaActionSound.START_VIDEO_RECORDING, true);
+        assertEquals("the next camera's sounds load afresh", 2, loads.size());
+        runAll(loads);
+        assertEquals(1,
+                ShadowMediaActionSound.getPlayCount(MediaActionSound.START_VIDEO_RECORDING));
+    }
+
+    /** The app's sound is let go on the loader, after a load of it that is still running. */
+    @Test
+    public void theAppsSoundIsLetGoAfterItsLoad() {
+        List<Runnable> loads = new ArrayList<>();
+        CameraSounds.setLoader(loads::add);
+        sounds.setShutterSound(CUSTOM_SOUND);
+        sounds.load(context);
+        loads.remove(0).run();
+        assertEquals("the app's sound is still to load", 1, loads.size());
+
+        sounds.setShutterSound(0);
+
+        assertEquals(null, sounds.getShutterSoundPool());
+        assertEquals("let go after the load", 2, loads.size());
+        runAll(loads);
+    }
+
+    /** Runs what was queued for the loader, and what that queues in turn, in order. */
+    private static void runAll(List<Runnable> loads) {
+        while (!loads.isEmpty()) {
+            loads.remove(0).run();
+        }
     }
 
     /** Loads the app's sound and has the pool report it ready, as the platform would later. */

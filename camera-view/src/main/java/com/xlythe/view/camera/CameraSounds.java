@@ -14,10 +14,16 @@ import androidx.annotation.IntDef;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RawRes;
+import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 import static com.xlythe.view.camera.ICameraModule.TAG;
 
@@ -30,6 +36,9 @@ import static com.xlythe.view.camera.ICameraModule.TAG;
  *
  * <p>Below API 16 there is no {@link MediaActionSound}, and nothing here plays: only the old
  * camera API runs there, and it plays its own click.</p>
+ *
+ * <p>Loading a sound reads its file, and the camera opens on the main thread, so sounds load on a
+ * thread of their own. A sound asked for before it has loaded plays as soon as it has.</p>
  */
 @AnyThread
 final class CameraSounds {
@@ -42,11 +51,24 @@ final class CameraSounds {
     @interface Sound {}
 
     /**
-     * Created on first use and released with the camera, since it holds a sound pool. Always null
-     * below API 16.
+     * Loads sounds, one at a time and in the order asked, so that a sound asked for while loading
+     * plays once it has loaded. Its thread ends when idle. Null until first used, or a test's own.
+     */
+    @Nullable
+    private static Executor sLoader;
+
+    /**
+     * Set once its sounds have loaded, and released with the camera, since it holds a sound pool.
+     * Always null below API 16.
      */
     @Nullable
     private MediaActionSound mSound;
+
+    /** Whether {@link #mSound} is loading, so that it loads once however often it is asked. */
+    private boolean mSoundLoading;
+
+    /** Counts releases, so that a load that ends after one releases what it loaded. */
+    private int mGeneration;
 
     /** The app's own shutter sound, or 0 for the platform's click. */
     @RawRes
@@ -59,14 +81,13 @@ final class CameraSounds {
     /** The app's shutter sound within {@link #mShutterSoundPool}, or 0 until it has loaded. */
     private int mShutterSoundId;
 
-    /** Loads the sounds ahead of the first capture, so its click is not late. */
+    /** Starts loading the sounds ahead of the first capture, so its click is not late. */
     synchronized void load(@NonNull Context context) {
-        if (mSound == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
-            mSound = new MediaActionSound();
-            mSound.load(MediaActionSound.SHUTTER_CLICK);
-            mSound.load(MediaActionSound.START_VIDEO_RECORDING);
-            mSound.load(MediaActionSound.STOP_VIDEO_RECORDING);
-            mSound.load(MediaActionSound.FOCUS_COMPLETE);
+        if (mSound == null && !mSoundLoading
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
+            mSoundLoading = true;
+            int generation = mGeneration;
+            loader().execute(() -> loadPlatformSounds(generation));
         }
         if (mShutterSoundRes != 0 && mShutterSoundPool == null) {
             loadShutterSound(context.getApplicationContext(), mShutterSoundRes);
@@ -74,8 +95,32 @@ final class CameraSounds {
     }
 
     /**
+     * Loads the platform's sounds, each of which reads its file, outside the lock, so that a
+     * sound played meanwhile is not held up behind the reads.
+     */
+    @RequiresApi(Build.VERSION_CODES.JELLY_BEAN)
+    @WorkerThread
+    private void loadPlatformSounds(int generation) {
+        MediaActionSound sound = new MediaActionSound();
+        sound.load(MediaActionSound.SHUTTER_CLICK);
+        sound.load(MediaActionSound.START_VIDEO_RECORDING);
+        sound.load(MediaActionSound.STOP_VIDEO_RECORDING);
+        sound.load(MediaActionSound.FOCUS_COMPLETE);
+        synchronized (this) {
+            if (generation != mGeneration) {
+                // Released while loading: the camera these were for has gone.
+                sound.release();
+                return;
+            }
+            mSound = sound;
+            mSoundLoading = false;
+        }
+    }
+
+    /**
      * Loads the app's shutter sound into a pool with the same audio attributes as the platform's
-     * click, so it is just as audible where a shutter sound is required.
+     * click, so it is just as audible where a shutter sound is required. The load reads the sound
+     * from the app, so it runs on the loader.
      */
     private void loadShutterSound(@NonNull Context context, @RawRes int soundRes) {
         SoundPool pool = newShutterSoundPool();
@@ -83,9 +128,11 @@ final class CameraSounds {
                 loaded, sampleId, status));
         mShutterSoundPool = pool;
         mShutterSoundId = 0;
-        if (pool.load(context, soundRes, 1 /* priority */) == 0) {
-            Log.w(TAG, "Could not load the shutter sound; the platform's click plays instead");
-        }
+        loader().execute(() -> {
+            if (pool.load(context, soundRes, 1 /* priority */) == 0) {
+                Log.w(TAG, "Could not load the shutter sound; the platform's click plays instead");
+            }
+        });
     }
 
     /**
@@ -128,9 +175,7 @@ final class CameraSounds {
             return;
         }
         load(context);
-        if (mSound != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
-            mSound.play(MediaActionSound.FOCUS_COMPLETE);
-        }
+        playPlatformSound(MediaActionSound.FOCUS_COMPLETE);
     }
 
     /**
@@ -149,7 +194,31 @@ final class CameraSounds {
         }
         // Includes a shutter sound that has not finished loading: a click late in arriving is
         // better than a picture taken in silence.
-        if (mSound != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
+        playPlatformSound(sound);
+    }
+
+    /**
+     * Plays one of the platform's sounds now if they have loaded, and otherwise once they have:
+     * a sound late in arriving is better than none, and playing one that has not loaded would
+     * read its file on the caller's thread. Called with the lock held.
+     */
+    private void playPlatformSound(int sound) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN) {
+            return;
+        }
+        if (mSound != null) {
+            mSound.play(sound);
+            return;
+        }
+        int generation = mGeneration;
+        // Queued behind the load, which the loader runs first.
+        loader().execute(() -> playOnceLoaded(generation, sound));
+    }
+
+    @WorkerThread
+    private synchronized void playOnceLoaded(int generation, int sound) {
+        if (generation == mGeneration && mSound != null
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
             mSound.play(sound);
         }
     }
@@ -173,15 +242,43 @@ final class CameraSounds {
             mSound.release();
         }
         mSound = null;
+        mSoundLoading = false;
+        mGeneration++;
         releaseShutterSound();
     }
 
+    /**
+     * Releases the app's shutter sound on the loader, after any load of it still running there,
+     * so that a pool is never released while the sound is being read into it.
+     */
     private void releaseShutterSound() {
-        if (mShutterSoundPool != null) {
-            mShutterSoundPool.release();
-            mShutterSoundPool = null;
-        }
+        SoundPool pool = mShutterSoundPool;
+        mShutterSoundPool = null;
         mShutterSoundId = 0;
+        if (pool != null) {
+            loader().execute(pool::release);
+        }
+    }
+
+    /** Sets where sounds load; tests load on their own thread, or hold the loads back. */
+    @VisibleForTesting
+    static synchronized void setLoader(@Nullable Executor executor) {
+        sLoader = executor;
+    }
+
+    @NonNull
+    private static synchronized Executor loader() {
+        if (sLoader == null) {
+            ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 2, TimeUnit.SECONDS,
+                    new LinkedBlockingQueue<Runnable>(), runnable -> {
+                        Thread thread = new Thread(runnable, "CameraView-Sounds");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
+            executor.allowCoreThreadTimeOut(true);
+            sLoader = executor;
+        }
+        return sLoader;
     }
 
     @VisibleForTesting
