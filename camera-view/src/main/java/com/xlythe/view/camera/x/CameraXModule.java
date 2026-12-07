@@ -126,6 +126,7 @@ import com.xlythe.view.camera.HdrStreams;
 import com.xlythe.view.camera.CameraXBarcodeAnalyzer;
 import com.xlythe.view.camera.CameraXFrameAnalyzer;
 import com.xlythe.view.camera.CameraXSegmentationAnalyzer;
+import com.xlythe.view.camera.SegmentationAnalyzer;
 import com.xlythe.view.camera.CameraXTextAnalyzer;
 import com.xlythe.view.camera.FaceTracker;
 import com.xlythe.view.camera.Barcode;
@@ -3118,11 +3119,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         try {
             analyzer = new CameraXSegmentationAnalyzer(listener, mMainExecutor);
         } catch (RuntimeException | LinkageError error) {
-            // The model is delivered by Play services and its client is built here, so a device
-            // without it fails at construction. Reported rather than thrown, for the same reason
-            // the barcode client is: a camera library may not take an app down because a vision
-            // dependency is missing.
-            Log.w(TAG, "CameraX cannot segment on this device", error);
+            // The model ships inside the app, so what fails here is ML Kit, which builds the
+            // client from components it registers as the app starts: it was never initialised,
+            // or a minifier dropped the components. That is the app's setup, not the device, and
+            // the log says so. Reported rather than thrown, for the same reason the barcode
+            // client is: a camera library may not take an app down because a vision dependency
+            // is missing.
+            Log.w(TAG, SegmentationAnalyzer.UNAVAILABLE, error);
             return false;
         }
         runOnMainThread(() -> startFrameAnalyzerOnMainThread(analyzer, "Segmentation"));
