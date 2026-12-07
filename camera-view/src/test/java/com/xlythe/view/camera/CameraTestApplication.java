@@ -9,11 +9,17 @@ import android.app.Application;
  * open still has its camera by every measure the library can take: nothing ever told it the
  * camera went. So the process-wide record of open cameras starts afresh with each test, as it
  * does with each process.</p>
+ *
+ * <p>Sounds load, and text clients are built, on a thread of their own in an app. Here they run
+ * on the test's thread, as they ran before they moved, so that a test hears each sound as it
+ * plays and nothing lands in the next test. Their own tests hold them back to show they wait.</p>
  */
 public class CameraTestApplication extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
         OpenCameras.resetForTesting();
+        CameraSounds.setLoader(Runnable::run);
+        TextClient.setBuilder(Runnable::run);
     }
 }

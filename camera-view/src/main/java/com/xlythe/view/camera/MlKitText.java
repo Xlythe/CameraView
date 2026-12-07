@@ -13,6 +13,7 @@ import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
 
 import com.google.mlkit.vision.text.Text;
 import com.google.mlkit.vision.text.TextRecognition;
@@ -47,21 +48,36 @@ public final class MlKitText {
 
     private MlKitText() {}
 
-    /** Reads a picture for {@link TextRecognizer#recognize}, answering on the main thread. */
+    /**
+     * Reads a picture for {@link TextRecognizer#recognize}, answering on the main thread. The
+     * client is built and the read started off the caller's thread, which may be the main one.
+     */
     public static void recognize(@NonNull Bitmap picture, @TextRecognizer.Script int script,
             @NonNull TextRecognizer.Callback callback, @NonNull Handler main) {
-        com.google.mlkit.vision.text.TextRecognizer client;
+        TextClient client;
         try {
-            client = client(script);
+            client = new TextClient(script);
         } catch (RuntimeException | LinkageError error) {
-            // Building the client is what reaches for the model, and it throws rather than
-            // answering when ML Kit was never initialised.
-            Log.w(TAG, "Text recognition is unavailable on this device", error);
+            // ML Kit was never initialised, so it would throw rather than build the client.
+            Log.w(TAG, "Text recognition is unavailable: ML Kit was never initialised", error);
+            main.post(callback::onFailure);
+            return;
+        }
+        client.whenBuilt(() -> read(client, picture, callback, main));
+    }
+
+    /** Reads a picture with a client whose build has ended, answering on the main thread. */
+    @WorkerThread
+    private static void read(@NonNull TextClient client, @NonNull Bitmap picture,
+            @NonNull TextRecognizer.Callback callback, @NonNull Handler main) {
+        TextReader reader = client.reader();
+        if (reader == null) {
+            // The client could not be built, which it logged.
             main.post(callback::onFailure);
             return;
         }
         try {
-            new TextReader(client).read(picture)
+            reader.read(picture)
                     .addOnSuccessListener(main::post, read -> callback.onTextRecognized(
                             map(read.text, TextRecognizer.uprightToView(read.width, read.height,
                                     read.turn, false, picture.getWidth(), picture.getHeight()))))
@@ -79,8 +95,10 @@ public final class MlKitText {
 
     /**
      * A client for one script's model. Building it is what reaches for the model, so it throws
-     * where ML Kit was never initialised or the model is missing.
+     * where ML Kit was never initialised or the model is missing. The first in a process reads
+     * from the app's files, so {@link TextClient} builds it off the main thread.
      */
+    @WorkerThread
     @NonNull
     static com.google.mlkit.vision.text.TextRecognizer client(
             @TextRecognizer.Script int script) {

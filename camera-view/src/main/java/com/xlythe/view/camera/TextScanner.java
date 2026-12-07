@@ -38,10 +38,11 @@ final class TextScanner {
 
     /** The view the frames are previewed on, which results are mapped onto. */
     @NonNull private final CameraView mCameraView;
-    /** The model. */
-    private final com.google.mlkit.vision.text.TextRecognizer mClient;
-    /** Reads frames turned so that the model boxes their text where it is. */
-    private final TextReader mReader;
+    /**
+     * The model, built off the main thread, which starts this. Its reader reads frames turned so
+     * that the model boxes their text where it is.
+     */
+    private final TextClient mClient;
     /** Told what the camera can read. */
     private final CameraView.TextRecognitionListener mListener;
     /** Where the listener is called. */
@@ -56,13 +57,13 @@ final class TextScanner {
     private boolean mReadingPreviewFrame;
 
     /**
-     * @throws RuntimeException if ML Kit cannot build the model's client on this device
+     * @throws RuntimeException where ML Kit was never initialised. The model's client is built
+     *     off the caller's thread, and a client that cannot be built reads no frames.
      */
     TextScanner(@NonNull CameraView cameraView,
             @NonNull CameraView.TextRecognitionListener listener,
             @TextRecognizer.Script int script) {
-        mClient = MlKitText.client(script);
-        mReader = new TextReader(mClient);
+        mClient = new TextClient(script);
         mCameraView = cameraView;
         mListener = listener;
     }
@@ -109,10 +110,15 @@ final class TextScanner {
         if (mStopped.get()) {
             return;
         }
+        // Only the first frame waits, while the client is built.
+        TextReader reader = mClient.awaitReader();
+        if (reader == null) {
+            return;
+        }
         TextReader.Read read;
         try {
             read = MlKitTasks.awaitFrameRead(
-                    mReader.read(frame.getImage(), frame.getRotationDegrees()),
+                    reader.read(frame.getImage(), frame.getRotationDegrees()),
                     SLOW_RECOGNITION_MILLIS, "Text recognition");
         } catch (ExecutionException | CancellationException e) {
             Log.w(TAG, "Text recognition failed", e);
@@ -133,9 +139,15 @@ final class TextScanner {
         if (mStopped.get() || mReadingPreviewFrame) {
             return;
         }
+        TextReader reader = mClient.reader();
+        if (reader == null) {
+            // The client is still being built, or could not be: the frames meanwhile go unread,
+            // as do those that arrive while one is read.
+            return;
+        }
         mReadingPreviewFrame = true;
         try {
-            mReader.read(nv21, width, height, rotationDegrees)
+            reader.read(nv21, width, height, rotationDegrees)
                     .addOnSuccessListener(mMainHandler::post, read -> deliver(read, frontFacing))
                     .addOnFailureListener(mMainHandler::post,
                             error -> Log.w(TAG, "Text recognition failed", error))
