@@ -34,6 +34,7 @@ import org.robolectric.shadows.ShadowCamcorderProfile;
 import org.robolectric.shadows.ShadowCamera;
 import org.robolectric.shadows.ShadowLooper;
 
+import java.io.File;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -52,12 +53,26 @@ public class CameraViewKeysTest {
     private Application context;
     private FocusRecordingCameraView cameraView;
 
-    /** Keeps every focus area asked for. */
+    /**
+     * Keeps every focus area asked for, and records what startRecording() records into a file
+     * of the app's own, as a messaging app's view does for the conversation.
+     */
     private static final class FocusRecordingCameraView extends CameraView {
         final List<Rect> focusAreas = new ArrayList<>();
 
+        /** The files startRecording() recorded into. */
+        final List<File> ownRecordings = new ArrayList<>();
+
         FocusRecordingCameraView(Context context) {
             super(context);
+        }
+
+        @Override
+        public void startRecording() {
+            File file = new File(getContext().getFilesDir(), "own-" + ownRecordings.size()
+                    + ".mp4");
+            ownRecordings.add(file);
+            startRecording(file);
         }
 
         @Override
@@ -164,6 +179,46 @@ public class CameraViewKeysTest {
 
         assertFalse("let go, it stops", cameraView.isRecording());
         assertEquals("and took no picture", 0, ShadowSlowPictureCamera.getRequestCount());
+    }
+
+    /**
+     * A held key records through startRecording(), as a pressed key takes its picture through
+     * takePicture(), so a view that records into files of its own gets the key's video there.
+     */
+    @Test
+    public void aHeldKeyRecordsThroughStartRecording() {
+        down(KeyEvent.KEYCODE_CAMERA, 0);
+        holdPastTheTimeout();
+
+        assertEquals(1, cameraView.ownRecordings.size());
+        assertTrue("and it records", cameraView.isRecording());
+
+        up(KeyEvent.KEYCODE_CAMERA);
+        idle();
+        assertFalse(cameraView.isRecording());
+    }
+
+    /**
+     * With a capture delay, a held key's recording counts down first, as every recording does,
+     * and letting the key go before the count ends cancels it rather than leaving a recording to
+     * start with nothing to stop it.
+     */
+    @Test
+    public void aHeldKeyLetGoDuringTheCountCancelsIt() {
+        cameraView.setCaptureDelay(3_000);
+
+        down(KeyEvent.KEYCODE_CAMERA, 0);
+        holdPastTheTimeout();
+        assertTrue("it counts down", cameraView.isCountingDown());
+        assertFalse(cameraView.isRecording());
+
+        up(KeyEvent.KEYCODE_CAMERA);
+        idle();
+        assertFalse("let go, the count stops", cameraView.isCountingDown());
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(4_000));
+
+        assertFalse("and nothing records", cameraView.isRecording());
+        assertEquals("nor is a picture taken", 0, ShadowSlowPictureCamera.getRequestCount());
     }
 
     /** Without the microphone, a held key takes the picture it would have taken briefly. */
