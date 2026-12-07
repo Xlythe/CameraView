@@ -24,12 +24,17 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLog;
 import org.robolectric.util.ReflectionHelpers;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 /**
  * Selecting any object through MediaPipe's interactive segmenter: it is asked about the point
@@ -45,6 +50,16 @@ public class ObjectSelectorInteractiveTest {
     private static final int WIDTH = 100;
     private static final int HEIGHT = 50;
     private static final float TOLERANCE = 1e-4f;
+    /**
+     * How {@code magic_touch.tflite} starts: a flatbuffer's root offset, then TensorFlow Lite's
+     * file identifier.
+     */
+    private static final byte[] FLATBUFFER_START = {0x1c, 0, 0, 0, 'T', 'F', 'L', '3', 0, 0};
+    /**
+     * How Google's {@code interactive_segmentation.task} starts: two bytes of padding, then a zip
+     * entry.
+     */
+    private static final byte[] BUNDLE_START = {0, 0, 'P', 'K', 3, 4, 0x14, 0, 0, 0};
 
     /** What the model finds at any point: one object, which is not a person. */
     private static final String[] CUP = {
@@ -190,9 +205,12 @@ public class ObjectSelectorInteractiveTest {
         MlKitForTests.bringUp();
         try {
             Context context = RuntimeEnvironment.getApplication();
+            // A bundle, so MediaPipe is the one to turn it down.
             File model = new File(context.getCacheDir(), "interactive_segmentation.task");
-            try (FileOutputStream out = new FileOutputStream(model)) {
+            try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(model))) {
+                out.putNextEntry(new ZipEntry("interactive_segmentation_encoder.int8.tflite"));
                 out.write("not a model".getBytes(StandardCharsets.UTF_8));
+                out.closeEntry();
             }
             ShadowLog.clear();
 
@@ -211,6 +229,57 @@ public class ObjectSelectorInteractiveTest {
         } finally {
             MlKitForTests.takeDown();
         }
+    }
+
+    /**
+     * A single model shipped under the bundle's name, as {@code magic_touch.tflite} has been, is
+     * named as the wrong model before MediaPipe sees it. MediaPipe's own refusal points at its
+     * legacy segmenter, which segments nothing with it.
+     */
+    @Test
+    public void aSingleModelIsReportedAsTheWrongModel() throws IOException {
+        MlKitForTests.bringUp();
+        try {
+            Context context = RuntimeEnvironment.getApplication();
+            File model = new File(context.getCacheDir(), "interactive_segmentation.task");
+            try (FileOutputStream out = new FileOutputStream(model)) {
+                out.write(FLATBUFFER_START);
+            }
+            ShadowLog.clear();
+
+            ObjectSelector selector = new ObjectSelector(context, picture(WIDTH, HEIGHT), model);
+
+            assertFalse("people are selected instead", selector.isInteractive());
+            List<String> errors = new ArrayList<>();
+            for (ShadowLog.LogItem item : ShadowLog.getLogsForTag("CameraView")) {
+                if (item.type == Log.ERROR) {
+                    errors.add(item.msg);
+                }
+            }
+            assertEquals("named as the wrong model, and never handed to MediaPipe",
+                    Collections.singletonList(ObjectSelector.SINGLE_MODEL), errors);
+            selector.close();
+        } finally {
+            MlKitForTests.takeDown();
+        }
+    }
+
+    @Test
+    public void onlyATensorFlowLiteModelIsASingleModel() throws IOException {
+        ByteArrayOutputStream zip = new ByteArrayOutputStream();
+        try (ZipOutputStream out = new ZipOutputStream(zip)) {
+            out.putNextEntry(new ZipEntry("interactive_segmentation_decoder.int8.tflite"));
+            out.closeEntry();
+        }
+
+        assertTrue(ObjectSelector.isSingleModel(new ByteArrayInputStream(FLATBUFFER_START)));
+        assertFalse("a bundle as MediaPipe writes it",
+                ObjectSelector.isSingleModel(new ByteArrayInputStream(BUNDLE_START)));
+        assertFalse("any other zip",
+                ObjectSelector.isSingleModel(new ByteArrayInputStream(zip.toByteArray())));
+        assertFalse("too short to tell", ObjectSelector.isSingleModel(
+                new ByteArrayInputStream(new byte[] {0x1c, 0, 0, 0, 'T', 'F'})));
+        assertFalse(ObjectSelector.isSingleModel(new ByteArrayInputStream(new byte[0])));
     }
 
     @Test
