@@ -7,6 +7,15 @@ apply plugin: 'com.android.application'
 boolean coreOnly = project.hasProperty('cameraview.core')
         && project.property('cameraview.core').toString().toBoolean()
 
+// Which of the library's optional dependencies the sample adds: by default the ones its screens
+// use. -Pcameraview.sample.optional=none leaves every one out and =all adds every one, so CI's
+// minified builds check the library's consumer R8 rules against both ends: an app that adds none
+// of them and one that adds them all.
+String optionalDependencies = project.findProperty('cameraview.sample.optional') ?: 'used'
+if (!(optionalDependencies in ['used', 'none', 'all'])) {
+    throw new GradleException("cameraview.sample.optional is used, none or all, not ${optionalDependencies}")
+}
+
 android {
     compileSdkVersion 37
     enableKotlin = false
@@ -15,7 +24,8 @@ android {
         applicationId "com.xlythe.sample.camera"
         // 23 for the core build, so the library's pre-24 paths, such as filing a capture with a
         // broadcast, run in an app. Not 21: the Material components this sample uses stop at 23.
-        minSdkVersion coreOnly ? 23 : 24
+        // 28 with every optional dependency, which MediaPipe's tasks-vision declares from 1.3.0.
+        minSdkVersion coreOnly ? 23 : optionalDependencies == 'all' ? 28 : 24
         targetSdkVersion 37
         versionCode 1
         versionName "1.0.0"
@@ -28,6 +38,19 @@ android {
     lint {
         abortOnError = true
         checkReleaseBuilds = true
+    }
+    buildTypes {
+        // A release as an app ships one: R8 in full mode, resources shrunk. It exists to prove
+        // the library's consumer rules, so it is signed with the debug key to install for a
+        // device check, and takes the library's release build.
+        minified {
+            initWith release
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
+        }
     }
     namespace = 'com.xlythe.sample.camera'
     testOptions {
@@ -48,12 +71,33 @@ dependencies {
     implementation 'androidx.navigation:navigation-ui:+'
     implementation 'com.google.android.material:material:+'
     implementation 'com.google.android.gms:play-services-wearable:+'
-    // CameraView only compiles against ARCore, so an app that enters AR adds it.
-    implementation 'com.google.ar:core:+'
-    if (!coreOnly) {
-        // Every subject for the editor's select tool, from API 24, so the core build's sample, at
-        // 23, goes without.
-        implementation 'com.google.android.gms:play-services-mlkit-subject-segmentation:+'
+    if (optionalDependencies != 'none') {
+        // CameraView only compiles against ARCore, so an app that enters AR adds it.
+        implementation 'com.google.ar:core:+'
+        if (!coreOnly) {
+            // Every subject for the editor's select tool, from API 24, so the core build's
+            // sample, at 23, goes without.
+            implementation 'com.google.android.gms:play-services-mlkit-subject-segmentation:+'
+        }
+    }
+    if (optionalDependencies == 'all') {
+        // The rest of what the library compiles against and leaves to the app, for the consumer
+        // rules check. The full build brings barcode scanning and the selfie segmenter itself;
+        // naming them covers the core build too.
+        implementation 'com.google.mlkit:barcode-scanning:+'
+        implementation 'com.google.mlkit:segmentation-selfie:+'
+        implementation 'com.google.mlkit:face-detection:+'
+        implementation 'com.google.mlkit:text-recognition:+'
+        implementation 'com.google.mlkit:text-recognition-chinese:+'
+        implementation 'com.google.mlkit:text-recognition-devanagari:+'
+        implementation 'com.google.mlkit:text-recognition-japanese:+'
+        implementation 'com.google.mlkit:text-recognition-korean:+'
+        if (!coreOnly) {
+            // Above the core build's sample, at 23: entity extraction declares 26, and
+            // tasks-vision 28.
+            implementation 'com.google.mlkit:entity-extraction:+'
+            implementation 'com.google.mediapipe:tasks-vision:+'
+        }
     }
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.18.1'

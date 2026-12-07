@@ -34,6 +34,8 @@ android {
         minSdkVersion coreOnly ? 14 : 21
         targetSdkVersion 37
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        // What an app's R8 keeps and excuses for the library: see the file.
+        consumerProguardFiles 'consumer-rules.pro'
     }
 
     compileOptions {
