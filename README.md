@@ -131,6 +131,10 @@ shows with the camera permission alone. Without the microphone, a hold on the ca
 for it again, and the hold after it's allowed records. Once Android stops showing that dialog
 (after the second refusal), a hold takes a picture instead, as holding a shutter key does without
 the microphone.
+
+To keep captures in your app's own files instead, put a CameraView subclass in the layout whose
+takePicture() and startRecording() pass a file of yours. The tap, the hold and a held shutter key
+all go through them, and you're told at onImageCaptured(File) and onVideoCaptured(File).
 ```java
 public class MainFragment extends CameraFragment {
 
