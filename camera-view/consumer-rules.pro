@@ -14,6 +14,10 @@
 # What every ML Kit vision model brings with it, which the core build may go without entirely.
 -dontwarn com.google.mlkit.vision.common.**
 -dontwarn com.google.android.gms.tasks.**
+# ML Kit's common library, which every ML Kit model brings. Text recognition asks its
+# MlKitContext whether ML Kit was initialised before it builds a client off the main thread
+# (#493).
+-dontwarn com.google.mlkit.common.sdkinternal.**
 # ML Kit's face detection, text recognition (one package per script) and entity extraction.
 -dontwarn com.google.mlkit.vision.face.**
 -dontwarn com.google.mlkit.vision.text.**
