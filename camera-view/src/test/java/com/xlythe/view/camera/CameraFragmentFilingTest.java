@@ -40,6 +40,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -64,7 +65,7 @@ public class CameraFragmentFilingTest {
 
             FrameLayout holder = new FrameLayout(context);
             holder.setId(R.id.layout_camera);
-            CameraView camera = new CameraViewFilingTest.RecordingCameraView(context);
+            CameraView camera = newCamera(context);
             camera.setId(R.id.camera);
             holder.addView(camera);
             Button capture = new Button(context);
@@ -79,6 +80,11 @@ public class CameraFragmentFilingTest {
             permissions.addView(request);
             root.addView(permissions);
             return root;
+        }
+
+        /** The CameraView the layout holds, which keeps the file each capture is handed. */
+        CameraViewFilingTest.RecordingCameraView newCamera(Context context) {
+            return new CameraViewFilingTest.RecordingCameraView(context);
         }
 
         @Override
@@ -102,6 +108,34 @@ public class CameraFragmentFilingTest {
         }
     }
 
+    /**
+     * A fragment whose CameraView takes pictures and records into the app's own files, as a
+     * messaging app's does for the conversation: it overrides the no-file captures.
+     */
+    public static class OwnFilesFragment extends FilingFragment {
+        @Override
+        CameraViewFilingTest.RecordingCameraView newCamera(Context context) {
+            return new OwnFilesCameraView(context);
+        }
+    }
+
+    /** Puts every capture without a file into a file of the app's own. */
+    public static class OwnFilesCameraView extends CameraViewFilingTest.RecordingCameraView {
+        public OwnFilesCameraView(Context context) {
+            super(context);
+        }
+
+        @Override
+        public void takePicture() {
+            takePicture(new File(getContext().getFilesDir(), "conversation.jpg"));
+        }
+
+        @Override
+        public void startRecording() {
+            startRecording(new File(getContext().getFilesDir(), "conversation.mp4"));
+        }
+    }
+
     private Application context;
     private FilingFragment fragment;
     private CameraViewFilingTest.RecordingCameraView camera;
@@ -114,9 +148,14 @@ public class CameraFragmentFilingTest {
                 // androidx.core declares this for its not-exported receivers in a manifest a
                 // library's unit tests do not merge in.
                 context.getPackageName() + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION");
+        host(new FilingFragment());
+    }
+
+    /** Shows a fragment in a resumed activity, as the one under test. */
+    private void host(FilingFragment hosted) {
         FragmentActivity activity = Robolectric.buildActivity(FragmentActivity.class)
                 .create().start().resume().get();
-        fragment = new FilingFragment();
+        fragment = hosted;
         activity.getSupportFragmentManager().beginTransaction()
                 .add(fragment, "camera").commitNow();
         camera = fragment.requireView().findViewById(R.id.camera);
@@ -181,6 +220,54 @@ public class CameraFragmentFilingTest {
         assertTrue(fragment.saved.get(0).toString().startsWith(
                 MediaStore.Video.Media.EXTERNAL_CONTENT_URI.toString()));
         assertEquals(0, fragment.captured.size());
+    }
+
+    /**
+     * A CameraView that takes pictures into the app's own files gets the button's tap there,
+     * reported by file, and nothing reaches the gallery.
+     */
+    @Test
+    public void aTapTakesAPictureIntoTheAppsOwnFile() throws Exception {
+        host(new OwnFilesFragment());
+        View capture = fragment.requireView().findViewById(R.id.capture);
+        long now = SystemClock.uptimeMillis();
+        capture.dispatchTouchEvent(touch(MotionEvent.ACTION_DOWN, now, now));
+        capture.dispatchTouchEvent(touch(MotionEvent.ACTION_UP, now, now + 20));
+        ShadowLooper.idleMainLooper();
+
+        assertEquals(1, camera.pictures.size());
+        File picture = camera.pictures.get(0);
+        assertEquals(new File(context.getFilesDir(), "conversation.jpg"), picture);
+
+        camera.showImageConfirmation(write(picture));
+        ShadowLooper.idleMainLooper();
+
+        assertEquals(Collections.singletonList(picture), fragment.captured);
+        assertEquals(0, fragment.saved.size());
+    }
+
+    /**
+     * And the hold's video, as in 3.0: the hold records through startRecording(), which the
+     * CameraView overrides.
+     */
+    @Test
+    public void aHoldRecordsIntoTheAppsOwnFile() throws Exception {
+        host(new OwnFilesFragment());
+        View capture = fragment.requireView().findViewById(R.id.capture);
+        long now = SystemClock.uptimeMillis();
+        capture.dispatchTouchEvent(touch(MotionEvent.ACTION_DOWN, now, now));
+        ShadowLooper.shadowMainLooper()
+                .idleFor(Duration.ofMillis(ViewConfiguration.getLongPressTimeout() + 50));
+
+        assertEquals(1, camera.videos.size());
+        File video = camera.videos.get(0);
+        assertEquals(new File(context.getFilesDir(), "conversation.mp4"), video);
+
+        camera.showVideoConfirmation(write(video));
+        ShadowLooper.idleMainLooper();
+
+        assertEquals(Collections.singletonList(video), fragment.captured);
+        assertEquals(0, fragment.saved.size());
     }
 
     private static MotionEvent touch(int action, long downTime, long eventTime) {

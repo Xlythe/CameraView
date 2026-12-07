@@ -3565,8 +3565,12 @@ public class CameraView extends FrameLayout {
      * run time first. Lint can't take that check for the permission: the library's manifest
      * declares none, so lint asks for it wherever the call is, checked or not.
      *
+     * @deprecated It records past a subclass's {@link #startRecording()}, into the library's
+     *     cache and the gallery, where an app that records into files of its own loses the
+     *     video. The library's controls call {@link #startRecording()}.
      * @hide
      */
+    @Deprecated
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
     public void startRecordingForLibrary() {
@@ -3650,8 +3654,7 @@ public class CameraView extends FrameLayout {
     /**
      * Records a video into {@code file} without counting down, reported to {@code listener} if
      * there is one. The microphone is the caller's to check: the public methods require it of
-     * their callers, and a held key checks it itself, since nothing above a key press can be
-     * asked to hold it.
+     * their callers.
      */
     @SuppressWarnings("deprecation")
     private void recordTo(@NonNull File file, @Nullable OnCaptureResultListener listener) {
@@ -8460,7 +8463,9 @@ public class CameraView extends FrameLayout {
         /** Nothing more: the picture is taken when the key is let go, however long it was held. */
         NONE,
         /**
-         * Records, as {@link #startRecording()} does, until the key is let go. Without
+         * Records through {@link #startRecording()}, as a pressed key takes its picture through
+         * {@link #takePicture()}, until the key is let go: a subclass that overrides either
+         * decides where the key's captures go. Without
          * {@link Manifest.permission#RECORD_AUDIO} the hold takes a picture instead.
          */
         RECORD,
@@ -8483,6 +8488,16 @@ public class CameraView extends FrameLayout {
             takePicture();
         }
 
+        /**
+         * Starts what a held key does. A recording starts through {@link #startRecording()}, as
+         * a pressed key's picture is taken through {@link #takePicture()}, so a subclass that
+         * records into files of its own records a held key's video there too.
+         *
+         * <p>Suppressed because the microphone is checked here first, which lint can't take for
+         * the permission: the library's manifest declares none, so lint asks for it wherever the
+         * call is.</p>
+         */
+        @SuppressLint("MissingPermission")
         @Override
         public boolean onHoldStarted() {
             if (!isOpen() || isRecording() || mBurst != null) {
@@ -8496,7 +8511,7 @@ public class CameraView extends FrameLayout {
                         return false;
                     }
                     mKeyHoldInProgress = KeyHoldAction.RECORD;
-                    recordTo(newCaptureFile(getContext(), ".mp4"), null);
+                    startRecording();
                     return true;
                 case BURST:
                     mKeyHoldInProgress = KeyHoldAction.BURST;
@@ -8523,7 +8538,8 @@ public class CameraView extends FrameLayout {
         public void onHoldEnded() {
             KeyHoldAction held = mKeyHoldInProgress;
             mKeyHoldInProgress = null;
-            if (held == KeyHoldAction.RECORD && isRecording()) {
+            if (held == KeyHoldAction.RECORD && (isRecording() || isCountingDown())) {
+                // Stops the recording, or cancels the count down to it.
                 stopRecording();
             } else if (held == KeyHoldAction.BURST) {
                 stopBurst();

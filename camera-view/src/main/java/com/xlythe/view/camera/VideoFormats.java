@@ -8,6 +8,7 @@ import android.os.Build;
 import android.util.Log;
 import android.util.Range;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
@@ -17,6 +18,7 @@ import androidx.annotation.WorkerThread;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -42,6 +44,12 @@ public final class VideoFormats {
 
     /** The milliseconds in a day. */
     private static final long DAY_MILLIS = 24L * 60 * 60 * 1000;
+
+    /** The box an MP4 or 3GP starts with, written as the recording starts. */
+    private static final String BOX_FILE_TYPE = "ftyp";
+
+    /** The box a finished MP4 or 3GP holds its movie header in, written as the recording stops. */
+    private static final String BOX_MOVIE = "moov";
 
     private VideoFormats() {}
 
@@ -218,6 +226,51 @@ public final class VideoFormats {
             }
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, "Unable to write a timecode into " + file, e);
+        }
+    }
+
+    /**
+     * Whether a recording's file was started and never finished: it opens as an MP4 or 3GP, with
+     * the ftyp box every recorder here writes as it starts, and has no moov box, the movie header
+     * written as it stops. No player can open such a file, whatever the recorder said. A file
+     * that doesn't open as one isn't judged. Reads only the top-level box headers, a few bytes
+     * each, so the thread the recording ends on can ask.
+     */
+    @AnyThread
+    static boolean isUnfinished(@NonNull File file) {
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+            long length = raf.length();
+            byte[] header = new byte[16];
+            long at = 0;
+            while (at + 8 <= length) {
+                raf.seek(at);
+                raf.readFully(header, 0, (int) Math.min(header.length, length - at));
+                String type = Bytes.fourCc(header, 4);
+                if (at == 0 && !BOX_FILE_TYPE.equals(type)) {
+                    return false;
+                }
+                long size = Bytes.u32(header, 0);
+                if (size == 1) {
+                    if (at + 16 > length) {
+                        return true;
+                    }
+                    size = Bytes.u64(header, 8);
+                } else if (size == 0) {
+                    size = length - at;
+                }
+                // A media box whose size was never written runs past the end of the file.
+                if (size < 8 || size > length - at) {
+                    return true;
+                }
+                if (BOX_MOVIE.equals(type)) {
+                    return false;
+                }
+                at += size;
+            }
+            return at > 0;
+        } catch (IOException e) {
+            Log.w(TAG, "Unable to read " + file, e);
+            return false;
         }
     }
 
