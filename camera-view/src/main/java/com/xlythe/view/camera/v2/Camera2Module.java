@@ -529,7 +529,7 @@ public class Camera2Module extends ICameraModule {
             // Gone either way: no longer wanted, or wanted with a context of the other kind,
             // since only the library's own renderers are drawn in the one that takes HDR.
             mEffect = null;
-            running.stop();
+            stopOnceUndrawn(running);
         }
         if (wanted) {
             FrameRenderThread effect = new FrameRenderThread("CameraViewCamera2Renderer");
@@ -553,6 +553,33 @@ public class Camera2Module extends ICameraModule {
         // going to the outgoing session, which has the other output.
         mAwaitingStillSession = true;
         return true;
+    }
+
+    /**
+     * Stops an effect no longer wanted once no camera session draws into its input: after the
+     * session swap that drops it has stopped the session before on the closing thread, or at once
+     * where no session is running.
+     */
+    @MainThread
+    private void stopOnceUndrawn(@NonNull FrameRenderThread effect) {
+        if (mCaptureSession == null && mRetirement == null) {
+            effect.stop();
+        } else {
+            mLeavingEffects.add(effect);
+        }
+    }
+
+    /** Stops the effects that waited for the camera session drawing into them to stop. */
+    @MainThread
+    private void stopLeavingEffects() {
+        if (mLeavingEffects.isEmpty()) {
+            return;
+        }
+        List<FrameRenderThread> effects = new ArrayList<>(mLeavingEffects);
+        mLeavingEffects.clear();
+        for (FrameRenderThread effect : effects) {
+            effect.stop();
+        }
     }
 
     /** Whether the frames have to go through GL, which they do while anything draws them. */
@@ -1015,6 +1042,13 @@ public class Camera2Module extends ICameraModule {
      */
     @Nullable
     private Retirement mRetirement;
+
+    /**
+     * Effects no longer wanted that a camera session may still be drawing into, each stopped once
+     * that session has stopped, as the session's own surfaces are released. Main thread only.
+     */
+    @NonNull
+    private final List<FrameRenderThread> mLeavingEffects = new ArrayList<>();
 
     /**
      * The currently active session. See {@link PictureSession} and {@link VideoSession}.
@@ -1682,6 +1716,9 @@ public class Camera2Module extends ICameraModule {
             if (mRetirement == this) {
                 mRetirement = null;
             }
+            // Before the sessions, as an effect draws into surfaces they own, such as a
+            // recording's.
+            stopLeavingEffects();
             for (Session session : mSessions) {
                 closeSession(session);
             }
@@ -2374,6 +2411,10 @@ public class Camera2Module extends ICameraModule {
     }
 
     private void closeCameraResources() {
+        if (mRetirement == null) {
+            // Before the session, as the current effect is in close().
+            stopLeavingEffects();
+        }
         CameraCaptureSession captureSession = mCaptureSession;
         Session registeringSession = mRegisteringSession;
         Session activeSession = mActiveSession;
@@ -4826,6 +4867,11 @@ public class Camera2Module extends ICameraModule {
                     || isRecordingSession()) {
                 // No session is coming, or none until the recording ends, so a capture waiting for
                 // one goes to the session there is.
+                if (mRetirement == null) {
+                    // Nor is a swap to stop the session drawing into an effect let go of, so the
+                    // effect stops now.
+                    stopLeavingEffects();
+                }
                 mAwaitingStillSession = false;
                 capturePendingPicture();
                 startPendingBurst();

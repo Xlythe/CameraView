@@ -10,6 +10,7 @@ import android.graphics.Bitmap;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.util.Printer;
 
 import androidx.annotation.NonNull;
 import androidx.test.core.app.ActivityScenario;
@@ -56,9 +57,10 @@ import java.util.concurrent.atomic.AtomicReference;
  *
  * <p>Each effect is started with its real model and turned off once the model reads the camera's
  * frames, a few times in a row, and how long each call holds the main thread is logged, with
- * where the main thread was meanwhile, sampled every few milliseconds. The face mask needs
- * Google's {@code face_landmarker.task} pushed to this test app's external files directory, as
- * {@link FaceMaskDeviceTest} does, and is skipped without it.</p>
+ * where the main thread was meanwhile, sampled every few milliseconds, and the longest the main
+ * thread then spends on any one message in the second after, as on the work the call posted. The
+ * face mask needs Google's {@code face_landmarker.task} pushed to this test app's external files
+ * directory, as {@link FaceMaskDeviceTest} does, and is skipped without it.</p>
  */
 @RunWith(Parameterized.class)
 public final class EffectsOffDeviceTest {
@@ -86,11 +88,22 @@ public final class EffectsOffDeviceTest {
     /** How many times each effect is turned on and off in a row. */
     private static final int ROUNDS = 3;
     /**
-     * The longest turning an effect off may hold the main thread: long enough for the camera to
-     * drop the effect's stream, a reconfiguration that takes up to about 110 ms on an emulator,
-     * and short of waiting out a frame being read or a model being released, 300 to 500 ms there.
+     * The longest turning an effect off may hold the main thread on CameraX: long enough for the
+     * camera to drop the effect's stream, a reconfiguration that takes up to about 110 ms on an
+     * emulator, and short of waiting out a frame being read or a model being released, 300 to
+     * 500 ms there.
      */
     private static final long MAX_HOLD_MILLIS = 250;
+    /**
+     * The same on Camera2, where the session the effect's stream was in stops on a thread of its
+     * own and the call only asks for the next.
+     */
+    private static final long MAX_CAMERA2_HOLD_MILLIS = 40;
+    /**
+     * How long after the call the main thread is watched for the work it posted, such as the
+     * next session being built once the one before has stopped.
+     */
+    private static final long FOLLOW_UP_MILLIS = 1000;
     /**
      * Where the main thread would wait for an effect's frames or its model: joining the thread
      * that reads them, or MediaPipe's graph winding down. No sample may find it there.
@@ -222,8 +235,10 @@ public final class EffectsOffDeviceTest {
         Log.i(TAG, backend + " " + what + " held the main thread for " + held + " ms");
         assertEquals(backend + " " + what + " waited on the main thread at",
                 Collections.emptyList(), waitedAt);
+        long max = backend == CameraView.Backend.CAMERA2
+                ? MAX_CAMERA2_HOLD_MILLIS : MAX_HOLD_MILLIS;
         assertTrue(backend + " " + what + " held the main thread for " + held + " ms",
-                Collections.max(held) <= MAX_HOLD_MILLIS);
+                Collections.max(held) <= max);
     }
 
     /**
@@ -247,7 +262,11 @@ public final class EffectsOffDeviceTest {
             }
         }, "MainThreadSampler");
         AtomicLong took = new AtomicLong();
+        LongestMessage followUp = new LongestMessage();
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            // From here, so the message this call runs in is not counted, and the first that
+            // follows it is.
+            Looper.getMainLooper().setMessageLogging(followUp);
             sampler.start();
             long start = SystemClock.elapsedRealtimeNanos();
             try {
@@ -258,6 +277,12 @@ public final class EffectsOffDeviceTest {
             }
         });
         sampler.join();
+        SystemClock.sleep(FOLLOW_UP_MILLIS);
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() ->
+                Looper.getMainLooper().setMessageLogging(null));
+        Log.i(TAG, String.format(Locale.US,
+                "%s %s: the longest message on the main thread in the %d ms after took %d ms",
+                backend, what, FOLLOW_UP_MILLIS, followUp.longestMillis()));
         long millis = TimeUnit.NANOSECONDS.toMillis(took.get());
         List<Map.Entry<String, Integer>> commonest;
         synchronized (places) {
@@ -378,6 +403,33 @@ public final class EffectsOffDeviceTest {
                     view.close();
                 });
             }
+        }
+    }
+
+    /**
+     * Times each message the main looper dispatches, from the lines it logs before and after
+     * one, and keeps the longest. Main thread only.
+     */
+    private static final class LongestMessage implements Printer {
+        /** When the message being dispatched started, or 0 between messages. */
+        private long mStartedNanos;
+        /** The longest message timed so far. */
+        private long mLongestNanos;
+
+        @Override
+        public void println(String line) {
+            long now = SystemClock.elapsedRealtimeNanos();
+            if (line.startsWith(">>>>>")) {
+                mStartedNanos = now;
+            } else if (line.startsWith("<<<<<") && mStartedNanos != 0) {
+                mLongestNanos = Math.max(mLongestNanos, now - mStartedNanos);
+                mStartedNanos = 0;
+            }
+        }
+
+        /** The longest message timed, in milliseconds. */
+        long longestMillis() {
+            return TimeUnit.NANOSECONDS.toMillis(mLongestNanos);
         }
     }
 }
