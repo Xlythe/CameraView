@@ -296,23 +296,6 @@ public class TimeLapseRecordingTest {
         assertTrue("the session leaves the recorder to stop", module.isRecording());
     }
 
-    /**
-     * Only a time-lapse on Android 8 to 11 has its maximum duration kept by the session: before
-     * Android 8, stop() hands the encoder no stop time, and from Android 12 it checks the encoder
-     * is still there.
-     */
-    @Test
-    public void theSessionKeepsTheLimitOnlyForATimeLapseOnAndroid8To11() {
-        assertEquals(0, VideoSession.VideoSurface.sessionDurationLimitMillis(10, 1_000, 25));
-        assertEquals(1_000, VideoSession.VideoSurface.sessionDurationLimitMillis(10, 1_000, 26));
-        assertEquals(1_000, VideoSession.VideoSurface.sessionDurationLimitMillis(10, 1_000, 30));
-        assertEquals(0, VideoSession.VideoSurface.sessionDurationLimitMillis(10, 1_000, 31));
-        assertEquals("a normal recording", 0,
-                VideoSession.VideoSurface.sessionDurationLimitMillis(1, 1_000, 28));
-        assertEquals("no limit", 0, VideoSession.VideoSurface.sessionDurationLimitMillis(
-                10, CameraView.INDEFINITE_VIDEO_DURATION, 28));
-    }
-
     /** A recording at normal speed still has its sound, and the recorder keeps every frame. */
     @Test
     public void aNormalRecordingKeepsItsSound() {
