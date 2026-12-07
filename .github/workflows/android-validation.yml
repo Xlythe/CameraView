@@ -71,8 +71,8 @@ jobs:
   # The sample as an app ships it, through R8, at both ends of the library's optional
   # dependencies: with none of them and with every one. The library compiles against each and
   # leaves adding it to the app, so these check its consumer rules: the first fails R8 on a
-  # missing class the rules don't excuse, and the second shows the rules build with every
-  # dependency there to keep.
+  # missing class the rules don't excuse, and the second fails the check after it where R8 did
+  # not keep what the rules are there to keep.
   minified-sample:
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -97,6 +97,45 @@ jobs:
         run: >-
           gradle --no-daemon --stacktrace -Pcameraview.sample.optional=all
           :app:assembleMinified
+      # With every dependency there, R8 builds the sample with or without the rules; what it gets
+      # wrong without them fails only at run time. R8's seeds list what keep rules kept, so they
+      # must hold each ML Kit registrar's constructor and everything else the rules keep.
+      - name: Check R8 kept what the library's rules keep
+        run: |
+          seeds=app/build/outputs/mapping/minified/seeds.txt
+          missing=0
+          expect() {
+            grep -qxF "$1" "$seeds" || { echo "::error::R8 did not keep $1"; missing=1; }
+          }
+          registrars=$(grep -E '^com\.google\.mlkit\.[^ :]+Registrar$' "$seeds")
+          [ -n "$registrars" ] || { echo "::error::R8 kept no ML Kit registrar"; missing=1; }
+          for registrar in $registrars; do
+            expect "$registrar: ${registrar##*.}()"
+          done
+          for name in \
+              com.google.mlkit.vision.segmentation.Segmentation \
+              com.google.mlkit.vision.segmentation.subject.SubjectSegmentation \
+              com.google.mediapipe.tasks.vision.interactivesegmenter.InteractiveSegmenter \
+              com.google.mlkit.vision.text.latin.TextRecognizerOptions \
+              com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions \
+              com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions \
+              com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions \
+              com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions \
+              com.google.mediapipe.tasks.vision.gesturerecognizer.GestureRecognizer \
+              com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker; do
+            expect "$name"
+          done
+          expect 'com.xlythe.view.camera.Media3FeedPlayer: com.xlythe.view.camera.FeedPlayer create(android.content.Context,android.net.Uri)'
+          expect 'androidx.work.impl.WorkDatabase_Impl: WorkDatabase_Impl()'
+          # A member of each kind the MediaPipe rules keep: what its native code finds, a
+          # message field protobuf reads, and the Flogger method that must keep its frame.
+          expect 'com.google.mediapipe.framework.MediaPipeException: MediaPipeException(int,byte[])'
+          expect 'com.google.mediapipe.framework.ProtoUtil$SerializedMessage: byte[] value'
+          expect 'com.google.mediapipe.framework.PacketListCallback: void process(java.util.List)'
+          expect 'com.google.mediapipe.proto.MediaPipeLoggingProto$SystemInfo: int platform_'
+          expect 'com.google.common.flogger.FluentLogger: com.google.common.flogger.FluentLogger forEnclosingClass()'
+          expect 'com.google.common.flogger.backend.system.StackBasedCallerFinder: java.lang.String findLoggingClass(java.lang.Class)'
+          exit $missing
       - name: Upload R8's reports
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
