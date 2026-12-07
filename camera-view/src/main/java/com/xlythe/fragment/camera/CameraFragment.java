@@ -29,8 +29,10 @@ import com.xlythe.view.camera.PermissionChecker;
 import com.xlythe.view.camera.R;
 import com.xlythe.view.camera.ui.Haptics;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Formatter;
+import java.util.List;
 import java.util.Locale;
 
 import androidx.annotation.NonNull;
@@ -462,7 +464,7 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
             mCamera.setVideoConfirmationEnabled(false);
         }
 
-        mPermissionRequest.setOnClickListener(v -> requestPermissions(concat(REQUIRED_PERMISSIONS, OPTIONAL_PERMISSIONS), REQUEST_CODE_PERMISSIONS));
+        mPermissionRequest.setOnClickListener(v -> requestPermissions(permissionsToRequest(), REQUEST_CODE_PERMISSIONS));
 
         if (mToggle != null) {
             mToggle.setVisibility(mCamera.hasFrontFacingCamera() ? View.VISIBLE : View.GONE);
@@ -837,6 +839,26 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
             mHandler.removeMessages(HOLD);
             mHandler.removeMessages(RELEASE);
         }
+    }
+
+    /**
+     * The permissions the prompt asks for: the required ones and the optional ones, less location
+     * when the camera doesn't tag it, as an app turns off with the camera's locationTaggingEnabled
+     * attribute or {@link CameraView#setLocationTaggingEnabled}.
+     */
+    private String[] permissionsToRequest() {
+        String[] permissions = concat(REQUIRED_PERMISSIONS, OPTIONAL_PERMISSIONS);
+        if (mCamera.isLocationTaggingEnabled()) {
+            return permissions;
+        }
+        List<String> asked = new ArrayList<>();
+        for (String permission : permissions) {
+            if (!Manifest.permission.ACCESS_FINE_LOCATION.equals(permission)
+                    && !Manifest.permission.ACCESS_COARSE_LOCATION.equals(permission)) {
+                asked.add(permission);
+            }
+        }
+        return asked.toArray(new String[0]);
     }
 
     private static <T> T[] concat(T[] first, T[] second) {
