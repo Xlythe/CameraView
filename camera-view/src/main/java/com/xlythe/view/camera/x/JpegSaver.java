@@ -114,6 +114,10 @@ class JpegSaver extends AsyncTask<Void, Void, Boolean> {
             Location location = getLocation();
             if (location != null) {
                 exif.attachLocation(location);
+            } else {
+                // We never ask the camera for a fix, so a location its own Exif carries is one of
+                // its defaults, such as the emulator's 0, 0, and not where the picture was taken.
+                exif.removeLocation();
             }
             exif.attachTimestamp();
             exif.attachCaptureDevice(mContext);
