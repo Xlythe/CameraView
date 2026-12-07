@@ -1617,6 +1617,20 @@ public class Camera2Module extends ICameraModule {
         DeviceCloser.retire(captureSession, abort, () -> mHandler.post(retirement::finish));
     }
 
+    /**
+     * Runs once the sessions being retired have let go of their surfaces, and at once when none
+     * are: when a surface the camera drew into may be closed by whoever owns it.
+     */
+    @MainThread
+    private void runOnceRetired(@NonNull Runnable released) {
+        Retirement retirement = mRetirement;
+        if (retirement == null) {
+            released.run();
+        } else {
+            retirement.mAfter.add(released);
+        }
+    }
+
     /** Builds the session that waited for the one before it, if one still waits. */
     @MainThread
     private void startNextSession() {
@@ -1637,6 +1651,9 @@ public class Camera2Module extends ICameraModule {
         /** The sessions whose surfaces the stopping camera session drew into. */
         @NonNull
         private final List<Session> mSessions;
+        /** What waits for the surfaces to be let go of, run once they are. */
+        @NonNull
+        final List<Runnable> mAfter = new ArrayList<>();
         /** Whether {@link #finish} has run, after which neither the timeout nor the thread do. */
         private boolean mFinished;
 
@@ -1667,6 +1684,9 @@ public class Camera2Module extends ICameraModule {
             }
             for (Session session : mSessions) {
                 closeSession(session);
+            }
+            for (Runnable after : mAfter) {
+                after.run();
             }
             if (mRetirement == null) {
                 startNextSession();
@@ -2429,11 +2449,18 @@ public class Camera2Module extends ICameraModule {
      * going from under it puts the device in error. Its close no longer waits on that, but the
      * error is still logged and reported to a device being let go. If onClosed never comes, as
      * from a stalled HAL, it runs after {@link #CLOSE_WAIT_TIMEOUT_MILLIS} anyway.</p>
+     *
+     * <p>A session being retired as the camera closes draws into the texture until it stops, so
+     * that is waited for first.</p>
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
     @Override
     protected void runOnceClosed(@NonNull Runnable closed) {
+        if (mRetirement != null) {
+            runOnceRetired(() -> runOnceClosed(closed));
+            return;
+        }
         CameraDevice closing = mClosingDevice;
         if (closing == null || !isLegacy(characteristicsOf(closing))) {
             closed.run();
@@ -5609,7 +5636,9 @@ public class Camera2Module extends ICameraModule {
                 setSession(createIdleSession());
             }
         }
-        released.run();
+        // The session the stream was in stops on the closing thread, writing into the stream's
+        // surface until it has.
+        runOnceRetired(released);
     }
 
     void transformPreview(int previewWidth, int previewHeight) throws CameraAccessException {
