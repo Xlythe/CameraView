@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.edit;
 
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -37,7 +38,11 @@ import java.io.IOException;
  * ({@code emulator/resources/default.jpg} in the SDK) as {@code selection-scene.jpg}, and
  * {@code segmentation_input_rotation0.jpg} to this test app's external files directory; a test
  * whose picture is missing is skipped. Each mask and cutout is kept in the external pictures
- * directory.</p>
+ * directory. Google's single model {@code magic_touch.tflite}, pushed beside them, is checked to
+ * be turned down.</p>
+ *
+ * <p>The tests run against the tasks-vision the range resolves to, the newest;
+ * {@code -Pcameraview.tasksVision=1.2.3} runs them against the floor.</p>
  */
 @RunWith(AndroidJUnit4.class)
 public final class InteractiveSelectionDeviceTest {
@@ -81,6 +86,23 @@ public final class InteractiveSelectionDeviceTest {
                 > 128);
         assertTrue("the trees are not", person.alphaAt((int) (w * 0.85f), (int) (h * 0.08f))
                 < 128);
+    }
+
+    /**
+     * A single model such as {@code magic_touch.tflite}, which MediaPipe's segmenter refuses and
+     * its legacy one segments nothing with, leaves people selected.
+     */
+    @Test
+    public void aSingleModelLeavesPeopleSelected() {
+        File single = file("magic_touch.tflite");
+        Assume.assumeTrue("push magic_touch.tflite to " + file("."), single.isFile());
+        ObjectSelector selector = new ObjectSelector(ApplicationProvider.getApplicationContext(),
+                Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888), single);
+        try {
+            assertFalse("the selfie segmenter is selecting", selector.isInteractive());
+        } finally {
+            selector.close();
+        }
     }
 
     private static Selection select(@NonNull Bitmap picture, float x, float y,

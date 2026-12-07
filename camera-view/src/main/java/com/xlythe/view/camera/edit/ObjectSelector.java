@@ -24,9 +24,12 @@ import com.xlythe.view.camera.MediaPipeModels;
 
 import java.io.Closeable;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.util.Arrays;
 import java.util.concurrent.ExecutionException;
 
 /**
@@ -47,9 +50,16 @@ import java.util.concurrent.ExecutionException;
  *
  * <p>Built with a {@link Context}, it selects any object, not only people, where the app adds
  * MediaPipe's interactive segmenter: {@code com.google.mediapipe:tasks-vision}, and Google's
- * {@code interactive_segmentation.task} model, in the app's assets under {@link #DEFAULT_MODEL_ASSET} or in
- * a file. The model segments whatever is under the tap, or at the middle of the loop, so each
- * selection runs it again. Without MediaPipe or the model it selects people, as above.</p>
+ * {@code interactive_segmentation.task} model, in the app's assets under
+ * {@link #DEFAULT_MODEL_ASSET} or in a file. The model segments whatever is under the tap, or at
+ * the middle of the loop, so each selection runs it again. Without MediaPipe or the model it
+ * selects people, as above.</p>
+ *
+ * <p>The model is a task bundle holding an encoder and a decoder,
+ * {@code interactive_segmentation_encoder.int8.tflite} and
+ * {@code interactive_segmentation_decoder.int8.tflite}, and works with tasks-vision 1.2.3 and
+ * later. A single model such as {@code magic_touch.tflite}, under that name or any other, is not
+ * one: it is logged as an error and people are selected.</p>
  *
  * <p>Where the app adds ML Kit's subject segmentation,
  * {@code com.google.android.gms:play-services-mlkit-subject-segmentation}, on API 24 and up,
@@ -76,6 +86,26 @@ public final class ObjectSelector implements Closeable {
 
     /** The longest side of the picture the interactive segmenter is given. */
     private static final int MAX_INTERACTIVE_SIDE = 1024;
+
+    /**
+     * TensorFlow Lite's file identifier, which a single model carries at {@link
+     * #TFLITE_IDENTIFIER_OFFSET}, after its flatbuffer's root offset. A task bundle is a zip.
+     */
+    private static final byte[] TFLITE_IDENTIFIER = {'T', 'F', 'L', '3'};
+
+    /** Where {@link #TFLITE_IDENTIFIER} sits in a single model. */
+    private static final int TFLITE_IDENTIFIER_OFFSET = 4;
+
+    /**
+     * Logged for a single model where the task bundle belongs. MediaPipe's own message for it
+     * suggests its legacy segmenter, which segments nothing with such a model, so this says what
+     * to ship.
+     */
+    @VisibleForTesting
+    static final String SINGLE_MODEL = "The interactive segmenter's model is a single TensorFlow"
+            + " Lite model, such as magic_touch.tflite, not a task bundle. It needs"
+            + " interactive_segmentation.task, which holds an encoder and a decoder. Selecting"
+            + " people instead";
 
     /**
      * Finds the object at a point of a picture, which a test stands in for. MediaPipe's
@@ -548,6 +578,16 @@ public final class ObjectSelector implements Closeable {
             Log.i(TAG, "MediaPipe's interactive segmenter is not in this app; selecting people");
             return null;
         }
+        try (InputStream head = model == null ? context.getAssets().open(DEFAULT_MODEL_ASSET)
+                : new FileInputStream(model)) {
+            if (isSingleModel(head)) {
+                Log.e(TAG, SINGLE_MODEL);
+                return null;
+            }
+        } catch (IOException error) {
+            Log.w(TAG, "No interactive segmenter model; selecting people", error);
+            return null;
+        }
         // MediaPipe reads the model itself, from the file or the assets: one handed over in
         // memory reaches its native side empty.
         try (ParcelFileDescriptor descriptor = model == null ? null
@@ -556,7 +596,6 @@ public final class ObjectSelector implements Closeable {
             if (descriptor != null) {
                 source = MediaPipeInteractiveSegmenter.create(context, descriptor.getFd());
             } else {
-                context.getAssets().open(DEFAULT_MODEL_ASSET).close();
                 source = MediaPipeInteractiveSegmenter.createFromAsset(context,
                         DEFAULT_MODEL_ASSET);
             }
@@ -572,6 +611,26 @@ public final class ObjectSelector implements Closeable {
                     + " instead", error);
             return null;
         }
+    }
+
+    /**
+     * Whether a model, read from its start, is a single TensorFlow Lite model such as
+     * {@code magic_touch.tflite}, which MediaPipe's interactive segmenter refuses and its legacy
+     * one segments nothing with. Anything else is left for MediaPipe to judge.
+     */
+    @VisibleForTesting
+    static boolean isSingleModel(@NonNull InputStream model) throws IOException {
+        byte[] head = new byte[TFLITE_IDENTIFIER_OFFSET + TFLITE_IDENTIFIER.length];
+        int read = 0;
+        while (read < head.length) {
+            int count = model.read(head, read, head.length - read);
+            if (count < 0) {
+                return false;
+            }
+            read += count;
+        }
+        return Arrays.equals(Arrays.copyOfRange(head, TFLITE_IDENTIFIER_OFFSET, head.length),
+                TFLITE_IDENTIFIER);
     }
 
     /**

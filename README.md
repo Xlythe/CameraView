@@ -50,7 +50,9 @@ dependencies {
 
 A few features use a library only if you add it, and report that they're unsupported without it:
 - **Object selection beyond people, and the palm timer:** `com.google.mediapipe:tasks-vision`, with
-  Google's `interactive_segmentation.task` or `gesture_recognizer.task` model in your assets.
+  Google's `interactive_segmentation.task` or `gesture_recognizer.task` model in your assets. The
+  interactive segmentation model is the bundle with an encoder and a decoder inside; a single
+  `.tflite` such as `magic_touch.tflite` doesn't work, renamed or not.
 - **Every subject in a picture, not only people:**
   `com.google.android.gms:play-services-mlkit-subject-segmentation`, with this in your manifest's
   `<application>` so Google Play services downloads its model as the app installs:
