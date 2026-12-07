@@ -25,10 +25,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class CameraXTextAnalyzer implements CameraXFrameAnalyzer {
     /** Log tag shared with CameraView. */
     private static final String TAG = CameraView.class.getSimpleName();
-    /** ML Kit's recogniser for the chosen script. */
-    private final com.google.mlkit.vision.text.TextRecognizer mClient;
-    /** Reads frames turned so that the recogniser boxes their text where it is. */
-    private final TextReader mReader;
+    /**
+     * ML Kit's recogniser for the chosen script, built off the main thread, which starts this.
+     * Its reader reads frames turned so that the recogniser boxes their text where it is.
+     */
+    private final TextClient mClient;
     /** Told what the camera can read. */
     private final CameraView.TextRecognitionListener mListener;
     /** Executor serializing listener and image completion callbacks: the main thread. */
@@ -41,7 +42,8 @@ public final class CameraXTextAnalyzer implements CameraXFrameAnalyzer {
     private volatile boolean mMirrored;
 
     /**
-     * @throws RuntimeException if ML Kit cannot build the model's client on this device
+     * @throws RuntimeException where ML Kit was never initialised. The model's client is built
+     *     off the caller's thread, and a client that cannot be built reads no frames.
      */
     public CameraXTextAnalyzer(@NonNull CameraView.TextRecognitionListener listener,
             @NonNull Executor callbackExecutor, @NonNull CameraView cameraView,
@@ -49,8 +51,7 @@ public final class CameraXTextAnalyzer implements CameraXFrameAnalyzer {
         mListener = listener;
         mCallbackExecutor = callbackExecutor;
         mCameraView = cameraView;
-        mClient = MlKitText.client(script);
-        mReader = new TextReader(mClient);
+        mClient = new TextClient(script);
     }
 
     @MainThread
@@ -69,10 +70,16 @@ public final class CameraXTextAnalyzer implements CameraXFrameAnalyzer {
             imageProxy.close();
             return;
         }
+        // Only the first frame waits, while the client is built.
+        TextReader reader = mClient.awaitReader();
+        if (reader == null) {
+            imageProxy.close();
+            return;
+        }
         int rotation = imageProxy.getImageInfo().getRotationDegrees();
         boolean mirrored = mMirrored;
         try {
-            mReader.read(mediaImage, rotation)
+            reader.read(mediaImage, rotation)
                     .addOnSuccessListener(mCallbackExecutor, read -> {
                         if (mClosed.get()) return;
                         // CameraX turns analysis frames for the display already, so the upright

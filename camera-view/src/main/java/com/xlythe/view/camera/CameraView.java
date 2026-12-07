@@ -4285,7 +4285,7 @@ public class CameraView extends FrameLayout {
         try {
             return new FramingText(script);
         } catch (RuntimeException | LinkageError error) {
-            // Building the client is what reaches for the model.
+            // ML Kit was never initialised; the client itself is built off the main thread.
             Log.w(TAG, "Text cannot be read on this device", error);
             return null;
         }
@@ -4500,8 +4500,8 @@ public class CameraView extends FrameLayout {
         try {
             scanner = new TextScanner(this, listener, script);
         } catch (RuntimeException | LinkageError error) {
-            // Building the client is what reaches for the model, and it throws rather than
-            // returning anything when ML Kit was never initialised.
+            // The scanner throws rather than returning anything when ML Kit was never
+            // initialised. It builds the client itself off the main thread.
             Log.w(TAG, "Text recognition is unavailable on this device", error);
             updateDetections();
             return false;

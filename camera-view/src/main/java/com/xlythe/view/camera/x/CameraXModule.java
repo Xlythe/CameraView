@@ -3070,8 +3070,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         try {
             analyzer = new CameraXTextAnalyzer(listener, mMainExecutor, getView(), script);
         } catch (RuntimeException | LinkageError error) {
-            // Building the client reaches for the model, as the barcode client's does, so a
-            // device without it is reported here rather than in the posted task.
+            // ML Kit never initialised throws here, as the barcode client's build does, so it is
+            // reported now rather than in the posted task. The client itself is built off the
+            // main thread.
             Log.w(TAG, "CameraX cannot recognise text on this device", error);
             return false;
         }
