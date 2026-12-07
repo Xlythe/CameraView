@@ -4,6 +4,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -18,6 +19,8 @@ import com.xlythe.view.camera.gl.FaceMask;
 import com.xlythe.view.camera.gl.FaceMeshFixtures;
 import com.xlythe.view.camera.gl.TrackedFaces;
 
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -30,6 +33,9 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * A face tracker turns each camera frame upright and small before the model sees it, reports
@@ -42,11 +48,25 @@ import java.util.List;
 public class FaceTrackerTest {
     /** One face, as the model reports it. */
     private static final float[] FACE = FaceMeshFixtures.face(1f);
+    /** Long enough that a release still waiting is plainly held back, not slow to run. */
+    private static final long STILL_WAITING_MILLIS = 300;
+    /** Longer than anything here should take once nothing holds it back. */
+    private static final long TIMEOUT_SECONDS = 5;
 
     private final RecordingLandmarker landmarker = new RecordingLandmarker();
-    private final List<TrackedFaces> reported = new ArrayList<>();
+    private final List<TrackedFaces> reported = new CopyOnWriteArrayList<>();
     private final FaceTracker tracker = new FaceTracker(landmarker, FaceMeshFixtures.topology(),
             reported::add);
+
+    @Before
+    public void useTheLibrarysOwnReleaseThread() {
+        ModelReleases.setReleaser(null);
+    }
+
+    @After
+    public void restoreTheLibrarysOwnReleaseThread() {
+        ModelReleases.setReleaser(null);
+    }
 
     @Test
     public void aSidewaysFrameIsTurnedUprightAndItsFacesReported() {
@@ -139,14 +159,60 @@ public class FaceTrackerTest {
     }
 
     @Test
-    public void aClosedTrackerReportsNothingAndClosesTheModelOnce() {
+    public void aClosedTrackerReportsNothingAndClosesTheModelOnce() throws Exception {
         tracker.close();
         tracker.close();
         tracker.track(FakeImage.yuv420(64, 48, 0, 1, 1L), 0, false);
 
+        assertTrue(ModelReleases.awaitReleased(TIMEOUT_SECONDS, TimeUnit.SECONDS));
         assertEquals(1, landmarker.closes);
         assertTrue(landmarker.widths.isEmpty());
         assertTrue(reported.isEmpty());
+    }
+
+    /**
+     * Closing returns before MediaPipe has torn the model down, which takes long enough to stall
+     * the main thread an effect is turned off on; the teardown runs on a thread of its own.
+     */
+    @Test
+    public void closingReturnsBeforeTheModelIsTornDown() throws Exception {
+        CountDownLatch tearingDown = new CountDownLatch(1);
+        landmarker.closing = tearingDown;
+        landmarker.closeHold = new CountDownLatch(1);
+
+        tracker.close();
+
+        assertTrue("the teardown started", tearingDown.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        assertEquals("and is still going after close() returned", 0, landmarker.closes);
+        assertNotSame("on a thread of its own", Thread.currentThread(), landmarker.closedOn);
+        landmarker.closeHold.countDown();
+        assertTrue(ModelReleases.awaitReleased(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        assertEquals(1, landmarker.closes);
+    }
+
+    /**
+     * A tracker closed while the model reads a frame releases the model only once that frame is
+     * done, rather than under it, and reports nothing of it.
+     */
+    @Test
+    public void theModelIsReleasedOnceTheFrameItIsReadingIsDone() throws Exception {
+        landmarker.detecting = new CountDownLatch(1);
+        landmarker.detectHold = new CountDownLatch(1);
+        Thread analysis = new Thread(
+                () -> tracker.track(FakeImage.yuv420(64, 48, 0, 1, 1L), 0, false), "Analysis");
+        analysis.start();
+        assertTrue(landmarker.detecting.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+
+        tracker.close();
+
+        assertFalse("not released under the frame being read",
+                ModelReleases.awaitReleased(STILL_WAITING_MILLIS, TimeUnit.MILLISECONDS));
+        assertEquals(0, landmarker.closes);
+        landmarker.detectHold.countDown();
+        analysis.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
+        assertTrue(ModelReleases.awaitReleased(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        assertEquals("released once it was done", 1, landmarker.closes);
+        assertTrue("and the frame's faces were not reported", reported.isEmpty());
     }
 
     @Test
@@ -245,12 +311,27 @@ public class FaceTrackerTest {
         /** What the model says of each head's pose, or null for nothing. */
         List<float[]> transforms;
         boolean fail;
-        int closes;
+        /** How often the model was released, counted once each release has finished. */
+        volatile int closes;
+        /** Counted down as a picture reaches the model, or null. */
+        volatile CountDownLatch detecting;
+        /** Holds each picture in the model until counted down, as a slow model would, or null. */
+        volatile CountDownLatch detectHold;
+        /** Counted down as a release starts, or null. */
+        volatile CountDownLatch closing;
+        /** Holds each release until counted down, as MediaPipe's teardown takes a while, or null. */
+        volatile CountDownLatch closeHold;
+        /** The thread the model was last released on. */
+        volatile Thread closedOn;
 
         @NonNull
         @Override
         public FaceTracker.Found detect(@NonNull Bitmap upright, long timestampMillis) {
             assertNotNull(upright);
+            if (detecting != null) {
+                detecting.countDown();
+            }
+            awaitQuietly(detectHold);
             if (fail) {
                 throw new IllegalStateException("the model failed");
             }
@@ -262,7 +343,24 @@ public class FaceTrackerTest {
 
         @Override
         public void close() {
+            closedOn = Thread.currentThread();
+            if (closing != null) {
+                closing.countDown();
+            }
+            awaitQuietly(closeHold);
             closes++;
+        }
+    }
+
+    /** Waits for a latch, if there is one, for a test to hold the model on. */
+    private static void awaitQuietly(CountDownLatch latch) {
+        if (latch == null) {
+            return;
+        }
+        try {
+            latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
         }
     }
 }

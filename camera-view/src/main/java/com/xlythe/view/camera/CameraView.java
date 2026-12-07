@@ -303,6 +303,12 @@ public class CameraView extends FrameLayout {
     private static final long RECORDING_START_HOLD_MILLIS = 1500;
 
     /**
+     * How long a face model waits to load for the one taken off before it to be released: as
+     * long as a release waits for its model's last frame, and as long again for the teardown.
+     */
+    private static final long FACE_MODEL_RELEASE_WAIT_MILLIS = 2 * ReleaseGate.BUSY_WAIT_MILLIS;
+
+    /**
      * The cache directory {@link #takePicture()} and {@link #startRecording()} write to. A capture
      * that arrives from inside it is one of ours to file rather than a file the caller chose,
      * which is also how a pending confirmation is recognised again after state is restored.
@@ -4756,10 +4762,22 @@ public class CameraView extends FrameLayout {
         new Thread(load, "CameraView-FaceModel").start();
     }
 
-    /** Loads the mask's model, then hands the tracker to the main thread. */
+    /**
+     * Loads the mask's model, then hands the tracker to the main thread. A model taken off just
+     * before is released first, so a mask put back on at once never loads its model beside the
+     * last one, nor races its teardown.
+     */
     @WorkerThread
     @RequiresPermission(Manifest.permission.CAMERA)
     private void loadFaceTracker(@NonNull FaceMask mask, int generation) {
+        try {
+            if (!ModelReleases.awaitReleased(FACE_MODEL_RELEASE_WAIT_MILLIS,
+                    TimeUnit.MILLISECONDS)) {
+                Log.w(TAG, "The last face model is still being released; loading the next");
+            }
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        }
         FaceTracker tracker = Build.VERSION.SDK_INT >= 21 ? createFaceTracker(mask) : null;
         mHandler.post(() -> onFaceTrackerLoaded(generation, tracker));
     }
@@ -4840,7 +4858,10 @@ public class CameraView extends FrameLayout {
         return mFaceMask != null;
     }
 
-    /** Releases the face model, which the camera has stopped handing frames to. */
+    /**
+     * Releases the face model, which the camera has stopped handing frames to. The release runs
+     * on a thread of its own, so the camera's own frames show again at once.
+     */
     private void closeFaceTracker() {
         FaceTracker tracker = mFaceTracker;
         mFaceTracker = null;
@@ -5285,14 +5306,17 @@ public class CameraView extends FrameLayout {
         return mCameraModule.getVerticalFieldOfView();
     }
 
-    /** Stops the analyzer started by {@link #startFrameAnalysis}. */
+    /**
+     * Stops the analyzer started by {@link #startFrameAnalysis}. Returns at once: a frame the
+     * analyzer is reading finishes on its own thread, and no other is handed to it.
+     */
     @MainThread
     public void stopFrameAnalysis() {
         if (postedToMainThread("stopFrameAnalysis", () -> stopFrameAnalysis())) {
             return;
         }
         if (mFrameStream != null) {
-            mFrameStream.close();
+            mFrameStream.closeWithoutWaiting();
             mFrameStream = null;
         }
         updateDetections();

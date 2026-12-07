@@ -1,5 +1,6 @@
 package com.xlythe.view.camera;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNotSame;
@@ -30,6 +31,10 @@ import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.util.ReflectionHelpers;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
 /**
  * A background replacement lasts as long as the view says it does: across the camera closing and
  * opening again, and across a lens switch.
@@ -50,6 +55,8 @@ import org.robolectric.util.ReflectionHelpers;
 public class BackgroundReplacementLifecycleTest {
     /** How long a test waits for the segmenter's stream to reach the camera. */
     private static final long STREAM_WAIT_MILLIS = 10_000;
+    /** How long tear down waits for the segmenters let go of to be released. */
+    private static final long RELEASE_WAIT_SECONDS = 15;
 
     private FakeCamera2.TestCameraView cameraView;
     private final BackgroundReplacer replacer = new BackgroundReplacer();
@@ -75,12 +82,34 @@ public class BackgroundReplacementLifecycleTest {
     }
 
     @After
-    public void tearDown() {
+    public void tearDown() throws InterruptedException {
         cameraView.exitBackgroundReplacement();
         cameraView.close();
         idle();
         cameraView.release();
+        // The segmenters let go of are released before ML Kit is taken down under them.
+        ModelReleases.setReleaser(null);
+        ModelReleases.awaitReleased(RELEASE_WAIT_SECONDS, TimeUnit.SECONDS);
         MlKitForTests.takeDown();
+    }
+
+    /**
+     * Leaving shows the camera's own frames at once and hands the segmenter's release, which
+     * stalled the main thread, to the release thread.
+     */
+    @Test
+    public void leavingHandsTheSegmentersReleaseToItsOwnThread() {
+        List<Runnable> held = new ArrayList<>();
+        ModelReleases.setReleaser(held::add);
+
+        cameraView.exitBackgroundReplacement();
+
+        assertFalse(cameraView.isReplacingBackground());
+        assertNull("the camera's own frames show at once", cameraView.getFrameRenderer());
+        assertNull(segmentationStream());
+        assertEquals("the segmenter is released on the release thread, not the caller's",
+                1, held.size());
+        held.remove(0).run();
     }
 
     @Test

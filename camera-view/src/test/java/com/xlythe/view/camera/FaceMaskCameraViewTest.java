@@ -63,6 +63,9 @@ import java.util.List;
         ShadowFrameSurfaceTexture.class,
         ShadowRecordingGles20.class})
 public class FaceMaskCameraViewTest {
+    /** Long enough that a load still waiting is plainly held back, not slow to finish. */
+    private static final long STILL_LOADING_MILLIS = 300;
+
     private MaskedCameraView cameraView;
     private final FaceMask mask = new FaceMask(Bitmap.createBitmap(8, 8,
             Bitmap.Config.ARGB_8888));
@@ -71,6 +74,9 @@ public class FaceMaskCameraViewTest {
 
     @Before
     public void setUp() throws IOException {
+        // Models are released in place, so a test reads a release as soon as the call returns,
+        // unless it holds the releases back.
+        ModelReleases.setReleaser(Runnable::run);
         ShadowCallbackCameraCaptureSession.reset();
         ShadowInjectableImageReader.reset();
         ShadowFrameSurfaceTexture.reset();
@@ -102,6 +108,7 @@ public class FaceMaskCameraViewTest {
         cameraView.close();
         idle();
         cameraView.release();
+        ModelReleases.setReleaser(null);
     }
 
     @Test
@@ -137,6 +144,66 @@ public class FaceMaskCameraViewTest {
         assertNull(cameraView.getFrameRenderer());
         assertNull(faceStream());
         assertEquals(1, cameraView.landmarkers.get(0).closes);
+    }
+
+    /**
+     * Taking the mask off shows the camera's own frames at once and leaves the model's release,
+     * which stalled the main thread, to the release thread.
+     */
+    @Test
+    public void takingTheMaskOffLeavesTheModelsReleaseToItsOwnThread() {
+        assertTrue(cameraView.applyFaceMask(mask));
+        List<Runnable> held = new ArrayList<>();
+        ModelReleases.setReleaser(held::add);
+
+        cameraView.applyFaceMask(null);
+
+        assertFalse(cameraView.isShowingFaceMask());
+        assertNull("the camera's own frames show at once", cameraView.getFrameRenderer());
+        assertNull(faceStream());
+        assertEquals("the model is not released on the caller's thread",
+                0, cameraView.landmarkers.get(0).closes);
+        assertEquals("but handed to the release thread", 1, held.size());
+        held.remove(0).run();
+        assertEquals(1, cameraView.landmarkers.get(0).closes);
+    }
+
+    /**
+     * A mask put back on straight after one came off loads its model only once the last model
+     * has been released, so the two never load side by side and the load cannot race the
+     * teardown.
+     */
+    @Test
+    public void aMaskPutBackOnLoadsItsModelOnceTheLastIsReleased() throws Exception {
+        assertTrue(cameraView.applyFaceMask(mask));
+        List<Runnable> held = Collections.synchronizedList(new ArrayList<>());
+        ModelReleases.setReleaser(held::add);
+        cameraView.heldLoads = new ArrayList<>();
+        cameraView.applyFaceMask(null);
+        assertTrue(cameraView.applyFaceMask(mask));
+        Thread load = new Thread(cameraView.heldLoads.remove(0), "CameraView-FaceModel");
+
+        load.start();
+        load.join(STILL_LOADING_MILLIS);
+
+        assertTrue("the next model waits for the last one's release", load.isAlive());
+        assertEquals(1, cameraView.trackers.size());
+        while (load.isAlive()) {
+            Runnable release;
+            synchronized (held) {
+                release = held.isEmpty() ? null : held.remove(0);
+            }
+            if (release != null) {
+                release.run();
+            }
+            load.join(10);
+        }
+        assertEquals("then loads", 2, cameraView.trackers.size());
+        assertEquals("after the last model was released",
+                1, cameraView.closesWhenLoaded.get(1).intValue());
+        idle();
+        assertTrue(cameraView.isShowingFaceMask());
+        assertSame("and the camera hands it frames", cameraView.trackers.get(1), faceTracker());
     }
 
     /** The mask's tracker takes the frames subject tracking was reading, which gives way. */
@@ -433,6 +500,11 @@ public class FaceMaskCameraViewTest {
         final List<FaceTracker> trackers = new ArrayList<>();
         /** Each tracker's stand-in model, in the same order. */
         final List<CountingLandmarker> landmarkers = new ArrayList<>();
+        /**
+         * How often the first model had been released as each tracker was made, in the same
+         * order, which says whether a load waited for the release before it.
+         */
+        final List<Integer> closesWhenLoaded = new ArrayList<>();
         /** Whether to load the real model instead, which the test assets do not have. */
         boolean useRealTrackers;
         /** Loads a test holds back to run when it chooses; null runs each in place. */
@@ -462,6 +534,7 @@ public class FaceMaskCameraViewTest {
                 // view in between belongs to another package.
                 return FaceTracker.create(getContext(), mask, true, mask::setFaces);
             }
+            closesWhenLoaded.add(landmarkers.isEmpty() ? 0 : landmarkers.get(0).closes);
             CountingLandmarker landmarker = new CountingLandmarker();
             FaceTracker tracker = new FaceTracker(landmarker, FaceMeshFixtures.topology(),
                     mask::setFaces);

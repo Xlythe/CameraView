@@ -21,7 +21,6 @@ import java.io.Closeable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Turns the camera's frames into masks, for any backend that can deliver frames.
@@ -86,8 +85,11 @@ public final class SegmentationAnalyzer implements FrameStream.Analyzer, Closeab
     private final CameraView.SegmentationListener mListener;
     /** Where {@link #mListener} is called. */
     private final Executor mCallbackExecutor;
-    /** Whether {@link #close} has been called, after which no mask is reported. */
-    private final AtomicBoolean mClosed = new AtomicBoolean();
+    /**
+     * Lets frames reach the model until {@link #close}, after which no mask is reported, and
+     * releases the model once the frame it is reading is done.
+     */
+    private final ReleaseGate mGate = new ReleaseGate();
 
     public SegmentationAnalyzer(@NonNull CameraView.SegmentationListener listener,
             @NonNull Executor callbackExecutor) {
@@ -136,9 +138,19 @@ public final class SegmentationAnalyzer implements FrameStream.Analyzer, Closeab
     @WorkerThread
     @Override
     public void onFrame(@NonNull FrameStream.Frame frame) {
-        if (mClosed.get()) {
+        if (!mGate.enter()) {
             return;
         }
+        try {
+            segment(frame);
+        } finally {
+            mGate.exit();
+        }
+    }
+
+    /** {@link #onFrame}, once the gate has let the frame through. */
+    @WorkerThread
+    private void segment(@NonNull FrameStream.Frame frame) {
         // Read now, since the frame is closed once the model has read it.
         long timestampNanos = frame.getImage().getTimestamp();
         Task<com.google.mlkit.vision.segmentation.SegmentationMask> segmented;
@@ -159,17 +171,19 @@ public final class SegmentationAnalyzer implements FrameStream.Analyzer, Closeab
         SegmentationMask result = new SegmentationMask(mask.getBuffer(), mask.getWidth(),
                 mask.getHeight(), frame.isMirrored(), timestampNanos);
         mCallbackExecutor.execute(() -> {
-            if (!mClosed.get()) {
+            if (!mGate.isClosed()) {
                 mListener.onSegmentation(result);
             }
         });
     }
 
-    /** Releases the model. */
+    /**
+     * Releases the model, returning at once: ML Kit's teardown, and the frame the model may be
+     * reading, are waited for on {@link ModelReleases}' thread. No mask is reported afterwards.
+     */
+    @AnyThread
     @Override
     public void close() {
-        if (mClosed.compareAndSet(false, true)) {
-            mSegmenter.close();
-        }
+        mGate.closeThenRelease(mSegmenter::close);
     }
 }

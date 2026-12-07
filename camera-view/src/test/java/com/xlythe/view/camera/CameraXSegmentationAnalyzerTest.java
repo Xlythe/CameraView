@@ -1,8 +1,12 @@
 package com.xlythe.view.camera;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -30,6 +34,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The CameraX segmenter reads each mask the way round its frame's lens is shown.
@@ -41,17 +47,25 @@ import java.util.concurrent.CopyOnWriteArrayList;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37})
 public class CameraXSegmentationAnalyzerTest {
+    /** Long enough that a release still waiting is plainly held back, not slow to run. */
+    private static final long STILL_WAITING_MILLIS = 300;
+    /** Longer than anything here should take once nothing holds it back. */
+    private static final long TIMEOUT_SECONDS = 5;
+
     /** The model's answer for the frame in flight, replaced for each frame. */
     private TaskCompletionSource<com.google.mlkit.vision.segmentation.SegmentationMask> task;
     /** The masks the analyzer reported, in order. */
     private final List<SegmentationMask> masks = new CopyOnWriteArrayList<>();
+    /** Stands in for ML Kit's segmenter, recording how it is released. */
+    private Segmenter segmenter;
     private CameraXSegmentationAnalyzer analyzer;
 
     @Before
     public void setUp() {
+        ModelReleases.setReleaser(null);
         // ML Kit reads its context to make an InputImage.
         MlKitForTests.bringUp();
-        Segmenter segmenter = Mockito.mock(Segmenter.class);
+        segmenter = Mockito.mock(Segmenter.class);
         when(segmenter.process(any(InputImage.class))).thenAnswer(invocation -> {
             task = new TaskCompletionSource<>();
             return task.getTask();
@@ -63,6 +77,7 @@ public class CameraXSegmentationAnalyzerTest {
     public void tearDown() {
         analyzer.close();
         MlKitForTests.takeDown();
+        ModelReleases.setReleaser(null);
     }
 
     /** It asks for frames no larger than the model can use. */
@@ -112,6 +127,33 @@ public class CameraXSegmentationAnalyzerTest {
         ShadowLooper.idleMainLooper();
 
         assertTrue(masks.isEmpty());
+        verify(frame).close();
+    }
+
+    /**
+     * Closing returns at once while the model reads a frame, and releases the model on a thread
+     * of its own once that frame is done, rather than under it.
+     */
+    @Test
+    public void closingReleasesTheModelOffThisThreadOnceItsFrameIsRead() throws Exception {
+        AtomicReference<Thread> releasedOn = new AtomicReference<>();
+        doAnswer(invocation -> {
+            releasedOn.set(Thread.currentThread());
+            return null;
+        }).when(segmenter).close();
+        ImageProxy frame = frame();
+        analyzer.analyze(frame);
+
+        analyzer.close();
+
+        assertFalse("not released under the frame being read",
+                ModelReleases.awaitReleased(STILL_WAITING_MILLIS, TimeUnit.MILLISECONDS));
+        verify(segmenter, never()).close();
+        task.setResult(modelMask(1f, 1f));
+        ShadowLooper.idleMainLooper();
+        assertTrue(ModelReleases.awaitReleased(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        verify(segmenter).close();
+        assertNotSame("on a thread of its own", Thread.currentThread(), releasedOn.get());
         verify(frame).close();
     }
 

@@ -4,6 +4,7 @@ import android.media.Image;
 import android.util.Log;
 import android.util.Size;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.RestrictTo;
@@ -19,7 +20,6 @@ import com.google.mlkit.vision.segmentation.selfie.SelfieSegmenterOptions;
 import com.xlythe.view.camera.gl.SegmentationMask;
 
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * CameraX ImageAnalysis adapter that turns frames into segmentation masks.
@@ -45,8 +45,11 @@ public final class CameraXSegmentationAnalyzer implements CameraXFrameAnalyzer {
     private final CameraView.SegmentationListener mListener;
     /** Where {@link #mListener} is called. */
     private final Executor mCallbackExecutor;
-    /** Whether {@link #close} has been called, after which no mask is reported. */
-    private final AtomicBoolean mClosed = new AtomicBoolean();
+    /**
+     * Lets frames reach the model until {@link #close}, after which no mask is reported, and
+     * releases the model once the frame it is reading is done.
+     */
+    private final ReleaseGate mGate = new ReleaseGate();
     /**
      * Whether the frames come from a lens shown mirrored, as a front camera is, so the mask is
      * read flipped. Set on the main thread before each bind and read on the analysis thread.
@@ -86,38 +89,48 @@ public final class CameraXSegmentationAnalyzer implements CameraXFrameAnalyzer {
 
     @ExperimentalGetImage
     @Override public void analyze(@NonNull ImageProxy imageProxy) {
-        if (mClosed.get()) {
+        if (!mGate.enter()) {
             imageProxy.close();
             return;
         }
+        // Run once the model is done with the frame, which may be on another thread.
+        Runnable done = () -> {
+            imageProxy.close();
+            mGate.exit();
+        };
         Image mediaImage = imageProxy.getImage();
         if (mediaImage == null) {
-            imageProxy.close();
+            done.run();
             return;
         }
         // Read as the frame arrives, since a lens switch can tell this analyzer about the next
         // camera while the model is still working on a frame from the last.
         boolean mirrored = mMirrored;
         long timestampNanos = imageProxy.getImageInfo().getTimestamp();
-        InputImage image = InputImage.fromMediaImage(
-                mediaImage, imageProxy.getImageInfo().getRotationDegrees());
         try {
+            InputImage image = InputImage.fromMediaImage(
+                    mediaImage, imageProxy.getImageInfo().getRotationDegrees());
             mSegmenter.process(image)
                     .addOnSuccessListener(mCallbackExecutor, mask -> {
-                        if (mClosed.get()) return;
+                        if (mGate.isClosed()) return;
                         mListener.onSegmentation(new SegmentationMask(mask.getBuffer(),
                                 mask.getWidth(), mask.getHeight(), mirrored, timestampNanos));
                     })
                     .addOnFailureListener(mCallbackExecutor,
                             error -> Log.w(TAG, "CameraX segmentation failed", error))
-                    .addOnCompleteListener(mCallbackExecutor, ignored -> imageProxy.close());
+                    .addOnCompleteListener(mCallbackExecutor, ignored -> done.run());
         } catch (RuntimeException error) {
-            imageProxy.close();
+            done.run();
             Log.w(TAG, "CameraX segmentation could not start", error);
         }
     }
 
+    /**
+     * Releases the model, returning at once: ML Kit's teardown, and the frame the model may be
+     * reading, are waited for on {@link ModelReleases}' thread. No mask is reported afterwards.
+     */
+    @AnyThread
     @Override public void close() {
-        if (mClosed.compareAndSet(false, true)) mSegmenter.close();
+        mGate.closeThenRelease(mSegmenter::close);
     }
 }
