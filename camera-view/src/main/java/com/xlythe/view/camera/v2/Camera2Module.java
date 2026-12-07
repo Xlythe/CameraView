@@ -858,11 +858,12 @@ public class Camera2Module extends ICameraModule {
         mSegmentationStream = null;
         mSegmentationAnalyzer = null;
         mSegmentationListener = null;
+        // Neither waits: the analyzer releases its model off this thread, once the frame it may
+        // be reading is done, and reads no frame after it closes.
         if (stream != null) {
-            stream.close();
+            stream.closeWithoutWaiting();
         }
         if (analyzer != null) {
-            // After the stream, so no frame arrives for a model that has been released.
             analyzer.close();
         }
     }
@@ -920,10 +921,20 @@ public class Camera2Module extends ICameraModule {
     @Override
     protected void stopFaceTracking() {
         mFaceTracker = null;
-        closeFaceStream();
+        FrameStream stream = mFaceStream;
+        mFaceStream = null;
+        if (stream != null) {
+            // Not waited for: the tracker is closed next, and its own release waits for the
+            // frame it may be reading.
+            stream.closeWithoutWaiting();
+        }
     }
 
-    /** Stops the face frames, keeping the tracker to start again when the camera reopens. */
+    /**
+     * Stops the face frames, keeping the tracker to start again when the camera reopens. Waits
+     * briefly for the frame being read, since the same tracker reads the next stream's frames,
+     * which have to follow this stream's in time.
+     */
     private void closeFaceStream() {
         FrameStream stream = mFaceStream;
         mFaceStream = null;

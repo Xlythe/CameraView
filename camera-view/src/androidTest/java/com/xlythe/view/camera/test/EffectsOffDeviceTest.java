@@ -72,6 +72,9 @@ public final class EffectsOffDeviceTest {
     @Parameterized.Parameter
     public CameraView.Backend backend;
 
+    /** Every sampled place where turning an effect off waited for its frames or its model. */
+    private final List<String> waitedAt = new ArrayList<>();
+
     /** The tag this logs under. */
     private static final String TAG = "EffectsOff";
     /** How long a camera is given to open. */
@@ -83,10 +86,17 @@ public final class EffectsOffDeviceTest {
     /** How many times each effect is turned on and off in a row. */
     private static final int ROUNDS = 3;
     /**
-     * The longest turning an effect off may hold the main thread. Releasing a model took 100 to
-     * 500 ms on an emulator; what is left is handing the frames back, which takes a few.
+     * The longest turning an effect off may hold the main thread: long enough for the camera to
+     * drop the effect's stream, a reconfiguration that takes up to about 110 ms on an emulator,
+     * and short of waiting out a frame being read or a model being released, 300 to 500 ms there.
      */
-    private static final long MAX_HOLD_MILLIS = 100;
+    private static final long MAX_HOLD_MILLIS = 250;
+    /**
+     * Where the main thread would wait for an effect's frames or its model: joining the thread
+     * that reads them, or MediaPipe's graph winding down. No sample may find it there.
+     */
+    private static final String[] WAITS =
+            {"Thread.join", "TaskRunner.close", "Graph.waitUntilGraphDone"};
     /** How long the slow analyzer reads each frame, longer than any wait for it to notice. */
     private static final long SLOW_FRAME_MILLIS = 600;
     /** How often the main thread's stack is sampled while an effect is turned off. */
@@ -204,9 +214,14 @@ public final class EffectsOffDeviceTest {
         assertHeldBriefly("stopFrameAnalysis()", held);
     }
 
-    /** Asserts every round of turning an effect off held the main thread only briefly. */
+    /**
+     * Asserts every round of turning an effect off held the main thread only briefly, and never
+     * to wait for the effect's frames or its model.
+     */
     private void assertHeldBriefly(@NonNull String what, @NonNull List<Long> held) {
         Log.i(TAG, backend + " " + what + " held the main thread for " + held + " ms");
+        assertEquals(backend + " " + what + " waited on the main thread at",
+                Collections.emptyList(), waitedAt);
         assertTrue(backend + " " + what + " held the main thread for " + held + " ms",
                 Collections.max(held) <= MAX_HOLD_MILLIS);
     }
@@ -249,6 +264,14 @@ public final class EffectsOffDeviceTest {
             commonest = new ArrayList<>(places.entrySet());
         }
         Collections.sort(commonest, (a, b) -> b.getValue() - a.getValue());
+        for (Map.Entry<String, Integer> place : commonest) {
+            for (String wait : WAITS) {
+                if (place.getKey().contains(wait)) {
+                    waitedAt.add(place.getKey());
+                    break;
+                }
+            }
+        }
         StringBuilder log = new StringBuilder(String.format(Locale.US,
                 "%s %s held the main thread %d ms; sampled at:", backend, what, millis));
         for (int i = 0; i < Math.min(5, commonest.size()); i++) {
