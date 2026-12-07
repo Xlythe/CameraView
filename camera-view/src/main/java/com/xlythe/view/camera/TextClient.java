@@ -1,5 +1,6 @@
 package com.xlythe.view.camera;
 
+import android.graphics.Bitmap;
 import android.util.Log;
 
 import androidx.annotation.AnyThread;
@@ -10,6 +11,7 @@ import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
 import com.google.mlkit.common.sdkinternal.MlKitContext;
+import com.google.mlkit.vision.common.InputImage;
 import com.xlythe.view.camera.text.TextRecognizer;
 
 import java.util.concurrent.CountDownLatch;
@@ -19,10 +21,11 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /**
- * One script's ML Kit text client, built off the caller's thread. The first client in a process
- * reads ML Kit's version from the app's files, which is too slow for the main thread that starts
- * recognition, so it is built on a thread of its own: worker threads wait for it, and the main
- * thread goes without until it is ready.
+ * One script's ML Kit text client, built off the caller's thread. ML Kit reads its version from
+ * the app's files for the first client in a process, and again for the first picture it is given,
+ * which is too slow for the main thread that starts recognition and that the original camera API
+ * hands its frames to. So the client is built, and handed a first picture, on a thread of its
+ * own: worker threads wait for it, and the main thread goes without until it is ready.
  *
  * <p>Building a client throws where ML Kit was never initialised. That is checked as this is
  * made, without building one, so that a caller still declines at once.</p>
@@ -80,6 +83,13 @@ final class TextClient {
                 Log.w(TAG, "Text recognition is unavailable: ML Kit could not build its client",
                         error);
                 return;
+            }
+            try {
+                // Has ML Kit read its version for pictures here rather than at the first frame,
+                // which the original camera API reads on the main thread.
+                InputImage.fromBitmap(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888), 0);
+            } catch (RuntimeException | LinkageError error) {
+                Log.w(TAG, "ML Kit could not take a first picture", error);
             }
             synchronized (this) {
                 if (mClosed) {

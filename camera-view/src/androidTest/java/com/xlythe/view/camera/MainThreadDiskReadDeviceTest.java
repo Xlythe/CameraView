@@ -39,13 +39,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Loading the camera's sounds and starting text recognition read nothing from disk on the main
- * thread, where an app opens the camera and starts recognition, as StrictMode's disk read check
- * sees it. The reads happen on the threads the library gives them.
+ * Loading the camera's sounds, starting text recognition and reading a preview frame's text read
+ * nothing from disk on the main thread, where an app opens the camera and starts recognition and
+ * the original camera API hands over its frames, as StrictMode's disk read check sees it. The
+ * reads happen on the threads the library gives them.
  *
  * <p>Each sound reads its file whenever it loads. ML Kit reads its version from the app's files
- * for the first text client in a process only, so the text test shows the most run on its own,
- * in a fresh process; a client built earlier leaves it nothing to read.</p>
+ * once a process, so the text tests show the most each run on its own, in a fresh process; ML
+ * Kit used earlier leaves them nothing to read.</p>
  */
 @RunWith(AndroidJUnit4.class)
 @SdkSuppress(minSdkVersion = 28) // StrictMode hands violations to a listener from API 28.
@@ -54,6 +55,9 @@ public final class MainThreadDiskReadDeviceTest {
     private static final String TAG = "MainThreadDiskRead";
     /** How long ML Kit is given to read a picture, its first run included. */
     private static final long READ_SECONDS = 60;
+    /** A preview frame's size, as the original camera API hands one over. */
+    private static final int PREVIEW_WIDTH = 640;
+    private static final int PREVIEW_HEIGHT = 480;
 
     /** Runs what is asked of the main thread. */
     private final Instrumentation mInstrumentation = InstrumentationRegistry.getInstrumentation();
@@ -146,6 +150,27 @@ public final class MainThreadDiskReadDeviceTest {
                 scanners.get(0).stop();
                 return null;
             });
+        }
+    }
+
+    /**
+     * The original camera API hands its preview frames to the scanner on the main thread, which
+     * reads each once the client is built. ML Kit reads its version from the app's files for the
+     * first picture it is given in a process, which the build has done by then.
+     */
+    @Test
+    public void readingAPreviewFrameReadsNothingOnTheMainThread() throws Exception {
+        TextClient client = onTheMainThread(() -> new TextClient(TextRecognizer.SCRIPT_LATIN));
+        try {
+            TextReader reader = client.awaitReader();
+            assertNotNull("the client was built", reader);
+
+            onTheMainThread(() -> reader.read(new byte[PREVIEW_WIDTH * PREVIEW_HEIGHT * 3 / 2],
+                    PREVIEW_WIDTH, PREVIEW_HEIGHT, 0));
+
+            assertEquals("disk reads on the main thread", Collections.emptyList(), mMainReads);
+        } finally {
+            onTheMainThread(client::close);
         }
     }
 
