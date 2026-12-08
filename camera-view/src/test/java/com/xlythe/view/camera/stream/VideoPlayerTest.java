@@ -7,9 +7,11 @@ import static org.junit.Assert.assertTrue;
 
 import android.graphics.SurfaceTexture;
 import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.view.Surface;
 
+import com.xlythe.view.camera.shadow.ShadowInputRefusingMediaCodec;
 import com.xlythe.view.camera.shadow.ShadowSlowStartingMediaCodec;
 
 import org.junit.After;
@@ -18,13 +20,18 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.MediaCodecInfoBuilder;
 import org.robolectric.shadows.ShadowMediaCodec;
+import org.robolectric.shadows.ShadowMediaCodecList;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
+import java.nio.channels.Pipe;
 import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -47,17 +54,21 @@ public class VideoPlayerTest {
 
     private static final long TIMEOUT_SECONDS = 5;
 
+    /** A decoder the device runs in hardware, which is tried first. */
+    private static final String HARDWARE = "c2.vendor.avc.decoder";
+
+    /** The platform's software decoder, which is tried last. */
+    private static final String SOFTWARE = "c2.android.avc.decoder";
+
     private SurfaceTexture surfaceTexture;
     private Surface surface;
 
     @Before
     public void setUp() {
         ShadowSlowStartingMediaCodec.reset();
-        // A passthrough decoder: the bytes in are the bytes out, which is all the player needs of
-        // it. What the player does with them is the surface's business, not this test's.
-        ShadowMediaCodec.addDecoder(MIME_TYPE, new ShadowMediaCodec.CodecConfig(
-                4096 /* inputBufferSize */, 4096 /* outputBufferSize */,
-                (in, out) -> out.put(in)));
+        ShadowInputRefusingMediaCodec.reset();
+        ShadowMediaCodecList.reset();
+        listDecoder(HARDWARE, /* softwareOnly= */ false);
         surfaceTexture = new SurfaceTexture(0);
         surface = new Surface(surfaceTexture);
     }
@@ -68,6 +79,7 @@ public class VideoPlayerTest {
         // waiting forever.
         ShadowSlowStartingMediaCodec.finishStarting();
         ShadowMediaCodec.clearCodecs();
+        ShadowMediaCodecList.reset();
         surfaceTexture.release();
     }
 
@@ -215,6 +227,176 @@ public class VideoPlayerTest {
                 Arrays.asList("started", "stopped", "released"),
                 ShadowSlowStartingMediaCodec.getEvents());
         assertFalse(player.isPlaying());
+    }
+
+    /**
+     * A decoder that starts but refuses the stream's frames is released, and the next one is
+     * given the same first frame.
+     *
+     * <p>The API 37 arm64 emulator's hardware decoder does this: it refuses every buffer an app
+     * queues to it, so a player that tried only that decoder ended at the first frame.</p>
+     */
+    @Test
+    @Config(shadows = ShadowInputRefusingMediaCodec.class)
+    public void aDecoderThatRefusesTheStreamIsReplacedByTheNext() throws Exception {
+        listDecoder(SOFTWARE, /* softwareOnly= */ true);
+        ShadowInputRefusingMediaCodec.refuse(HARDWARE);
+        CountDownLatch ended = new CountDownLatch(1);
+        VideoPlayer player = new VideoPlayer(surface, stream(
+                header(640, 480, 0),
+                data(new byte[] {0, 0, 0, 1, 0x67, 0x42}),
+                data(new byte[] {1, 2, 3, 4})));
+        player.setStreamEndListener(ended::countDown);
+
+        player.start();
+
+        assertTrue(ended.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        assertEquals("the software decoder plays the whole stream, its first frame included",
+                Arrays.asList(
+                        HARDWARE + " created", HARDWARE + " refused", HARDWARE + " released",
+                        SOFTWARE + " created", SOFTWARE + " queued 6", SOFTWARE + " queued 4",
+                        SOFTWARE + " released"),
+                ShadowInputRefusingMediaCodec.getEvents());
+    }
+
+    /**
+     * Hardware decoders are tried before software ones, whatever order the device lists them in.
+     * Before API 29 the platform does not say which is which, so the platform's own decoders are
+     * known by name.
+     */
+    @Test
+    @Config(sdk = {28, 37}, shadows = ShadowInputRefusingMediaCodec.class)
+    public void hardwareDecodersAreTriedBeforeSoftwareOnes() throws Exception {
+        ShadowMediaCodecList.reset();
+        listDecoder(SOFTWARE, /* softwareOnly= */ true);
+        listDecoder(HARDWARE, /* softwareOnly= */ false);
+        CountDownLatch ended = new CountDownLatch(1);
+        VideoPlayer player = new VideoPlayer(surface, stream(
+                header(640, 480, 0),
+                data(new byte[] {1, 2, 3, 4})));
+        player.setStreamEndListener(ended::countDown);
+
+        player.start();
+
+        assertTrue(ended.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        assertEquals(Arrays.asList(
+                        HARDWARE + " created", HARDWARE + " queued 4", HARDWARE + " released"),
+                ShadowInputRefusingMediaCodec.getEvents());
+    }
+
+    /** When every decoder refuses the stream, the stream ends and every decoder is released. */
+    @Test
+    @Config(shadows = ShadowInputRefusingMediaCodec.class)
+    public void aStreamNoDecoderTakesEnds() throws Exception {
+        listDecoder(SOFTWARE, /* softwareOnly= */ true);
+        ShadowInputRefusingMediaCodec.refuse(HARDWARE);
+        ShadowInputRefusingMediaCodec.refuse(SOFTWARE);
+        CountDownLatch ended = new CountDownLatch(1);
+        VideoPlayer player = new VideoPlayer(surface, stream(
+                header(640, 480, 0),
+                data(new byte[] {1, 2, 3, 4}),
+                data(new byte[] {5, 6, 7, 8})));
+        player.setStreamEndListener(ended::countDown);
+
+        player.start();
+
+        assertTrue("a stream nothing can decode has to end",
+                ended.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        assertFalse(player.isPlaying());
+        assertEquals(Arrays.asList(
+                        HARDWARE + " created", HARDWARE + " refused", HARDWARE + " released",
+                        SOFTWARE + " created", SOFTWARE + " refused", SOFTWARE + " released"),
+                ShadowInputRefusingMediaCodec.getEvents());
+    }
+
+    /**
+     * A player that no decoder can serve closes its stream, so what writes to it sees an error
+     * instead of blocking on a pipe nobody reads, which would hold up whatever a transport sends
+     * behind it.
+     */
+    @Test
+    @Config(shadows = ShadowInputRefusingMediaCodec.class)
+    public void aPlayerNoDecoderServesReleasesItsWriter() throws Exception {
+        ShadowInputRefusingMediaCodec.refuse(HARDWARE);
+        assertTheWriterSeesTheEnd(bytesOf(header(640, 480, 0), data(new byte[] {1, 2, 3, 4})));
+    }
+
+    /** So does a player that fails partway through a stream. */
+    @Test
+    public void aPlayerThatFailsMidStreamReleasesItsWriter() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(bytesOf(header(640, 480, 0), data(new byte[] {1, 2, 3, 4})));
+        out.write(ByteBuffer.allocate(Integer.BYTES).putInt(-1).array());
+        assertTheWriterSeesTheEnd(out.toByteArray());
+    }
+
+    /**
+     * Plays a pipe whose writer sends these bytes and then data frames for as long as it can, as
+     * a transport does, and checks that the writer is stopped by an error once the player ends.
+     *
+     * <p>The pipe is the operating system's, like the one a transport hands an app, so only the
+     * player closing it releases the writer. A java.io pipe would fail the writer anyway once the
+     * player's thread had died, whether or not the player closed it.</p>
+     */
+    private void assertTheWriterSeesTheEnd(byte[] start) throws Exception {
+        Pipe pipe = Pipe.open();
+        InputStream reading = Channels.newInputStream(pipe.source());
+        OutputStream writing = Channels.newOutputStream(pipe.sink());
+        AtomicReference<IOException> writeError = new AtomicReference<>();
+        Thread writer = new Thread(() -> {
+            byte[] frame = bytesOf(data(new byte[600]));
+            try {
+                writing.write(start);
+                while (true) {
+                    writing.write(frame);
+                }
+            } catch (IOException e) {
+                writeError.set(e);
+            }
+        }, "Transport");
+        // A writer that is never released must not keep the test run alive.
+        writer.setDaemon(true);
+        CountDownLatch ended = new CountDownLatch(1);
+        VideoPlayer player = new VideoPlayer(surface, reading);
+        player.setStreamEndListener(ended::countDown);
+
+        writer.start();
+        player.start();
+
+        assertTrue(ended.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        writer.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
+        try {
+            assertFalse("the writer is still blocked on a pipe nobody reads", writer.isAlive());
+            assertNotNull(writeError.get());
+        } finally {
+            pipe.sink().close();
+            pipe.source().close();
+        }
+    }
+
+    /**
+     * Lists an H.264 decoder that passes its input through: the bytes in are the bytes out, which
+     * is all the player needs of it. What the player does with them is the surface's business,
+     * not this test's.
+     */
+    private static void listDecoder(String name, boolean softwareOnly) {
+        ShadowMediaCodecList.addCodec(MediaCodecInfoBuilder.newBuilder()
+                .setName(name)
+                .setIsEncoder(false)
+                .setIsSoftwareOnly(softwareOnly)
+                .setIsHardwareAccelerated(!softwareOnly)
+                .setIsVendor(!softwareOnly)
+                .setCapabilities(MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+                        .setMediaFormat(MediaFormat.createVideoFormat(MIME_TYPE, 640, 480))
+                        .setIsEncoder(false)
+                        .setColorFormats(new int[] {
+                                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
+                        })
+                        .build())
+                .build());
+        ShadowMediaCodec.addDecoder(name, new ShadowMediaCodec.CodecConfig(
+                4096 /* inputBufferSize */, 4096 /* outputBufferSize */,
+                (in, out) -> out.put(in)));
     }
 
     private static VideoFrame header(int width, int height, int orientation) {

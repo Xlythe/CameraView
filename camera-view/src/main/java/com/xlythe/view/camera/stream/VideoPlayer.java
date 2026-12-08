@@ -2,19 +2,24 @@ package com.xlythe.view.camera.stream;
 
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.os.Build;
 import android.util.Log;
 import android.view.Surface;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.CameraView;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static android.media.MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED;
@@ -136,24 +141,15 @@ public class VideoPlayer {
                     listener.onMetadataAvailable(header.getWidth(), header.getHeight(), orientationFixed ? 0 : header.getOrientation(), header.isFlipped());
                   }
 
-                  // Create a MediaCodec for the decoder, just based on the MIME type.
-                  // The various format details will be passed through the csd-0 meta-data later on.
-                  MediaCodec decoder;
-                  // Held until start() returns, because closeDecoder() takes the same lock.
-                  // Before API 29, MediaCodec aborts the whole process when a release() overtakes
-                  // a start() that is still completing on another thread.
-                  synchronized (VideoPlayer.this) {
-                    if (!isPlaying()) {
-                      return;
-                    }
-                    decoder = MediaCodec.createDecoderByType(MIME_TYPE);
-                    mDecoder = decoder;
-                    decoder.configure(format, mSurface, null, 0);
-                    decoder.start();
+                  // The decoder learns the rest of the format from the first frame, which holds
+                  // the encoder's configuration.
+                  VideoFrame dataFrame = readFrame();
+                  MediaCodec decoder = startDecoder(format, dataFrame);
+                  if (decoder == null) {
+                    return;
                   }
                   Log.d(TAG, "Started playing video");
 
-                  VideoFrame dataFrame = new VideoFrame.Builder().build();
                   while (isPlaying() && !isEndOfStream(dataFrame.getFlags())) {
                     // MediaCodec will consume data through #queueInputBuffer,
                     // while transforming/caching the data in the output buffer.
@@ -165,17 +161,8 @@ public class VideoPlayer {
                     drainOutputBuffer(decoder);
 
                     // Now that we have space, we can write the next few bytes.
-                    int index = decoder.dequeueInputBuffer(NO_TIMEOUT);
-                    if (index < 0) {
-                      throw new IOException("No space left to decode");
-                    }
-                    ByteBuffer inputBuffer = decoder.getInputBuffers()[index];
-                    inputBuffer.clear();
-
                     dataFrame = readFrame();
-
-                    inputBuffer.put(dataFrame.getData());
-                    decoder.queueInputBuffer(index, 0, dataFrame.getData().length, dataFrame.getPresentationTimeUs(), dataFrame.getFlags());
+                    queueFrame(decoder, dataFrame);
                   }
                 } catch (IOException | IllegalArgumentException | IllegalStateException e) {
                   Log.e(TAG, "Exception with playing video stream", e);
@@ -190,6 +177,119 @@ public class VideoPlayer {
               }
             };
     mThread.start();
+  }
+
+  /**
+   * Starts a decoder for the stream and gives it the stream's first frame.
+   *
+   * <p>Decoders are tried hardware first and software last. One that fails to configure, start
+   * or take the first frame is released and the next is tried, because a device can list a
+   * decoder that does not work for an app: the API 37 arm64 emulator's c2.goldfish.h264.decoder
+   * starts, then refuses every input buffer an app sends it.</p>
+   *
+   * @return the decoder, which has taken the first frame, or null if playback stopped first
+   * @throws IOException if no decoder takes the stream
+   */
+  @WorkerThread
+  @Nullable
+  private MediaCodec startDecoder(MediaFormat format, VideoFrame firstFrame) throws IOException {
+    Exception failure = null;
+    for (String name : decoderNames()) {
+      try {
+        MediaCodec decoder;
+        // Held until start() returns, because closeDecoder() takes the same lock.
+        // Before API 29, MediaCodec aborts the whole process when a release() overtakes
+        // a start() that is still completing on another thread.
+        synchronized (this) {
+          if (!isPlaying()) {
+            return null;
+          }
+          decoder = MediaCodec.createByCodecName(name);
+          mDecoder = decoder;
+          decoder.configure(format, mSurface, null, 0);
+          decoder.start();
+        }
+        queueFrame(decoder, firstFrame);
+        Log.d(TAG, "Decoding video with " + name);
+        return decoder;
+      } catch (IOException | IllegalArgumentException | IllegalStateException e) {
+        if (!isPlaying()) {
+          // Stopped from another thread, which released the decoder under it.
+          return null;
+        }
+        Log.w(TAG, "Video decoder " + name + " failed, trying the next one", e);
+        failure = e;
+        closeDecoder();
+      }
+    }
+    throw new IOException("No decoder takes this " + MIME_TYPE + " stream", failure);
+  }
+
+  /**
+   * The names of the decoders this device lists for {@link #MIME_TYPE}, hardware first and
+   * software last, each in the device's own order. Aliases are left out, so none is tried twice.
+   */
+  @WorkerThread
+  @SuppressWarnings("deprecation")
+  private static List<String> decoderNames() {
+    MediaCodecInfo[] infos;
+    if (Build.VERSION.SDK_INT >= 21) {
+      infos = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
+    } else {
+      infos = new MediaCodecInfo[MediaCodecList.getCodecCount()];
+      for (int i = 0; i < infos.length; i++) {
+        infos[i] = MediaCodecList.getCodecInfoAt(i);
+      }
+    }
+    List<String> hardware = new ArrayList<>();
+    List<String> software = new ArrayList<>();
+    for (MediaCodecInfo info : infos) {
+      if (info.isEncoder()
+              || (Build.VERSION.SDK_INT >= 29 && info.isAlias())
+              || !supportsMimeType(info)) {
+        continue;
+      }
+      (isSoftware(info) ? software : hardware).add(info.getName());
+    }
+    hardware.addAll(software);
+    return hardware;
+  }
+
+  /** Whether a codec lists {@link #MIME_TYPE} among the types it takes. */
+  @AnyThread
+  private static boolean supportsMimeType(MediaCodecInfo info) {
+    for (String type : info.getSupportedTypes()) {
+      if (MIME_TYPE.equalsIgnoreCase(type)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether a decoder runs only on the CPU. Before API 29 the platform does not say, so the
+   * platform's own decoders, the only software ones most devices list, are recognised by name.
+   */
+  @AnyThread
+  private static boolean isSoftware(MediaCodecInfo info) {
+    if (Build.VERSION.SDK_INT >= 29) {
+      return info.isSoftwareOnly();
+    }
+    String name = info.getName();
+    return name.startsWith("OMX.google.") || name.startsWith("c2.android.");
+  }
+
+  /** Waits for space in the decoder, then gives it a frame. */
+  @WorkerThread
+  private void queueFrame(MediaCodec decoder, VideoFrame frame) throws IOException {
+    int index = decoder.dequeueInputBuffer(NO_TIMEOUT);
+    if (index < 0) {
+      throw new IOException("No space left to decode");
+    }
+    ByteBuffer inputBuffer = decoder.getInputBuffers()[index];
+    inputBuffer.clear();
+    inputBuffer.put(frame.getData());
+    decoder.queueInputBuffer(index, 0, frame.getData().length, frame.getPresentationTimeUs(), frame.getFlags());
   }
 
   private synchronized void closeDecoder() {
