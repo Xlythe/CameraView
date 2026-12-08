@@ -9,13 +9,11 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Rect;
-import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
-import android.view.Display;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -177,8 +175,6 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
         onToggle();
     };
 
-    private DisplayManager.DisplayListener mDisplayListener;
-
     private final BroadcastReceiver mStateChangedReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -226,74 +222,12 @@ public abstract class CameraFragment extends Fragment implements CameraView.OnIm
     @Override
     public void onAttach(Context context) {
         super.onAttach(context);
-
-        if (Build.VERSION.SDK_INT >= 17) {
-            DisplayManager displayManager = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
-            mDisplayListener = new DisplayManager.DisplayListener() {
-                int lastKnownWidth = -1;
-                int lastKnownHeight = -1;
-                int lastKnownRotation = -1;
-
-                @Override
-                public void onDisplayAdded(int displayId) {}
-
-                @Override
-                public void onDisplayRemoved(int displayId) {}
-
-                @SuppressLint("WrongConstant")
-                @SuppressWarnings({"MissingPermission"})
-                @Override
-                public void onDisplayChanged(int displayId) {
-                    if (getDisplayId() != displayId) {
-                        return;
-                    }
-
-                    Display display = displayManager.getDisplay(displayId);
-                    if (lastKnownWidth == display.getWidth()
-                            && lastKnownHeight == display.getHeight()
-                            && lastKnownRotation == display.getRotation()) {
-                        return;
-                    }
-
-                    lastKnownWidth = display.getWidth();
-                    lastKnownHeight = display.getHeight();
-                    lastKnownRotation = display.getRotation();
-
-                    if (PermissionChecker.hasPermissions(getContext(), REQUIRED_PERMISSIONS)) {
-                        if (mCamera.isOpen()) {
-                            mCamera.close();
-                            mCamera.open();
-                        }
-                    }
-                }
-            };
-            displayManager.registerDisplayListener(mDisplayListener, new Handler());
-        }
-
         ContextCompat.registerReceiver(context, mStateChangedReceiver, new IntentFilter(CameraView.ACTION_CAMERA_STATE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED);
-    }
-
-    private int getDisplayId() {
-        if (Build.VERSION.SDK_INT < 17) {
-            return -1;
-        }
-
-        View view = getView();
-        if (view == null) {
-            return -1;
-        }
-
-        return view.getDisplay().getDisplayId();
     }
 
     @Override
     public void onDetach() {
         requireContext().unregisterReceiver(mStateChangedReceiver);
-        // Must match the version gate onAttach registers under, or the listener outlives us.
-        if (Build.VERSION.SDK_INT >= 17) {
-            DisplayManager displayManager = (DisplayManager) requireContext().getSystemService(Context.DISPLAY_SERVICE);
-            displayManager.unregisterDisplayListener(mDisplayListener);
-        }
         super.onDetach();
     }
 

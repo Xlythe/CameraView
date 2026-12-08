@@ -26,6 +26,8 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class TestCameraFragment extends CameraFragment {
     /** Counted down once the camera opens. */
     final CountDownLatch opened = new CountDownLatch(1);
+    /** How many times the camera closed. */
+    final AtomicInteger closes = new AtomicInteger();
     /** How many recordings a hold started. */
     final AtomicInteger recordStarts = new AtomicInteger();
     /** How many permission results came back, and the last one's permissions. */
@@ -70,6 +72,11 @@ public final class TestCameraFragment extends CameraFragment {
     @Override
     public void onCameraOpened() {
         opened.countDown();
+    }
+
+    @Override
+    public void onCameraClosed() {
+        closes.incrementAndGet();
     }
 
     @Override
