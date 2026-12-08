@@ -74,6 +74,8 @@ public class ShadowCallbackCameraCaptureSession extends ShadowCameraCaptureSessi
     private static final List<Runnable> sHeldCaptures = new ArrayList<>();
     /** Whether the next still capture fails, after its shutter, without pushing its frame. */
     private static boolean sFailNextCapture;
+    /** The session the last repeating request went to, or null before one. */
+    @Nullable private static volatile CameraCaptureSession sLastSession;
 
     /** A one-off request the session accepted, with the callback it was given. */
     public static final class Capture {
@@ -169,6 +171,12 @@ public class ShadowCallbackCameraCaptureSession extends ShadowCameraCaptureSessi
         sFailNextCapture = true;
     }
 
+    /** The session the last repeating request went to, for a test to call as CameraX does. */
+    @Nullable
+    public static CameraCaptureSession getLastSession() {
+        return sLastSession;
+    }
+
     public static void reset() {
         sFailNextCapture = false;
         sDeliverCallbacks = true;
@@ -183,6 +191,7 @@ public class ShadowCallbackCameraCaptureSession extends ShadowCameraCaptureSessi
         sResultValues.clear();
         sHoldCaptures = false;
         sHeldCaptures.clear();
+        sLastSession = null;
     }
 
     @Implementation
@@ -190,10 +199,21 @@ public class ShadowCallbackCameraCaptureSession extends ShadowCameraCaptureSessi
             CameraCaptureSession.CaptureCallback callback, Handler handler)
             throws CameraAccessException {
         int sequenceId = super.setRepeatingRequest(request, callback, handler);
+        sLastSession = realSession;
         sRepeatingRequests.add(request);
         sNextRepeatingFrame = () -> deliver(request, callback, handler);
         deliver(request, callback, handler);
         return sequenceId;
+    }
+
+    /**
+     * Aborts nothing, since nothing is in flight: each capture is answered as it is sent, or held
+     * until a test releases it. Robolectric never builds the real session's internals, so its own
+     * abortCaptures throws a NullPointerException. CameraX aborts the session it replaces and
+     * reports that exception as a stream configuration error, which fails the camera.
+     */
+    @Implementation
+    protected void abortCaptures() {
     }
 
     @Implementation
