@@ -278,6 +278,12 @@ public final class FrameStream implements Closeable {
             new AtomicReference<>();
 
     /**
+     * Held while the pump hands its surface to the camera and while the stream stops, so a
+     * stream stopped first never hands it over, and one stopped after finds it handed over.
+     */
+    private final Object mAttachLock = new Object();
+
+    /**
      * Lets frames reach the analyzer until the stream is closed, so none is handed over once
      * closing returns, even by a pump that has yet to notice.
      */
@@ -389,7 +395,10 @@ public final class FrameStream implements Closeable {
         // The pump's own detach waits on the main thread, which close() then waits for the pump
         // on, so from the main thread the camera is let go of now: a session rebuilt without the
         // stream is then on its way before anything asked for next, which waits for it.
-        VideoRecorder.SurfaceProvider attached = mAttached.get();
+        VideoRecorder.SurfaceProvider attached;
+        synchronized (mAttachLock) {
+            attached = mAttached.get();
+        }
         // Only the pump, from API 19, attaches anything.
         if (attached != null && Build.VERSION.SDK_INT >= 19
                 && Looper.myLooper() == Looper.getMainLooper()) {
@@ -439,8 +448,15 @@ public final class FrameStream implements Closeable {
                 readers.offer(new Offered(image, orientation, flipped, release));
             }
         };
-        mAttached.set(provider);
-        mCanvas.attachSurface(provider);
+        synchronized (mAttachLock) {
+            // A stream stopped before it got here has nothing to give back, and a camera handed
+            // the surface now would rebuild its session around a stream that reads nothing.
+            if (!mIsAlive.get()) {
+                return;
+            }
+            mAttached.set(provider);
+            mCanvas.attachSurface(provider);
+        }
 
         // Keeps the reader emptied while a frame is analyzed, so a slow analyzer never leaves
         // the camera without a buffer, which holds up its requests, the preview's among them.
