@@ -149,6 +149,48 @@ public final class AspectRatioDeviceTest {
         }
     }
 
+    /**
+     * A MAX picture takes the largest size of the ratio asked for, not the largest of any shape:
+     * at 16:9 on the API 37 emulator, which lists 1280x720 and 1280x960, CameraX took 1280x960.
+     */
+    @Test
+    public void maxPicturesTakeTheRatioAskedFor() throws Exception {
+        try (ActivityScenario<CameraTestActivity> scenario =
+                     ActivityScenario.launch(CameraTestActivity.class)) {
+            scenario.onActivity(activity -> {
+                CameraView camera = activity.getCameraView();
+                camera.setFlash(CameraView.Flash.OFF);
+                camera.setShutterSoundEnabled(false);
+                camera.setImageConfirmationEnabled(false);
+                camera.setQuality(CameraView.Quality.MAX);
+                if (!camera.isOpen()) {
+                    camera.open();
+                }
+            });
+            assertTrue("the camera did not open on " + backend,
+                    waitFor(scenario, activity -> activity.getCameraView().isOpen()));
+            for (CameraView.AspectRatio ratio : new CameraView.AspectRatio[] {
+                    CameraView.AspectRatio.RATIO_16_9, CameraView.AspectRatio.RATIO_4_3,
+                    CameraView.AspectRatio.RATIO_1_1}) {
+                float expected = ratio == CameraView.AspectRatio.RATIO_16_9 ? 16f / 9
+                        : ratio == CameraView.AspectRatio.RATIO_1_1 ? 1f : 4f / 3;
+                scenario.onActivity(activity -> activity.getCameraView().setAspectRatio(ratio));
+                SystemClock.sleep(SETTLE_MILLIS);
+                assertTrue("the camera did not come back on " + backend,
+                        waitFor(scenario, activity -> activity.getCameraView().isOpen()));
+
+                File picture = take(scenario, file(ratio, "max.jpg"));
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(picture.getPath(), bounds);
+                Log.i(TAG, String.format(Locale.US, "%s %s at MAX: picture %dx%d", backend, ratio,
+                        bounds.outWidth, bounds.outHeight));
+                assertEquals(backend + "'s " + ratio + " picture at MAX", expected,
+                        shape(bounds.outWidth, bounds.outHeight), 0.02f);
+            }
+        }
+    }
+
     /** Whether CameraX logged that it recorded in its own shape, which the library documents. */
     private static boolean cameraXFellBack() throws Exception {
         return HdrDeviceEvidence.shell("logcat -d -s CameraView:W")

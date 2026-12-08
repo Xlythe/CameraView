@@ -6629,7 +6629,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     /** @param heldTo the only sizes the still may take, or none to leave it to its quality */
     @NonNull private ResolutionSelector createImageResolutionSelector(@NonNull List<Size> heldTo) {
-        return imageResolutionSelector(getQuality(), getOutputAspectRatioStrategy(), heldTo);
+        return imageResolutionSelector(getQuality(), getOutputAspectRatioStrategy(), heldTo,
+                recorderAspectRatio() != AspectRatio.RATIO_DEFAULT);
     }
 
     /**
@@ -6771,14 +6772,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     /**
      * How a still is sized for a quality.
      *
-     * <p>MAX takes the largest picture the camera gives, whatever its shape: the view port crops
-     * every output to the view, and a crop of the whole sensor holds more than a frame already
-     * cut to the view's shape. The higher-resolution mode adds the sizes a camera only delivers
-     * slowly, which is the trade a MAX picture makes.</p>
+     * <p>MAX takes the largest picture the camera gives. Without a ratio asked for, that is the
+     * largest of any shape: where outputs take the view's shape, the view port crops every one of
+     * them to it, and a crop of the whole sensor holds more than a frame already cut to that
+     * shape. With a ratio, nothing crops the still, so it is the largest of that ratio, in the
+     * order CameraX gives the sizes: that ratio first, largest first. The higher-resolution mode
+     * adds the sizes a camera only delivers slowly, which is the trade a MAX picture makes.</p>
+     *
+     * @param keepsRatio whether a ratio was asked for: 4:3, 16:9, or 1:1, which is cut from 4:3
      */
     @NonNull static ResolutionSelector imageResolutionSelector(
-            @NonNull CameraView.Quality quality, @NonNull AspectRatioStrategy aspectRatioStrategy) {
-        return imageResolutionSelector(quality, aspectRatioStrategy, Collections.emptyList());
+            @NonNull CameraView.Quality quality, @NonNull AspectRatioStrategy aspectRatioStrategy,
+            boolean keepsRatio) {
+        return imageResolutionSelector(quality, aspectRatioStrategy, Collections.emptyList(),
+                keepsRatio);
     }
 
     /**
@@ -6786,16 +6793,18 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * {@link #sizesBesideAnalysis}.
      *
      * @param heldTo the only sizes the still may take, or none to leave it to its quality
+     * @param keepsRatio whether a ratio was asked for: 4:3, 16:9, or 1:1, which is cut from 4:3
      */
     @NonNull static ResolutionSelector imageResolutionSelector(@NonNull CameraView.Quality quality,
-            @NonNull AspectRatioStrategy aspectRatioStrategy, @NonNull List<Size> heldTo) {
+            @NonNull AspectRatioStrategy aspectRatioStrategy, @NonNull List<Size> heldTo,
+            boolean keepsRatio) {
         ResolutionSelector.Builder builder =
                 new ResolutionSelector.Builder().setAspectRatioStrategy(aspectRatioStrategy);
         if (quality == CameraView.Quality.MAX) {
             return builder
                     .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
                     .setResolutionFilter((sizes, rotationDegrees) ->
-                            heldTo(largestFirst(sizes), heldTo))
+                            heldTo(keepsRatio ? sizes : largestFirst(sizes), heldTo))
                     .setAllowedResolutionMode(
                             ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
                     .build();
