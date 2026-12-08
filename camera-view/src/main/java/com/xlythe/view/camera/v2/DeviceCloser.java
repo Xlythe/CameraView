@@ -1,5 +1,7 @@
 package com.xlythe.view.camera.v2;
 
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraDevice;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -17,8 +19,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Closes camera devices one after another on a thread of their own, so that nothing on the main
- * thread waits for one.
+ * Closes camera devices, and the camera sessions a new session replaces, one after another on a
+ * thread of their own, so that nothing on the main thread waits for one.
  *
  * <p>{@link CameraDevice#close} returns only once the camera service has torn the device down,
  * which takes as long as the HAL does. A HAL that has stalled may never finish, and a close on
@@ -43,6 +45,25 @@ final class DeviceCloser {
     }
 
     /**
+     * Stops a camera session's captures and closes it on the closing thread, after anything handed
+     * over before it, then runs {@code then} there. A device handed over afterwards closes after
+     * it. Returns at once.
+     *
+     * @param session the camera session, or null for none, which runs {@code then} in turn
+     * @param abort whether to abort the captures under way rather than let them finish
+     */
+    @AnyThread
+    static void retire(@Nullable CameraCaptureSession session, boolean abort,
+            @NonNull Runnable then) {
+        handler().post(() -> {
+            if (session != null) {
+                retireNow(session, abort);
+            }
+            then.run();
+        });
+    }
+
+    /**
      * Waits, for a while, until every device handed over so far has been closed; used only by
      * tests, which then see each device's onClosed on the main looper.
      */
@@ -54,6 +75,31 @@ final class DeviceCloser {
             done.await(5, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Stops a camera session, logging rather than throwing at each step, so a session the device
+     * has already let go of still closes.
+     */
+    @WorkerThread
+    private static void retireNow(@NonNull CameraCaptureSession session, boolean abort) {
+        try {
+            session.stopRepeating();
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.w(TAG, "Failed to stop a closing session's repeating request", e);
+        }
+        if (abort) {
+            try {
+                session.abortCaptures();
+            } catch (CameraAccessException | RuntimeException e) {
+                Log.e(TAG, "Failed to abort captures", e);
+            }
+        }
+        try {
+            session.close();
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Failed to close Camera2 capture session", e);
         }
     }
 

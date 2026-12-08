@@ -1,0 +1,93 @@
+package com.xlythe.view.camera.shadow;
+
+import android.os.Looper;
+
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Keeps each time a session is stopped, aborted or closed, and on which thread, on top of
+ * everything {@link ShadowCallbackCameraCaptureSession} does; and holds an abort back for a test
+ * that stands in for a HAL slow to flush.
+ *
+ * <p>Robolectric runs no resetter for a shadow a test names in its own {@code @Config}, so such
+ * a test calls {@link #reset} itself.</p>
+ */
+@Implements(className = "android.hardware.camera2.impl.CameraCaptureSessionImpl",
+        isInAndroidSdk = false)
+public class ShadowRetiringCameraCaptureSession extends ShadowCallbackCameraCaptureSession {
+    /** How long a held abort waits at most, so a test that forgets to let it go still ends. */
+    private static final long HOLD_SECONDS = 10;
+
+    /** Each step since the last reset, oldest first, with where it ran. */
+    private static final List<String> sEvents = new CopyOnWriteArrayList<>();
+
+    /** What a held abort waits on, or null while aborts return at once. */
+    private static volatile CountDownLatch sAbortHold;
+
+    /**
+     * Each stop, abort and close since the last reset, oldest first, as "abortCaptures off main",
+     * say, and whatever a test added with {@link #record}.
+     */
+    public static List<String> getEvents() {
+        return new ArrayList<>(sEvents);
+    }
+
+    /** Keeps a step of a test's own beside the session's, with where it ran. */
+    public static void record(String event) {
+        boolean main = Thread.currentThread() == Looper.getMainLooper().getThread();
+        sEvents.add(event + (main ? " on main" : " off main"));
+    }
+
+    /** Has every abort from now on wait until {@link #releaseAborts}. */
+    public static void holdAborts() {
+        sAbortHold = new CountDownLatch(1);
+    }
+
+    /** Lets every held abort return. */
+    public static void releaseAborts() {
+        CountDownLatch hold = sAbortHold;
+        sAbortHold = null;
+        if (hold != null) {
+            hold.countDown();
+        }
+    }
+
+    /** Lets held aborts go and forgets the steps kept, and everything the shadow it extends kept. */
+    public static void reset() {
+        releaseAborts();
+        sEvents.clear();
+        ShadowCallbackCameraCaptureSession.reset();
+    }
+
+    @Implementation
+    protected void stopRepeating() {
+        record("stopRepeating");
+    }
+
+    @Implementation
+    protected void abortCaptures() {
+        record("abortCaptures");
+        CountDownLatch hold = sAbortHold;
+        if (hold != null) {
+            try {
+                hold.await(HOLD_SECONDS, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    @Implementation
+    @Override
+    protected void close() {
+        record("close");
+        super.close();
+    }
+}

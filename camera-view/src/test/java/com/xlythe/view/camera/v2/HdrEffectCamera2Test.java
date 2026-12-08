@@ -723,6 +723,9 @@ public class HdrEffectCamera2Test {
     }
 
     private static void settle() {
+        // A replaced session stops on the closing thread, and only then lets go of its hold on
+        // the window, which settles in the second after.
+        FakeCamera2.idleMainLooper();
         ShadowLooper.shadowMainLooper().idleFor(Duration.ofSeconds(1));
         FakeCamera2.idleMainLooper();
     }
