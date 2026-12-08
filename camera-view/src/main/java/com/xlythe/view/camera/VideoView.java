@@ -368,7 +368,12 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
         if (DEBUG) Log.d(TAG, "Texture available");
         mIsAvailable = true;
-        if (mFile != null || mUri != null || mVideoStream != null) {
+        if (Build.VERSION.SDK_INT >= 18 && mInputType == InputType.STREAM
+                && mPreparedVideoStream != null && mPreparedVideoStream == mVideoStream) {
+            // Played before there was a surface, the stream is being read already, and its
+            // player is waiting for somewhere to decode.
+            giveStreamSurface(texture);
+        } else if (mFile != null || mUri != null || mVideoStream != null) {
             if (DEBUG) Log.d(TAG, "Preparing file or stream");
             prepare();
         }
@@ -918,8 +923,11 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         }
 
         if (videoStream.hasVideo()) {
-            @SuppressLint("Recycle") Surface surface = new Surface(mTextureView.getSurfaceTexture());
-            mVideoPlayer = new VideoPlayer(surface, videoStream.getVideoInputStream());
+            mVideoPlayer = new VideoPlayer(videoStream.getVideoInputStream());
+            SurfaceTexture texture = mTextureView == null ? null : mTextureView.getSurfaceTexture();
+            if (texture != null) {
+                giveStreamSurface(texture);
+            }
             mVideoPlayer.setStreamEndListener(() -> mMainHandler.post(() ->
                     onStreamEnded(videoStream, false)));
             mVideoPlayer.setOnMetadataAvailableListener((width, height, orientation, flipped) ->
@@ -933,6 +941,16 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         mPreparedVideoStream = videoStream;
         if (mIsPlaying) {
             playStream();
+        }
+    }
+
+    /** Gives the stream's video player the surface to decode onto, if it is waiting for one. */
+    @RequiresApi(18)
+    @UiThread
+    private void giveStreamSurface(@NonNull SurfaceTexture texture) {
+        VideoPlayer videoPlayer = mVideoPlayer;
+        if (videoPlayer != null) {
+            videoPlayer.setSurface(new Surface(texture));
         }
     }
 
@@ -1181,6 +1199,13 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
 
     private boolean playStream() {
         if (DEBUG) Log.d(TAG, "Playing stream");
+        if (mVideoStream != null && mPreparedVideoStream != mVideoStream) {
+            // Nothing reads the stream until it is prepared, which waits for a surface, and a view
+            // can go without one for good. Unread, the stream holds up whatever writes it, and a
+            // transport such as a Nearby payload stops sending anything else. Prepared now, its
+            // video player reads it all the same and holds what it can start from.
+            prepare();
+        }
         if (mAudioPlayer != null) {
             if (DEBUG) Log.d(TAG, "Playing audio stream");
             mAudioPlayer.start();
@@ -1462,6 +1487,31 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         mIsAvailable = false;
         addView(mTextureView = new TextureView(getContext()), 0);
         mTextureView.setSurfaceTextureListener(this);
+        layOutTextureView();
+    }
+
+    /**
+     * Gives the new TextureView now the bounds that the next layout pass would give it.
+     *
+     * <p>A TextureView makes its surface when it is first drawn with a size, and it has no size
+     * until a layout pass reaches it. A parent can hold that pass back. MotionLayout drops every
+     * layout request made during a transition, and the views in between keep theirs pending, so
+     * later requests from below stop short of it as well. A TextureView added then would stay
+     * empty, with no surface, until something else laid the parent out.</p>
+     */
+    @UiThread
+    private void layOutTextureView() {
+        int left = getPaddingLeft();
+        int top = getPaddingTop();
+        int width = getWidth() - left - getPaddingRight();
+        int height = getHeight() - top - getPaddingBottom();
+        if (width <= 0 || height <= 0) {
+            // The view itself is not laid out yet, and the pass that lays it out sizes this too.
+            return;
+        }
+        mTextureView.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
+        mTextureView.layout(left, top, left + width, top + height);
     }
 
     private void onTap() {

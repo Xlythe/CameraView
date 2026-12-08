@@ -9,8 +9,11 @@ import android.util.Log;
 import android.view.Surface;
 
 import androidx.annotation.AnyThread;
+import androidx.annotation.GuardedBy;
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.RestrictTo;
 import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.CameraView;
@@ -44,8 +47,23 @@ public class VideoPlayer {
   private static final int TIMEOUT_USEC = 10000;
   private static final int NO_TIMEOUT = -1;
 
-  /** The surface we're drawing to. */
-  private final Surface mSurface;
+  /**
+   * The most a player holds while it has no surface. Past this it drops what it holds and waits
+   * for the next key frame. One group of pictures at the recorder's defaults, 10 s at 6 Mbit/s,
+   * is 7.5 MB.
+   */
+  static final int MAX_HELD_BYTES = 8 * 1024 * 1024;
+
+  /** Guards the surface, which the main thread hands over while the player's thread reads it. */
+  private final Object mSurfaceLock = new Object();
+
+  /** The surface we're drawing to, or null until one is handed over. */
+  @GuardedBy("mSurfaceLock")
+  @Nullable private Surface mSurface;
+
+  /** Whether the surface was released, after which one handed over is released at once. */
+  @GuardedBy("mSurfaceLock")
+  private boolean mSurfaceReleased;
 
   /** The video stream we're reading from. */
   private final InputStream mInputStream;
@@ -66,8 +84,6 @@ public class VideoPlayer {
   private volatile boolean mIsAlive;
   /** Ensures the input stream is closed exactly once. */
   private final AtomicBoolean mStopped = new AtomicBoolean();
-  /** Ensures the decoder output surface is released only once. */
-  private final AtomicBoolean mSurfaceReleased = new AtomicBoolean();
 
   /** The background thread playing video for us. */
   private volatile Thread mThread;
@@ -80,6 +96,49 @@ public class VideoPlayer {
   public VideoPlayer(Surface surface, InputStream inputStream) {
     this.mSurface = surface;
     this.mInputStream = inputStream;
+  }
+
+  /**
+   * A player with nowhere to draw yet. It reads the stream from {@link #start()} all the same,
+   * and decodes once {@link #setSurface} gives it a surface.
+   *
+   * @param inputStream The input stream of the recording.
+   */
+  @RestrictTo(RestrictTo.Scope.LIBRARY)
+  public VideoPlayer(InputStream inputStream) {
+    this(null, inputStream);
+  }
+
+  /**
+   * Gives a player made without a surface the one to decode onto.
+   *
+   * <p>Until then the player reads the stream and holds only what decoding can start from: the
+   * codec configuration and the frames from the last key frame on. What writes the stream is
+   * never held up by a view with nowhere to draw, which can be for good. A transport such as a
+   * Nearby payload stops sending anything else until the stream is read.</p>
+   *
+   * <p>The player releases the surface when it stops. A second surface, or one handed over
+   * after the player stopped, is released at once.</p>
+   */
+  @RestrictTo(RestrictTo.Scope.LIBRARY)
+  @AnyThread
+  public void setSurface(@NonNull Surface surface) {
+    synchronized (mSurfaceLock) {
+      if (mSurface == null && !mSurfaceReleased) {
+        mSurface = surface;
+        return;
+      }
+    }
+    surface.release();
+  }
+
+  /** The surface to decode onto, or null while there is none. */
+  @AnyThread
+  @Nullable
+  private Surface surface() {
+    synchronized (mSurfaceLock) {
+      return mSurfaceReleased ? null : mSurface;
+    }
   }
 
   public void setStreamEndListener(@Nullable VideoPlayer.StreamEndListener listener) {
@@ -141,29 +200,45 @@ public class VideoPlayer {
                     listener.onMetadataAvailable(header.getWidth(), header.getHeight(), orientationFixed ? 0 : header.getOrientation(), header.isFlipped());
                   }
 
-                  // The decoder learns the rest of the format from the first frame, which holds
-                  // the encoder's configuration.
-                  VideoFrame dataFrame = readFrame();
-                  MediaCodec decoder = startDecoder(format, dataFrame);
-                  if (decoder == null) {
-                    return;
-                  }
-                  Log.d(TAG, "Started playing video");
-
-                  while (isPlaying() && !isEndOfStream(dataFrame.getFlags())) {
-                    // MediaCodec will consume data through #queueInputBuffer,
-                    // while transforming/caching the data in the output buffer.
-                    // MediaCodec only draws to the surface after calling
-                    // #releaseOutputBuffer(..., true).
-                    // Before we start writing more data into the input buffer,
-                    // we must first make sure the output buffer is drained
-                    // so that we have space to write.
-                    drainOutputBuffer(decoder);
-
-                    // Now that we have space, we can write the next few bytes.
+                  // Frames wait here while there is no surface, so the stream is read either way.
+                  HeldFrames held = new HeldFrames();
+                  MediaCodec decoder = null;
+                  VideoFrame dataFrame;
+                  do {
                     dataFrame = readFrame();
-                    queueFrame(decoder, dataFrame);
-                  }
+                    if (decoder != null) {
+                      // MediaCodec will consume data through #queueInputBuffer,
+                      // while transforming/caching the data in the output buffer.
+                      // MediaCodec only draws to the surface after calling
+                      // #releaseOutputBuffer(..., true).
+                      // Before we start writing more data into the input buffer,
+                      // we must first make sure the output buffer is drained
+                      // so that we have space to write.
+                      drainOutputBuffer(decoder);
+
+                      // Now that we have space, we can write the next few bytes.
+                      queueFrame(decoder, dataFrame);
+                      continue;
+                    }
+
+                    held.add(dataFrame);
+                    Surface surface = surface();
+                    if (surface == null || !held.canStart()) {
+                      continue;
+                    }
+                    // The decoder learns the rest of the format from the first frame, which
+                    // holds the encoder's configuration.
+                    List<VideoFrame> frames = held.take();
+                    decoder = startDecoder(format, surface, frames.get(0));
+                    if (decoder == null) {
+                      return;
+                    }
+                    Log.d(TAG, "Started playing video");
+                    for (VideoFrame frame : frames.subList(1, frames.size())) {
+                      drainOutputBuffer(decoder);
+                      queueFrame(decoder, frame);
+                    }
+                  } while (isPlaying() && !isEndOfStream(dataFrame.getFlags()));
                 } catch (IOException | IllegalArgumentException | IllegalStateException e) {
                   Log.e(TAG, "Exception with playing video stream", e);
                 } finally {
@@ -192,7 +267,8 @@ public class VideoPlayer {
    */
   @WorkerThread
   @Nullable
-  private MediaCodec startDecoder(MediaFormat format, VideoFrame firstFrame) throws IOException {
+  private MediaCodec startDecoder(MediaFormat format, Surface surface, VideoFrame firstFrame)
+          throws IOException {
     Exception failure = null;
     for (String name : decoderNames()) {
       try {
@@ -206,7 +282,7 @@ public class VideoPlayer {
           }
           decoder = MediaCodec.createByCodecName(name);
           mDecoder = decoder;
-          decoder.configure(format, mSurface, null, 0);
+          decoder.configure(format, surface, null, 0);
           decoder.start();
         }
         queueFrame(decoder, firstFrame);
@@ -395,8 +471,13 @@ public class VideoPlayer {
       }
       Log.d(TAG, "Stopped playing video");
     }
-    if (mSurfaceReleased.compareAndSet(false, true)) {
-      mSurface.release();
+    Surface surface;
+    synchronized (mSurfaceLock) {
+      surface = mSurfaceReleased ? null : mSurface;
+      mSurfaceReleased = true;
+    }
+    if (surface != null) {
+      surface.release();
     }
     closeDecoder();
   }
@@ -418,6 +499,79 @@ public class VideoPlayer {
 
   private boolean isEndOfStream(int flags) {
     return (flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+  }
+
+  /**
+   * The frames read while there is no surface to decode them onto: the latest codec
+   * configuration, and the frames from the last key frame on, where decoding can begin.
+   *
+   * <p>Until anything is dropped it holds the stream from its start, so a surface that comes
+   * soon after the stream, as a view's usually does, misses nothing.</p>
+   */
+  @WorkerThread
+  private static final class HeldFrames {
+    /** The latest codec configuration, which the decoder takes first; null until one comes. */
+    @Nullable private VideoFrame mConfig;
+
+    /** The frames from the last key frame on, or from the stream's start until one comes. */
+    private final List<VideoFrame> mFrames = new ArrayList<>();
+
+    /** How many bytes of frame data {@link #mFrames} holds. */
+    private int mBytes;
+
+    /** Whether {@link #mFrames} begins with a key frame. */
+    private boolean mFromKeyFrame;
+
+    /** Whether frames were dropped, after which only a key frame can begin the decoding. */
+    private boolean mDropped;
+
+    /** Holds a frame, dropping whatever it makes useless or what no longer fits. */
+    void add(VideoFrame frame) {
+      int flags = frame.getFlags();
+      if ((flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+        mConfig = frame;
+        return;
+      }
+      if ((flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
+        // Decoding can begin here, so nothing before it is needed.
+        clearFrames();
+        mFromKeyFrame = true;
+      } else if (mDropped && !mFromKeyFrame) {
+        // Its reference frame was dropped, so it cannot be decoded.
+        return;
+      }
+      int size = frame.getData().length;
+      if (mBytes + size > MAX_HELD_BYTES) {
+        clearFrames();
+        mDropped = true;
+        return;
+      }
+      mFrames.add(frame);
+      mBytes += size;
+    }
+
+    /** Whether a decoder can start from what is held. */
+    boolean canStart() {
+      return mFromKeyFrame || (!mDropped && (mConfig != null || !mFrames.isEmpty()));
+    }
+
+    /** Hands over what is held, the configuration first, and holds nothing more. */
+    List<VideoFrame> take() {
+      List<VideoFrame> frames = new ArrayList<>(mFrames.size() + 1);
+      if (mConfig != null) {
+        frames.add(mConfig);
+      }
+      frames.addAll(mFrames);
+      mConfig = null;
+      clearFrames();
+      return frames;
+    }
+
+    private void clearFrames() {
+      mFrames.clear();
+      mBytes = 0;
+      mFromKeyFrame = false;
+    }
   }
 
   public interface OnMetadataAvailableListener {
