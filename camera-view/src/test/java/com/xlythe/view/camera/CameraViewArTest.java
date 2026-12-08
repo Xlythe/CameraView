@@ -49,6 +49,9 @@ import java.util.concurrent.TimeUnit;
         ShadowFrameSurfaceTexture.class,
         ShadowRecordingGles20.class})
 public class CameraViewArTest {
+    /** The name the Camera2 backend, AR's among them, gives the thread that draws through GL. */
+    private static final String CAMERA2_RENDERER = "CameraViewCamera2Renderer";
+
     private CameraView cameraView;
     private FakeArTracker tracker;
     private final List<CameraView.ArTracking> tracking = new ArrayList<>();
@@ -202,6 +205,36 @@ public class CameraViewArTest {
         assertEquals("leaving twice is leaving once", 1, tracker.closeCount());
     }
 
+    /**
+     * A renderer set while AR holds a closed camera starts nothing, not in AR and not in the app's
+     * camera given back after it. That camera brings the renderer up as it opens, and nothing is
+     * left running once it closes.
+     */
+    @Test
+    public void aRendererSetDuringArWaitsForTheCameraToOpen() {
+        int renderersBefore = threadsNamed(CAMERA2_RENDERER);
+        assertTrue(cameraView.enterAr(listener));
+        cameraView.setFrameRenderer(new NothingRenderer());
+        idle();
+        assertEquals("a closed AR camera starts no renderer",
+                renderersBefore, threadsNamed(CAMERA2_RENDERER));
+
+        cameraView.exitAr();
+        awaitCloses(1);
+        assertTrue("nor does the app's camera, given back closed",
+                awaitThreadsNamed(CAMERA2_RENDERER, renderersBefore));
+
+        cameraView.open();
+        idle();
+        assertEquals("opening brings the renderer up",
+                renderersBefore + 1, threadsNamed(CAMERA2_RENDERER));
+
+        cameraView.close();
+        idle();
+        assertTrue("and closing takes it down",
+                awaitThreadsNamed(CAMERA2_RENDERER, renderersBefore));
+    }
+
     /** AR that stops on its own gives the camera back and says so. */
     @Test
     public void arThatStopsGivesTheCameraBack() {
@@ -263,6 +296,33 @@ public class CameraViewArTest {
 
     private static void idle() {
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+    }
+
+    private static int threadsNamed(@NonNull String name) {
+        int count = 0;
+        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+            if (name.equals(thread.getName()) && thread.isAlive()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * @return whether no more than {@code count} threads of the name run once they have had
+     *     time to end, since a stopped render thread quits rather than dies
+     */
+    private static boolean awaitThreadsNamed(@NonNull String name, int count) {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        while (threadsNamed(name) > count && System.nanoTime() < end) {
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        return threadsNamed(name) <= count;
     }
 
     /**
