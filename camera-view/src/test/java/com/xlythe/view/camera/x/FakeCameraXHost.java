@@ -8,7 +8,12 @@ import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.view.ViewGroup;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.WorkerThread;
 import androidx.camera.camera2.impl.DisplayInfoManager;
+import androidx.camera.core.CameraXConfig;
+import androidx.camera.core.ExperimentalRetryPolicy;
+import androidx.camera.core.RetryPolicy;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.camera.video.internal.utils.CodecUtil;
 
@@ -24,6 +29,7 @@ import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowPackageManager;
 
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -53,6 +59,9 @@ public final class FakeCameraXHost {
 
     private static boolean sConfigured;
 
+    /** How many CameraX starts have failed an attempt in this process, for a test to wait on. */
+    private static final AtomicInteger sFailedAttempts = new AtomicInteger();
+
     private final ActivityController<Activity> mController;
     private final HostedCameraView mCameraView;
 
@@ -75,6 +84,14 @@ public final class FakeCameraXHost {
     }
 
     public FakeCameraXHost() {
+        this(() -> {});
+    }
+
+    /**
+     * @param beforeCameraX changes the fake device once it is set up, before the view starts
+     *     CameraX, which looks at the device as it starts
+     */
+    public FakeCameraXHost(@NonNull Runnable beforeCameraX) {
         Context application = org.robolectric.RuntimeEnvironment.getApplication();
         ShadowPackageManager packageManager = Shadows.shadowOf(application.getPackageManager());
         packageManager.setSystemFeature(PackageManager.FEATURE_CAMERA_ANY, true);
@@ -83,6 +100,7 @@ public final class FakeCameraXHost {
         FakeCamera2.addBackAndFrontCameras(application);
         addVideoEncoder();
         configureOnce();
+        beforeCameraX.run();
 
         mController = Robolectric.buildActivity(Activity.class).setup();
         Activity activity = mController.get();
@@ -179,8 +197,64 @@ public final class FakeCameraXHost {
             return;
         }
         sConfigured = true;
-        ProcessCameraProvider.configureInstance(
-                androidx.camera.camera2.Camera2Config.defaultConfig());
+        ProcessCameraProvider.configureInstance(configWithWallClockRetry());
+    }
+
+    /** CameraX's default configuration, retrying a start that failed on the wall clock. */
+    @androidx.annotation.OptIn(markerClass = ExperimentalRetryPolicy.class)
+    private static CameraXConfig configWithWallClockRetry() {
+        return CameraXConfig.Builder.fromConfig(
+                        androidx.camera.camera2.Camera2Config.defaultConfig())
+                .setCameraProviderInitRetryPolicy(new WallClockRetryPolicy())
+                .build();
+    }
+
+    /**
+     * Retries a CameraX start that failed after a wait on the wall clock.
+     *
+     * <p>CameraX waits between attempts by posting the next one to its scheduler's looper, whose
+     * clock Robolectric holds still. A start that failed once never tried again, and the test
+     * waited out its deadline for a camera that wasn't coming. This policy waits on the thread
+     * the attempt failed on, which has nothing else to do while CameraX starts. It then has the
+     * next attempt posted with no delay. It gives up after {@link #GIVE_UP_MILLIS}, and at once
+     * on a configuration that can't work, as CameraX's own policy does.</p>
+     */
+    @ExperimentalRetryPolicy
+    private static final class WallClockRetryPolicy implements RetryPolicy {
+        /** How long a failed attempt waits before the next one. */
+        private static final long RETRY_DELAY_MILLIS = 100;
+        /** How long after the first failure the attempts go on before the start fails. */
+        private static final long GIVE_UP_MILLIS = 5_000;
+
+        /**
+         * When the current start's first attempt failed, in wall-clock milliseconds, or 0
+         * before then. Only read and written on CameraX's camera executor.
+         */
+        private long mFirstFailureMillis;
+
+        @NonNull
+        @Override
+        @WorkerThread
+        public RetryConfig onRetryDecisionRequested(@NonNull ExecutionState executionState) {
+            sFailedAttempts.incrementAndGet();
+            if (executionState.getStatus() == ExecutionState.STATUS_CONFIGURATION_FAIL) {
+                return RetryConfig.NOT_RETRY;
+            }
+            long now = System.currentTimeMillis();
+            if (executionState.getNumOfAttempts() <= 1) {
+                mFirstFailureMillis = now;
+            }
+            if (now - mFirstFailureMillis >= GIVE_UP_MILLIS) {
+                return RetryConfig.NOT_RETRY;
+            }
+            try {
+                Thread.sleep(RETRY_DELAY_MILLIS);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                return RetryConfig.NOT_RETRY;
+            }
+            return new RetryConfig.Builder().setRetryDelayInMillis(0).build();
+        }
     }
 
     /**
@@ -244,6 +318,11 @@ public final class FakeCameraXHost {
             Thread.currentThread().interrupt();
             throw new AssertionError(error);
         }
+    }
+
+    /** How many attempts to start CameraX have failed in this process. */
+    public static int failedStartAttempts() {
+        return sFailedAttempts.get();
     }
 
     public HostedCameraView getCameraView() {
