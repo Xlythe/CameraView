@@ -419,10 +419,18 @@ public class ApiSurfaceResourceTest {
         return count;
     }
 
+    /**
+     * Waits for the threads to end, running the main thread meanwhile, as an app's runs: a
+     * stream's thread gives its surface back through the main thread as it ends, and waits for
+     * that, so a main thread left idle holds it until the wait gives up.
+     */
     private static boolean awaitThreads(String name, int expected) throws InterruptedException {
         for (long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS);
                 System.nanoTime() < deadline; ) {
+            idle();
             if (threadsNamed(name) <= expected) {
+                // Once more, for what the last of them handed the main thread as it ended.
+                idle();
                 return true;
             }
             Thread.sleep(10);
