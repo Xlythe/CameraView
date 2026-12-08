@@ -8,9 +8,14 @@ import static org.junit.Assert.assertTrue;
 import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.media.MediaMetadataRetriever;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.rule.GrantPermissionRule;
@@ -37,9 +42,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * A recording asked for without the microphone permission, on every backend: the camera stays
- * open and goes on taking pictures (#529). Camera2 and the old API refuse the recording, saying
- * which permission is missing. CameraX records the picture alone.
+ * A recording asked for without the microphone permission, on every backend. A recording with
+ * sound is refused, saying which permission is missing, and the camera stays open and goes on
+ * taking pictures (#529, #538). A time-lapse records no sound, so it goes ahead: its file plays
+ * and has no audio track.
  *
  * <p>Runs only with the permission revoked, which a test can't do to its own running process:
  * {@code adb shell pm revoke com.xlythe.view.camera.test android.permission.RECORD_AUDIO} after
@@ -52,8 +58,14 @@ public final class RecordingWithoutTheMicrophoneDeviceTest {
     /** How long the camera has to open, and a capture to be reported. */
     private static final long TIMEOUT_SECONDS = 30;
 
-    /** How long a recording CameraX makes runs before it is stopped. */
+    /** How long a recording that isn't refused runs before it is stopped. */
     private static final long RECORD_MILLIS = 2_000;
+
+    /** How many times faster than it was recorded the time-lapse plays. */
+    private static final int TIME_LAPSE_SPEED = 10;
+
+    /** How long the time-lapse is recorded for: long enough to keep a couple of dozen frames. */
+    private static final long TIME_LAPSE_MILLIS = 8_000;
 
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
@@ -104,21 +116,15 @@ public final class RecordingWithoutTheMicrophoneDeviceTest {
                      ActivityScenario.launch(CameraTestActivity.class)) {
             CameraView camera = open(scenario, closes);
             try {
-                CaptureResult recording = record(camera, video);
+                CaptureResult recording = record(camera, video, RECORD_MILLIS);
                 Log.i(TAG, backend + " recording: " + recording);
-                if (backend == CameraView.Backend.CAMERA_X) {
-                    assertTrue("CameraX records the picture alone: " + recording,
-                            recording instanceof CaptureResult.Success
-                                    || isEmptyOnAnEmulator(recording));
-                } else {
-                    assertTrue(backend + " refuses the recording: " + recording,
-                            recording instanceof CaptureResult.Failure);
-                    CameraError error = ((CaptureResult.Failure) recording).getError();
-                    assertTrue(backend + " says why: " + error,
-                            error instanceof CameraError.PermissionDenied);
-                    assertEquals(Manifest.permission.RECORD_AUDIO,
-                            ((CameraError.PermissionDenied) error).getPermission());
-                }
+                assertTrue(backend + " refuses the recording: " + recording,
+                        recording instanceof CaptureResult.Failure);
+                CameraError error = ((CaptureResult.Failure) recording).getError();
+                assertTrue(backend + " says why: " + error,
+                        error instanceof CameraError.PermissionDenied);
+                assertEquals(Manifest.permission.RECORD_AUDIO,
+                        ((CameraError.PermissionDenied) error).getPermission());
 
                 assertTrue(backend + " stays open", onMain(camera::isOpen));
                 CaptureResult taken = takePicture(camera, picture);
@@ -135,17 +141,61 @@ public final class RecordingWithoutTheMicrophoneDeviceTest {
         }
     }
 
-    /** Starts a recording, stops it after a while if it is still going, and returns its report. */
+    /**
+     * A time-lapse, which records no sound, records without the permission: the file has frames
+     * that decode and no audio track, and the camera stays open.
+     */
+    @Test
+    public void aTimeLapseRecordsWithoutSound() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        File video = File.createTempFile("nomic", ".mp4", context.getCacheDir());
+        AtomicInteger closes = new AtomicInteger();
+        try (ActivityScenario<CameraTestActivity> scenario =
+                     ActivityScenario.launch(CameraTestActivity.class)) {
+            CameraView camera = open(scenario, closes);
+            try {
+                onMain(() -> camera.setTimeLapseSpeed(TIME_LAPSE_SPEED));
+                CaptureResult recording = record(camera, video, TIME_LAPSE_MILLIS);
+                Log.i(TAG, backend + " time-lapse: " + recording);
+                assertTrue(backend + " records the time-lapse: " + recording,
+                        recording instanceof CaptureResult.Success);
+
+                int frames = videoFrames(video);
+                int audioTracks = audioTracks(video);
+                Bitmap frame = firstFrame(video);
+                Log.i(TAG, backend + " time-lapse file: " + video.length() + " bytes, " + frames
+                        + " frames, " + audioTracks + " audio tracks, first frame "
+                        + (frame == null ? "none" : frame.getWidth() + "x" + frame.getHeight()));
+                assertTrue(backend + " wrote frames", frames > 0);
+                assertNotNull(backend + "'s first frame decodes", frame);
+                assertEquals(backend + " wrote no sound", 0, audioTracks);
+                assertTrue(backend + " stays open", onMain(camera::isOpen));
+                assertEquals(backend + " never closed", 0, closes.get());
+            } finally {
+                scenario.onActivity(activity -> {
+                    activity.getCameraView().setTimeLapseSpeed(1);
+                    activity.getCameraView().close();
+                });
+            }
+        } finally {
+            video.delete();
+        }
+    }
+
+    /**
+     * Starts a recording, stops it after {@code recordMillis} if it is still going, and returns
+     * its report.
+     */
     @NonNull
-    private CaptureResult record(@NonNull CameraView camera, @NonNull File file)
-            throws Exception {
+    private CaptureResult record(@NonNull CameraView camera, @NonNull File file,
+            long recordMillis) throws Exception {
         CountDownLatch reported = new CountDownLatch(1);
         AtomicReference<CaptureResult> result = new AtomicReference<>();
         onMain(() -> camera.startRecording(file, captured -> {
             result.set(captured);
             reported.countDown();
         }));
-        if (!reported.await(RECORD_MILLIS, TimeUnit.MILLISECONDS)) {
+        if (!reported.await(recordMillis, TimeUnit.MILLISECONDS)) {
             onMain(() -> {
                 if (camera.isRecording()) {
                     camera.stopRecording();
@@ -176,16 +226,57 @@ public final class RecordingWithoutTheMicrophoneDeviceTest {
         return captured;
     }
 
-    /**
-     * Whether an emulator's software encoder gave CameraX nothing to write, which is the
-     * encoder's limit rather than the library's, as in RecordingLimitDeviceTest.
-     */
-    private boolean isEmptyOnAnEmulator(@NonNull CaptureResult result) {
-        if (!DeviceState.isEmulator() || !(result instanceof CaptureResult.Failure)) {
-            return false;
+    /** How many samples the file's video track holds, or 0 if it has none. */
+    private static int videoFrames(@NonNull File file) throws Exception {
+        MediaExtractor extractor = new MediaExtractor();
+        try {
+            extractor.setDataSource(file.getAbsolutePath());
+            for (int i = 0; i < extractor.getTrackCount(); i++) {
+                String mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+                if (mime != null && mime.startsWith("video/")) {
+                    extractor.selectTrack(i);
+                    int frames = 0;
+                    while (extractor.getSampleTime() >= 0) {
+                        frames++;
+                        extractor.advance();
+                    }
+                    return frames;
+                }
+            }
+            return 0;
+        } finally {
+            extractor.release();
         }
-        String error = String.valueOf(((CaptureResult.Failure) result).getError());
-        return error.contains("error 8") || error.contains("no file");
+    }
+
+    /** How many audio tracks the file holds. */
+    private static int audioTracks(@NonNull File file) throws Exception {
+        MediaExtractor extractor = new MediaExtractor();
+        try {
+            extractor.setDataSource(file.getAbsolutePath());
+            int audio = 0;
+            for (int i = 0; i < extractor.getTrackCount(); i++) {
+                String mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+                if (mime != null && mime.startsWith("audio/")) {
+                    audio++;
+                }
+            }
+            return audio;
+        } finally {
+            extractor.release();
+        }
+    }
+
+    /** The file's first frame, decoded, or null if none decodes. */
+    @Nullable
+    private static Bitmap firstFrame(@NonNull File file) throws Exception {
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            retriever.setDataSource(file.getAbsolutePath());
+            return retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+        } finally {
+            retriever.release();
+        }
     }
 
     /**

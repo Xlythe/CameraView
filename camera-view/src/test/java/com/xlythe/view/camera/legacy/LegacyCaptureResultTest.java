@@ -254,6 +254,25 @@ public class LegacyCaptureResultTest {
         picture.awaitSuccess();
     }
 
+    /**
+     * A time-lapse records no sound, so a recorder that refuses the microphone records it, as
+     * every backend does (#538).
+     */
+    @Test
+    @Config(shadows = ShadowMicrophoneRefusingMediaRecorder.class)
+    public void aTimeLapseRecordsWithoutTheMicrophone() throws Exception {
+        openCamera();
+        shadowOf(context).denyPermissions(Manifest.permission.RECORD_AUDIO);
+        cameraView.setTimeLapseSpeed(8);
+        CaptureResultRecorder recorder = new CaptureResultRecorder();
+
+        startRecording(folder.newFile("a.mp4"), recorder);
+        idle();
+
+        assertTrue("the time-lapse records: " + recorder.results(), cameraView.isRecording());
+        assertTrue(recorder.results().isEmpty());
+    }
+
     /** A recording asked of a closed camera is called off, as a picture is. */
     @Test
     public void aRecordingOfAClosedCameraIsCancelled() throws Exception {
