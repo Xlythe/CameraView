@@ -529,7 +529,7 @@ public class Camera2Module extends ICameraModule {
             // Gone either way: no longer wanted, or wanted with a context of the other kind,
             // since only the library's own renderers are drawn in the one that takes HDR.
             mEffect = null;
-            running.stop();
+            stopOnceUndrawn(running);
         }
         if (wanted) {
             FrameRenderThread effect = new FrameRenderThread("CameraViewCamera2Renderer");
@@ -553,6 +553,33 @@ public class Camera2Module extends ICameraModule {
         // going to the outgoing session, which has the other output.
         mAwaitingStillSession = true;
         return true;
+    }
+
+    /**
+     * Stops an effect no longer wanted once no camera session draws into its input: after the
+     * session swap that drops it has stopped the session before on the closing thread, or at once
+     * where no session is running.
+     */
+    @MainThread
+    private void stopOnceUndrawn(@NonNull FrameRenderThread effect) {
+        if (mCaptureSession == null && mRetirement == null) {
+            effect.stop();
+        } else {
+            mLeavingEffects.add(effect);
+        }
+    }
+
+    /** Stops the effects that waited for the camera session drawing into them to stop. */
+    @MainThread
+    private void stopLeavingEffects() {
+        if (mLeavingEffects.isEmpty()) {
+            return;
+        }
+        List<FrameRenderThread> effects = new ArrayList<>(mLeavingEffects);
+        mLeavingEffects.clear();
+        for (FrameRenderThread effect : effects) {
+            effect.stop();
+        }
     }
 
     /** Whether the frames have to go through GL, which they do while anything draws them. */
@@ -1010,6 +1037,20 @@ public class Camera2Module extends ICameraModule {
     private Session mNextSession;
 
     /**
+     * The session the camera is moving on from while its camera session stops on the closing
+     * thread, or null. {@link #mNextSession} is built once it is done. Main thread only.
+     */
+    @Nullable
+    private Retirement mRetirement;
+
+    /**
+     * Effects no longer wanted that a camera session may still be drawing into, each stopped once
+     * that session has stopped, as the session's own surfaces are released. Main thread only.
+     */
+    @NonNull
+    private final List<FrameRenderThread> mLeavingEffects = new ArrayList<>();
+
+    /**
      * The currently active session. See {@link PictureSession} and {@link VideoSession}.
      */
     @Nullable
@@ -1179,6 +1220,14 @@ public class Camera2Module extends ICameraModule {
 
     /** How long a capture waits for the session its format needs before it is failed. */
     private static final long PENDING_PICTURE_TIMEOUT_MILLIS = 5000;
+
+    /**
+     * How long the next session waits for the one before it to stop its captures. A HAL whose
+     * abort never returns would otherwise leave the camera with no session; going on is safe, as
+     * a new camera session closes the one before it.
+     */
+    @VisibleForTesting
+    static final long RETIRE_TIMEOUT_MILLIS = 1000;
 
     /**
      * How long a new session's auto-exposure and white balance have to settle before a hold keeps
@@ -1412,7 +1461,17 @@ public class Camera2Module extends ICameraModule {
         // A session asked for now is newer than one still waiting for the session before it to
         // close: a recording started as a stream comes or goes, say, outranks the session the
         // stream asked for.
+        Session waiting = mNextSession;
         mNextSession = null;
+        if (waiting != null && waiting != requested) {
+            closeSession(waiting);
+        }
+        if (mRetirement != null && mIsOpen && mCameraDevice != null) {
+            // The session before is still letting go of the surfaces this one may want, such as
+            // the preview's, so this one waits for it.
+            mNextSession = requested;
+            return;
+        }
         if (mIsOpen && mCameraDevice == null && mSessionAfterReopen != null) {
             // The camera is closing to open again for a session; this newer one takes its place,
             // as it would have followed it on a camera that stays open.
@@ -1443,19 +1502,10 @@ public class Camera2Module extends ICameraModule {
                     && (session instanceof ExtensionSession
                             || mActiveSession instanceof ExtensionSession
                             || mRegisteringSession instanceof ExtensionSession));
-            if (mCaptureSession != null) {
-                mCaptureSession.stopRepeating();
-                // Aborting gets the next session configured sooner, but on a few phones it
-                // crashes the camera, so there the old session finishes its captures first.
-                if (!Camera2Quirks.ABORT_CAPTURES_CRASHES.matches(getCameraCharacteristics())) {
-                    try {
-                        mCaptureSession.abortCaptures();
-                    } catch (CameraAccessException | RuntimeException e) {
-                        Log.e(TAG, "Failed to abort captures", e);
-                    }
-                }
-                mCaptureSession.close();
-                mCaptureSession = null;
+            CameraCaptureSession captureSession = mCaptureSession;
+            mCaptureSession = null;
+            List<Session> retired = new ArrayList<>(2);
+            if (captureSession != null) {
                 hasPreviousState = true;
             }
             if (mRegisteringSession != null) {
@@ -1465,7 +1515,7 @@ public class Camera2Module extends ICameraModule {
                 session.setMeteringRectangle(mRegisteringSession.getMeteringRectangle());
                 session.setCropRegion(mRegisteringSession.getCropRegion());
 
-                mRegisteringSession.close();
+                retired.add(mRegisteringSession);
                 mRegisteringSession = null;
                 hasPreviousState = true;
             }
@@ -1474,22 +1524,20 @@ public class Camera2Module extends ICameraModule {
                 session.setMeteringRectangle(mActiveSession.getMeteringRectangle());
                 session.setCropRegion(mActiveSession.getCropRegion());
 
-                mActiveSession.close();
+                retired.add(mActiveSession);
                 mActiveSession = null;
                 hasPreviousState = true;
             }
             if (hasPreviousState) {
-                if (Camera2Quirks.reopensForNewSession(getCameraCharacteristics(), photoMode)) {
-                    reopenFor(session);
-                } else {
+                boolean reopen = Camera2Quirks.reopensForNewSession(getCameraCharacteristics(),
+                        photoMode);
+                if (!reopen) {
                     mNextSession = session;
-                    mHandler.post(() -> {
-                        if (mNextSession != session) {
-                            closeSession(session);
-                            return;
-                        }
-                        setSession(session);
-                    });
+                }
+                // Before reopening, so the device closes after the camera session it ran.
+                retire(captureSession, retired);
+                if (reopen) {
+                    reopenFor(session);
                 }
                 return;
             }
@@ -1580,6 +1628,106 @@ public class Camera2Module extends ICameraModule {
                 return;
             }
             failSession(session, null, "Failed to create capture session", e);
+        }
+    }
+
+    /**
+     * Lets go of the sessions the camera is moving on from. Their camera session stops its
+     * captures and closes on the closing thread, where aborting them waits for the HAL to flush,
+     * which took up to a tenth of a second on the main thread. The sessions' own surfaces are
+     * released back here once it has, as the camera may draw into them until then, and then
+     * {@link #mNextSession} is built.
+     */
+    @MainThread
+    private void retire(@Nullable CameraCaptureSession captureSession,
+            @NonNull List<Session> sessions) {
+        Retirement retirement = new Retirement(sessions);
+        mRetirement = retirement;
+        mHandler.postDelayed(retirement, RETIRE_TIMEOUT_MILLIS);
+        // Aborting gets the next session configured sooner, but on a few phones it crashes the
+        // camera, so there the old session finishes its captures first.
+        boolean abort = captureSession != null
+                && !Camera2Quirks.ABORT_CAPTURES_CRASHES.matches(getCameraCharacteristics());
+        DeviceCloser.retire(captureSession, abort, () -> mHandler.post(retirement::finish));
+    }
+
+    /**
+     * Runs once the sessions being retired have let go of their surfaces, and at once when none
+     * are: when a surface the camera drew into may be closed by whoever owns it.
+     */
+    @MainThread
+    private void runOnceRetired(@NonNull Runnable released) {
+        Retirement retirement = mRetirement;
+        if (retirement == null) {
+            released.run();
+        } else {
+            retirement.mAfter.add(released);
+        }
+    }
+
+    /** Builds the session that waited for the one before it, if one still waits. */
+    @MainThread
+    private void startNextSession() {
+        Session next = mNextSession;
+        if (next == null) {
+            return;
+        }
+        mNextSession = null;
+        setSession(next);
+    }
+
+    /**
+     * Sessions the camera has moved on from, released once their camera session has stopped on
+     * the closing thread, or once {@link #RETIRE_TIMEOUT_MILLIS} has passed, whichever is first.
+     * As a {@link Runnable}, the timeout.
+     */
+    private final class Retirement implements Runnable {
+        /** The sessions whose surfaces the stopping camera session drew into. */
+        @NonNull
+        private final List<Session> mSessions;
+        /** What waits for the surfaces to be let go of, run once they are. */
+        @NonNull
+        final List<Runnable> mAfter = new ArrayList<>();
+        /** Whether {@link #finish} has run, after which neither the timeout nor the thread do. */
+        private boolean mFinished;
+
+        Retirement(@NonNull List<Session> sessions) {
+            mSessions = sessions;
+        }
+
+        @MainThread
+        @Override
+        public void run() {
+            if (!mFinished) {
+                Log.w(TAG, "The last session's captures did not stop within "
+                        + RETIRE_TIMEOUT_MILLIS + " ms; going on without them");
+                finish();
+            }
+        }
+
+        /** Releases the sessions and builds the one waiting for them. */
+        @MainThread
+        void finish() {
+            if (mFinished) {
+                return;
+            }
+            mFinished = true;
+            mHandler.removeCallbacks(this);
+            if (mRetirement == this) {
+                mRetirement = null;
+            }
+            // Before the sessions, as an effect draws into surfaces they own, such as a
+            // recording's.
+            stopLeavingEffects();
+            for (Session session : mSessions) {
+                closeSession(session);
+            }
+            for (Runnable after : mAfter) {
+                after.run();
+            }
+            if (mRetirement == null) {
+                startNextSession();
+            }
         }
     }
 
@@ -2271,6 +2419,10 @@ public class Camera2Module extends ICameraModule {
     }
 
     private void closeCameraResources() {
+        if (mRetirement == null) {
+            // Before the session, as the current effect is in close().
+            stopLeavingEffects();
+        }
         CameraCaptureSession captureSession = mCaptureSession;
         Session registeringSession = mRegisteringSession;
         Session activeSession = mActiveSession;
@@ -2346,11 +2498,18 @@ public class Camera2Module extends ICameraModule {
      * going from under it puts the device in error. Its close no longer waits on that, but the
      * error is still logged and reported to a device being let go. If onClosed never comes, as
      * from a stalled HAL, it runs after {@link #CLOSE_WAIT_TIMEOUT_MILLIS} anyway.</p>
+     *
+     * <p>A session being retired as the camera closes draws into the texture until it stops, so
+     * that is waited for first.</p>
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     @MainThread
     @Override
     protected void runOnceClosed(@NonNull Runnable closed) {
+        if (mRetirement != null) {
+            runOnceRetired(() -> runOnceClosed(closed));
+            return;
+        }
         CameraDevice closing = mClosingDevice;
         if (closing == null || !isLegacy(characteristicsOf(closing))) {
             closed.run();
@@ -4766,6 +4925,11 @@ public class Camera2Module extends ICameraModule {
                     || isRecordingSession()) {
                 // No session is coming, or none until the recording ends, so a capture waiting for
                 // one goes to the session there is.
+                if (mRetirement == null) {
+                    // Nor is a swap to stop the session drawing into an effect let go of, so the
+                    // effect stops now.
+                    stopLeavingEffects();
+                }
                 mAwaitingStillSession = false;
                 capturePendingPicture();
                 startPendingBurst();
@@ -5576,7 +5740,9 @@ public class Camera2Module extends ICameraModule {
                 setSession(createIdleSession());
             }
         }
-        released.run();
+        // The session the stream was in stops on the closing thread, writing into the stream's
+        // surface until it has.
+        runOnceRetired(released);
     }
 
     void transformPreview(int previewWidth, int previewHeight) throws CameraAccessException {
