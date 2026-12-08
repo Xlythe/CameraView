@@ -21,7 +21,7 @@ import com.xlythe.view.camera.test.R;
  * same suite on the same device reports one backend working and another broken, and the real
  * answer is that nobody woke the phone up.</p>
  */
-public final class CameraTestActivity extends Activity {
+public class CameraTestActivity extends Activity {
     private CameraView cameraView;
 
     @Override
