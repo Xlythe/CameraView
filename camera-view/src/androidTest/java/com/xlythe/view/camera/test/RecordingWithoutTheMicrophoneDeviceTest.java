@@ -36,6 +36,8 @@ import org.junit.runners.Parameterized;
 import java.io.File;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -44,8 +46,8 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * A recording asked for without the microphone permission, on every backend. A recording with
  * sound is refused, saying which permission is missing, and the camera stays open and goes on
- * taking pictures (#529, #538). A time-lapse records no sound, so it goes ahead: its file plays
- * and has no audio track.
+ * taking pictures (#529, #538). A time-lapse or slow motion records no sound, so it goes ahead:
+ * its file plays and has no audio track.
  *
  * <p>Runs only with the permission revoked, which a test can't do to its own running process:
  * {@code adb shell pm revoke com.xlythe.view.camera.test android.permission.RECORD_AUDIO} after
@@ -174,6 +176,52 @@ public final class RecordingWithoutTheMicrophoneDeviceTest {
             } finally {
                 scenario.onActivity(activity -> {
                     activity.getCameraView().setTimeLapseSpeed(1);
+                    activity.getCameraView().close();
+                });
+            }
+        } finally {
+            video.delete();
+        }
+    }
+
+    /**
+     * Slow motion, which records no sound either, records without the permission where the
+     * camera has it: the file has frames that decode and no audio track, and the camera stays
+     * open. Skips where the camera offers no slow motion.
+     */
+    @Test
+    public void aSlowMotionRecordsWithoutSound() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        File video = File.createTempFile("nomic", ".mp4", context.getCacheDir());
+        AtomicInteger closes = new AtomicInteger();
+        try (ActivityScenario<CameraTestActivity> scenario =
+                     ActivityScenario.launch(CameraTestActivity.class)) {
+            CameraView camera = open(scenario, closes);
+            try {
+                List<Integer> rates = onMain(camera::getSupportedSlowMotionFrameRates);
+                Log.i(TAG, backend + " slow-motion rates: " + rates);
+                Assume.assumeFalse(backend + " records no slow motion here", rates.isEmpty());
+                int rate = Collections.max(rates);
+                onMain(() -> camera.setSlowMotionFrameRate(rate));
+                CaptureResult recording = record(camera, video, RECORD_MILLIS);
+                Log.i(TAG, backend + " slow motion at " + rate + " fps: " + recording);
+                assertTrue(backend + " records the slow motion: " + recording,
+                        recording instanceof CaptureResult.Success);
+
+                int frames = videoFrames(video);
+                int audioTracks = audioTracks(video);
+                Bitmap frame = firstFrame(video);
+                Log.i(TAG, backend + " slow-motion file: " + video.length() + " bytes, " + frames
+                        + " frames, " + audioTracks + " audio tracks, first frame "
+                        + (frame == null ? "none" : frame.getWidth() + "x" + frame.getHeight()));
+                assertTrue(backend + " wrote frames", frames > 0);
+                assertNotNull(backend + "'s first frame decodes", frame);
+                assertEquals(backend + " wrote no sound", 0, audioTracks);
+                assertTrue(backend + " stays open", onMain(camera::isOpen));
+                assertEquals(backend + " never closed", 0, closes.get());
+            } finally {
+                scenario.onActivity(activity -> {
+                    activity.getCameraView().setSlowMotionFrameRate(0);
                     activity.getCameraView().close();
                 });
             }
