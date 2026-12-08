@@ -596,8 +596,11 @@ public class Camera2Module extends ICameraModule {
         }
     }
 
-    /** Whether the frames have to go through GL, which they do while anything draws them. */
-    @MainThread
+    /**
+     * Whether the frames have to go through GL, which they do while anything draws them. Asked
+     * from any thread, since what a closed camera offers depends on it.
+     */
+    @AnyThread
     boolean wantsEffect() {
         return effectRenderer() != null || getDrawingTextureProvider() != null;
     }
