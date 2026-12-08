@@ -2,6 +2,7 @@ package com.xlythe.view.camera;
 
 import static org.junit.Assert.assertTrue;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
 
 import org.junit.Test;
@@ -23,7 +24,8 @@ import java.util.Set;
 
 /**
  * Holds every method CameraView adds to View to one threading contract, so that a method added
- * later cannot leave it out. View's own methods, which CameraView overrides, keep View's.
+ * later cannot leave it out. View's own methods, which CameraView overrides, keep View's. A
+ * static method, which touches no view, may say {@code @AnyThread} instead.
  *
  * <p>The annotation is read from the class file, because {@code @MainThread} is kept there but
  * not at runtime, where reflection would look.</p>
@@ -31,9 +33,11 @@ import java.util.Set;
 public class CameraViewThreadContractTest {
     /** How a class file names {@code @MainThread}. */
     private static final String MAIN_THREAD = Type.getDescriptor(MainThread.class);
+    /** How a class file names {@code @AnyThread}. */
+    private static final String ANY_THREAD = Type.getDescriptor(AnyThread.class);
 
     @Test
-    public void everyPublicAndProtectedMethodIsMainThread() throws IOException {
+    public void everyPublicAndProtectedMethodSaysItsThread() throws IOException {
         Annotations annotations = readAnnotations();
         List<String> checked = new ArrayList<>();
         List<String> unannotated = new ArrayList<>();
@@ -46,12 +50,14 @@ public class CameraViewThreadContractTest {
             }
             String name = method.getName() + Type.getMethodDescriptor(method);
             checked.add(name);
-            if (!annotations.onClass && !annotations.methods.contains(name)) {
+            if (!annotations.onClass && !annotations.methods.contains(name)
+                    && !(Modifier.isStatic(modifiers) && annotations.anyThread.contains(name))) {
                 unannotated.add(name);
             }
         }
         assertTrue("found nothing to check", checked.contains("open()V"));
-        assertTrue("not @MainThread: " + unannotated, unannotated.isEmpty());
+        assertTrue("not @MainThread, nor static and @AnyThread: " + unannotated,
+                unannotated.isEmpty());
     }
 
     /** Whether a method overrides one a superclass makes visible to CameraView. */
@@ -71,7 +77,7 @@ public class CameraViewThreadContractTest {
         return false;
     }
 
-    /** Reads which of CameraView's declarations carry {@code @MainThread}. */
+    /** Reads which of CameraView's declarations carry {@code @MainThread} or {@code @AnyThread}. */
     private static Annotations readAnnotations() throws IOException {
         Annotations annotations = new Annotations();
         try (InputStream in = CameraView.class.getResourceAsStream("CameraView.class")) {
@@ -93,6 +99,8 @@ public class CameraViewThreadContractTest {
                                 String annotation, boolean visible) {
                             if (MAIN_THREAD.equals(annotation)) {
                                 annotations.methods.add(name + descriptor);
+                            } else if (ANY_THREAD.equals(annotation)) {
+                                annotations.anyThread.add(name + descriptor);
                             }
                             return null;
                         }
@@ -103,12 +111,15 @@ public class CameraViewThreadContractTest {
         return annotations;
     }
 
-    /** Which of CameraView's declarations carry {@code @MainThread}. */
+    /** Which of CameraView's declarations carry {@code @MainThread} or {@code @AnyThread}. */
     private static final class Annotations {
-        /** Whether the class does, which covers each of its methods. */
+        /** Whether the class carries {@code @MainThread}, which covers each of its methods. */
         boolean onClass;
 
-        /** The methods that do, each as its name followed by its descriptor. */
+        /** The methods that carry {@code @MainThread}, each as its name and descriptor. */
         final Set<String> methods = new HashSet<>();
+
+        /** The methods that carry {@code @AnyThread}, named the same way. */
+        final Set<String> anyThread = new HashSet<>();
     }
 }
