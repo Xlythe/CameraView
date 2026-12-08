@@ -5165,10 +5165,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * or mirror it, which is where a view port crops it to the view's shape, and on a front lens.
      * That processor closes a recording's output on its GL thread, and the thread can be stuck
      * there for good, swapping a frame into an encoder that takes no more. The encoder and the
-     * microphone are then never let go, and every recording after it in the process is silent
+     * microphone are then never let go, and later recordings in the process can get no sound
      * (#521). Our render thread's outputs are closed from the main thread, so a stuck frame holds
-     * up nothing; CameraX then draws nothing itself, so the recording costs the same one GL
-     * pass.</p>
+     * up nothing. Where only the recording needs drawing, CameraX then draws nothing itself, and
+     * the recording costs the same one GL pass.</p>
+     *
+     * <p>Where CameraX shares one stream between the preview and the recording, as it does with
+     * stabilization on a Galaxy S25 Ultra, its sharing node still draws both, so a recording drawn
+     * through ours costs a second pass. That node's processor is the same one, writing straight
+     * into the encoder where nothing of ours is bound, so the reason to draw through ours holds
+     * there too. That it can stick the same way is inferred; it hasn't been seen to.</p>
      *
      * <p>An HDR recording stays on CameraX's processor, which draws every range the camera
      * streams, where ours draws HLG through the library's own renderers alone. So does one beside
