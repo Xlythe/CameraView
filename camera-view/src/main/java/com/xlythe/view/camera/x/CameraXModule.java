@@ -478,6 +478,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable private FrameEffect mTimeLapseHost;
 
     /**
+     * The pipeline an SDR recording is drawn through where CameraX would otherwise draw it through
+     * its own (see {@link #routesRecordingThroughHost}): a render thread with no renderer, up for
+     * as long as the recording's bind. Null otherwise, including while {@link #mFrameEffect} or a
+     * time-lapse draws the recording.
+     */
+    @Nullable private FrameEffect mRecordingHost;
+
+    /**
      * Set once GL has failed here, after which this backend reports no effects and stops trying.
      *
      * <p>Latched rather than retried because the two ways it fails are both properties of the
@@ -1061,6 +1069,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         getView().removeOnAttachStateChangeListener(mAttachStateListener);
         releaseTimeLapseEffect();
+        releaseRecordingHost();
         releaseFrameEffect();
         mLifecycleRegistry.setCurrentState(Lifecycle.State.DESTROYED);
         mState = State.CLOSED;
@@ -5142,15 +5151,27 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * many. With the caller's effect running, the recording is drawn on its thread and through its
      * renderer, and the caller's effect covers the preview alone; without it, the recording gets a
      * render thread of its own with nothing to draw but the camera frame.</p>
+     *
+     * <p>Any other recording CameraX would draw through its own processor is drawn through a
+     * render thread of ours instead: see {@link #routesRecordingThroughHost}.</p>
      */
     @NonNull private List<CameraEffect> reconcileEffects(boolean drawing) {
         CameraEffect pipeline = reconcileFrameEffect(drawing);
         TimeLapse timeLapse = mTimeLapse;
         if (!recordsTimeLapse() || timeLapse == null) {
             releaseTimeLapseEffect();
-            return pipeline == null
-                    ? Collections.emptyList() : Collections.singletonList(pipeline);
+            if (pipeline != null) {
+                releaseRecordingHost();
+                return Collections.singletonList(pipeline);
+            }
+            FrameEffect host = routesRecordingThroughHost() ? ensureRecordingHost() : null;
+            if (host == null) {
+                releaseRecordingHost();
+                return Collections.emptyList();
+            }
+            return Collections.singletonList(host);
         }
+        releaseRecordingHost();
         FrameEffect pipelineEffect = mFrameEffect;
         if (pipelineEffect != null) {
             releaseTimeLapseHost();
@@ -5193,6 +5214,88 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private void releaseTimeLapseHost() {
         FrameEffect host = mTimeLapseHost;
         mTimeLapseHost = null;
+        if (host != null) {
+            host.release();
+        }
+    }
+
+    /**
+     * Whether the recording being bound is drawn through {@link #mRecordingHost}, rather than
+     * through the processor CameraX adds of its own.
+     *
+     * <p>CameraX draws a recording through a GL processor of its own wherever it has to crop it
+     * or mirror it, which is where a view port crops it to the view's shape, and on a front lens.
+     * That processor closes a recording's output on its GL thread, and the thread can be stuck
+     * there for good, swapping a frame into an encoder that takes no more. The encoder and the
+     * microphone are then never let go, and later recordings in the process can get no sound
+     * (#521). Our render thread's outputs are closed from the main thread, so a stuck frame holds
+     * up nothing. Where only the recording needs drawing, CameraX then draws nothing itself, and
+     * the recording costs the same one GL pass.</p>
+     *
+     * <p>Where CameraX shares one stream between the preview and the recording, as it does with
+     * stabilization on a Galaxy S25 Ultra, its sharing node still draws both, so a recording drawn
+     * through ours costs a second pass. That node's processor is the same one, writing straight
+     * into the encoder where nothing of ours is bound, so the reason to draw through ours holds
+     * there too. That it can stick the same way is inferred; it hasn't been seen to.</p>
+     *
+     * <p>An HDR recording stays on CameraX's processor, which draws every range the camera
+     * streams, where ours draws HLG through the library's own renderers alone. So does one beside
+     * another camera, which binds the way it always has.</p>
+     */
+    @MainThread
+    private boolean routesRecordingThroughHost() {
+        VideoCapture<Recorder> videoCapture = mVideoCapture;
+        return videoCapture != null && routesRecordingThroughHost(mBesideOthers,
+                videoCapture.getDynamicRange().getEncoding() == DynamicRange.ENCODING_SDR,
+                mFrontFacing, hasViewPort());
+    }
+
+    /**
+     * {@link #routesRecordingThroughHost()}, from what it rests on.
+     *
+     * @param besideOthers whether the camera is bound beside another one
+     * @param sdr whether the recording is made in SDR
+     * @param frontFacing whether the lens faces the user, which CameraX mirrors the recording for
+     * @param viewPort whether a view port crops the recording to the view's shape
+     */
+    @VisibleForTesting
+    static boolean routesRecordingThroughHost(boolean besideOthers, boolean sdr,
+            boolean frontFacing, boolean viewPort) {
+        return !besideOthers && sdr && (frontFacing || viewPort);
+    }
+
+    /** Whether a bind crops every output to the view's shape, through a view port. */
+    @MainThread
+    private boolean hasViewPort() {
+        return matchesViewShape() && getWidth() > 0 && getHeight() > 0;
+    }
+
+    /**
+     * Brings up the render thread a recording is drawn through in place of CameraX's own, or
+     * returns null where GL will not run.
+     */
+    @MainThread
+    @Nullable private FrameEffect ensureRecordingHost() {
+        if (mRecordingHost == null && !mGlUnavailable) {
+            // Named in its failure, because it is let go after every recording, and a surface
+            // handed to it a moment before can be refused late.
+            AtomicReference<FrameEffect> created = new AtomicReference<>();
+            mRecordingHost = FrameEffect.create(CameraEffect.VIDEO_CAPTURE, mMainExecutor, null,
+                    null, null /* geometrySource */,
+                    error -> onFrameEffectFailed(created.get(), error));
+            created.set(mRecordingHost);
+            if (mRecordingHost == null) {
+                mGlUnavailable = true;
+            }
+        }
+        return mRecordingHost;
+    }
+
+    /** Lets go of the render thread a recording is drawn through, once no bind draws one. */
+    @MainThread
+    private void releaseRecordingHost() {
+        FrameEffect host = mRecordingHost;
+        mRecordingHost = null;
         if (host != null) {
             host.release();
         }
@@ -5417,12 +5520,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private void onFrameEffectFailed(@Nullable FrameEffect failed, @NonNull Throwable error) {
         runOnMainThread(() -> {
             if (mDestroyed) return;
-            if (failed != null && failed != mFrameEffect) {
+            if (failed != null && failed != mFrameEffect && failed != mRecordingHost) {
                 Log.w(TAG, "An effect already let go refused a late surface", error);
                 return;
             }
             Log.e(TAG, "Showing the camera without effects; CameraX could not run one", error);
             mGlUnavailable = true;
+            releaseRecordingHost();
             releaseFrameEffect();
             reconcileUseCases(false);
         });
@@ -6597,6 +6701,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         // camera holds a thread and a context for as long as the view exists.
         mTimeLapse = null;
         releaseTimeLapseEffect();
+        releaseRecordingHost();
         releaseFrameEffect();
         mShownPreviewResolution = null;
         mShownTransformationInfo = null;

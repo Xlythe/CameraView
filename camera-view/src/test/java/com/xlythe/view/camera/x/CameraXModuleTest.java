@@ -483,6 +483,25 @@ public final class CameraXModuleTest {
     }
 
     /**
+     * A recording is drawn through our own render thread where CameraX would draw it through its
+     * processor, whose stuck output close keeps the microphone for good: a crop to the view, or a
+     * front lens it mirrors for. HDR stays with CameraX, which draws every range, and so does a
+     * recording beside another camera.
+     */
+    @Test
+    public void aRecordingIsDrawnByUsWhereCameraXWouldDrawIt() {
+        assertTrue("cropped to the view",
+                CameraXModule.routesRecordingThroughHost(false, true, false, true));
+        assertTrue("mirrored for a front lens",
+                CameraXModule.routesRecordingThroughHost(false, true, true, false));
+        assertFalse("neither cropped nor mirrored, so CameraX draws nothing",
+                CameraXModule.routesRecordingThroughHost(false, true, false, false));
+        assertFalse("HDR", CameraXModule.routesRecordingThroughHost(false, false, true, true));
+        assertFalse("beside another camera",
+                CameraXModule.routesRecordingThroughHost(true, true, true, true));
+    }
+
+    /**
      * While frames are drawn the still is built as a JPEG whatever format was asked for, as it is
      * on Camera2. CameraX throws out of a bind that pairs an effect with a raw or Ultra HDR still,
      * so getting this wrong costs the camera, not the effect.
