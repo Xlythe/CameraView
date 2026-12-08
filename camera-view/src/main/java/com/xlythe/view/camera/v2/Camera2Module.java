@@ -44,6 +44,7 @@ import android.view.Surface;
 import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.BusyCameraRetry;
 import com.xlythe.view.camera.CameraError;
+import com.xlythe.view.camera.CameraLists;
 import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.CameraLens;
 import com.xlythe.view.camera.CameraView;
@@ -2657,7 +2658,7 @@ public class Camera2Module extends ICameraModule {
     public void setLensFacing(CameraView.LensFacing lensFacing) {
         try {
             String matchingCamera = preferredCamera(getAvailableCameraIds(),
-                    toCamera2(lensFacing));
+                    CameraLists.camera2Facing(lensFacing));
             if (matchingCamera == null) {
                 Log.w(TAG, "No camera found for lens facing " + lensFacing);
                 return;
@@ -2693,29 +2694,7 @@ public class Camera2Module extends ICameraModule {
 
     @Override
     public boolean hasCamera(@NonNull CameraView.LensFacing lensFacing) {
-        try {
-            return preferredCamera(getAvailableCameraIds(), toCamera2(lensFacing)) != null;
-        } catch (CameraAccessException | RuntimeException e) {
-            Log.e(TAG, "Failed to query cameras", e);
-            return false;
-        }
-    }
-
-    /**
-     * The Camera2 lens facing for ours. A camera plugged into the device reports
-     * LENS_FACING_EXTERNAL from API 23; before it there is no such camera, and -1 matches none.
-     */
-    private static int toCamera2(@NonNull CameraView.LensFacing lensFacing) {
-        switch (lensFacing) {
-            case FRONT:
-                return CameraCharacteristics.LENS_FACING_FRONT;
-            case EXTERNAL:
-                return Build.VERSION.SDK_INT >= 23
-                        ? CameraCharacteristics.LENS_FACING_EXTERNAL : -1;
-            case BACK:
-            default:
-                return CameraCharacteristics.LENS_FACING_BACK;
-        }
+        return CameraLists.camera2Has(getContext(), lensFacing);
     }
 
     @RequiresPermission(Manifest.permission.CAMERA)

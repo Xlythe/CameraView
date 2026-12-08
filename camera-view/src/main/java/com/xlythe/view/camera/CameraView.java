@@ -6150,6 +6150,53 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * Whether a CameraView made now would have a camera facing that way: what its
+     * {@link #hasCamera(LensFacing)} would say. An app can ask before it makes the view, to choose
+     * the lens to start on or whether to offer a flip.
+     *
+     * <p>The answer is for a view that takes the default backend ({@link #setDefaultBackend}). A
+     * view whose layout names its own backend can answer otherwise.</p>
+     */
+    @AnyThread
+    public static boolean hasCamera(@NonNull Context context, @NonNull LensFacing lensFacing) {
+        // The backend the view would drive, as createModule picks it.
+        if (Build.VERSION.SDK_INT < 21) {
+            return CameraLists.legacyHas(lensFacing);
+        }
+        switch (sDefaultBackend) {
+            case LEGACY:
+                return CameraLists.legacyHas(lensFacing);
+            case CAMERA_X:
+                return isCameraXInTheBuild()
+                        ? CameraLists.cameraXHas(context, lensFacing)
+                        : CameraLists.camera2Has(context, lensFacing);
+            case AUTO:
+            case CAMERA2:
+            default:
+                return USE_CAMERA_V2
+                        ? CameraLists.camera2Has(context, lensFacing)
+                        : CameraLists.legacyHas(lensFacing);
+        }
+    }
+
+    /**
+     * Whether a view asked for CameraX can drive it: the core build leaves the backend out, and
+     * an app can leave out androidx.camera. Either way the view falls back to Camera2.
+     */
+    @AnyThread
+    private static boolean isCameraXInTheBuild() {
+        ClassLoader loader = CameraView.class.getClassLoader();
+        try {
+            // Constants, so that R8 rewrites each name as it renames the class.
+            Class.forName("com.xlythe.view.camera.x.CameraXModule", false, loader);
+            Class.forName("androidx.camera.lifecycle.ProcessCameraProvider", false, loader);
+            return true;
+        } catch (ClassNotFoundException | LinkageError error) {
+            return false;
+        }
+    }
+
+    /**
      * Follows a camera being plugged in or out: off a lens that is gone, back onto the one the
      * app asked for once it returns, and then tells the app.
      */

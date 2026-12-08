@@ -31,6 +31,7 @@ import com.xlythe.view.camera.Burst;
 import com.xlythe.view.camera.BusyCameraRetry;
 import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraErrors;
+import com.xlythe.view.camera.CameraLists;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.Face;
@@ -2473,20 +2474,7 @@ public class LegacyCameraModule extends ICameraModule {
     /** Which cameras the old API lists: only the built-in ones, never one plugged in. */
     @Override
     public boolean hasCamera(@NonNull CameraView.LensFacing lensFacing) {
-        if (lensFacing == CameraView.LensFacing.EXTERNAL) {
-            return false;
-        }
-        int facing = lensFacing == CameraView.LensFacing.FRONT
-                ? Camera.CameraInfo.CAMERA_FACING_FRONT : Camera.CameraInfo.CAMERA_FACING_BACK;
-        int numberOfCameras = Camera.getNumberOfCameras();
-        for (int i = 0; i < numberOfCameras; i++) {
-            Camera.CameraInfo info = new Camera.CameraInfo();
-            Camera.getCameraInfo(i, info);
-            if (info.facing == facing) {
-                return true;
-            }
-        }
-        return false;
+        return CameraLists.legacyHas(lensFacing);
     }
 
     @Override

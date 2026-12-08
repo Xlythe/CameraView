@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.x;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -55,6 +56,7 @@ public class CameraXHasCameraTest {
         FakeCameraXHost.idle();
         host.release();
         FakeCameraXHost.shutDownCameraX();
+        CameraView.setDefaultBackend(CameraView.Backend.AUTO);
     }
 
     /** The front camera, and one plugged in, are there before CameraX says so. */
@@ -96,5 +98,28 @@ public class CameraXHasCameraTest {
 
         assertFalse("no back camera", module.hasCamera(CameraView.LensFacing.BACK));
         assertTrue("the front camera", module.hasCamera(CameraView.LensFacing.FRONT));
+    }
+
+    /**
+     * Asked before there is a view, with CameraX the default backend, the answer is the one the
+     * CameraX backend gives: a depth-only camera that Camera2 would open isn't there.
+     */
+    @Test
+    public void askedBeforeThereIsAViewTheAnswerIsCameraXs() {
+        Context context = RuntimeEnvironment.getApplication();
+        FakeCamera2.plugInUsbCamera(context);
+        FakeCamera2.setCharacteristic(context, FakeCamera2.USB_ID,
+                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES,
+                new int[] {CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_DEPTH_OUTPUT});
+        CameraView.setDefaultBackend(CameraView.Backend.CAMERA_X);
+
+        assertFalse("a depth camera",
+                CameraView.hasCamera(context, CameraView.LensFacing.EXTERNAL));
+
+        module = new CameraXModule(host.getCameraView());
+        for (CameraView.LensFacing lens : CameraView.LensFacing.values()) {
+            assertEquals(lens.toString(), module.hasCamera(lens),
+                    CameraView.hasCamera(context, lens));
+        }
     }
 }

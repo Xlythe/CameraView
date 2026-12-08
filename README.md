@@ -713,6 +713,12 @@ if (mCameraView.hasCamera(CameraView.LensFacing.EXTERNAL)) {
   mCameraView.setLensFacing(CameraView.LensFacing.EXTERNAL);
 }
 ```
+Before there's a view, ask the same question with a Context, to pick the lens to start on or to
+decide whether to offer a flip. The answer is the one a view on the default backend would give.
+```java
+flipButton.setVisibility(
+        CameraView.hasCamera(context, CameraView.LensFacing.FRONT) ? View.VISIBLE : View.GONE);
+```
 Says whether a second CameraView on the other lens can open beside this one, with both previewing
 and each able to record or stream at the same time. Ask before showing the second view, and open
 it before the first starts recording.
