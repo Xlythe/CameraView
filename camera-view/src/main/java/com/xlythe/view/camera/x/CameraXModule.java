@@ -4207,6 +4207,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 return;
             }
         }
+        if (slowMotion == null && timeLapseSpeed <= 1 && !PermissionChecker.hasPermissions(
+                getContext(), Manifest.permission.RECORD_AUDIO)) {
+            // Refused, as Camera2's and the old API's recorders refuse it, rather than recorded
+            // without the sound it was asked for. A time-lapse or slow motion records no sound,
+            // and so goes ahead without the permission.
+            Log.w(TAG, "A recording with sound needs the RECORD_AUDIO permission");
+            onVideoFailed(new CameraError.PermissionDenied(Manifest.permission.RECORD_AUDIO));
+            return;
+        }
         // Before the recorder is built, which leaves out sound recorded apart.
         boolean ownSound = slowMotion == null && prepareRecordingSound(file);
         long operationId = ++mVideoOperationId;

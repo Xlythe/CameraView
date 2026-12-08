@@ -173,6 +173,26 @@ public class Camera2CaptureResultTest {
     }
 
     /**
+     * A time-lapse records no sound, so a recorder that refuses the microphone records it, as
+     * every backend does (#538).
+     */
+    @Test
+    @Config(shadows = ShadowMicrophoneRefusingMediaRecorder.class)
+    public void aTimeLapseRecordsWithoutTheMicrophone() throws Exception {
+        openCamera();
+        shadowOf(context).denyPermissions(Manifest.permission.RECORD_AUDIO);
+        cameraView.setTimeLapseSpeed(8);
+        CaptureResultRecorder recorder = new CaptureResultRecorder();
+
+        cameraView.startRecording(folder.newFile("a.mp4"), recorder);
+        FakeCamera2.idleMainLooper();
+        FakeCamera2.idleMainLooper();
+
+        assertTrue("the time-lapse records: " + recorder.results(), cameraView.isRecording());
+        assertTrue(recorder.results().isEmpty());
+    }
+
+    /**
      * A recorder that can't be prepared for any other reason fails its recording too, and the
      * camera goes on.
      */
