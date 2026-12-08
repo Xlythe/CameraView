@@ -504,10 +504,24 @@ public class Camera2Module extends ICameraModule {
      * {@link #applyFrameEffect} without the rebuild, for a caller that rebuilds the session
      * anyway.
      *
+     * <p>A closed camera brings nothing up: it has no frames to draw, and a renderer started for
+     * a camera that is never opened would run for as long as the process does. {@link #open}
+     * brings up whatever is wanted by then, and {@link #close} takes it down.</p>
+     *
      * @return whether the pipeline came up or went down, which the session has to be rebuilt for
      */
     @MainThread
     private boolean updateFrameEffect() {
+        return mIsOpen && reconcileFrameEffect();
+    }
+
+    /**
+     * Brings the renderer into line with what is to be drawn, whether or not the camera is open.
+     *
+     * @return whether the pipeline came up or went down, which the session has to be rebuilt for
+     */
+    @MainThread
+    private boolean reconcileFrameEffect() {
         if (!isFrameEffectSupported()) {
             // A subclass that draws the frames itself, which the AR backend does.
             return false;
@@ -582,8 +596,11 @@ public class Camera2Module extends ICameraModule {
         }
     }
 
-    /** Whether the frames have to go through GL, which they do while anything draws them. */
-    @MainThread
+    /**
+     * Whether the frames have to go through GL, which they do while anything draws them. Asked
+     * from any thread, since what a closed camera offers depends on it.
+     */
+    @AnyThread
     boolean wantsEffect() {
         return effectRenderer() != null || getDrawingTextureProvider() != null;
     }
@@ -786,9 +803,13 @@ public class Camera2Module extends ICameraModule {
         return mRecordingMirrored;
     }
 
+    /**
+     * Whether frames are drawn. A closed camera runs no renderer, so for one this says whether it
+     * will draw once it opens, which is what anything asked of it before then is about.
+     */
     @Override
     protected boolean isDrawingFrames() {
-        return mEffect != null;
+        return mEffect != null || (!mIsOpen && isFrameEffectSupported() && wantsEffect());
     }
 
     /** The frames being segmented, or null when nothing is. */
@@ -2614,7 +2635,7 @@ public class Camera2Module extends ICameraModule {
         // Brought back up if a renderer is still set, since close() took it down: an app that
         // sets a renderer once and then rotates the screen expects it to still be there.
         if (mEffect == null && !mGlUnavailable) {
-            updateFrameEffect();
+            reconcileFrameEffect();
         }
         closeCameraResources();
         mIsOpen = true;
