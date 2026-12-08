@@ -2924,14 +2924,41 @@ public class Camera2Module extends ICameraModule {
     public static float[] zoomPresets(@NonNull CameraManager cameraManager,
             @NonNull String cameraId, float minRatio, float maxRatio)
             throws CameraAccessException {
-        CameraCharacteristics characteristics = cameraManager.getCameraCharacteristics(cameraId);
+        float[] presets = zoomPresets(
+                cameraId, cameraManager::getCameraCharacteristics, minRatio, maxRatio);
+        if (presets == null) {
+            throw new CameraAccessException(CameraAccessException.CAMERA_ERROR,
+                    "Camera " + cameraId + " has no characteristics");
+        }
+        return presets;
+    }
+
+    /**
+     * The zoom stops as {@link #zoomPresets(CameraManager, String, float, float)} finds them,
+     * with the characteristics read from the given source, such as the CameraX backend's cache.
+     *
+     * @return null where the camera's own characteristics can't be read now
+     */
+    @Nullable
+    public static float[] zoomPresets(@NonNull String cameraId,
+            @NonNull CharacteristicsSource source, float minRatio, float maxRatio)
+            throws CameraAccessException {
+        CameraCharacteristics characteristics = source.get(cameraId);
+        if (characteristics == null) {
+            return null;
+        }
         List<CameraCharacteristics> lenses = new ArrayList<>();
         for (String physicalId : physicalCameraIds(characteristics)) {
+            CameraCharacteristics lens;
             try {
-                lenses.add(cameraManager.getCameraCharacteristics(physicalId));
+                lens = source.get(physicalId);
             } catch (CameraAccessException | IllegalArgumentException e) {
                 // One lens that cannot be read costs its own stop, not the others'.
                 Log.w(TAG, "Unable to inspect physical camera " + physicalId, e);
+                continue;
+            }
+            if (lens != null) {
+                lenses.add(lens);
             }
         }
         return zoomPresets(characteristics, lenses, minRatio, maxRatio);
@@ -3002,19 +3029,42 @@ public class Camera2Module extends ICameraModule {
     @NonNull
     public static List<CameraLens> lenses(@NonNull CameraManager cameraManager,
             @NonNull String cameraId) throws CameraAccessException {
+        return lenses(cameraId, cameraManager::getCameraCharacteristics);
+    }
+
+    /** Where {@link #lenses(String, CharacteristicsSource)} reads characteristics from. */
+    public interface CharacteristicsSource {
+        /** A camera's characteristics, or null where they can't be read now. */
+        @Nullable
+        CameraCharacteristics get(@NonNull String cameraId) throws CameraAccessException;
+    }
+
+    /**
+     * The lenses behind a camera as {@link #lenses(CameraManager, String)} finds them, with the
+     * characteristics read from the given source, such as the CameraX backend's cache.
+     */
+    @NonNull
+    public static List<CameraLens> lenses(@NonNull String cameraId,
+            @NonNull CharacteristicsSource source) throws CameraAccessException {
         if (Build.VERSION.SDK_INT < 28) {
             return Collections.emptyList();
         }
-        CameraCharacteristics characteristics = cameraManager.getCameraCharacteristics(cameraId);
+        CameraCharacteristics characteristics = source.get(cameraId);
+        if (characteristics == null) {
+            return Collections.emptyList();
+        }
         float focalLength = defaultFocalLength(characteristics);
         float sensorWidth = sensorWidth(characteristics);
         List<CameraLens> lenses = new ArrayList<>();
         for (String physicalId : physicalCameraIds(characteristics)) {
             CameraCharacteristics lens;
             try {
-                lens = cameraManager.getCameraCharacteristics(physicalId);
+                lens = source.get(physicalId);
             } catch (CameraAccessException | IllegalArgumentException e) {
                 Log.w(TAG, "Unable to inspect physical camera " + physicalId, e);
+                continue;
+            }
+            if (lens == null) {
                 continue;
             }
             if (!contains(lens.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES),

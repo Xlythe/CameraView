@@ -280,6 +280,24 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     /** The single provider future and single listener used for this backend instance. */
     private final ListenableFuture<ProcessCameraProvider> mCameraProviderFuture;
+    /** Asks the camera service for characteristics the main thread mustn't wait for. */
+    private static final Executor CHARACTERISTICS_EXECUTOR =
+            Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "CameraView-Characteristics");
+                thread.setDaemon(true);
+                return thread;
+            });
+    /** Each camera's characteristics, fetched off the main thread. */
+    private final CameraCharacteristicsCache mCharacteristics;
+    /**
+     * Whether the first fetch of every camera's characteristics has finished, which the
+     * provider waits for. Main thread.
+     */
+    private boolean mCharacteristicsFetched;
+    /** Whether the provider is ready and waits for that fetch. Main thread. */
+    private boolean mProviderAwaitsCharacteristics;
+    /** The cameras whose characteristics the main thread is having fetched. Main thread. */
+    private final Set<String> mCharacteristicsRequested = new HashSet<>();
     /** Ordered custom stream providers requested by VideoStream instances. */
     private final Set<VideoRecorder.SurfaceProvider> mSurfaceProviders = new LinkedHashSet<>();
     /** Custom Preview use cases in the currently bound atomic use-case group. */
@@ -311,8 +329,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable private Observer<CameraState> mCameraStateObserver;
     /** CameraX provider after its asynchronous initialization completes. */
     @Nullable private ProcessCameraProvider mCameraProvider;
-    /** Asynchronous CameraX extension-manager initialization. */
-    @Nullable private ListenableFuture<ExtensionsManager> mExtensionsManagerFuture;
+    /** Whether CameraX has been asked for its extension manager. Main thread. */
+    private boolean mExtensionsRequested;
     /** CameraX vendor extension manager after initialization. */
     @Nullable private ExtensionsManager mExtensionsManager;
     /** Whether the selector last chosen runs the camera's own photo mode. Main thread. */
@@ -852,8 +870,29 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     .registerActivityLifecycleCallbacks(mActivityLifecycleCallbacks);
         }
         updateHostLifecycleOwner();
+        mCharacteristics = new CameraCharacteristicsCache(getContext());
+        // The snapshot and the bind read them on the main thread, which mustn't wait on the
+        // camera service: a busy or paused HAL holds the call for seconds.
+        CHARACTERISTICS_EXECUTOR.execute(() -> {
+            try {
+                mCharacteristics.fetchAll();
+            } finally {
+                // The provider waits for this, so it comes whatever the fetch ran into.
+                mMainExecutor.execute(this::onCharacteristicsFetched);
+            }
+        });
         mCameraProviderFuture = ProcessCameraProvider.getInstance(getContext());
         mCameraProviderFuture.addListener(this::onProviderReady, mMainExecutor);
+    }
+
+    /** Lets the provider go on, if it was waiting for the characteristics. */
+    @MainThread
+    private void onCharacteristicsFetched() {
+        mCharacteristicsFetched = true;
+        if (mProviderAwaitsCharacteristics) {
+            mProviderAwaitsCharacteristics = false;
+            onProviderReady();
+        }
     }
 
     @NonNull @Override public Lifecycle getLifecycle() { return mLifecycleRegistry; }
@@ -1212,6 +1251,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     private void onProviderReady() {
+        if (!mCharacteristicsFetched) {
+            // What it does next reads them: it goes on once they're in.
+            mProviderAwaitsCharacteristics = true;
+            return;
+        }
         try {
             mCameraProvider = mCameraProviderFuture.get();
             fallBackToALensThereIs(mCameraProvider);
@@ -1231,30 +1275,47 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     private void initializeExtensions() {
-        if (mExtensionsManagerFuture != null || mCameraProvider == null) return;
-        mExtensionsManagerFuture = ExtensionsManager.getInstanceAsync(getContext(), mCameraProvider);
-        mExtensionsManagerFuture.addListener(() -> {
+        if (mExtensionsRequested || mCameraProvider == null) return;
+        mExtensionsRequested = true;
+        Context context = getContext();
+        ProcessCameraProvider provider = mCameraProvider;
+        // Asked for off the main thread: before the future returns, CameraX asks the camera
+        // service, on the calling thread, which photo modes each camera has.
+        CHARACTERISTICS_EXECUTOR.execute(() -> {
+            ListenableFuture<ExtensionsManager> future;
             try {
-                mExtensionsManager = mExtensionsManagerFuture.get();
-                publishSnapshot();
-                // The camera may turn out to blur on its own, which takes over from the
-                // library's blur, or to have the mode it was asked for, which a bind applies.
-                applyFrameEffectForPhotoMode();
-                // Only a photo mode the camera can now be bound with changes the bind. Binding
-                // again for nothing would hand the camera back, for a moment, to a view beside
-                // this one that it took the camera from.
-                if (getPhotoMode() != CameraView.PhotoMode.NONE && mOpenRequested
-                        && mVideoRecording == null && !mPaused && isHostActive()) {
-                    reconcileUseCases(true);
-                }
-                applyBlurFallback();
-            } catch (ExecutionException error) {
-                Log.w(TAG, "The phone maker's photo modes are unavailable", error.getCause());
-            } catch (InterruptedException error) {
-                Thread.currentThread().interrupt();
-                Log.w(TAG, "Asking for the phone maker's photo modes was interrupted", error);
+                future = ExtensionsManager.getInstanceAsync(context, provider);
+            } catch (RuntimeException error) {
+                Log.w(TAG, "The phone maker's photo modes are unavailable", error);
+                return;
             }
-        }, mMainExecutor);
+            future.addListener(() -> onExtensionsManagerReady(future), mMainExecutor);
+        });
+    }
+
+    /** Puts the phone maker's photo modes to use, once CameraX has said which there are. */
+    @MainThread
+    private void onExtensionsManagerReady(@NonNull ListenableFuture<ExtensionsManager> future) {
+        try {
+            mExtensionsManager = future.get();
+            publishSnapshot();
+            // The camera may turn out to blur on its own, which takes over from the
+            // library's blur, or to have the mode it was asked for, which a bind applies.
+            applyFrameEffectForPhotoMode();
+            // Only a photo mode the camera can now be bound with changes the bind. Binding
+            // again for nothing would hand the camera back, for a moment, to a view beside
+            // this one that it took the camera from.
+            if (getPhotoMode() != CameraView.PhotoMode.NONE && mOpenRequested
+                    && mVideoRecording == null && !mPaused && isHostActive()) {
+                reconcileUseCases(true);
+            }
+            applyBlurFallback();
+        } catch (ExecutionException error) {
+            Log.w(TAG, "The phone maker's photo modes are unavailable", error.getCause());
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            Log.w(TAG, "Asking for the phone maker's photo modes was interrupted", error);
+        }
     }
 
     private void failProvider(@NonNull Throwable error) {
@@ -1373,7 +1434,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      *
      * @param lensFacing a Camera2 {@link CameraCharacteristics#LENS_FACING}
      */
-    @AnyThread
+    @MainThread
     private boolean cameraServiceHas(int lensFacing) {
         CameraManager manager =
                 (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
@@ -1382,8 +1443,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         try {
             for (String cameraId : manager.getCameraIdList()) {
-                CameraCharacteristics characteristics =
-                        manager.getCameraCharacteristics(cameraId);
+                // Asked for here only until the first fetch is in: the answer can't wait for
+                // it, and the provider, which does, hasn't opened a camera yet to hold the
+                // camera service up.
+                CameraCharacteristics characteristics = mCharacteristicsFetched
+                        ? characteristicsOf(cameraId) : mCharacteristics.get(cameraId);
+                if (characteristics == null) {
+                    continue;
+                }
                 Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
                 if (facing != null && facing == lensFacing && ("0".equals(cameraId)
                         || "1".equals(cameraId) || streams(characteristics))) {
@@ -1915,15 +1982,18 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         String cameraId = Camera2CameraInfo.from(cameraInfo).getCameraId();
         synchronized (mLensLock) {
             if (!cameraId.equals(mLensesCameraId)) {
+                CameraCharacteristics camera = characteristicsOf(cameraId);
+                if (camera == null) {
+                    // Not fetched yet, on the main thread: none until they are.
+                    return Collections.emptyList();
+                }
                 try {
-                    CameraManager cameraManager =
-                            (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
-                    CameraCharacteristics camera =
-                            cameraManager.getCameraCharacteristics(cameraId);
                     List<CameraLens> lenses = new ArrayList<>();
-                    for (CameraLens lens : Camera2Module.lenses(cameraManager, cameraId)) {
-                        if (streamsFromLens(camera, cameraManager.getCameraCharacteristics(
-                                lens.getPhysicalCameraId()))) {
+                    for (CameraLens lens
+                            : Camera2Module.lenses(cameraId, this::characteristicsOf)) {
+                        CameraCharacteristics physical =
+                                characteristicsOf(lens.getPhysicalCameraId());
+                        if (physical != null && streamsFromLens(camera, physical)) {
                             lenses.add(lens);
                         }
                     }
@@ -1999,15 +2069,19 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         String cameraId = Camera2CameraInfo.from(cameraInfo).getCameraId();
         String key = cameraId + ':' + minRatio + ':' + maxRatio;
         if (!key.equals(mZoomPresetsKey)) {
+            float[] presets;
             try {
-                CameraManager cameraManager =
-                        (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
-                mZoomPresets = Camera2Module.zoomPresets(
-                        cameraManager, cameraId, minRatio, maxRatio);
+                presets = Camera2Module.zoomPresets(
+                        cameraId, this::characteristicsOf, minRatio, maxRatio);
             } catch (CameraAccessException error) {
                 Log.w(TAG, "Unable to read the lenses of camera " + cameraId, error);
-                mZoomPresets = ZoomMath.presets(minRatio, maxRatio, new float[0], false);
+                presets = ZoomMath.presets(minRatio, maxRatio, new float[0], false);
             }
+            if (presets == null) {
+                // Not fetched yet, on the main thread: the range's own stops until they are.
+                return ZoomMath.presets(minRatio, maxRatio, new float[0], false);
+            }
+            mZoomPresets = presets;
             mZoomPresetsKey = key;
         }
         return mZoomPresets;
@@ -5500,14 +5574,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private LensOptics calibrationOf(@NonNull Camera camera) {
         try {
             String cameraId = Camera2CameraInfo.from(camera.getCameraInfo()).getCameraId();
-            CameraManager manager =
-                    (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
-            if (manager == null) {
-                return null;
-            }
-            return LensOptics.from(manager.getCameraCharacteristics(cameraId));
-        } catch (CameraAccessException | IllegalArgumentException | IllegalStateException
-                | LinkageError error) {
+            CameraCharacteristics characteristics = characteristicsOf(cameraId);
+            return characteristics == null ? null : LensOptics.from(characteristics);
+        } catch (IllegalArgumentException | IllegalStateException | LinkageError error) {
             Log.w(TAG, "Could not read the camera's calibration", error);
             return null;
         }
@@ -6310,15 +6379,40 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
     @Nullable private CameraCharacteristics cameraCharacteristics(@NonNull CameraInfo cameraInfo) {
+        String cameraId;
         try {
-            CameraManager manager =
-                    (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
-            return manager.getCameraCharacteristics(
-                    Camera2CameraInfo.from(cameraInfo).getCameraId());
-        } catch (CameraAccessException | RuntimeException | LinkageError error) {
-            if (DEBUG) Log.d(TAG, "Camera cannot report its characteristics", error);
+            cameraId = Camera2CameraInfo.from(cameraInfo).getCameraId();
+        } catch (RuntimeException | LinkageError error) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its id", error);
             return null;
         }
+        return characteristicsOf(cameraId);
+    }
+
+    /**
+     * A camera's characteristics, from the cache. On the main thread, only those already
+     * fetched: one that isn't yet, such as a camera plugged in since, is fetched off it, and the
+     * snapshot published again once it's in.
+     *
+     * @return null where they haven't been fetched, or the camera can't report them
+     */
+    @AnyThread
+    @Nullable
+    private CameraCharacteristics characteristicsOf(@NonNull String cameraId) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            return mCharacteristics.get(cameraId);
+        }
+        CameraCharacteristics characteristics = mCharacteristics.peek(cameraId);
+        if (characteristics == null && mCharacteristicsRequested.add(cameraId)) {
+            CHARACTERISTICS_EXECUTOR.execute(() -> {
+                boolean fetched = mCharacteristics.get(cameraId) != null;
+                mMainExecutor.execute(() -> {
+                    mCharacteristicsRequested.remove(cameraId);
+                    if (fetched) publishSnapshot();
+                });
+            });
+        }
+        return characteristics;
     }
 
     private static boolean writesUltraHdr(@NonNull CameraInfo cameraInfo) {
@@ -6805,15 +6899,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         List<CameraCharacteristics> physicalCameras = new ArrayList<>();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            CameraManager manager =
-                    (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
             for (String id : camera.getPhysicalCameraIds()) {
-                try {
-                    physicalCameras.add(manager.getCameraCharacteristics(id));
-                } catch (CameraAccessException | RuntimeException error) {
-                    Log.w(TAG, "Camera " + id + " cannot report its characteristics", error);
-                    physicalCameras.add(null);
-                }
+                physicalCameras.add(characteristicsOf(id));
             }
         }
         return reprocessedSizes(camera, physicalCameras);
