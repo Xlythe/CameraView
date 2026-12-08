@@ -714,7 +714,7 @@ if (mCameraView.hasCamera(CameraView.LensFacing.EXTERNAL)) {
 }
 ```
 Before there's a view, ask the same question with a Context, to pick the lens to start on or to
-decide whether to offer a flip. The answer is the one a view on the default backend would give.
+decide whether to offer a flip. The answer is the one a new view would give.
 ```java
 flipButton.setVisibility(
         CameraView.hasCamera(context, CameraView.LensFacing.FRONT) ? View.VISIBLE : View.GONE);
