@@ -9,6 +9,7 @@ import static org.robolectric.Shadows.shadowOf;
 
 import android.Manifest;
 import android.graphics.Rect;
+import android.hardware.camera2.CameraCaptureSession;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 
@@ -122,6 +123,21 @@ public class CameraXUnboundPreviewTest {
         FakeCameraXHost.idle();
 
         assertTrue("the camera stays open", view.isOpen());
+    }
+
+    /**
+     * Unbinding the Preview has CameraX replace the camera's session, and it aborts what the old
+     * one has in flight. The shadowed session takes that as a camera's does. Robolectric's own
+     * throws a NullPointerException there, which CameraX reports as a stream configuration error
+     * that fails the camera.
+     */
+    @Test
+    public void aSessionCameraXStopsCanBeAborted() throws Exception {
+        assertTrue("CameraX streams through a session", FakeCameraXHost.await(
+                () -> ShadowCallbackCameraCaptureSession.getLastSession() != null));
+        CameraCaptureSession session = ShadowCallbackCameraCaptureSession.getLastSession();
+
+        session.abortCaptures();
     }
 
     /** Taps the view as a finger does: down, then up 50 ms later at the same place. */

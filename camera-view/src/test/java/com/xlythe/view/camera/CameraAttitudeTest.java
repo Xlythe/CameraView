@@ -53,7 +53,6 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Locale;
 
 /**
  * The way a capture's lens pointed: its elevation from gravity, its heading from the magnetic
@@ -493,8 +492,12 @@ public class CameraAttitudeTest {
         MediaTags tags = MediaTags.open(video);
         float expected = (float) ((275 + declination) % 360);
         assertEquals(expected, tags.getHeading(), 0.01);
-        assertEquals(String.format(Locale.US, "%+.2fT", expected),
-                VideoMetadata.read(video, VideoMetadata.Tag.DIRECTION_FACING));
+        // Hundredths of a degree from true north. The heading is measured, so the last digit can
+        // round either way where the declination puts it on a half.
+        String facing = VideoMetadata.read(video, VideoMetadata.Tag.DIRECTION_FACING);
+        assertTrue("written as QuickTime's true heading: " + facing,
+                facing != null && facing.matches("\\+\\d{3}\\.\\d{2}T"));
+        assertEquals(expected, Float.parseFloat(facing.substring(1, facing.length() - 1)), 0.01);
         assertEquals(-8, tags.getAmbientConditions().getCameraElevationAngle(), 0.01);
     }
 
