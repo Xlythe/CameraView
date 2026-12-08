@@ -191,7 +191,8 @@ public class ApiSurfaceResourceTest {
             cameraView.setDetections(0);
             idle();
         }
-        assertEquals("detections held per round are detections held forever",
+        assertEquals("detections held per round are detections held forever: "
+                        + ShadowInjectableImageReader.describeOpenReaders(),
                 readersWhileOpen, ShadowInjectableImageReader.openReaderCount());
 
         cameraView.setDetections(Suggestion.DOCUMENT);
@@ -203,7 +204,8 @@ public class ApiSurfaceResourceTest {
         }
         cameraView.setDetections(0);
         idle();
-        assertEquals("a camera reopened under detections holds what it held",
+        assertEquals("a camera reopened under detections holds what it held: "
+                        + ShadowInjectableImageReader.describeOpenReaders(),
                 readersWhileOpen, ShadowInjectableImageReader.openReaderCount());
     }
 

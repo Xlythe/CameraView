@@ -11,6 +11,7 @@ import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.RealObject;
 import org.robolectric.annotation.Resetter;
+import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowImageReader;
 
 import java.util.ArrayDeque;
@@ -41,6 +42,11 @@ public class ShadowInjectableImageReader extends ShadowImageReader {
     private final Deque<Image> mImages = new ArrayDeque<>();
     @Nullable private ImageReader.OnImageAvailableListener mListener;
     @Nullable private Handler mHandler;
+    /**
+     * The thread that first registered this reader and the library call that did it, which tells
+     * apart readers of the same size and format. Guarded by {@link #sReaders}.
+     */
+    @Nullable private String mOrigin;
 
     /** The most recently created reader that registered a listener, or null if there is none. */
     @Nullable
@@ -81,8 +87,10 @@ public class ShadowInjectableImageReader extends ShadowImageReader {
         StringBuilder description = new StringBuilder();
         synchronized (sReaders) {
             for (ImageReader reader : sReaders) {
+                ShadowInjectableImageReader shadow = Shadow.extract(reader);
                 description.append(reader.getWidth()).append('x').append(reader.getHeight())
-                        .append(" format=").append(reader.getImageFormat()).append("; ");
+                        .append(" format=").append(reader.getImageFormat())
+                        .append(" from ").append(shadow.mOrigin).append("; ");
             }
         }
         return description.toString();
@@ -132,9 +140,32 @@ public class ShadowInjectableImageReader extends ShadowImageReader {
 
     private void register() {
         synchronized (sReaders) {
+            if (mOrigin == null) {
+                mOrigin = origin();
+            }
             sReaders.remove(realReader);
             sReaders.add(realReader);
         }
+    }
+
+    /**
+     * The current thread's name and the first two library frames below this shadow on its stack:
+     * two, since the first is often a wrapper every session shares.
+     */
+    private static String origin() {
+        StringBuilder origin = new StringBuilder(Thread.currentThread().getName());
+        int frames = 0;
+        for (StackTraceElement frame : new Throwable().getStackTrace()) {
+            String name = frame.getClassName();
+            if (name.startsWith("com.xlythe.")
+                    && !name.startsWith(ShadowInjectableImageReader.class.getPackage().getName())) {
+                origin.append(frames == 0 ? " at " : " < ").append(frame);
+                if (++frames == 2) {
+                    break;
+                }
+            }
+        }
+        return origin.toString();
     }
 
     /**

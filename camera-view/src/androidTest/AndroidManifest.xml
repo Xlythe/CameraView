@@ -35,6 +35,12 @@
             android:name="com.xlythe.view.camera.test.CameraTestActivity"
             android:exported="false"
             android:screenOrientation="fullSensor" />
+        <!-- Turns without being made again, so a quarter turn resizes its CameraView in place. -->
+        <activity
+            android:name="com.xlythe.view.camera.test.TurnInPlaceCameraTestActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:screenOrientation="fullSensor" />
         <activity
             android:name="com.xlythe.view.camera.test.ComposeCameraTestActivity"
             android:exported="false" />

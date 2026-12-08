@@ -1553,6 +1553,9 @@ public class LegacyCameraModule extends ICameraModule {
                 onVideoFailed(CameraErrors.writeFailed(
                         "Could not finish the recording", mVideoFile, e));
             }
+            // stop() leaves the recorder holding the microphone and its encoders until release(),
+            // or until the garbage collector finalizes it.
+            mVideoRecorder.release();
             mVideoRecorder = null;
             mRecordingPaused = false;
             // MediaRecorder leaves the camera at its widest frame rate range, which lets a dim
