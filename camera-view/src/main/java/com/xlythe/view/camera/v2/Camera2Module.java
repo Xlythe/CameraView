@@ -1824,6 +1824,14 @@ public class Camera2Module extends ICameraModule {
             setSession(newPictureSession());
             return true;
         }
+        if (session instanceof VideoSession && ((VideoSession) session).failedToPrepare()) {
+            // The recording has been reported as failed. The camera goes back to the preview and
+            // pictures it had, rather than failing with the recording.
+            mRegisteringSession = null;
+            closeSession(session);
+            setSession(newPictureSession());
+            return true;
+        }
         if (session instanceof VideoSession && ((VideoSession) session).carriesStream()) {
             // The recording matters more than the frames beside it, so it goes ahead without
             // them, as it did before a recording could carry a stream.

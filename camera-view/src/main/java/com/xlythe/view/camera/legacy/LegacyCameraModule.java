@@ -1381,8 +1381,12 @@ public class LegacyCameraModule extends ICameraModule {
             recorder.release();
         }
         try {
-            mCamera.lock();
-        } catch (RuntimeException e) {
+            // Reconnected rather than locked: unlocking the camera made the camera service forget
+            // this process's callbacks, and lock() takes the camera back without them, so the
+            // next picture would be taken and never reported. A recorder that starts reconnects
+            // the camera for the app itself.
+            mCamera.reconnect();
+        } catch (IOException | RuntimeException e) {
             Log.w(TAG, "Could not take the camera back from the recorder", e);
         }
         releaseFrameRate();

@@ -23,6 +23,7 @@ import com.xlythe.view.camera.CaptureResultRecorder;
 import com.xlythe.view.camera.MediaTags;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowBusyCamera;
+import com.xlythe.view.camera.shadow.ShadowCallbackDroppingCamera;
 import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
 import com.xlythe.view.camera.shadow.ShadowMicrophoneRefusingMediaRecorder;
 import com.xlythe.view.camera.shadow.ShadowSlowPictureCamera;
@@ -224,9 +225,14 @@ public class LegacyCaptureResultTest {
         recorder.awaitError(CameraError.CameraBusy.class);
     }
 
-    /** A recorder that refuses the microphone, as it does without RECORD_AUDIO, says so. */
+    /**
+     * A recorder that refuses the microphone, as it does without RECORD_AUDIO, says so, and the
+     * camera it was handed comes back able to take pictures.
+     */
     @Test
-    @Config(shadows = ShadowMicrophoneRefusingMediaRecorder.class)
+    @Config(shadows = {
+            ShadowMicrophoneRefusingMediaRecorder.class,
+            ShadowCallbackDroppingCamera.class})
     public void aRecordingWithoutTheMicrophoneSaysWhichPermission() throws Exception {
         openCamera();
         shadowOf(context).denyPermissions(Manifest.permission.RECORD_AUDIO);
@@ -238,6 +244,14 @@ public class LegacyCaptureResultTest {
                 recorder.awaitError(CameraError.PermissionDenied.class);
         assertEquals(Manifest.permission.RECORD_AUDIO, error.getPermission());
         assertFalse("nothing is left recording", cameraView.isRecording());
+        // The refusal leaves the camera as it was, as on Camera2 (#529).
+        idle();
+        assertEquals("one failure is reported", 1, recorder.results().size());
+        assertTrue("the camera stays open", cameraView.isOpen());
+        CaptureResultRecorder picture = new CaptureResultRecorder();
+        cameraView.takePicture(folder.newFile("a.jpg"), picture);
+        ShadowSlowPictureCamera.deliverPicture(EMPTY_JPEG);
+        picture.awaitSuccess();
     }
 
     /** A recording asked of a closed camera is called off, as a picture is. */
