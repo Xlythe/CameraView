@@ -14,6 +14,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.location.Location;
 import android.media.Image;
 import android.media.MediaFormat;
 import android.util.Size;
@@ -30,6 +31,8 @@ import androidx.camera.core.UseCase;
 import androidx.camera.core.resolutionselector.AspectRatioStrategy;
 import androidx.camera.core.resolutionselector.ResolutionSelector;
 import androidx.camera.core.resolutionselector.ResolutionStrategy;
+import androidx.camera.video.FileOutputOptions;
+import androidx.camera.video.OutputOptions;
 import androidx.camera.video.Quality;
 import androidx.camera.video.Recorder;
 import androidx.exifinterface.media.ExifInterface;
@@ -902,6 +905,27 @@ public final class CameraXModuleTest {
         assertEquals(0, CameraXModule.remainingDurationMillis(1_500, 2_000));
         assertEquals(-1, CameraXModule.remainingDurationMillis(
                 CameraView.INDEFINITE_VIDEO_DURATION, 2_000));
+    }
+
+    /**
+     * A recording's limits reach CameraX, which holds the recording to them against the media
+     * it writes, so an encoder running behind the camera can't carry a recording past its
+     * maximum (#526).
+     */
+    @Test
+    public void aRecordingsLimitsAreCameraXsOwn() {
+        File file = new File("a.mp4");
+        Location where = new Location("test");
+        FileOutputOptions limited = CameraXModule.outputOptions(file, 5_000_000L, 10_000L, where);
+        assertEquals(5_000_000L, limited.getFileSizeLimit());
+        assertEquals(10_000L, limited.getDurationLimitMillis());
+        assertEquals(where, limited.getLocation());
+
+        FileOutputOptions unlimited = CameraXModule.outputOptions(file,
+                CameraView.INDEFINITE_VIDEO_SIZE, CameraView.INDEFINITE_VIDEO_DURATION, null);
+        assertEquals(OutputOptions.FILE_SIZE_UNLIMITED, unlimited.getFileSizeLimit());
+        assertEquals(OutputOptions.DURATION_UNLIMITED, unlimited.getDurationLimitMillis());
+        assertNull(unlimited.getLocation());
     }
 
     /**

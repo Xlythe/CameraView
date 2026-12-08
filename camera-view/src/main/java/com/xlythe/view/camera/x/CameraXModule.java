@@ -280,12 +280,35 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     /** The single provider future and single listener used for this backend instance. */
     private final ListenableFuture<ProcessCameraProvider> mCameraProviderFuture;
+    /** Asks the camera service for characteristics the main thread mustn't wait for. */
+    private static final Executor CHARACTERISTICS_EXECUTOR =
+            Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "CameraView-Characteristics");
+                thread.setDaemon(true);
+                return thread;
+            });
+    /** Each camera's characteristics, fetched off the main thread. */
+    private final CameraCharacteristicsCache mCharacteristics;
+    /**
+     * Whether the first fetch of every camera's characteristics has finished, which the
+     * provider waits for. Main thread.
+     */
+    private boolean mCharacteristicsFetched;
+    /** Whether the provider is ready and waits for that fetch. Main thread. */
+    private boolean mProviderAwaitsCharacteristics;
+    /** The cameras whose characteristics the main thread is having fetched. Main thread. */
+    private final Set<String> mCharacteristicsRequested = new HashSet<>();
     /** Ordered custom stream providers requested by VideoStream instances. */
     private final Set<VideoRecorder.SurfaceProvider> mSurfaceProviders = new LinkedHashSet<>();
     /** Custom Preview use cases in the currently bound atomic use-case group. */
     private final Map<VideoRecorder.SurfaceProvider, Preview> mBoundStreamPreviews = new LinkedHashMap<>();
     /** The custom stream surfaces CameraX still holds, so a detach can wait for their release. */
     private final StreamSurfaceReleases mStreamSurfaceReleases = new StreamSurfaceReleases();
+    /**
+     * The preview surfaces CameraX still holds on the view's texture, so a closed view keeps its
+     * texture until they are released. Main thread only.
+     */
+    private final DisplaySurfaceReleases mDisplaySurfaceReleases = new DisplaySurfaceReleases();
     /** Every use case currently bound by this module, and therefore safe for it to unbind. */
     private final List<UseCase> mBoundUseCases = new ArrayList<>();
     /**
@@ -304,10 +327,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable private LiveData<CameraState> mObservedCameraState;
     /** Generation-scoped observer installed on the active CameraState source. */
     @Nullable private Observer<CameraState> mCameraStateObserver;
+    /**
+     * Fails the observed camera's recovery from a fatal error if the camera hasn't opened within
+     * {@link CameraRecovery#DEADLINE_MILLIS}; null while no recovery is under way. Main thread.
+     */
+    @Nullable private Runnable mRecoveryDeadline;
     /** CameraX provider after its asynchronous initialization completes. */
     @Nullable private ProcessCameraProvider mCameraProvider;
-    /** Asynchronous CameraX extension-manager initialization. */
-    @Nullable private ListenableFuture<ExtensionsManager> mExtensionsManagerFuture;
+    /** Whether CameraX has been asked for its extension manager. Main thread. */
+    private boolean mExtensionsRequested;
     /** CameraX vendor extension manager after initialization. */
     @Nullable private ExtensionsManager mExtensionsManager;
     /** Whether the selector last chosen runs the camera's own photo mode. Main thread. */
@@ -847,8 +875,29 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     .registerActivityLifecycleCallbacks(mActivityLifecycleCallbacks);
         }
         updateHostLifecycleOwner();
+        mCharacteristics = new CameraCharacteristicsCache(getContext());
+        // The snapshot and the bind read them on the main thread, which mustn't wait on the
+        // camera service: a busy or paused HAL holds the call for seconds.
+        CHARACTERISTICS_EXECUTOR.execute(() -> {
+            try {
+                mCharacteristics.fetchAll();
+            } finally {
+                // The provider waits for this, so it comes whatever the fetch ran into.
+                mMainExecutor.execute(this::onCharacteristicsFetched);
+            }
+        });
         mCameraProviderFuture = ProcessCameraProvider.getInstance(getContext());
         mCameraProviderFuture.addListener(this::onProviderReady, mMainExecutor);
+    }
+
+    /** Lets the provider go on, if it was waiting for the characteristics. */
+    @MainThread
+    private void onCharacteristicsFetched() {
+        mCharacteristicsFetched = true;
+        if (mProviderAwaitsCharacteristics) {
+            mProviderAwaitsCharacteristics = false;
+            onProviderReady();
+        }
     }
 
     @NonNull @Override public Lifecycle getLifecycle() { return mLifecycleRegistry; }
@@ -1207,6 +1256,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     private void onProviderReady() {
+        if (!mCharacteristicsFetched) {
+            // What it does next reads them: it goes on once they're in.
+            mProviderAwaitsCharacteristics = true;
+            return;
+        }
         try {
             mCameraProvider = mCameraProviderFuture.get();
             fallBackToALensThereIs(mCameraProvider);
@@ -1226,30 +1280,47 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     private void initializeExtensions() {
-        if (mExtensionsManagerFuture != null || mCameraProvider == null) return;
-        mExtensionsManagerFuture = ExtensionsManager.getInstanceAsync(getContext(), mCameraProvider);
-        mExtensionsManagerFuture.addListener(() -> {
+        if (mExtensionsRequested || mCameraProvider == null) return;
+        mExtensionsRequested = true;
+        Context context = getContext();
+        ProcessCameraProvider provider = mCameraProvider;
+        // Asked for off the main thread: before the future returns, CameraX asks the camera
+        // service, on the calling thread, which photo modes each camera has.
+        CHARACTERISTICS_EXECUTOR.execute(() -> {
+            ListenableFuture<ExtensionsManager> future;
             try {
-                mExtensionsManager = mExtensionsManagerFuture.get();
-                publishSnapshot();
-                // The camera may turn out to blur on its own, which takes over from the
-                // library's blur, or to have the mode it was asked for, which a bind applies.
-                applyFrameEffectForPhotoMode();
-                // Only a photo mode the camera can now be bound with changes the bind. Binding
-                // again for nothing would hand the camera back, for a moment, to a view beside
-                // this one that it took the camera from.
-                if (getPhotoMode() != CameraView.PhotoMode.NONE && mOpenRequested
-                        && mVideoRecording == null && !mPaused && isHostActive()) {
-                    reconcileUseCases(true);
-                }
-                applyBlurFallback();
-            } catch (ExecutionException error) {
-                Log.w(TAG, "The phone maker's photo modes are unavailable", error.getCause());
-            } catch (InterruptedException error) {
-                Thread.currentThread().interrupt();
-                Log.w(TAG, "Asking for the phone maker's photo modes was interrupted", error);
+                future = ExtensionsManager.getInstanceAsync(context, provider);
+            } catch (RuntimeException error) {
+                Log.w(TAG, "The phone maker's photo modes are unavailable", error);
+                return;
             }
-        }, mMainExecutor);
+            future.addListener(() -> onExtensionsManagerReady(future), mMainExecutor);
+        });
+    }
+
+    /** Puts the phone maker's photo modes to use, once CameraX has said which there are. */
+    @MainThread
+    private void onExtensionsManagerReady(@NonNull ListenableFuture<ExtensionsManager> future) {
+        try {
+            mExtensionsManager = future.get();
+            publishSnapshot();
+            // The camera may turn out to blur on its own, which takes over from the
+            // library's blur, or to have the mode it was asked for, which a bind applies.
+            applyFrameEffectForPhotoMode();
+            // Only a photo mode the camera can now be bound with changes the bind. Binding
+            // again for nothing would hand the camera back, for a moment, to a view beside
+            // this one that it took the camera from.
+            if (getPhotoMode() != CameraView.PhotoMode.NONE && mOpenRequested
+                    && mVideoRecording == null && !mPaused && isHostActive()) {
+                reconcileUseCases(true);
+            }
+            applyBlurFallback();
+        } catch (ExecutionException error) {
+            Log.w(TAG, "The phone maker's photo modes are unavailable", error.getCause());
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            Log.w(TAG, "Asking for the phone maker's photo modes was interrupted", error);
+        }
     }
 
     private void failProvider(@NonNull Throwable error) {
@@ -1258,13 +1329,28 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (mOpenRequested) onCameraError(error);
     }
 
+    @MainThread
     private void observeCameraState(@NonNull Camera camera) {
         if (mObservedCameraState != null && mCameraStateObserver != null) {
             mObservedCameraState.removeObserver(mCameraStateObserver);
         }
+        cancelRecoveryDeadline();
         long generation = mGeneration;
         LiveData<CameraState> source = camera.getCameraInfo().getCameraState();
         CameraStateSinceBind sinceBind = new CameraStateSinceBind(source.getValue());
+        CameraRecovery recovery = new CameraRecovery();
+        Runnable recoveryDeadline = () -> {
+            mRecoveryDeadline = null;
+            if (generation != mGeneration || camera != mActiveCamera
+                    || source != mObservedCameraState) {
+                return;
+            }
+            CameraState.StateError error = recovery.giveUp();
+            if (error == null) return;
+            Log.w(TAG, "CameraX didn't open the camera again within "
+                    + CameraRecovery.DEADLINE_MILLIS + " ms of camera error " + error.getCode());
+            failOnCriticalError(error);
+        };
         Observer<CameraState> observer = cameraState -> {
             if (generation != mGeneration || camera != mActiveCamera
                     || source != mObservedCameraState) {
@@ -1277,15 +1363,44 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 }
                 return;
             }
-            onCameraStateChanged(cameraState);
+            onCameraStateChanged(cameraState, recovery, recoveryDeadline);
         };
         mObservedCameraState = source;
         mCameraStateObserver = observer;
         source.observe(this, observer);
     }
 
-    private void onCameraStateChanged(@NonNull CameraState cameraState) {
+    /**
+     * Acts on a state of the observed camera.
+     *
+     * @param recovery the observed camera's recovery from a fatal error
+     * @param recoveryDeadline what fails that recovery, posted as it starts
+     */
+    @MainThread
+    private void onCameraStateChanged(@NonNull CameraState cameraState,
+            @NonNull CameraRecovery recovery, @NonNull Runnable recoveryDeadline) {
         CameraState.StateError error = cameraState.getError();
+        switch (recovery.onStateChanged(cameraState)) {
+            case CameraRecovery.STARTED:
+                Log.w(TAG, "CameraX is opening the camera again after camera error "
+                        + error.getCode(), error.getCause());
+                cancelRecoveryDeadline();
+                mRecoveryDeadline = recoveryDeadline;
+                mMainHandler.postDelayed(recoveryDeadline, CameraRecovery.DEADLINE_MILLIS);
+                return;
+            case CameraRecovery.RECOVERED:
+                Log.i(TAG, "CameraX opened the camera again");
+                cancelRecoveryDeadline();
+                break;
+            case CameraRecovery.GAVE_UP:
+                cancelRecoveryDeadline();
+                CameraState.StateError started = recovery.giveUp();
+                if (started != null) failOnCriticalError(started);
+                return;
+            case CameraRecovery.NONE:
+            default:
+                break;
+        }
         if (error == null) {
             mLastCriticalCameraError = null;
             if (cameraState.getType() == CameraState.Type.OPEN) {
@@ -1300,6 +1415,31 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     error.getCause());
             return;
         }
+        // CameraX reports the error again as it closes the camera to open it, and again for each
+        // open that fails while the recovery is under way.
+        if (recovery.isRecovering()
+                && error.getCode() == CameraState.ERROR_CAMERA_FATAL_ERROR) {
+            return;
+        }
+        cancelRecoveryDeadline();
+        recovery.giveUp();
+        failOnCriticalError(error);
+    }
+
+    /** Takes back the observed camera's recovery deadline, if one is posted. */
+    @MainThread
+    private void cancelRecoveryDeadline() {
+        Runnable deadline = mRecoveryDeadline;
+        mRecoveryDeadline = null;
+        if (deadline != null) mMainHandler.removeCallbacks(deadline);
+    }
+
+    /**
+     * Fails the camera on a critical error: the view lets its camera go and reports the error,
+     * and stays failed until it is opened again.
+     */
+    @MainThread
+    private void failOnCriticalError(@NonNull CameraState.StateError error) {
         if (mLastCriticalCameraError != null && mLastCriticalCameraError.equals(error.getCode())) return;
         mLastCriticalCameraError = error.getCode();
         mCriticalCameraFailure = true;
@@ -1368,7 +1508,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      *
      * @param lensFacing a Camera2 {@link CameraCharacteristics#LENS_FACING}
      */
-    @AnyThread
+    @MainThread
     private boolean cameraServiceHas(int lensFacing) {
         CameraManager manager =
                 (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
@@ -1377,8 +1517,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         try {
             for (String cameraId : manager.getCameraIdList()) {
-                CameraCharacteristics characteristics =
-                        manager.getCameraCharacteristics(cameraId);
+                // Asked for here only until the first fetch is in: the answer can't wait for
+                // it, and the provider, which does, hasn't opened a camera yet to hold the
+                // camera service up.
+                CameraCharacteristics characteristics = mCharacteristicsFetched
+                        ? characteristicsOf(cameraId) : mCharacteristics.get(cameraId);
+                if (characteristics == null) {
+                    continue;
+                }
                 Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
                 if (facing != null && facing == lensFacing && ("0".equals(cameraId)
                         || "1".equals(cameraId) || streams(characteristics))) {
@@ -1910,15 +2056,18 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         String cameraId = Camera2CameraInfo.from(cameraInfo).getCameraId();
         synchronized (mLensLock) {
             if (!cameraId.equals(mLensesCameraId)) {
+                CameraCharacteristics camera = characteristicsOf(cameraId);
+                if (camera == null) {
+                    // Not fetched yet, on the main thread: none until they are.
+                    return Collections.emptyList();
+                }
                 try {
-                    CameraManager cameraManager =
-                            (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
-                    CameraCharacteristics camera =
-                            cameraManager.getCameraCharacteristics(cameraId);
                     List<CameraLens> lenses = new ArrayList<>();
-                    for (CameraLens lens : Camera2Module.lenses(cameraManager, cameraId)) {
-                        if (streamsFromLens(camera, cameraManager.getCameraCharacteristics(
-                                lens.getPhysicalCameraId()))) {
+                    for (CameraLens lens
+                            : Camera2Module.lenses(cameraId, this::characteristicsOf)) {
+                        CameraCharacteristics physical =
+                                characteristicsOf(lens.getPhysicalCameraId());
+                        if (physical != null && streamsFromLens(camera, physical)) {
                             lenses.add(lens);
                         }
                     }
@@ -1994,15 +2143,19 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         String cameraId = Camera2CameraInfo.from(cameraInfo).getCameraId();
         String key = cameraId + ':' + minRatio + ':' + maxRatio;
         if (!key.equals(mZoomPresetsKey)) {
+            float[] presets;
             try {
-                CameraManager cameraManager =
-                        (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
-                mZoomPresets = Camera2Module.zoomPresets(
-                        cameraManager, cameraId, minRatio, maxRatio);
+                presets = Camera2Module.zoomPresets(
+                        cameraId, this::characteristicsOf, minRatio, maxRatio);
             } catch (CameraAccessException error) {
                 Log.w(TAG, "Unable to read the lenses of camera " + cameraId, error);
-                mZoomPresets = ZoomMath.presets(minRatio, maxRatio, new float[0], false);
+                presets = ZoomMath.presets(minRatio, maxRatio, new float[0], false);
             }
+            if (presets == null) {
+                // Not fetched yet, on the main thread: the range's own stops until they are.
+                return ZoomMath.presets(minRatio, maxRatio, new float[0], false);
+            }
+            mZoomPresets = presets;
             mZoomPresetsKey = key;
         }
         return mZoomPresets;
@@ -4065,13 +4218,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return;
         }
         try {
-            FileOutputOptions.Builder output = new FileOutputOptions.Builder(file);
-            if (getMaxVideoSize() != CameraView.INDEFINITE_VIDEO_SIZE) output.setFileSizeLimit(getMaxVideoSize());
-            Location where = getLocation();
-            if (where != null) {
-                output.setLocation(where);
-            }
-            PendingRecording pending = recorder.prepareRecording(getContext(), output.build());
+            PendingRecording pending = recorder.prepareRecording(getContext(), outputOptions(
+                    file, getMaxVideoSize(), getMaxVideoDuration(), getLocation()));
             // A time-lapse or a slow-motion recording has no sound, since sound sped up or slowed
             // that far is noise. Nor one whose sound is recorded apart, to be written into the
             // finished movie.
@@ -4404,6 +4552,28 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         cancelRecordingFinalizeTimeout();
     }
 
+    /**
+     * Where a recording goes, and the limits it stops at. CameraX holds a recording to these
+     * against the media it writes, so the file ends at its limit even when the encoder runs
+     * seconds behind the camera, as on a loaded emulator.
+     */
+    @VisibleForTesting
+    @NonNull
+    static FileOutputOptions outputOptions(@NonNull File file, long maxSize, long maxDuration,
+            @Nullable Location where) {
+        FileOutputOptions.Builder output = new FileOutputOptions.Builder(file);
+        if (maxSize != CameraView.INDEFINITE_VIDEO_SIZE) output.setFileSizeLimit(maxSize);
+        if (maxDuration > 0) output.setDurationLimitMillis(maxDuration);
+        if (where != null) output.setLocation(where);
+        return output.build();
+    }
+
+    /**
+     * Stops the recording once it has recorded the maximum duration, which is what holds a
+     * limit lowered after the recording started. The limit it started with is CameraX's too (see
+     * {@link #outputOptions}): this timer stops at what has been captured when it fires, and
+     * an encoder running behind still writes all of it.
+     */
     private void scheduleDurationStop(long operationId) {
         cancelDurationStop();
         long remaining = remainingDurationMillis(
@@ -5478,14 +5648,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private LensOptics calibrationOf(@NonNull Camera camera) {
         try {
             String cameraId = Camera2CameraInfo.from(camera.getCameraInfo()).getCameraId();
-            CameraManager manager =
-                    (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
-            if (manager == null) {
-                return null;
-            }
-            return LensOptics.from(manager.getCameraCharacteristics(cameraId));
-        } catch (CameraAccessException | IllegalArgumentException | IllegalStateException
-                | LinkageError error) {
+            CameraCharacteristics characteristics = characteristicsOf(cameraId);
+            return characteristics == null ? null : LensOptics.from(characteristics);
+        } catch (IllegalArgumentException | IllegalStateException | LinkageError error) {
             Log.w(TAG, "Could not read the camera's calibration", error);
             return null;
         }
@@ -6094,12 +6259,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             applyPreviewTransform();
         });
         Surface surface = new Surface(texture);
+        // Counted before it is given, so a result that comes straight back still has its match.
+        mDisplaySurfaceReleases.provided(surface);
         request.provideSurface(surface, mMainExecutor, result -> {
             request.clearTransformationInfoListener();
             surface.release();
             clearPreviewBufferSize(request);
             if (hdrHold != null) hdrHold.release();
             if (DEBUG) Log.d(TAG, "Display surface released with result " + result.getResultCode());
+            // Last, as what waited may release the texture.
+            mDisplaySurfaceReleases.released(surface);
         });
     }
 
@@ -6284,15 +6453,40 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
     @Nullable private CameraCharacteristics cameraCharacteristics(@NonNull CameraInfo cameraInfo) {
+        String cameraId;
         try {
-            CameraManager manager =
-                    (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
-            return manager.getCameraCharacteristics(
-                    Camera2CameraInfo.from(cameraInfo).getCameraId());
-        } catch (CameraAccessException | RuntimeException | LinkageError error) {
-            if (DEBUG) Log.d(TAG, "Camera cannot report its characteristics", error);
+            cameraId = Camera2CameraInfo.from(cameraInfo).getCameraId();
+        } catch (RuntimeException | LinkageError error) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its id", error);
             return null;
         }
+        return characteristicsOf(cameraId);
+    }
+
+    /**
+     * A camera's characteristics, from the cache. On the main thread, only those already
+     * fetched: one that isn't yet, such as a camera plugged in since, is fetched off it, and the
+     * snapshot published again once it's in.
+     *
+     * @return null where they haven't been fetched, or the camera can't report them
+     */
+    @AnyThread
+    @Nullable
+    private CameraCharacteristics characteristicsOf(@NonNull String cameraId) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            return mCharacteristics.get(cameraId);
+        }
+        CameraCharacteristics characteristics = mCharacteristics.peek(cameraId);
+        if (characteristics == null && mCharacteristicsRequested.add(cameraId)) {
+            CHARACTERISTICS_EXECUTOR.execute(() -> {
+                boolean fetched = mCharacteristics.get(cameraId) != null;
+                mMainExecutor.execute(() -> {
+                    mCharacteristicsRequested.remove(cameraId);
+                    if (fetched) publishSnapshot();
+                });
+            });
+        }
+        return characteristics;
     }
 
     private static boolean writesUltraHdr(@NonNull CameraInfo cameraInfo) {
@@ -6676,6 +6870,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         mObservedCameraState = null;
         mCameraStateObserver = null;
+        cancelRecoveryDeadline();
         mActiveCamera = null;
         mPreview = null;
         mImageCapture = null;
@@ -6779,15 +6974,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         List<CameraCharacteristics> physicalCameras = new ArrayList<>();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            CameraManager manager =
-                    (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
             for (String id : camera.getPhysicalCameraIds()) {
-                try {
-                    physicalCameras.add(manager.getCameraCharacteristics(id));
-                } catch (CameraAccessException | RuntimeException error) {
-                    Log.w(TAG, "Camera " + id + " cannot report its characteristics", error);
-                    physicalCameras.add(null);
-                }
+                physicalCameras.add(characteristicsOf(id));
             }
         }
         return reprocessedSizes(camera, physicalCameras);
@@ -7324,6 +7512,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 Log.e(TAG, "Device rejected the additional CameraX stream");
             }
         });
+    }
+
+    /**
+     * Waits for CameraX to release the preview surfaces it holds, which it does on its own
+     * schedule after the unbind. A capture session it was still configuring when the camera closed
+     * goes on configuring with them: their texture released under it fails that session, and
+     * CameraX reports the failure as a stream configuration error against the camera's next bind,
+     * which would have the camera given up on as it reopens.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    @Override
+    protected void runOnceClosed(@NonNull Runnable closed) {
+        mDisplaySurfaceReleases.whenReleased(closed);
     }
 
     /**

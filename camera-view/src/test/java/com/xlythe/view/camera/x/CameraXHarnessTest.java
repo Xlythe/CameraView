@@ -78,7 +78,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.Map;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
@@ -268,6 +267,7 @@ public class CameraXHarnessTest {
             exerciseCloseDuringAPicture(module, host);
 
             module.close();
+            exerciseTextureOutlivesThePreviewSurface(module);
             FakeCameraXHost.idle();
             assertFalse("closing releases the bind", module.isCameraBoundForTesting());
             assertFalse("and a camera that is gone cannot be told where to look",
@@ -322,10 +322,8 @@ public class CameraXHarnessTest {
     private static void exerciseNoRebindForNothing(CameraXModule module) {
         long generation = ReflectionHelpers.getField(module, "mGeneration");
 
-        assertTrue("the extensions should become known", FakeCameraXHost.await(() -> {
-            Future<?> extensions = ReflectionHelpers.getField(module, "mExtensionsManagerFuture");
-            return extensions != null && extensions.isDone();
-        }));
+        assertTrue("the extensions should become known", FakeCameraXHost.await(
+                () -> ReflectionHelpers.getField(module, "mExtensionsManager") != null));
         FakeCameraXHost.idle();
         module.onLayoutSettled();
         FakeCameraXHost.idle();
@@ -333,6 +331,21 @@ public class CameraXHarnessTest {
         assertEquals("bound again for nothing", generation,
                 (long) ReflectionHelpers.getField(module, "mGeneration"));
         assertTrue(module.isCameraBoundForTesting());
+    }
+
+    /**
+     * A closed camera's view keeps its texture until CameraX has released the preview surface on
+     * it. A session CameraX was still configuring as the camera closed goes on with that surface,
+     * and a texture released under it fails the session, which CameraX reports against the next
+     * bind as a stream configuration error.
+     */
+    private static void exerciseTextureOutlivesThePreviewSurface(CameraXModule module) {
+        AtomicBoolean released = new AtomicBoolean();
+
+        module.runOnceClosed(() -> released.set(true));
+
+        assertFalse("CameraX has not released the preview's surface yet", released.get());
+        assertTrue("and the texture can go once it has", FakeCameraXHost.await(released::get));
     }
 
     private static void exerciseCloseDuringAPicture(CameraXModule module, FakeCameraXHost host)
