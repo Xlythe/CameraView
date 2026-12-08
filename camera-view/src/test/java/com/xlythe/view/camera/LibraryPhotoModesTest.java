@@ -2,6 +2,9 @@ package com.xlythe.view.camera;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.spy;
@@ -21,12 +24,12 @@ import android.util.Size;
 import androidx.annotation.NonNull;
 
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
-import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowCameraExtensionCharacteristics;
 import com.xlythe.view.camera.shadow.ShadowExtensionCameraDevice;
 import com.xlythe.view.camera.shadow.ShadowFrameSurfaceTexture;
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
 import com.xlythe.view.camera.shadow.ShadowRecordingGles20;
+import com.xlythe.view.camera.shadow.ShadowRetiringCameraCaptureSession;
 import com.xlythe.view.camera.v2.FakeCamera2;
 
 import org.junit.After;
@@ -64,11 +67,11 @@ import java.util.List;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 37, qualifiers = "w360dp-h800dp-xxxhdpi", shadows = {
         ShadowAvailableTextureView.class,
-        ShadowCallbackCameraCaptureSession.class,
         ShadowExtensionCameraDevice.class,
         ShadowFrameSurfaceTexture.class,
         ShadowInjectableImageReader.class,
-        ShadowRecordingGles20.class})
+        ShadowRecordingGles20.class,
+        ShadowRetiringCameraCaptureSession.class})
 public class LibraryPhotoModesTest {
     /** The smallest JPEG that Exif can be written into. */
     private static final byte[] EMPTY_JPEG = {
@@ -134,7 +137,7 @@ public class LibraryPhotoModesTest {
 
     @Before
     public void setUp() {
-        ShadowCallbackCameraCaptureSession.reset();
+        ShadowRetiringCameraCaptureSession.reset();
         ShadowExtensionCameraDevice.reset();
         ShadowCameraExtensionCharacteristics.reset();
         ShadowInjectableImageReader.reset();
@@ -227,6 +230,43 @@ public class LibraryPhotoModesTest {
             assertFalse("and are gone after", frame.exists());
         }
         assertTrue(picture.isFile());
+    }
+
+    /**
+     * A burst asked for while the session before is still stopping waits for the next session,
+     * and is taken there. Turning night on replaces the picture session, and the session before
+     * stops on the closing thread, here held in its abort as a HAL slow to flush holds it. Until
+     * it lets go, the next session hasn't made its reader, and a frame handed to the reader before
+     * is never asked for.
+     */
+    @Test
+    public void aBurstAskedForWhileTheSessionBeforeStopsIsTakenOnTheNext() throws Exception {
+        cameraView.setLensFacing(CameraView.LensFacing.FRONT);
+        open();
+        ImageReader before = ShadowInjectableImageReader.latestReader();
+        File picture = new File(context.getCacheDir(), "night.jpg");
+        ShadowRetiringCameraCaptureSession.holdAborts();
+        try {
+            cameraView.setPhotoMode(CameraView.PhotoMode.NIGHT);
+            ShadowLooper.shadowMainLooper().idle();
+            cameraView.takePicture(picture);
+            ShadowLooper.shadowMainLooper().idle();
+
+            assertSame("the next session waits for the one before to stop",
+                    before, ShadowInjectableImageReader.latestReader());
+            assertEquals("and no frame is taken yet", 0, shutters);
+        } finally {
+            ShadowRetiringCameraCaptureSession.releaseAborts();
+        }
+        idle();
+        assertNotSame("the next session made a reader of its own",
+                before, ShadowInjectableImageReader.latestReader());
+        deliverFrames(PhotoModeProcessor.NIGHT_FRAMES);
+        awaitPicture();
+
+        assertEquals(Collections.singletonList(picture), captured);
+        assertEquals(1, shutters);
+        assertEquals(PhotoModeProcessor.NIGHT_FRAMES, processor.merges.get(0).size());
     }
 
     @Test
@@ -402,8 +442,17 @@ public class LibraryPhotoModesTest {
         return ReflectionHelpers.getField(cameraView, "mCameraModule");
     }
 
-    /** Hands the picture session's reader a frame for each picture asked for. */
+    /**
+     * Hands the picture session's reader a frame for each picture asked for. The session has to
+     * be in place: while one replaces another, the latest reader is the session before's, which
+     * no picture asks for.
+     */
     private void deliverFrames(int count) {
+        Object module = module();
+        assertNull("the picture session is still being replaced",
+                ReflectionHelpers.getField(module, "mRetirement"));
+        assertNull("the next picture session isn't built yet",
+                ReflectionHelpers.getField(module, "mNextSession"));
         for (int i = 0; i < count; i++) {
             ImageReader reader = ShadowInjectableImageReader.latestReader();
             assertTrue("the picture session should have made a reader", reader != null);
@@ -452,7 +501,11 @@ public class LibraryPhotoModesTest {
         }
     }
 
+    /**
+     * Runs what was posted, and a picture session's swap, which a photo mode can start: the
+     * session before stops on the closing thread, and only then is the next one built.
+     */
     private static void idle() {
-        ShadowLooper.shadowMainLooper().idle();
+        FakeCamera2.idleMainLooper();
     }
 }
