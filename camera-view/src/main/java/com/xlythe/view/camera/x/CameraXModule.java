@@ -207,6 +207,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private static final long RECORDING_START_TIMEOUT_MILLIS = 15_000;
     /** Maximum time CameraX may take to emit Finalize after a stop request. */
     private static final long RECORDING_FINALIZE_TIMEOUT_MILLIS = 10_000;
+    /**
+     * Maximum time CameraX may take to emit Finalize once the camera has let go of a recording
+     * that reached {@link #RECORDING_FINALIZE_TIMEOUT_MILLIS}.
+     */
+    private static final long UNBOUND_RECORDING_FINALIZE_TIMEOUT_MILLIS = 3_000;
     /** Delay allowing a removed stream surface to settle before restoring stabilization. */
     private static final long STREAM_RECONFIGURE_DELAY_MILLIS = 500;
     /**
@@ -796,7 +801,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable private Runnable mImageTimeoutTask;
     /** Pending recording-start timeout task. */
     @Nullable private Runnable mRecordingStartTimeoutTask;
-    /** Pending recording-finalize timeout task. */
+    /**
+     * Pending recording-finalize timeout task: the one that lets go of the recording, then the one
+     * that abandons it.
+     */
     @Nullable private Runnable mRecordingFinalizeTimeoutTask;
     /** Snapshot of requested lens facing guarded by mSnapshotLock. */
     private boolean mSnapshotFrontFacing;
@@ -4536,41 +4544,60 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mMainHandler.postDelayed(mRecordingStartTimeoutTask, RECORDING_START_TIMEOUT_MILLIS);
     }
 
+    /**
+     * Gives up on a stopped recording that does not finalize, in two steps. At the timeout the
+     * camera lets go of the recording, which is still finalized as usual if it can be: an encoder
+     * that holds back its end of stream, as the API 37 emulator's does, ends once its source is
+     * unbound, and the file is then written. A recording that still does not finalize fails.
+     */
+    @MainThread
     private void scheduleRecordingFinalizeTimeout(long operationId) {
         cancelRecordingFinalizeTimeout();
         mRecordingFinalizeTimeoutTask = () -> {
             if (operationId != mVideoOperationId || mVideoRecording == null) return;
-            Log.e(TAG, "CameraX recording did not finalize before the timeout");
-            Recording recording = mVideoRecording;
-            mVideoOperationId++;
-            mVideoRecording = null;
-            mVideoCapture = null;
-            mTimeLapse = null;
-            mSlowMotion = null;
-            mVideoFile = null;
-            cancelDurationStop();
-            cancelRecordingTimeouts();
-            try {
-                recording.close();
-            } catch (RuntimeException error) {
-                Log.w(TAG, "Unable to close timed-out CameraX recording", error);
-            }
-            boolean sameLens = keepsLensAfterRecording();
-            applyPendingLensFacing();
-            if (mOpenRequested && isHostActive() && !mCriticalCameraFailure) {
-                mState = State.OPEN;
-                if (!mPaused) rebindAfterRecording(sameLens);
-            } else {
-                releaseAllUseCases();
-                moveLifecycleTo(Lifecycle.State.CREATED);
-                mState = mCriticalCameraFailure ? State.ERROR
-                        : (mOpenRequested ? State.SUSPENDED : State.CLOSED);
-            }
-            publishSnapshot();
-            onVideoFailed(new CameraError.Unknown(
-                    "The recording did not finalize before the timeout"));
+            Log.w(TAG, "CameraX recording did not finalize before the timeout; letting it go");
+            // Bound again once the recording finalizes, or once it is abandoned.
+            unbindCurrentUseCases();
+            mRecordingFinalizeTimeoutTask = () -> abandonRecording(operationId);
+            mMainHandler.postDelayed(mRecordingFinalizeTimeoutTask,
+                    UNBOUND_RECORDING_FINALIZE_TIMEOUT_MILLIS);
         };
         mMainHandler.postDelayed(mRecordingFinalizeTimeoutTask, RECORDING_FINALIZE_TIMEOUT_MILLIS);
+    }
+
+    /** Fails a stopped recording that did not finalize, even once its camera let it go. */
+    @MainThread
+    private void abandonRecording(long operationId) {
+        if (operationId != mVideoOperationId || mVideoRecording == null) return;
+        Log.e(TAG, "CameraX recording did not finalize before the timeout");
+        Recording recording = mVideoRecording;
+        mVideoOperationId++;
+        mVideoRecording = null;
+        mVideoCapture = null;
+        mTimeLapse = null;
+        mSlowMotion = null;
+        mVideoFile = null;
+        cancelDurationStop();
+        cancelRecordingTimeouts();
+        try {
+            recording.close();
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Unable to close timed-out CameraX recording", error);
+        }
+        boolean sameLens = keepsLensAfterRecording();
+        applyPendingLensFacing();
+        if (mOpenRequested && isHostActive() && !mCriticalCameraFailure) {
+            mState = State.OPEN;
+            if (!mPaused) rebindAfterRecording(sameLens);
+        } else {
+            releaseAllUseCases();
+            moveLifecycleTo(Lifecycle.State.CREATED);
+            mState = mCriticalCameraFailure ? State.ERROR
+                    : (mOpenRequested ? State.SUSPENDED : State.CLOSED);
+        }
+        publishSnapshot();
+        onVideoFailed(new CameraError.Unknown(
+                "The recording did not finalize before the timeout"));
     }
 
     private void cancelRecordingStartTimeout() {
