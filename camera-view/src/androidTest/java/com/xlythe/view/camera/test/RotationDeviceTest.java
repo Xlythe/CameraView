@@ -25,6 +25,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.rule.GrantPermissionRule;
 
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.R;
 
 import org.junit.After;
 import org.junit.Before;
@@ -46,8 +47,9 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Turning the device a half turn, from landscape to the other landscape, with the camera open,
- * in a View and in Compose: a turn that changes neither the view's size nor the activity, so the
- * view has to notice it itself. The camera stays open, and the preview turns half way round.
+ * in a View, in a CameraFragment and in Compose: a turn that changes neither the view's size nor
+ * the activity, so the view has to notice it itself. The camera stays open, and the preview turns
+ * half way round.
  *
  * <p>The device is turned by the activity's requested orientation, landscape and then the other
  * landscape, which turns the device's own screen as holding it the other way does. The emulator's
@@ -119,6 +121,20 @@ public final class RotationDeviceTest {
                 view.set(camera);
             });
             assertTurnsHalfway(scenario, view.get(), closes, "view");
+        }
+    }
+
+    @Test
+    public void aFragmentTurnsItsPreviewWithoutClosingTheCamera() throws Exception {
+        try (ActivityScenario<FragmentTestActivity> scenario =
+                     ActivityScenario.launch(FragmentTestActivity.class)) {
+            // From portrait this makes the activity, and so the fragment, again.
+            holdInLandscape(scenario);
+            AtomicReference<TestCameraFragment> fragment = new AtomicReference<>();
+            scenario.onActivity(activity -> fragment.set(activity.getFragment()));
+            CameraView camera = DeviceState.onMain(
+                    () -> fragment.get().requireView().findViewById(R.id.camera));
+            assertTurnsHalfway(scenario, camera, fragment.get().closes, "fragment");
         }
     }
 
