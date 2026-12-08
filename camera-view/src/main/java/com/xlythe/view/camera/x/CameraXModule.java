@@ -4065,13 +4065,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return;
         }
         try {
-            FileOutputOptions.Builder output = new FileOutputOptions.Builder(file);
-            if (getMaxVideoSize() != CameraView.INDEFINITE_VIDEO_SIZE) output.setFileSizeLimit(getMaxVideoSize());
-            Location where = getLocation();
-            if (where != null) {
-                output.setLocation(where);
-            }
-            PendingRecording pending = recorder.prepareRecording(getContext(), output.build());
+            PendingRecording pending = recorder.prepareRecording(getContext(), outputOptions(
+                    file, getMaxVideoSize(), getMaxVideoDuration(), getLocation()));
             // A time-lapse or a slow-motion recording has no sound, since sound sped up or slowed
             // that far is noise. Nor one whose sound is recorded apart, to be written into the
             // finished movie.
@@ -4404,6 +4399,28 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         cancelRecordingFinalizeTimeout();
     }
 
+    /**
+     * Where a recording goes, and the limits it stops at. CameraX holds a recording to these
+     * against the media it writes, so the file ends at its limit even when the encoder runs
+     * seconds behind the camera, as on a loaded emulator.
+     */
+    @VisibleForTesting
+    @NonNull
+    static FileOutputOptions outputOptions(@NonNull File file, long maxSize, long maxDuration,
+            @Nullable Location where) {
+        FileOutputOptions.Builder output = new FileOutputOptions.Builder(file);
+        if (maxSize != CameraView.INDEFINITE_VIDEO_SIZE) output.setFileSizeLimit(maxSize);
+        if (maxDuration > 0) output.setDurationLimitMillis(maxDuration);
+        if (where != null) output.setLocation(where);
+        return output.build();
+    }
+
+    /**
+     * Stops the recording once it has recorded the maximum duration, which is what holds a
+     * limit lowered after the recording started. The limit it started with is CameraX's too (see
+     * {@link #outputOptions}): this timer stops at what has been captured when it fires, and
+     * an encoder running behind still writes all of it.
+     */
     private void scheduleDurationStop(long operationId) {
         cancelDurationStop();
         long remaining = remainingDurationMillis(
