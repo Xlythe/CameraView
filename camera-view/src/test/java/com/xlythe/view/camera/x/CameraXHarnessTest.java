@@ -78,7 +78,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.Map;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Predicate;
@@ -322,10 +321,8 @@ public class CameraXHarnessTest {
     private static void exerciseNoRebindForNothing(CameraXModule module) {
         long generation = ReflectionHelpers.getField(module, "mGeneration");
 
-        assertTrue("the extensions should become known", FakeCameraXHost.await(() -> {
-            Future<?> extensions = ReflectionHelpers.getField(module, "mExtensionsManagerFuture");
-            return extensions != null && extensions.isDone();
-        }));
+        assertTrue("the extensions should become known", FakeCameraXHost.await(
+                () -> ReflectionHelpers.getField(module, "mExtensionsManager") != null));
         FakeCameraXHost.idle();
         module.onLayoutSettled();
         FakeCameraXHost.idle();
