@@ -30,10 +30,13 @@ import org.robolectric.annotation.Config;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -318,6 +321,43 @@ public class FrameStreamTest {
 
         assertFalse("told before close() returned", detachedOn.isEmpty());
         assertSame("by the main thread itself", Thread.currentThread(), detachedOn.get(0));
+    }
+
+    /**
+     * A stream stopped before its thread hands the surface over never hands it over. The camera
+     * would otherwise rebuild its session around a stream that reads nothing, and the next
+     * stream would share its frames with it. Stopped straight after it starts, the stream's
+     * thread has rarely got that far, so a few rounds catch a stream that hands it over anyway.
+     */
+    @Test
+    public void aStreamStoppedBeforeItAttachesNeverAttaches() throws Exception {
+        for (int round = 0; round < 20; round++) {
+            AtomicBoolean stopped = new AtomicBoolean();
+            AtomicBoolean attachedAfterStopping = new AtomicBoolean();
+            FakeCanvas canvas = new FakeCanvas(640, 480, 0, false) {
+                @Override
+                public void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+                    if (stopped.get()) {
+                        attachedAfterStopping.set(true);
+                    }
+                    super.attachSurface(surfaceProvider);
+                }
+            };
+            Set<Thread> threadsBefore = new HashSet<>(Thread.getAllStackTraces().keySet());
+            FrameStream stream = start(canvas, frame -> {}, new FrameStream.Params());
+
+            stream.closeWithoutWaiting();
+            stopped.set(true);
+
+            for (Thread thread : Thread.getAllStackTraces().keySet()) {
+                if (!threadsBefore.contains(thread)
+                        && "CameraView-FrameAnalysis".equals(thread.getName())) {
+                    thread.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
+                }
+            }
+            assertFalse("round " + round + ": the stream attached after it was stopped",
+                    attachedAfterStopping.get());
+        }
     }
 
     @Test
