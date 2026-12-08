@@ -223,10 +223,17 @@ public class CameraXRecoveryTest {
         assertTrue("the second recovery has its own deadline", hasFailed());
     }
 
-    /** Hands the module's observer a state, as CameraX would on the main thread. */
+    /**
+     * Hands the module's observer a state, as CameraX would on the main thread. The observer is
+     * first taken off the shadowed camera's own states, so none of them land in the middle of
+     * the ones handed over here.
+     */
     private void report(CameraState state) {
         Observer<CameraState> observer = ReflectionHelpers.getField(module, "mCameraStateObserver");
         assertNotNull("the bound camera's state is observed", observer);
+        LiveData<CameraState> source = ReflectionHelpers.getField(module, "mObservedCameraState");
+        assertNotNull(source);
+        source.removeObserver(observer);
         observer.onChanged(state);
         FakeCameraXHost.idle();
     }
