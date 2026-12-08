@@ -50,6 +50,11 @@ import java.util.function.Predicate;
  * {@code -e recordingCycles 20} makes the run long enough to show the stuck close, which comes
  * about once in four through CameraX's processor on the API 37 emulator.</p>
  *
+ * <p>On LEGACY, a MediaRecorder stopped but not released keeps the microphone and its buffers,
+ * and the recordings after it come out nearly silent or fail (#528). Its microphone is held by
+ * the media server rather than this process, so the audio session count doesn't see it; the
+ * sound and the timing of the recordings that follow do.</p>
+ *
  * <p>Each recording's timing is logged, for {@code adb logcat -s RecordingSound}: frames, how
  * many look lost, the longest gap, where sound starts and ends against the pictures, and the
  * file's length against the wall clock.</p>
@@ -72,19 +77,29 @@ public final class RecordingSoundDeviceTest {
     private static final long SETTLE_MILLIS = 2_000;
 
     /**
-     * How far sound may start or end from the pictures, in milliseconds. The API 37 emulator's
-     * camera gives about ten frames a second under load, and CameraX's encoder stops short of the
-     * stop when frames come that slowly, so its files part by up to about half a second at the
-     * ends, through CameraX's processor or ours. Further than this has lost its sync.
+     * How far sound may start from the pictures, in milliseconds. Every backend starts its file
+     * at the first frame and drops the sound before it, so the two start together; further than
+     * this has lost its sync.
      */
-    private static final long SYNC_TOLERANCE_MILLIS = 750;
+    private static final long START_TOLERANCE_MILLIS = 500;
+
+    /**
+     * How far sound may end from the pictures, in milliseconds: looser than the start, because
+     * each encoder stops on its own schedule. The API 37 emulator's camera gives about ten frames
+     * a second under load. CameraX's encoder stops short of the stop when frames come that slowly,
+     * and its files part by up to about a second at the end. MediaRecorder on that camera ends the
+     * sound half a second to 0.9 s before the pictures. Sound that ends further from the pictures
+     * than this stopped early, as it does in a recording the microphone is taken from.
+     */
+    private static final long END_TOLERANCE_MILLIS = 1_250;
 
     /** How long a written recording is given to let the microphone go. */
     private static final long RELEASE_MILLIS = 5_000;
 
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
-        return Arrays.asList(CameraView.Backend.CAMERA2, CameraView.Backend.CAMERA_X);
+        return Arrays.asList(CameraView.Backend.CAMERA2, CameraView.Backend.CAMERA_X,
+                CameraView.Backend.LEGACY);
     }
 
     @Rule
@@ -156,11 +171,11 @@ public final class RecordingSoundDeviceTest {
                 long videoEnd = tracks.video[tracks.video.length - 1] / 1000;
                 long audioStart = tracks.audio[0] / 1000;
                 long audioEnd = tracks.audio[tracks.audio.length - 1] / 1000;
-                if (Math.abs(audioStart - videoStart) > SYNC_TOLERANCE_MILLIS) {
+                if (Math.abs(audioStart - videoStart) > START_TOLERANCE_MILLIS) {
                     offTime.add(what + ": sound starts " + (audioStart - videoStart)
                             + " ms from the pictures");
                 }
-                if (Math.abs(audioEnd - videoEnd) > SYNC_TOLERANCE_MILLIS) {
+                if (Math.abs(audioEnd - videoEnd) > END_TOLERANCE_MILLIS) {
                     offTime.add(what + ": sound ends " + (audioEnd - videoEnd)
                             + " ms from the pictures");
                 }
