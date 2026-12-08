@@ -333,6 +333,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable private LiveData<CameraState> mObservedCameraState;
     /** Generation-scoped observer installed on the active CameraState source. */
     @Nullable private Observer<CameraState> mCameraStateObserver;
+    /**
+     * Fails the observed camera's recovery from a fatal error if the camera hasn't opened within
+     * {@link CameraRecovery#DEADLINE_MILLIS}; null while no recovery is under way. Main thread.
+     */
+    @Nullable private Runnable mRecoveryDeadline;
     /** CameraX provider after its asynchronous initialization completes. */
     @Nullable private ProcessCameraProvider mCameraProvider;
     /** Whether CameraX has been asked for its extension manager. Main thread. */
@@ -1337,13 +1342,28 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (mOpenRequested) onCameraError(error);
     }
 
+    @MainThread
     private void observeCameraState(@NonNull Camera camera) {
         if (mObservedCameraState != null && mCameraStateObserver != null) {
             mObservedCameraState.removeObserver(mCameraStateObserver);
         }
+        cancelRecoveryDeadline();
         long generation = mGeneration;
         LiveData<CameraState> source = camera.getCameraInfo().getCameraState();
         CameraStateSinceBind sinceBind = new CameraStateSinceBind(source.getValue());
+        CameraRecovery recovery = new CameraRecovery();
+        Runnable recoveryDeadline = () -> {
+            mRecoveryDeadline = null;
+            if (generation != mGeneration || camera != mActiveCamera
+                    || source != mObservedCameraState) {
+                return;
+            }
+            CameraState.StateError error = recovery.giveUp();
+            if (error == null) return;
+            Log.w(TAG, "CameraX didn't open the camera again within "
+                    + CameraRecovery.DEADLINE_MILLIS + " ms of camera error " + error.getCode());
+            failOnCriticalError(error);
+        };
         Observer<CameraState> observer = cameraState -> {
             if (generation != mGeneration || camera != mActiveCamera
                     || source != mObservedCameraState) {
@@ -1356,15 +1376,44 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 }
                 return;
             }
-            onCameraStateChanged(cameraState);
+            onCameraStateChanged(cameraState, recovery, recoveryDeadline);
         };
         mObservedCameraState = source;
         mCameraStateObserver = observer;
         source.observe(this, observer);
     }
 
-    private void onCameraStateChanged(@NonNull CameraState cameraState) {
+    /**
+     * Acts on a state of the observed camera.
+     *
+     * @param recovery the observed camera's recovery from a fatal error
+     * @param recoveryDeadline what fails that recovery, posted as it starts
+     */
+    @MainThread
+    private void onCameraStateChanged(@NonNull CameraState cameraState,
+            @NonNull CameraRecovery recovery, @NonNull Runnable recoveryDeadline) {
         CameraState.StateError error = cameraState.getError();
+        switch (recovery.onStateChanged(cameraState)) {
+            case CameraRecovery.STARTED:
+                Log.w(TAG, "CameraX is opening the camera again after camera error "
+                        + error.getCode(), error.getCause());
+                cancelRecoveryDeadline();
+                mRecoveryDeadline = recoveryDeadline;
+                mMainHandler.postDelayed(recoveryDeadline, CameraRecovery.DEADLINE_MILLIS);
+                return;
+            case CameraRecovery.RECOVERED:
+                Log.i(TAG, "CameraX opened the camera again");
+                cancelRecoveryDeadline();
+                break;
+            case CameraRecovery.GAVE_UP:
+                cancelRecoveryDeadline();
+                CameraState.StateError started = recovery.giveUp();
+                if (started != null) failOnCriticalError(started);
+                return;
+            case CameraRecovery.NONE:
+            default:
+                break;
+        }
         if (error == null) {
             mLastCriticalCameraError = null;
             if (cameraState.getType() == CameraState.Type.OPEN) {
@@ -1379,6 +1428,31 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     error.getCause());
             return;
         }
+        // CameraX reports the error again as it closes the camera to open it, and again for each
+        // open that fails while the recovery is under way.
+        if (recovery.isRecovering()
+                && error.getCode() == CameraState.ERROR_CAMERA_FATAL_ERROR) {
+            return;
+        }
+        cancelRecoveryDeadline();
+        recovery.giveUp();
+        failOnCriticalError(error);
+    }
+
+    /** Takes back the observed camera's recovery deadline, if one is posted. */
+    @MainThread
+    private void cancelRecoveryDeadline() {
+        Runnable deadline = mRecoveryDeadline;
+        mRecoveryDeadline = null;
+        if (deadline != null) mMainHandler.removeCallbacks(deadline);
+    }
+
+    /**
+     * Fails the camera on a critical error: the view lets its camera go and reports the error,
+     * and stays failed until it is opened again.
+     */
+    @MainThread
+    private void failOnCriticalError(@NonNull CameraState.StateError error) {
         if (mLastCriticalCameraError != null && mLastCriticalCameraError.equals(error.getCode())) return;
         mLastCriticalCameraError = error.getCode();
         mCriticalCameraFailure = true;
@@ -6842,6 +6916,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         mObservedCameraState = null;
         mCameraStateObserver = null;
+        cancelRecoveryDeadline();
         mActiveCamera = null;
         mPreview = null;
         mImageCapture = null;
