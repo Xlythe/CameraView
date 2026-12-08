@@ -216,6 +216,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private static final long SETTLE_MILLIS = 1_500;
     /** How long CameraX's focus-and-metering action stands before it cancels itself. */
     private static final long TAP_AUTO_CANCEL_MILLIS = 5_000;
+    /**
+     * How long after asking for the display surface CameraX may be handed it. It gives up on a
+     * surface it hasn't been handed 5 s after it starts setting the camera up, which is about
+     * when it asks; the margin is for the surface to get from the main thread to it.
+     */
+    static final long LATE_DISPLAY_SURFACE_MILLIS = 4_500;
     /** The frame rate a time-lapse plays back at, which CameraX records at unless told otherwise. */
     private static final int TIME_LAPSE_FRAME_RATE = 30;
     /** A frame at 30 frames a second, in nanoseconds. */
@@ -669,6 +675,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable private Integer mLastCriticalCameraError;
     /** Whether a critical runtime camera failure requires an explicit reopen. */
     private boolean mCriticalCameraFailure;
+    /**
+     * Whether this open has bound again for a display surface that reached CameraX too late,
+     * which it does once, so a main thread held up at every bind can't bind it over and over.
+     * Main thread.
+     */
+    private boolean mReboundForLateSurface;
     /**
      * Lens requested while recording, as a CameraSelector lens facing, applied after CameraX emits
      * Finalize.
@@ -1201,6 +1213,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mPaused = false;
         mLastCriticalCameraError = null;
         mCriticalCameraFailure = false;
+        mReboundForLateSurface = false;
         mPendingLensFacing = null;
         mGeneration++;
         updateBackendLifecycle();
@@ -4996,8 +5009,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         // Bare but for its rotation: the session refuses a preview with a resolution, an aspect
         // ratio or a frame rate of its own.
         Preview preview = new Preview.Builder().setTargetRotation(getTargetRotation()).build();
-        preview.setSurfaceProvider(mMainExecutor,
-                request -> provideDisplaySurface(generation, request));
+        setDisplaySurfaceProvider(preview, generation);
         SessionConfig session = CameraXSlowMotion.sessionConfig(
                 videoCapture, preview, slowMotion.mFrameRateRange);
         if (!cameraInfo.isSessionConfigSupported(session)) {
@@ -5814,7 +5826,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         applyCaptureOptions(builder, cameraInfo);
         applyPreviewResults(builder, cameraInfo);
         Preview preview = builder.build();
-        preview.setSurfaceProvider(mMainExecutor, request -> provideDisplaySurface(generation, request));
+        setDisplaySurfaceProvider(preview, generation);
         return preview;
     }
 
@@ -6165,10 +6177,44 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 && encoding != DynamicRange.ENCODING_HDR_UNSPECIFIED;
     }
 
-    private void provideDisplaySurface(long generation, @NonNull SurfaceRequest request) {
+    /**
+     * Answers the display preview's requests for a surface on the main thread, each told when
+     * CameraX made it.
+     */
+    @MainThread
+    private void setDisplaySurfaceProvider(@NonNull Preview preview, long generation) {
+        // Taken on the thread CameraX asks from, and handed to the main thread with the time, so
+        // a main thread held up past the request shows in how long the request waited.
+        preview.setSurfaceProvider(Runnable::run, request -> {
+            long requestedAt = SystemClock.uptimeMillis();
+            mMainExecutor.execute(() -> provideDisplaySurface(generation, request, requestedAt));
+        });
+    }
+
+    /**
+     * @param requestedAt when CameraX asked for the surface, in {@link SystemClock#uptimeMillis}
+     */
+    @MainThread
+    private void provideDisplaySurface(long generation, @NonNull SurfaceRequest request,
+            long requestedAt) {
         SurfaceTexture texture = getSurfaceTexture();
         if (texture == null || generation != mGeneration || !mOpenRequested) {
             request.willNotProvideSurface();
+            return;
+        }
+        long waited = SystemClock.uptimeMillis() - requestedAt;
+        // A host that has gone binds afresh as it comes back.
+        if (waited > LATE_DISPLAY_SURFACE_MILLIS && !mReboundForLateSurface && isHostActive()) {
+            // CameraX sets a camera's surfaces up once, and gives up on one it isn't handed in
+            // time without saying so: the camera stays bound with nothing on screen. A new bind
+            // asks again, of a main thread that is free now.
+            mReboundForLateSurface = true;
+            Log.w(TAG, "The preview's surface reached CameraX " + waited
+                    + " ms after it asked, too late for it, so the camera binds again");
+            request.willNotProvideSurface();
+            mMainHandler.post(() -> {
+                if (generation == mGeneration && mVideoRecording == null) reconcileUseCases(true);
+            });
             return;
         }
         // An HDR stream holds the window in HDR colour mode until the camera is done with it.
