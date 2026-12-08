@@ -221,6 +221,7 @@ public class ArCameraModule extends Camera2Module {
         return mArSession.getCameraId();
     }
 
+    @AnyThread
     @Override
     boolean wantsEffect() {
         return true;

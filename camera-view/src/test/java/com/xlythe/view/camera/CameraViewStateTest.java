@@ -15,6 +15,7 @@ import android.view.View;
 
 import com.xlythe.view.camera.viewer.MediaView;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -46,6 +47,12 @@ public class CameraViewStateTest {
         cameraView = new CameraView(context);
         cameraView.setId(1);
         cameraView.layout(0, 0, 1080, 1920);
+    }
+
+    /** Closes the view as an app does when it is done with it, so nothing it started outlives it. */
+    @After
+    public void tearDown() {
+        cameraView.close();
     }
 
     private File writeTempFile(String name) throws IOException {

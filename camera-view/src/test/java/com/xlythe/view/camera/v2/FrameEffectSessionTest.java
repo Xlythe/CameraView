@@ -162,6 +162,27 @@ public class FrameEffectSessionTest {
     }
 
     /**
+     * A renderer set before the camera opens waits for it, since a closed camera has no frames
+     * to draw, and once the camera opens the renderer draws its preview.
+     */
+    @Test
+    public void aRendererSetWhileClosedDrawsOnceTheCameraOpens() {
+        module.setFrameRenderer(renderer);
+        FakeCamera2.idleMainLooper();
+        assertNull("a closed camera brings no renderer up", module.getEffect());
+        assertEquals(0, renderer.started.get());
+
+        module.open();
+        FakeCamera2.idleMainLooper();
+        FrameRenderThread effect = module.getEffect();
+        assertNotNull("opening brings it up", effect);
+        assertEquals(1, renderer.started.get());
+
+        ShadowFrameSurfaceTexture.deliverFrame(effect.getInputSurfaceTexture());
+        assertEquals("and it draws the camera's preview", 1, renderer.frameSizes().size());
+    }
+
+    /**
      * The preview reaches the screen through the renderer, which draws it the right way up and
      * in the shape it is shown - tall, on a phone held upright, although the camera writes it
      * wide.
