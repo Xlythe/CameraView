@@ -109,6 +109,12 @@ class VideoSession extends PictureSession {
      */
     private boolean mRetrying;
 
+    /**
+     * Whether the recorder could not be prepared. That failure has been reported, so closing
+     * reports nothing more.
+     */
+    private boolean mPrepareFailed;
+
     /** What a slow-motion recording is made at, or null for an ordinary recording. */
     @Nullable
     private final HighSpeed mHighSpeed;
@@ -148,6 +154,11 @@ class VideoSession extends PictureSession {
     @MainThread
     boolean feedsStream(@NonNull VideoRecorder.SurfaceProvider stream) {
         return mFeedsStream && mStreamSurface != null && mStreamSurface.mSurfaceProvider == stream;
+    }
+
+    /** Whether the recorder could not be prepared, a failure already reported. */
+    boolean failedToPrepare() {
+        return mPrepareFailed;
     }
 
     /** Whether this session was built to carry a stream beside the recording. */
@@ -315,6 +326,7 @@ class VideoSession extends PictureSession {
         mVideoSurface.initialize(map);
         if (!mVideoSurface.mIsInitialized) {
             stopRecordingRenderer();
+            mPrepareFailed = true;
             onVideoFailed(getModule().recordingError("Could not prepare the recorder",
                     mVideoSurface.mFile, mVideoSurface.mInitError));
             throw new CameraAccessException(CameraAccessException.CAMERA_ERROR);
@@ -531,7 +543,7 @@ class VideoSession extends PictureSession {
         if (mStreamSurface != null) {
             mStreamSurface.close();
         }
-        if (!mRetrying) {
+        if (!mRetrying && !mPrepareFailed) {
             mVideoSurface.stopRecording();
         }
         mVideoSurface.close();

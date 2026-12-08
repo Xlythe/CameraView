@@ -238,6 +238,10 @@ public class LegacyCaptureResultTest {
                 recorder.awaitError(CameraError.PermissionDenied.class);
         assertEquals(Manifest.permission.RECORD_AUDIO, error.getPermission());
         assertFalse("nothing is left recording", cameraView.isRecording());
+        // The refusal leaves the camera as it was, as on Camera2 (#529).
+        idle();
+        assertEquals("one failure is reported", 1, recorder.results().size());
+        assertTrue("the camera stays open", cameraView.isOpen());
     }
 
     /** A recording asked of a closed camera is called off, as a picture is. */
