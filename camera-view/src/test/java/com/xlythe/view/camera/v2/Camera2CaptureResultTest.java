@@ -165,6 +165,32 @@ public class Camera2CaptureResultTest {
         assertEquals(Manifest.permission.RECORD_AUDIO,
                 recorder.awaitError(CameraError.PermissionDenied.class).getPermission());
         assertFalse(cameraView.isRecording());
+        // The refusal leaves the camera as it was (#529).
+        FakeCamera2.idleMainLooper();
+        assertEquals("one failure is reported", 1, recorder.results().size());
+        assertTrue("the camera stays open", cameraView.isOpen());
+        takeAPicture();
+    }
+
+    /**
+     * A recorder that can't be prepared for any other reason fails its recording too, and the
+     * camera goes on.
+     */
+    @Test
+    @Config(shadows = ShadowMicrophoneRefusingMediaRecorder.class)
+    public void aRecorderThatCannotBePreparedLeavesTheCameraOpen() throws Exception {
+        openCamera();
+        CaptureResultRecorder recording = new CaptureResultRecorder();
+
+        cameraView.startRecording(folder.newFile("a.mp4"), recording);
+        FakeCamera2.idleMainLooper();
+        FakeCamera2.idleMainLooper();
+
+        recording.awaitError();
+        assertEquals("one failure is reported", 1, recording.results().size());
+        assertFalse(cameraView.isRecording());
+        assertTrue("the camera stays open", cameraView.isOpen());
+        takeAPicture();
     }
 
     /**
@@ -242,6 +268,15 @@ public class Camera2CaptureResultTest {
         cameraView.open();
         FakeCamera2.idleMainLooper();
         assertTrue("the camera opens", cameraView.isOpen());
+    }
+
+    /** Takes a picture and waits for it to be saved. */
+    private void takeAPicture() throws Exception {
+        CaptureResultRecorder picture = new CaptureResultRecorder();
+        cameraView.takePicture(folder.newFile("after.jpg"), picture);
+        FakeCamera2.idleMainLooper();
+        deliverFrame();
+        picture.awaitSuccess();
     }
 
     private void deliverFrame() {

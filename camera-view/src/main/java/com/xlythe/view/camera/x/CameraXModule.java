@@ -304,6 +304,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private final Map<VideoRecorder.SurfaceProvider, Preview> mBoundStreamPreviews = new LinkedHashMap<>();
     /** The custom stream surfaces CameraX still holds, so a detach can wait for their release. */
     private final StreamSurfaceReleases mStreamSurfaceReleases = new StreamSurfaceReleases();
+    /**
+     * The preview surfaces CameraX still holds on the view's texture, so a closed view keeps its
+     * texture until they are released. Main thread only.
+     */
+    private final DisplaySurfaceReleases mDisplaySurfaceReleases = new DisplaySurfaceReleases();
     /** Every use case currently bound by this module, and therefore safe for it to unbind. */
     private final List<UseCase> mBoundUseCases = new ArrayList<>();
     /**
@@ -4139,13 +4144,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return;
         }
         try {
-            FileOutputOptions.Builder output = new FileOutputOptions.Builder(file);
-            if (getMaxVideoSize() != CameraView.INDEFINITE_VIDEO_SIZE) output.setFileSizeLimit(getMaxVideoSize());
-            Location where = getLocation();
-            if (where != null) {
-                output.setLocation(where);
-            }
-            PendingRecording pending = recorder.prepareRecording(getContext(), output.build());
+            PendingRecording pending = recorder.prepareRecording(getContext(), outputOptions(
+                    file, getMaxVideoSize(), getMaxVideoDuration(), getLocation()));
             // A time-lapse or a slow-motion recording has no sound, since sound sped up or slowed
             // that far is noise. Nor one whose sound is recorded apart, to be written into the
             // finished movie.
@@ -4478,6 +4478,28 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         cancelRecordingFinalizeTimeout();
     }
 
+    /**
+     * Where a recording goes, and the limits it stops at. CameraX holds a recording to these
+     * against the media it writes, so the file ends at its limit even when the encoder runs
+     * seconds behind the camera, as on a loaded emulator.
+     */
+    @VisibleForTesting
+    @NonNull
+    static FileOutputOptions outputOptions(@NonNull File file, long maxSize, long maxDuration,
+            @Nullable Location where) {
+        FileOutputOptions.Builder output = new FileOutputOptions.Builder(file);
+        if (maxSize != CameraView.INDEFINITE_VIDEO_SIZE) output.setFileSizeLimit(maxSize);
+        if (maxDuration > 0) output.setDurationLimitMillis(maxDuration);
+        if (where != null) output.setLocation(where);
+        return output.build();
+    }
+
+    /**
+     * Stops the recording once it has recorded the maximum duration, which is what holds a
+     * limit lowered after the recording started. The limit it started with is CameraX's too (see
+     * {@link #outputOptions}): this timer stops at what has been captured when it fires, and
+     * an encoder running behind still writes all of it.
+     */
     private void scheduleDurationStop(long operationId) {
         cancelDurationStop();
         long remaining = remainingDurationMillis(
@@ -6163,12 +6185,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             applyPreviewTransform();
         });
         Surface surface = new Surface(texture);
+        // Counted before it is given, so a result that comes straight back still has its match.
+        mDisplaySurfaceReleases.provided(surface);
         request.provideSurface(surface, mMainExecutor, result -> {
             request.clearTransformationInfoListener();
             surface.release();
             clearPreviewBufferSize(request);
             if (hdrHold != null) hdrHold.release();
             if (DEBUG) Log.d(TAG, "Display surface released with result " + result.getResultCode());
+            // Last, as what waited may release the texture.
+            mDisplaySurfaceReleases.released(surface);
         });
     }
 
@@ -7411,6 +7437,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 Log.e(TAG, "Device rejected the additional CameraX stream");
             }
         });
+    }
+
+    /**
+     * Waits for CameraX to release the preview surfaces it holds, which it does on its own
+     * schedule after the unbind. A capture session it was still configuring when the camera closed
+     * goes on configuring with them: their texture released under it fails that session, and
+     * CameraX reports the failure as a stream configuration error against the camera's next bind,
+     * which would have the camera given up on as it reopens.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    @Override
+    protected void runOnceClosed(@NonNull Runnable closed) {
+        mDisplaySurfaceReleases.whenReleased(closed);
     }
 
     /**
