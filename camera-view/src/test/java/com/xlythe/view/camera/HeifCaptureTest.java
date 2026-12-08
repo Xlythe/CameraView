@@ -36,7 +36,6 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowCamera;
-import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowPausedAsyncTask;
 
 import java.io.File;
@@ -443,7 +442,8 @@ public class HeifCaptureTest {
         ShadowCamera.addCameraInfo(id, info);
     }
 
+    /** Runs what was posted, and a Camera2 session's swap, which waits on the closing thread. */
     private static void idle() {
-        ShadowLooper.shadowMainLooper().idle();
+        FakeCamera2.idleMainLooper();
     }
 }
