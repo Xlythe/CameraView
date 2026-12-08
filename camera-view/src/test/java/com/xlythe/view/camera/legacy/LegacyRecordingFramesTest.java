@@ -220,10 +220,11 @@ public class LegacyRecordingFramesTest {
 
             view.stopRecording();
             recorder.awaitSuccess();
-            ShadowLooper.shadowMainLooper().idle();
 
             assertEquals("the file came first", Collections.singletonList(false), framesAtResult);
-            assertNotNull("then the frames", previewCallback(viewModule));
+            // The frames come back on a post queued behind the result from the thread the result
+            // is read on, so they can arrive a moment after it.
+            assertTrue("then the frames", awaitFrames(viewModule));
         } finally {
             view.close();
             ShadowLooper.shadowMainLooper().idle();
@@ -238,6 +239,21 @@ public class LegacyRecordingFramesTest {
         module.startRecording(folder.newFile("frames.mp4"));
         assertTrue(module.isRecording());
         assertNull("the recording turned the callback off", previewCallback(module));
+    }
+
+    /** Idles the main looper until the frames are back, for up to five seconds. */
+    private static boolean awaitFrames(@NonNull LegacyCameraModule module)
+            throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 5_000;
+        ShadowLooper.shadowMainLooper().idle();
+        while (previewCallback(module) == null) {
+            if (System.currentTimeMillis() >= deadline) {
+                return false;
+            }
+            Thread.sleep(10);
+            ShadowLooper.shadowMainLooper().idle();
+        }
+        return true;
     }
 
     /** The preview callback on a module's camera, or null for none. */
