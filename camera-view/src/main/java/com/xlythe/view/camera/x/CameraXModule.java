@@ -1750,9 +1750,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         int width = getWidth();
         int height = getHeight();
         if (camera == null || preview == null || width <= 0 || height <= 0) return;
+        SurfaceOrientedMeteringPointFactory factory = meteringPointFactory(width, height, preview);
+        if (factory == null) return;
         mFocusedArea = new Rect(metering);
         mFocusedFocusArea = new Rect(focus);
-        SurfaceOrientedMeteringPointFactory factory = new SurfaceOrientedMeteringPointFactory(width, height, preview);
         MeteringPoint focusPoint = meteringPoint(factory, focus, width, height);
         CameraView.Metering chosen = getMetering();
         if (isFocusManual()) {
@@ -1853,10 +1854,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         int width = getWidth();
         int height = getHeight();
         if (camera == null || preview == null || width <= 0 || height <= 0) return false;
+        SurfaceOrientedMeteringPointFactory factory = meteringPointFactory(width, height, preview);
+        if (factory == null) return false;
         // Asked with a point rather than in the abstract, because that is the only question
         // CameraX answers: support depends on the lens the point would land on.
-        MeteringPoint center = new SurfaceOrientedMeteringPointFactory(width, height, preview)
-                .createPoint(0.5f, 0.5f);
+        MeteringPoint center = factory.createPoint(0.5f, 0.5f);
         return camera.getCameraInfo().isFocusMeteringSupported(
                 new FocusMeteringAction.Builder(center, FocusMeteringAction.FLAG_AF).build());
     }
@@ -1871,8 +1873,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 || !isFrameAnalysisSupported()) {
             return false;
         }
-        MeteringPoint center = new SurfaceOrientedMeteringPointFactory(width, height, preview)
-                .createPoint(0.5f, 0.5f);
+        SurfaceOrientedMeteringPointFactory factory = meteringPointFactory(width, height, preview);
+        if (factory == null) return false;
+        MeteringPoint center = factory.createPoint(0.5f, 0.5f);
         return camera.getCameraInfo().isFocusMeteringSupported(new FocusMeteringAction.Builder(
                 center, FocusMeteringAction.FLAG_AF | FocusMeteringAction.FLAG_AE).build());
     }
@@ -1906,11 +1909,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         int width = getWidth();
         int height = getHeight();
         if (camera == null || preview == null || width <= 0 || height <= 0) return;
-        MeteringPoint point = new SurfaceOrientedMeteringPointFactory(width, height, preview)
-                .createPoint(
-                        CameraXMath.toSurfaceCoordinate(area.centerX(), width),
-                        CameraXMath.toSurfaceCoordinate(area.centerY(), height),
-                        CameraXMath.toMeteringSize(area));
+        SurfaceOrientedMeteringPointFactory factory = meteringPointFactory(width, height, preview);
+        if (factory == null) return;
+        MeteringPoint point = factory.createPoint(
+                CameraXMath.toSurfaceCoordinate(area.centerX(), width),
+                CameraXMath.toSurfaceCoordinate(area.centerY(), height),
+                CameraXMath.toMeteringSize(area));
         FocusMeteringAction action = new FocusMeteringAction.Builder(point,
                 FocusMeteringAction.FLAG_AF | FocusMeteringAction.FLAG_AE
                         | FocusMeteringAction.FLAG_AWB)
@@ -1929,6 +1933,23 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 startSubjectAction(next);
             }
         }, mMainExecutor);
+    }
+
+    /**
+     * A factory for metering points on the preview, or null while CameraX has no stream bound for
+     * it. The factory reads the bound stream's size, and throws without one; a tap that came then
+     * would throw out of {@link CameraView#onTouchEvent}.
+     */
+    @AnyThread
+    @Nullable
+    private static SurfaceOrientedMeteringPointFactory meteringPointFactory(int width, int height,
+            @NonNull Preview preview) {
+        try {
+            return new SurfaceOrientedMeteringPointFactory(width, height, preview);
+        } catch (IllegalStateException unbound) {
+            Log.w(TAG, "Nothing is metered: " + unbound.getMessage());
+            return null;
+        }
     }
 
     @Override public void setZoomRatio(float zoomRatio) {
@@ -2692,8 +2713,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
             return;
         }
-        SurfaceOrientedMeteringPointFactory factory =
-                new SurfaceOrientedMeteringPointFactory(width, height, preview);
+        SurfaceOrientedMeteringPointFactory factory = meteringPointFactory(width, height, preview);
+        if (factory == null) {
+            // Not applied, so the next call applies it.
+            mAppliedAreas = null;
+            return;
+        }
         FocusMeteringAction.Builder builder = null;
         if (focus) {
             Rect at = mFocusedFocusArea != null ? mFocusedFocusArea : new Rect(-50, -50, 50, 50);
