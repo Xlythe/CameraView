@@ -1235,6 +1235,176 @@ public class MediaViewTest {
                 file(MediaTestFiles.movie(), ".mp4"))).playable);
     }
 
+    private static int exactly(int size) {
+        return View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.EXACTLY);
+    }
+
+    private static int atMost(int size) {
+        return View.MeasureSpec.makeMeasureSpec(size, View.MeasureSpec.AT_MOST);
+    }
+
+    /** What a list gives an item's height to wrap. */
+    private static final int UNSPECIFIED =
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+
+    /** What the view measures to for two measure specs, as {width, height}. */
+    private int[] measured(int widthMeasureSpec, int heightMeasureSpec) {
+        mView.measure(widthMeasureSpec, heightMeasureSpec);
+        return new int[] {mView.getMeasuredWidth(), mView.getMeasuredHeight()};
+    }
+
+    /**
+     * A picture measures to its shape wherever a side is left to wrap, as an ImageView that
+     * adjusts its bounds does: in a list, whose rows wrap their height, it is as tall as its
+     * width makes it, and held to at most a length on both sides, it is the largest that fits.
+     */
+    @Test
+    public void aPictureMeasuresToItsShape() throws IOException {
+        show(file(jpeg(800, 600, null), ".jpg"));
+        assertEquals(MediaView.PICTURE, mView.getMediaType());
+        assertArrayEquals(new int[] {400, 300}, measured(atMost(400), UNSPECIFIED));
+        assertArrayEquals(new int[] {300, 225}, measured(atMost(300), atMost(300)));
+        assertArrayEquals(new int[] {200, 150}, measured(exactly(200), UNSPECIFIED));
+        assertArrayEquals(new int[] {200, 150}, measured(exactly(200), atMost(1000)));
+        assertArrayEquals(new int[] {200, 150}, measured(atMost(1000), exactly(150)));
+        assertArrayEquals(new int[] {200, 150}, measured(UNSPECIFIED, exactly(150)));
+        assertArrayEquals(new int[] {800, 600}, measured(UNSPECIFIED, UNSPECIFIED));
+        assertArrayEquals(new int[] {800, 600}, measured(atMost(1000), atMost(1000)));
+        // Both sides exact is what it is told, whatever the picture's shape.
+        assertArrayEquals(new int[] {123, 45}, measured(exactly(123), exactly(45)));
+        // A fixed side larger than the picture stretches it, as ImageView does.
+        assertArrayEquals(new int[] {1000, 750}, measured(exactly(1000), UNSPECIFIED));
+
+        // Padding is left out of the shape.
+        mView.setPadding(10, 20, 10, 20);
+        assertArrayEquals(new int[] {320, 265}, measured(atMost(320), UNSPECIFIED));
+        mView.setPadding(0, 0, 0, 0);
+
+        // Where only room bounds it, a small picture keeps its own size.
+        show(file(jpeg(64, 48, null), ".jpg"));
+        assertArrayEquals(new int[] {64, 48}, measured(atMost(300), atMost(300)));
+        assertArrayEquals(new int[] {64, 48}, measured(atMost(300), UNSPECIFIED));
+    }
+
+    /** A picture turned by its EXIF orientation measures the right way up. */
+    @Test
+    public void aTurnedPictureMeasuresUpright() throws IOException {
+        File turned = file(jpeg(800, 600, null), ".jpg");
+        ExifInterface exif = new ExifInterface(turned.getAbsolutePath());
+        exif.setAttribute(ExifInterface.TAG_ORIENTATION,
+                String.valueOf(ExifInterface.ORIENTATION_ROTATE_90));
+        exif.saveAttributes();
+        show(turned);
+        assertArrayEquals(new int[] {225, 300}, measured(atMost(300), atMost(300)));
+        assertArrayEquals(new int[] {300, 400}, measured(atMost(300), UNSPECIFIED));
+    }
+
+    /**
+     * Every kind of media with a shape of its own measures to it: an animation, a panorama, a
+     * video the right way up, and the cover of a recording.
+     */
+    @Test
+    public void everyKindWithAShapeMeasuresToIt() throws IOException {
+        show(file(GifTestFiles.gif(80, 40, GifTestFiles.greys(),
+                GifTestFiles.fill(0, 0, 80, 40, 1), GifTestFiles.fill(0, 0, 80, 40, 2)),
+                ".gif"));
+        assertEquals(MediaView.ANIMATION, mView.getMediaType());
+        assertArrayEquals(new int[] {200, 100}, measured(exactly(200), UNSPECIFIED));
+        assertArrayEquals(new int[] {80, 40}, measured(atMost(300), atMost(300)));
+
+        show(file(jpeg(300, 100, null), ".jpg"));
+        assertEquals(MediaView.PANORAMA, mView.getMediaType());
+        assertArrayEquals(new int[] {150, 50}, measured(atMost(150), UNSPECIFIED));
+
+        ShadowMediaMetadataRetriever.addMetadata(DataSource.toDataSource(SOURCE),
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH, "160");
+        ShadowMediaMetadataRetriever.addMetadata(DataSource.toDataSource(SOURCE),
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT, "120");
+        ShadowMediaMetadataRetriever.addMetadata(DataSource.toDataSource(SOURCE),
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION, "90");
+        try {
+            show(file(MediaTestFiles.movie(), ".mp4"));
+            assertEquals(MediaView.VIDEO, mView.getMediaType());
+            assertArrayEquals(new int[] {300, 400}, measured(exactly(300), UNSPECIFIED));
+            assertArrayEquals(new int[] {120, 160}, measured(atMost(300), atMost(300)));
+            assertArrayEquals(new int[] {75, 100}, measured(atMost(300), atMost(100)));
+        } finally {
+            ShadowMediaMetadataRetriever.reset();
+        }
+
+        show(file(MediaTestFiles.mp3WithCover(jpeg(600, 400, null)), ".mp3"));
+        assertEquals(MediaView.AUDIO, mView.getMediaType());
+        assertArrayEquals(new int[] {300, 200}, measured(atMost(300), atMost(300)));
+        assertArrayEquals(new int[] {400, 267}, measured(atMost(400), UNSPECIFIED));
+    }
+
+    /**
+     * What has no shape of its own measures as a frame does, its minimum size included: sound
+     * with no cover, a photo sphere, a file that cannot be read, and nothing at all.
+     */
+    @Test
+    public void whatHasNoShapeMeasuresAsAFrame() throws IOException {
+        mView.setMinimumWidth(120);
+        mView.setMinimumHeight(90);
+        show(file(MediaTestFiles.mp3WithCover(null), ".mp3"));
+        assertEquals(MediaView.AUDIO, mView.getMediaType());
+        assertArrayEquals(new int[] {120, 90}, measured(atMost(400), UNSPECIFIED));
+        assertArrayEquals(new int[] {400, 300}, measured(exactly(400), exactly(300)));
+
+        show(file(jpeg(200, 100, gpano("GPano:ProjectionType=\"equirectangular\" "
+                + "GPano:FullPanoWidthPixels=\"200\" GPano:FullPanoHeightPixels=\"100\"")),
+                ".jpg"));
+        assertEquals(MediaView.PHOTOSPHERE, mView.getMediaType());
+        assertArrayEquals(new int[] {400, 300}, measured(exactly(400), exactly(300)));
+        assertEquals(90, measured(atMost(400), UNSPECIFIED)[1]);
+
+        show(new File("/nowhere/to/be/found.jpg"));
+        assertTrue(mView.hasFailed());
+        assertArrayEquals(new int[] {120, 90}, measured(atMost(400), UNSPECIFIED));
+
+        show(null);
+        assertArrayEquals(new int[] {120, 90}, measured(atMost(400), UNSPECIFIED));
+    }
+
+    /**
+     * A view a list hands a new file measures to the new one, and asks to be laid out again
+     * each time: not at the old file's shape while the new one is worked out, and at the new
+     * one's once it is.
+     */
+    @Test
+    public void aRecycledViewMeasuresToEachNewFile() throws IOException {
+        // A row that wraps its media, as a chat's does, 200 pixels wide.
+        ((ViewGroup) mView.getParent()).removeView(mView);
+        FrameLayout row = new FrameLayout(mActivity);
+        row.addView(mView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        FrameLayout list = new FrameLayout(mActivity);
+        list.addView(row, new FrameLayout.LayoutParams(200, ViewGroup.LayoutParams.WRAP_CONTENT));
+        mActivity.setContentView(list);
+        File landscape = file(jpeg(800, 600, null), ".jpg");
+        File portrait = file(jpeg(600, 800, null), ".jpg");
+
+        show(landscape);
+        ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS);
+        assertEquals(200, mView.getWidth());
+        assertEquals(150, mView.getHeight());
+
+        // Not at the old file's shape while the new one is worked out.
+        mView.setFile(portrait);
+        assertTrue(mView.isLayoutRequested());
+        assertArrayEquals(new int[] {0, 0}, measured(atMost(200), UNSPECIFIED));
+        ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS);
+        assertEquals(200, mView.getWidth());
+        assertEquals(267, mView.getHeight());
+
+        show(landscape);
+        ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS);
+        assertEquals(150, mView.getHeight());
+        show(null);
+        ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS);
+        assertEquals(0, mView.getHeight());
+    }
+
     /** Draws without anything to show, which draws nothing. */
     @Test
     public void drawsNothingWhenEmpty() {
