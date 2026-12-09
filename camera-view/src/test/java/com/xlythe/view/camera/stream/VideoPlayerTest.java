@@ -3,12 +3,11 @@ package com.xlythe.view.camera.stream;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.graphics.SurfaceTexture;
 import android.media.MediaCodec;
-import android.media.MediaCodecInfo;
-import android.media.MediaFormat;
 import android.view.Surface;
 
 import com.xlythe.view.camera.shadow.ShadowInputRefusingMediaCodec;
@@ -20,21 +19,24 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
-import org.robolectric.shadows.MediaCodecInfoBuilder;
 import org.robolectric.shadows.ShadowMediaCodec;
 import org.robolectric.shadows.ShadowMediaCodecList;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.Channels;
 import java.nio.channels.Pipe;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -50,8 +52,6 @@ import java.util.concurrent.atomic.AtomicReference;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37})
 public class VideoPlayerTest {
-    private static final String MIME_TYPE = MediaFormat.MIMETYPE_VIDEO_AVC;
-
     private static final long TIMEOUT_SECONDS = 5;
 
     /** A decoder the device runs in hardware, which is tried first. */
@@ -331,6 +331,171 @@ public class VideoPlayerTest {
     }
 
     /**
+     * A player with no surface reads the stream all the same, and decodes what it read once a
+     * surface comes: the configuration first, then the frames, none of them lost.
+     */
+    @Test
+    @Config(shadows = ShadowInputRefusingMediaCodec.class)
+    public void framesReadBeforeTheSurfaceAreDecodedOnceItComes() throws Exception {
+        assertDecodedAfterTheSurfaceComes(
+                Arrays.asList(
+                        frame(6, MediaCodec.BUFFER_FLAG_CODEC_CONFIG),
+                        frame(10, MediaCodec.BUFFER_FLAG_KEY_FRAME),
+                        frame(4, 0)),
+                Arrays.asList(6, 10, 4, 5));
+    }
+
+    /**
+     * Without a surface, a player keeps only the frames from the last key frame on, which is all
+     * a decoder needs to begin.
+     */
+    @Test
+    @Config(shadows = ShadowInputRefusingMediaCodec.class)
+    public void withoutASurfaceOnlyTheFramesFromTheLastKeyFrameAreKept() throws Exception {
+        assertDecodedAfterTheSurfaceComes(
+                Arrays.asList(
+                        frame(6, MediaCodec.BUFFER_FLAG_CODEC_CONFIG),
+                        frame(10, MediaCodec.BUFFER_FLAG_KEY_FRAME),
+                        frame(4, 0),
+                        frame(12, MediaCodec.BUFFER_FLAG_KEY_FRAME),
+                        frame(3, 0)),
+                Arrays.asList(6, 12, 3, 5));
+    }
+
+    /**
+     * Past what it holds, a player with no surface drops its frames and starts again from the
+     * next key frame, so a view that never gets a surface costs a bounded amount of memory and
+     * never holds up the writer.
+     */
+    @Test
+    @Config(shadows = ShadowInputRefusingMediaCodec.class)
+    public void pastWhatItHoldsAPlayerWaitsForTheNextKeyFrame() throws Exception {
+        List<VideoFrame> before = new ArrayList<>();
+        before.add(frame(6, MediaCodec.BUFFER_FLAG_CODEC_CONFIG));
+        before.add(frame(10, MediaCodec.BUFFER_FLAG_KEY_FRAME));
+        int big = 1024 * 1024;
+        for (int held = 0; held <= VideoPlayer.MAX_HELD_BYTES; held += big) {
+            before.add(frame(big, 0));
+        }
+        // Its key frame was dropped, so it is too.
+        before.add(frame(7, 0));
+        before.add(frame(12, MediaCodec.BUFFER_FLAG_KEY_FRAME));
+        before.add(frame(3, 0));
+
+        assertDecodedAfterTheSurfaceComes(before, Arrays.asList(6, 12, 3, 5));
+    }
+
+    /** A surface handed over after the player stopped is released, as is a second one. */
+    @Test
+    public void aSurfaceThePlayerCannotUseIsReleased() {
+        VideoPlayer first = new VideoPlayer(stream(header(320, 240, 0)));
+        Surface kept = new Surface(surfaceTexture);
+        Surface extra = new Surface(surfaceTexture);
+        first.setSurface(kept);
+        first.setSurface(extra);
+        assertTrue("the first surface is the player's", kept.isValid());
+        assertFalse("a second one is released", extra.isValid());
+        first.stop();
+        assertFalse("stopping releases the player's surface", kept.isValid());
+
+        Surface late = new Surface(surfaceTexture);
+        first.setSurface(late);
+        assertFalse("one handed over after the player stopped is released", late.isValid());
+    }
+
+    /**
+     * Writes a header and these frames to a player with no surface, waits until it has read them,
+     * then gives it a surface and one more frame of 5 bytes, and checks the sizes the decoder was
+     * given, in order.
+     */
+    private void assertDecodedAfterTheSurfaceComes(List<VideoFrame> before, List<Integer> decoded)
+            throws Exception {
+        Pipe pipe = Pipe.open();
+        CountingInputStream reading = new CountingInputStream(
+                Channels.newInputStream(pipe.source()));
+        OutputStream writing = Channels.newOutputStream(pipe.sink());
+        CountDownLatch ended = new CountDownLatch(1);
+        VideoPlayer player = new VideoPlayer(reading);
+        player.setStreamEndListener(ended::countDown);
+        player.start();
+        AtomicReference<IOException> writeError = new AtomicReference<>();
+        List<VideoFrame> frames = new ArrayList<>();
+        frames.add(header(640, 480, 0));
+        frames.addAll(before);
+        byte[] bytes = bytesOf(frames.toArray(new VideoFrame[0]));
+        // Written from its own thread: more than the pipe buffers gets through only as it is read.
+        Thread writer = new Thread(() -> {
+            try {
+                writing.write(bytes);
+            } catch (IOException e) {
+                writeError.set(e);
+            }
+        }, "Transport");
+        writer.setDaemon(true);
+        writer.start();
+        try {
+            reading.awaitRead(bytes.length);
+            assertNull(writeError.get());
+            assertEquals("nothing is decoded without a surface", new ArrayList<String>(),
+                    ShadowInputRefusingMediaCodec.getEvents());
+
+            player.setSurface(surface);
+            writing.write(bytesOf(frame(5, 0)));
+            writing.close();
+            assertTrue(ended.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        } finally {
+            pipe.sink().close();
+            pipe.source().close();
+        }
+
+        List<String> events = new ArrayList<>();
+        events.add(HARDWARE + " created");
+        for (int size : decoded) {
+            events.add(HARDWARE + " queued " + size);
+        }
+        events.add(HARDWARE + " released");
+        assertEquals(events, ShadowInputRefusingMediaCodec.getEvents());
+    }
+
+    /** Counts what is read through it, so a test can wait until a player has read a stretch. */
+    private static final class CountingInputStream extends FilterInputStream {
+        /** The bytes read so far. */
+        private final AtomicLong mRead = new AtomicLong();
+
+        CountingInputStream(InputStream in) {
+            super(in);
+        }
+
+        @Override
+        public int read() throws IOException {
+            int value = super.read();
+            if (value >= 0) {
+                mRead.incrementAndGet();
+            }
+            return value;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int read = super.read(buffer, offset, length);
+            if (read > 0) {
+                mRead.addAndGet(read);
+            }
+            return read;
+        }
+
+        /** Waits until this many bytes have been read. */
+        void awaitRead(long bytes) throws InterruptedException {
+            long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+            while (mRead.get() < bytes) {
+                assertTrue("the player read " + mRead.get() + " of " + bytes + " bytes",
+                        System.currentTimeMillis() < deadline);
+                Thread.sleep(5);
+            }
+        }
+    }
+
+    /**
      * Plays a pipe whose writer sends these bytes and then data frames for as long as it can, as
      * a transport does, and checks that the writer is stopped by an error once the player ends.
      *
@@ -380,23 +545,7 @@ public class VideoPlayerTest {
      * not this test's.
      */
     private static void listDecoder(String name, boolean softwareOnly) {
-        ShadowMediaCodecList.addCodec(MediaCodecInfoBuilder.newBuilder()
-                .setName(name)
-                .setIsEncoder(false)
-                .setIsSoftwareOnly(softwareOnly)
-                .setIsHardwareAccelerated(!softwareOnly)
-                .setIsVendor(!softwareOnly)
-                .setCapabilities(MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
-                        .setMediaFormat(MediaFormat.createVideoFormat(MIME_TYPE, 640, 480))
-                        .setIsEncoder(false)
-                        .setColorFormats(new int[] {
-                                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
-                        })
-                        .build())
-                .build());
-        ShadowMediaCodec.addDecoder(name, new ShadowMediaCodec.CodecConfig(
-                4096 /* inputBufferSize */, 4096 /* outputBufferSize */,
-                (in, out) -> out.put(in)));
+        StreamFixtures.listDecoder(name, softwareOnly);
     }
 
     private static VideoFrame header(int width, int height, int orientation) {
@@ -408,6 +557,15 @@ public class VideoPlayerTest {
                 .bitRate(1_000_000)
                 .frameRate(30)
                 .iframeInterval(1)
+                .build();
+    }
+
+    /** A data frame of this many bytes, with the encoder's buffer flags. */
+    private static VideoFrame frame(int size, int flags) {
+        return new VideoFrame.Builder(VideoFrame.Type.DATA)
+                .data(new byte[size])
+                .presentationTimeUs(0)
+                .flags(flags)
                 .build();
     }
 

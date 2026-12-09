@@ -1,8 +1,11 @@
 package com.xlythe.view.camera.stream;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
 import android.opengl.EGL14;
 import android.opengl.EGLConfig;
@@ -17,14 +20,27 @@ import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
+import android.view.TextureView;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
 
+import androidx.annotation.Nullable;
+import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SdkSuppress;
+
+import com.xlythe.view.camera.VideoStream;
+import com.xlythe.view.camera.VideoView;
+import com.xlythe.view.camera.viewer.ViewerTestActivity;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
@@ -32,6 +48,8 @@ import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * A live stream from this device's real encoder, played by {@link VideoPlayer} through whichever
@@ -97,6 +115,219 @@ public class VideoPlayerDeviceTest {
         // Mid-grey is 128 of 255; black would be 0, and green is what an unwritten buffer shows.
         assertNear("the first picture is the grey that was drawn: " + result, 128,
                 screen.firstLuma.get(), 40);
+    }
+
+    /**
+     * A player with no surface yet reads a live stream all the same, so the encoder writing it is
+     * never held up. Once a surface comes, it plays from the frames it held: a clean picture, as
+     * a decoder that began at a key frame shows, not one fed frames whose reference it never saw.
+     */
+    @Test
+    public void aStreamReadBeforeItsSurfaceComesPlaysOnceItDoes() throws Exception {
+        Screen screen = new Screen();
+        Surface surface = screen.start();
+
+        // A grey picture encodes to a few hundred bytes a frame, so the pipe is smaller than three
+        // seconds of stream by far, and an encoder nobody reads from blocks as soon as it fills.
+        int pipeBytes = 1024;
+        PipedInputStream pipe = new PipedInputStream(pipeBytes);
+        CountingInputStream reading = new CountingInputStream(pipe);
+        VideoRecorder recorder = new VideoRecorder(new GreyCamera(), new PipedOutputStream(pipe));
+        recorder.setBitRate(1_000_000);
+        recorder.setFrameRate(FPS);
+        recorder.setIFrameInterval(1);
+
+        VideoPlayer player = new VideoPlayer(reading);
+        CountDownLatch ended = new CountDownLatch(1);
+        player.setStreamEndListener(ended::countDown);
+        player.start();
+        recorder.start();
+        long readWithoutASurface;
+        int shownWithoutASurface;
+        boolean played;
+        boolean endedEarly;
+        try {
+            SystemClock.sleep(3_000);
+            readWithoutASurface = reading.read.get();
+            shownWithoutASurface = screen.frames.get();
+            player.setSurface(surface);
+            played = screen.shown.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            endedEarly = ended.getCount() == 0;
+        } finally {
+            recorder.stop();
+            player.stop();
+            screen.stop();
+        }
+
+        String result = String.format(Locale.US,
+                "%d bytes read in 3 s without a surface, then %d pictures shown, first luma %d, %s",
+                readWithoutASurface, screen.frames.get(), screen.firstLuma.get(),
+                endedEarly ? "the stream ended early" : "the stream played until stopped");
+        Log.i(TAG, result);
+        assertTrue("the player did not read the stream without a surface: " + result,
+                readWithoutASurface > 4L * pipeBytes);
+        assertEquals("nothing is shown without a surface", 0, shownWithoutASurface);
+        assertFalse("the player ended the stream before it was stopped: " + result, endedEarly);
+        assertTrue("the player showed too few pictures: " + result, played);
+        assertNear("the first picture is the grey that was drawn: " + result, 128,
+                screen.firstLuma.get(), 40);
+    }
+
+    /**
+     * A VideoView given a stream while its parent holds back layout, as MotionLayout does during
+     * a transition, still gets a surface and shows the stream.
+     */
+    @Test
+    public void aVideoViewShowsAStreamSetWhileItsParentHoldsBackLayout() throws Exception {
+        try (ActivityScenario<ViewerTestActivity> scenario =
+                ActivityScenario.launch(ViewerTestActivity.class)) {
+            AtomicReference<LayoutHoldingFrame> parent = new AtomicReference<>();
+            AtomicReference<VideoView> view = new AtomicReference<>();
+            scenario.onActivity(activity -> {
+                LayoutHoldingFrame frame = new LayoutHoldingFrame(activity);
+                VideoView videoView = new VideoView(activity);
+                frame.addView(videoView, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                ((ViewGroup) activity.findViewById(android.R.id.content)).addView(frame,
+                        new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT));
+                parent.set(frame);
+                view.set(videoView);
+            });
+            long deadline = SystemClock.elapsedRealtime() + TimeUnit.SECONDS.toMillis(5);
+            AtomicInteger width = new AtomicInteger();
+            while (width.get() == 0 && SystemClock.elapsedRealtime() < deadline) {
+                SystemClock.sleep(20);
+                scenario.onActivity(activity -> width.set(view.get().getWidth()));
+            }
+            assertTrue("the view was never laid out", width.get() > 0);
+
+            PipedInputStream pipe = new PipedInputStream(1024 * 1024);
+            VideoRecorder recorder = new VideoRecorder(new GreyCamera(),
+                    new LossyPipedOutputStream(pipe, 256 * 1024));
+            recorder.setBitRate(1_000_000);
+            recorder.setFrameRate(FPS);
+            recorder.setIFrameInterval(1);
+            scenario.onActivity(activity -> {
+                parent.get().holding = true;
+                view.get().setStream(new VideoStream.Builder().withVideoStream(pipe).build());
+                view.get().play();
+            });
+            recorder.start();
+            int frames = 0;
+            boolean available = false;
+            int luma = -1;
+            try {
+                long last = 0;
+                AtomicReference<TextureView> texture = new AtomicReference<>();
+                AtomicLong timestamp = new AtomicLong();
+                deadline = SystemClock.elapsedRealtime() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
+                while (frames < FRAMES && SystemClock.elapsedRealtime() < deadline) {
+                    scenario.onActivity(activity -> {
+                        texture.set(textureOf(view.get()));
+                        SurfaceTexture surfaceTexture = texture.get() == null
+                                ? null : texture.get().getSurfaceTexture();
+                        timestamp.set(surfaceTexture == null ? -1 : surfaceTexture.getTimestamp());
+                    });
+                    available |= timestamp.get() >= 0;
+                    if (timestamp.get() > 0 && timestamp.get() != last) {
+                        frames++;
+                        last = timestamp.get();
+                    }
+                    SystemClock.sleep(5);
+                }
+                AtomicInteger shownLuma = new AtomicInteger(-1);
+                scenario.onActivity(activity -> {
+                    TextureView textureView = textureOf(view.get());
+                    Bitmap bitmap = textureView == null || !textureView.isAvailable()
+                            ? null : textureView.getBitmap(64, 48);
+                    shownLuma.set(bitmap == null ? -1 : averageLuma(bitmap));
+                });
+                luma = shownLuma.get();
+            } finally {
+                recorder.stop();
+                scenario.onActivity(activity -> {
+                    parent.get().holding = false;
+                    ((ViewGroup) parent.get().getParent()).removeView(parent.get());
+                });
+            }
+
+            String result = String.format(Locale.US, "surface %b, %d frames shown, luma %d",
+                    available, frames, luma);
+            Log.i(TAG, result);
+            assertTrue("the view's TextureView never got a surface: " + result, available);
+            assertTrue("the view showed too few frames: " + result, frames >= FRAMES);
+            assertNear("the view shows the grey that was drawn: " + result, 128, luma, 40);
+        }
+    }
+
+    /** The view's TextureView, or null if it has none. */
+    @Nullable
+    private static TextureView textureOf(VideoView view) {
+        for (int i = 0; i < view.getChildCount(); i++) {
+            if (view.getChildAt(i) instanceof TextureView) {
+                return (TextureView) view.getChildAt(i);
+            }
+        }
+        return null;
+    }
+
+    /** The average luma of a picture, 0 to 255. */
+    private static int averageLuma(Bitmap bitmap) {
+        long sum = 0;
+        for (int y = 0; y < bitmap.getHeight(); y++) {
+            for (int x = 0; x < bitmap.getWidth(); x++) {
+                int pixel = bitmap.getPixel(x, y);
+                sum += (299 * ((pixel >> 16) & 0xff) + 587 * ((pixel >> 8) & 0xff)
+                        + 114 * (pixel & 0xff)) / 1000;
+            }
+        }
+        return (int) (sum / ((long) bitmap.getWidth() * bitmap.getHeight()));
+    }
+
+    /** A parent that drops layout requests while it holds, as MotionLayout does in a transition. */
+    private static final class LayoutHoldingFrame extends FrameLayout {
+        /** Whether layout requests are dropped. */
+        boolean holding;
+
+        LayoutHoldingFrame(Context context) {
+            super(context);
+        }
+
+        @Override
+        public void requestLayout() {
+            if (!holding) {
+                super.requestLayout();
+            }
+        }
+    }
+
+    /** Counts what is read through it. */
+    private static final class CountingInputStream extends FilterInputStream {
+        /** The bytes read so far. */
+        final AtomicLong read = new AtomicLong();
+
+        CountingInputStream(InputStream in) {
+            super(in);
+        }
+
+        @Override
+        public int read() throws IOException {
+            int value = super.read();
+            if (value >= 0) {
+                read.incrementAndGet();
+            }
+            return value;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int count = super.read(buffer, offset, length);
+            if (count > 0) {
+                read.addAndGet(count);
+            }
+            return count;
+        }
     }
 
     /** Asserts a value is within a tolerance of what was expected. */
