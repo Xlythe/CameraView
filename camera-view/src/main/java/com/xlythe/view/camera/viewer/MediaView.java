@@ -1013,6 +1013,9 @@ public class MediaView extends FrameLayout {
                 ((PhotosphereView) mContent).clearVideo();
             } else if (mContent instanceof AnimationView) {
                 ((AnimationView) mContent).release();
+            } else if (mContent instanceof LargeImageView) {
+                // Detached, it would keep its low-resolution copy for a return that won't come.
+                ((LargeImageView) mContent).setFile(null);
             }
             removeView(mContent);
             mContent = null;

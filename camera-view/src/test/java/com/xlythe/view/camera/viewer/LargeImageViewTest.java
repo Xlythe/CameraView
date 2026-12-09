@@ -4,6 +4,8 @@ import static com.xlythe.view.camera.ImageViewPlacement.assertPlaced;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
@@ -27,9 +29,11 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.annotation.GraphicsMode;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -264,33 +268,129 @@ public class LargeImageViewTest {
         assertTrue(plan.isOnScreen(plan.keys.get(0)));
     }
 
-    /** Leaving the window lets go of every pixel and the file; coming back shows it again. */
+    /**
+     * Leaving the window lets go of the file and the tiles but keeps the low-resolution copy, so
+     * a view a list scrolls back into sight draws its picture on its first frame, before the file
+     * has opened again.
+     */
     @Test
-    public void detachingReleasesEverything() {
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void detachingKeepsOnlyTheLowResolutionCopy() {
         FakeRegionSource source = new FakeRegionSource(HUGE_WIDTH, HUGE_HEIGHT, Color.RED);
         LargeImageView view = show(new LargeImageView(mActivity), source,
                 ExifInterface.ORIENTATION_NORMAL, null);
         view.mViewport.scaleTo(0.5f, 0, 0);
         settle(view, source);
-        assertTrue(source.livePixels() > 0);
+        assertTrue(view.getTileCount() > 0);
+        Bitmap base = view.getBase();
+        long basePixels = (long) base.getWidth() * base.getHeight();
+        float scale = view.mViewport.getScale();
 
         mParent.removeView(view);
         idle();
-        assertEquals(0, source.livePixels());
         assertTrue(source.isClosed());
-        assertEquals(0, view.getHeldPixels());
+        assertEquals(0, view.getTileCount());
+        assertEquals(basePixels, view.getHeldPixels());
+        assertEquals(basePixels, source.livePixels());
 
-        // Opened again from the file, as a new source.
+        // Back in the window, its first frame draws the copy, before the file opens again.
         FakeRegionSource reopened = new FakeRegionSource(HUGE_WIDTH, HUGE_HEIGHT, Color.RED);
         view.setOpener((context, location) ->
                 new ImageSources.Opened(reopened, ExifInterface.ORIENTATION_NORMAL, null));
         mParent.addView(view, new FrameLayout.LayoutParams(VIEW_WIDTH, VIEW_HEIGHT));
+        assertEquals(Color.RED, drawnColor(view));
+        assertEquals(0, reopened.decodeCount());
+
+        // Opened again, it asks only for tiles, where the picture was left.
         idle();
-        view.layout(0, 0, VIEW_WIDTH, VIEW_HEIGHT);
-        idle();
-        assertTrue(view.getHeldPixels() > 0);
+        settle(view, reopened);
+        assertSame(base, view.getBase());
+        assertEquals(scale, view.mViewport.getScale(), 0f);
+        assertTrue(view.getTileCount() > 0);
+        for (FakeRegionSource.Decode decode : reopened.decodes()) {
+            assertTrue("Decoded the whole picture again",
+                    decode.region.width() < HUGE_WIDTH || decode.region.height() < HUGE_HEIGHT);
+        }
         // Reported once, not again for the same picture.
         assertEquals(1, mLoaded);
+    }
+
+    /**
+     * A view given a new picture while it is away, as a list rebinds a view it keeps aside, lets
+     * go of the old copy at once and never draws the old picture when it comes back.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void aViewGivenANewPictureWhileAwayNeverDrawsTheOldOne() {
+        FakeRegionSource first = new FakeRegionSource(4000, 3000, Color.RED);
+        LargeImageView view = show(new LargeImageView(mActivity), first,
+                ExifInterface.ORIENTATION_NORMAL, null);
+        Bitmap base = view.getBase();
+        mParent.removeView(view);
+        idle();
+
+        FakeRegionSource second = new FakeRegionSource(4000, 3000, Color.BLUE);
+        view.setOpener((context, location) ->
+                new ImageSources.Opened(second, ExifInterface.ORIENTATION_NORMAL, null));
+        view.setFile(new File("second.jpg"));
+        assertTrue(base.isRecycled());
+        assertEquals(0, view.getHeldPixels());
+        assertEquals(0, first.livePixels());
+
+        mParent.addView(view, new FrameLayout.LayoutParams(VIEW_WIDTH, VIEW_HEIGHT));
+        assertEquals(Color.TRANSPARENT, drawnColor(view));
+        idle();
+        settle(view, second);
+        assertEquals(Color.BLUE, drawnColor(view));
+        assertEquals(2, mLoaded);
+    }
+
+    /** A picture taken away while its view is detached takes its copy with it. */
+    @Test
+    public void clearingADetachedViewLetsGoOfItsCopy() {
+        FakeRegionSource source = new FakeRegionSource(4000, 3000, Color.RED);
+        LargeImageView view = show(new LargeImageView(mActivity), source,
+                ExifInterface.ORIENTATION_NORMAL, null);
+        Bitmap base = view.getBase();
+        mParent.removeView(view);
+        idle();
+        assertFalse(base.isRecycled());
+
+        view.setFile(null);
+        assertTrue(base.isRecycled());
+        assertEquals(0, view.getHeldPixels());
+        assertEquals(0, source.livePixels());
+    }
+
+    /** Nothing a picture leaves running holds on to a view that is dropped, nor so to its copy. */
+    @Test
+    public void aDroppedViewCanBeCollected() {
+        FakeRegionSource source = new FakeRegionSource(4000, 3000, Color.RED);
+        WeakReference<LargeImageView> dropped = dropAfterShowing(source);
+        for (int i = 0; i < 50 && dropped.get() != null; i++) {
+            System.gc();
+            System.runFinalization();
+            idle();
+        }
+        assertNull(dropped.get());
+    }
+
+    /** Shows a picture in a view, takes the view out of the window, and lets go of it. */
+    private WeakReference<LargeImageView> dropAfterShowing(FakeRegionSource source) {
+        LargeImageView view = show(new LargeImageView(mActivity), source,
+                ExifInterface.ORIENTATION_NORMAL, null);
+        mParent.removeView(view);
+        idle();
+        return new WeakReference<>(view);
+    }
+
+    /** The colour a view draws at its centre. */
+    private static int drawnColor(LargeImageView view) {
+        Bitmap frame = Bitmap.createBitmap(VIEW_WIDTH, VIEW_HEIGHT, Bitmap.Config.ARGB_8888);
+        view.draw(new Canvas(frame));
+        int color = frame.getPixel(VIEW_WIDTH / 2, VIEW_HEIGHT / 2);
+        frame.recycle();
+        return color;
     }
 
     /** A new picture throws out the old one's tiles, and late tiles for it are dropped. */
