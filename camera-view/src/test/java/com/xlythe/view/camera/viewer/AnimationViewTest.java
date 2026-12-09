@@ -5,6 +5,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -15,6 +16,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.ImageView;
 
 import androidx.test.core.app.ApplicationProvider;
@@ -26,6 +28,7 @@ import com.xlythe.view.camera.ImageViewPlacement;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
@@ -34,6 +37,10 @@ import org.robolectric.shadows.ShadowLooper;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 /** How AnimationView draws the platform's animated drawables. */
@@ -107,6 +114,55 @@ public class AnimationViewTest {
         assertFalse(view.isAnimated());
     }
 
+    /**
+     * An animated PNG that plays a set number of times says when it has, and rests on its last
+     * frame until it is played again, from its first.
+     */
+    @Test
+    public void anAnimationThatPlaysASetNumberOfTimesRestsOnItsLastFrame() throws IOException {
+        // Red then blue, 100 ms each, played twice.
+        AnimationView view = animationView(ApngDecoderTest.apng(4, 4, 2, null,
+                new ApngDecoderTest.FrameSpec(0, 0, 4, 4, Color.RED, 1, 10, 0, 0),
+                new ApngDecoderTest.FrameSpec(0, 0, 4, 4, Color.BLUE, 1, 10, 0, 0)), ".png",
+                160, 120);
+        // Its frames are timed by posts, which run only once it is in a window.
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        activity.setContentView(view, new ViewGroup.LayoutParams(160, 120));
+        view.layout(0, 0, 160, 120);
+        List<String> heard = new ArrayList<>();
+        view.setPlaybackListener(new AnimationView.PlaybackListener() {
+            @Override
+            public void onPlay() {
+                heard.add("play");
+            }
+
+            @Override
+            public void onPause() {
+                heard.add("pause");
+            }
+
+            @Override
+            public void onEnd() {
+                heard.add("end");
+            }
+        });
+        assertTrue(view.isPlaying());
+        assertEquals(Color.RED, drawView(view).getPixel(80, 60));
+
+        ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS);
+        assertEquals(Collections.singletonList("end"), heard);
+        assertFalse(view.isPlaying());
+        assertEquals(Color.BLUE, drawView(view).getPixel(80, 60));
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS);
+        assertEquals(Color.BLUE, drawView(view).getPixel(80, 60));
+
+        assertTrue(view.play());
+        assertEquals(Arrays.asList("end", "play"), heard);
+        assertEquals(Color.RED, drawView(view).getPixel(80, 60));
+        view.release();
+        assertEquals(Arrays.asList("end", "play", "pause"), heard);
+    }
+
     /** A GIF of one frame shows still. */
     @Test
     @Config(sdk = 27)
@@ -167,9 +223,15 @@ public class AnimationViewTest {
 
     /** An AnimationView on a GIF, laid out at a size, decoded on the calling thread. */
     private static AnimationView gifView(byte[] gif, int width, int height) throws IOException {
-        File file = File.createTempFile("animation", ".gif");
+        return animationView(gif, ".gif", width, height);
+    }
+
+    /** An AnimationView on a file, laid out at a size, decoded on the calling thread. */
+    private static AnimationView animationView(byte[] bytes, String suffix, int width,
+            int height) throws IOException {
+        File file = File.createTempFile("animation", suffix);
         file.deleteOnExit();
-        Files.write(file.toPath(), gif);
+        Files.write(file.toPath(), bytes);
         AnimationView view = new AnimationView(ApplicationProvider.getApplicationContext(),
                 Runnable::run);
         boolean[] loaded = new boolean[1];

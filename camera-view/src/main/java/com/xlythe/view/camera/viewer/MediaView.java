@@ -144,6 +144,20 @@ public class MediaView extends FrameLayout {
     @Retention(RetentionPolicy.SOURCE)
     public @interface MediaType {}
 
+    /** What playback last did, as the listener heard it. */
+    @IntDef({PLAYBACK_NONE, PLAYBACK_STARTED, PLAYBACK_PAUSED, PLAYBACK_ENDED})
+    @Retention(RetentionPolicy.SOURCE)
+    private @interface Playback {}
+
+    /** Nothing has played since the file showed. */
+    private static final int PLAYBACK_NONE = 0;
+    /** It plays. */
+    private static final int PLAYBACK_STARTED = 1;
+    /** It stopped before its end. */
+    private static final int PLAYBACK_PAUSED = 2;
+    /** It played to its end. */
+    private static final int PLAYBACK_ENDED = 3;
+
     /** Not known yet, or, to {@link #setMediaType}, whatever the file was found to be. */
     public static final int UNKNOWN = 0;
     /** A picture to zoom into. */
@@ -262,6 +276,20 @@ public class MediaView extends FrameLayout {
 
     /** Whether the current file has been reported, one way or the other. */
     private boolean mReported;
+
+    /** What the listener last heard playback do for the current file. */
+    @Playback
+    private int mPlayback = PLAYBACK_NONE;
+
+    /** Whether what shows started playing before it was reported loaded, to say so once it is. */
+    private boolean mStartHeld;
+
+    /**
+     * Reports a video's pause a turn of the main thread late, or null: a video that reaches its
+     * end pauses just before it completes, and its end is reported instead.
+     */
+    @Nullable
+    private Runnable mVideoPause;
 
     /** The view showing the file, or null. */
     @Nullable
@@ -843,6 +871,7 @@ public class MediaView extends FrameLayout {
                 AnimationView animation = new AnimationView(getContext(), mAnimationExecutor);
                 animation.setScaleType(mScaleType);
                 animation.setImageLoadListener(imageListener());
+                animation.setPlaybackListener(animationListener(animation));
                 setContent(animation);
                 animation.setLocation(location);
                 break;
@@ -896,6 +925,32 @@ public class MediaView extends FrameLayout {
         };
     }
 
+    @NonNull
+    private AnimationView.PlaybackListener animationListener(@NonNull AnimationView animation) {
+        return new AnimationView.PlaybackListener() {
+            @Override
+            public void onPlay() {
+                if (animation == mContent) {
+                    reportPlayback(PLAYBACK_STARTED);
+                }
+            }
+
+            @Override
+            public void onPause() {
+                if (animation == mContent) {
+                    reportPlayback(PLAYBACK_PAUSED);
+                }
+            }
+
+            @Override
+            public void onEnd() {
+                if (animation == mContent) {
+                    reportPlayback(PLAYBACK_ENDED);
+                }
+            }
+        };
+    }
+
     @MainThread
     private void showVideo(@NonNull ImageLocation location) {
         VideoView video = new VideoView(getContext());
@@ -930,11 +985,36 @@ public class MediaView extends FrameLayout {
             @Override
             public void onPlay() {
                 startProgress();
+                if (generation == mGeneration) {
+                    cancelVideoPause();
+                    reportPlayback(PLAYBACK_STARTED);
+                }
             }
 
             @Override
             public void onPause() {
                 updateProgress();
+                if (generation != mGeneration) {
+                    return;
+                }
+                cancelVideoPause();
+                Runnable pause = new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mVideoPause == this) {
+                            mVideoPause = null;
+                            reportPlayback(PLAYBACK_PAUSED);
+                        }
+                    }
+                };
+                mVideoPause = pause;
+                mHandler.post(pause);
+            }
+        });
+        video.setOnCompletionListener(player -> {
+            if (generation == mGeneration) {
+                cancelVideoPause();
+                reportPlayback(PLAYBACK_ENDED);
             }
         });
         setContent(video);
@@ -1005,6 +1085,8 @@ public class MediaView extends FrameLayout {
     /** Takes away what shows, and stops anything playing. */
     @MainThread
     private void clearContent() {
+        cancelVideoPause();
+        reportPlayback(PLAYBACK_PAUSED);
         stopClip();
         releasePlayer();
         removeTextViews();
@@ -1023,6 +1105,11 @@ public class MediaView extends FrameLayout {
         mPosition = 0;
         mDuration = 0;
         holdHdr(false);
+        // A video pauses as it is taken away, which was told above. What replaces it starts
+        // afresh.
+        cancelVideoPause();
+        mPlayback = PLAYBACK_NONE;
+        mStartHeld = false;
         invalidate();
     }
 
@@ -1036,6 +1123,54 @@ public class MediaView extends FrameLayout {
         mReported = true;
         if (mListener != null) {
             mListener.onMediaLoaded(mType);
+        }
+        if (mStartHeld) {
+            // An animation starts as soon as it is decoded, a moment before it is reported.
+            mStartHeld = false;
+            reportPlayback(PLAYBACK_STARTED);
+        }
+    }
+
+    /**
+     * Tells the listener what playback did, once for each change: a start whenever it was not
+     * playing, and a pause or an end only after a start. Nothing is told before the file is
+     * reported loaded; a start then waits for it.
+     */
+    @MainThread
+    private void reportPlayback(@Playback int playback) {
+        if (!mReported) {
+            mStartHeld = playback == PLAYBACK_STARTED;
+            return;
+        }
+        if (playback == PLAYBACK_STARTED ? mPlayback == PLAYBACK_STARTED
+                : mPlayback != PLAYBACK_STARTED) {
+            return;
+        }
+        mPlayback = playback;
+        if (mListener == null) {
+            return;
+        }
+        switch (playback) {
+            case PLAYBACK_STARTED:
+                mListener.onPlaybackStarted();
+                break;
+            case PLAYBACK_PAUSED:
+                mListener.onPlaybackPaused();
+                break;
+            case PLAYBACK_ENDED:
+                mListener.onPlaybackEnded();
+                break;
+            default:
+                break;
+        }
+    }
+
+    /** Drops a video's pause that has not been reported yet. */
+    @MainThread
+    private void cancelVideoPause() {
+        if (mVideoPause != null) {
+            mHandler.removeCallbacks(mVideoPause);
+            mVideoPause = null;
         }
     }
 
@@ -1150,6 +1285,7 @@ public class MediaView extends FrameLayout {
                 if (mHolding) {
                     prepared.start();
                     startProgress();
+                    reportPlayback(PLAYBACK_STARTED);
                 }
                 invalidate();
             });
@@ -1176,6 +1312,7 @@ public class MediaView extends FrameLayout {
                 if (generation == mGeneration && completed == mPlayer) {
                     mPosition = mDuration;
                     invalidate();
+                    reportPlayback(PLAYBACK_ENDED);
                     if (mType == MOTION_PHOTO) {
                         stopClip();
                     }
@@ -1222,6 +1359,8 @@ public class MediaView extends FrameLayout {
         mPlayerPrepared = false;
         if (player != null) {
             player.release();
+            // Whatever it was playing stops with it.
+            reportPlayback(PLAYBACK_PAUSED);
         }
         releasePlaybackSession();
     }
@@ -1347,6 +1486,7 @@ public class MediaView extends FrameLayout {
         mPlayer.start();
         startProgress();
         updatePlaybackSession(true);
+        reportPlayback(PLAYBACK_STARTED);
         return true;
     }
 
@@ -1369,6 +1509,7 @@ public class MediaView extends FrameLayout {
         mPlayer.pause();
         updateProgress();
         updatePlaybackSession(false);
+        reportPlayback(PLAYBACK_PAUSED);
         return true;
     }
 

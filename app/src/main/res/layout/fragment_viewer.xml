@@ -14,6 +14,19 @@
         android:layout_height="match_parent"
         android:contentDescription="@string/viewer_media_description" />
 
+    <!-- Shows while what plays is paused or has played to its end; taps reach the media under it. -->
+    <ImageView
+        android:id="@+id/viewer_paused"
+        android:layout_width="56dp"
+        android:layout_height="56dp"
+        android:layout_gravity="center"
+        android:background="@drawable/camera_control_background"
+        android:importantForAccessibility="no"
+        android:scaleType="center"
+        android:src="@drawable/ic_play"
+        android:visibility="gone"
+        app:tint="@android:color/white" />
+
     <ProgressBar
         android:id="@+id/viewer_progress"
         android:layout_width="wrap_content"

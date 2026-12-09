@@ -422,6 +422,21 @@ final class SphereRenderer implements GlTextureView.Renderer {
         }
     }
 
+    /**
+     * Hands the video being drawn a surface, as the GL thread does once it has a context, for
+     * tests, which have none.
+     */
+    @VisibleForTesting
+    void offerVideoTexture(@NonNull SurfaceTexture texture) {
+        VideoListener listener;
+        synchronized (mLock) {
+            listener = mVideoListener;
+        }
+        if (listener != null) {
+            listener.onVideoTexture(texture);
+        }
+    }
+
     /** Lets go of the low-resolution copy, once the tiles cover everything it showed. */
     @AnyThread
     void dropBase() {
