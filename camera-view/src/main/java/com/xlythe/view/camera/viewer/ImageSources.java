@@ -70,6 +70,15 @@ final class ImageSources {
     /** How hard to compress a copy. High: it stands in for the picture at full detail. */
     private static final int COPY_QUALITY = 95;
 
+    /** The end of a copy's name while it is being written. */
+    private static final String PARTIAL = ".partial";
+
+    /**
+     * How long since a half-written copy was last written to before it counts as abandoned, by a
+     * view that stopped or an app that was killed, and is deleted.
+     */
+    private static final long ABANDONED_MILLIS = 10 * 60 * 1000L;
+
     /** The TIFF tag of which way up the picture is, as an Exif orientation. */
     private static final int TAG_ORIENTATION = 0x0112;
 
@@ -309,11 +318,14 @@ final class ImageSources {
                 Log.w(TAG, "The overview of " + location + " is unreadable; making it again", e);
             }
         }
-        File partial = new File(directory, copy.getName() + ".partial");
-        writeJpegXl(channel, chosen, partial, location, maxPixels);
-        if (!partial.renameTo(copy)) {
-            throw new IOException("Unable to keep the overview of " + location);
+        File partial = partialFor(copy);
+        try {
+            writeJpegXl(channel, chosen, partial, location, maxPixels);
+        } catch (IOException | RuntimeException e) {
+            delete(partial);
+            throw e;
         }
+        keep(partial, copy, "Unable to keep the overview of " + location);
         trim(directory);
         return DecoderRegionSource.open(ImageLocation.of(copy).openDescriptor(context));
     }
@@ -449,7 +461,7 @@ final class ImageSources {
         if (copy.isFile()) {
             return copy;
         }
-        File partial = new File(directory, copy.getName() + ".partial");
+        File partial = partialFor(copy);
         for (int i = 0; i < choices.size(); i++) {
             Chosen chosen = choices.get(i);
             try {
@@ -462,15 +474,17 @@ final class ImageSources {
             } catch (IOException e) {
                 // A raw the add-on can't develop after all gives way to the next choice.
                 if (i == choices.size() - 1) {
+                    delete(partial);
                     throw e;
                 }
                 Log.w(TAG, "Unable to develop a raw in " + location
                         + ", so the next largest image stands in", e);
+            } catch (RuntimeException e) {
+                delete(partial);
+                throw e;
             }
         }
-        if (!partial.renameTo(copy)) {
-            throw new IOException("Unable to keep the preview of " + location);
-        }
+        keep(partial, copy, "Unable to keep the preview of " + location);
         trim(directory);
         return copy;
     }
@@ -480,7 +494,8 @@ final class ImageSources {
     @NonNull
     private static File cacheDirectory(@NonNull Context context) throws IOException {
         File directory = new File(context.getCacheDir(), CACHE_DIRECTORY);
-        if (!directory.isDirectory() && !directory.mkdirs()) {
+        // Made before asking whether it is there: another view may make it in between.
+        if (!directory.mkdirs() && !directory.isDirectory()) {
             throw new IOException("Unable to make " + directory);
         }
         return directory;
@@ -579,19 +594,20 @@ final class ImageSources {
             }
         }
         Bitmap whole = decodeWhole(context, location, width, height, maxPixels);
-        File partial = new File(directory, copy.getName() + ".partial");
+        File partial = partialFor(copy);
         try {
             try (FileOutputStream output = new FileOutputStream(partial)) {
                 if (!whole.compress(Bitmap.CompressFormat.JPEG, COPY_QUALITY, output)) {
                     throw new IOException("Unable to write a copy of " + location);
                 }
             }
+        } catch (IOException | RuntimeException e) {
+            delete(partial);
+            throw e;
         } finally {
             whole.recycle();
         }
-        if (!partial.renameTo(copy)) {
-            throw new IOException("Unable to keep the copy of " + location);
-        }
+        keep(partial, copy, "Unable to keep the copy of " + location);
         trim(directory);
         return scaled(context, copy, width, height);
     }
@@ -642,6 +658,40 @@ final class ImageSources {
         throw new IOException("Unable to decode " + location);
     }
 
+    /**
+     * A file of its own to write a copy into before it is put in place. Views that show one
+     * picture make its copy at the same time, and one shared file would be cut short or moved by
+     * one view while another still writes it.
+     */
+    @WorkerThread
+    @NonNull
+    static File partialFor(@NonNull File copy) throws IOException {
+        return File.createTempFile(copy.getName(), PARTIAL, copy.getParentFile());
+    }
+
+    /**
+     * Puts a written copy in place. A rename replaces a copy another view put there first, except
+     * on a file system that won't, where that copy is kept instead.
+     */
+    @WorkerThread
+    static void keep(@NonNull File partial, @NonNull File copy, @NonNull String failure)
+            throws IOException {
+        if (partial.renameTo(copy)) {
+            return;
+        }
+        delete(partial);
+        if (!copy.isFile()) {
+            throw new IOException(failure);
+        }
+    }
+
+    @WorkerThread
+    static void delete(@NonNull File file) {
+        if (file.exists() && !file.delete()) {
+            Log.w(TAG, "Unable to delete " + file);
+        }
+    }
+
     private static void closeQuietly(@NonNull FileInputStream input) {
         try {
             input.close();
@@ -658,13 +708,29 @@ final class ImageSources {
         }
     }
 
-    /** Deletes all but the newest copies. */
+    /**
+     * Deletes all but the newest copies, and copies left half-written long enough ago that no
+     * view is still writing them. One another view is writing now is left alone.
+     */
     @WorkerThread
     static void trim(@NonNull File directory) {
-        File[] copies = directory.listFiles();
-        if (copies == null || copies.length <= MAX_COPIES) {
+        File[] files = directory.listFiles();
+        if (files == null) {
             return;
         }
+        List<File> finished = new ArrayList<>();
+        long now = System.currentTimeMillis();
+        for (File file : files) {
+            if (!file.getName().endsWith(PARTIAL)) {
+                finished.add(file);
+            } else if (now - file.lastModified() > ABANDONED_MILLIS) {
+                delete(file);
+            }
+        }
+        if (finished.size() <= MAX_COPIES) {
+            return;
+        }
+        File[] copies = finished.toArray(new File[0]);
         Arrays.sort(copies, new Comparator<File>() {
             @Override
             public int compare(File a, File b) {

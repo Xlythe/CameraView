@@ -43,6 +43,13 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Opening pictures for the viewers: size, orientation and sphere metadata from real files, and
@@ -389,6 +396,42 @@ public class ImageSourcesTest {
             found |= bounds(copy)[0] == 300;
         }
         assertTrue(found);
+    }
+
+    /**
+     * Views that show one picture at the same time each copy it, and each gets a whole copy:
+     * none is cut short or moved away by another, and none is left half-written.
+     */
+    @Test
+    public void viewsCopyingOnePictureAtOnceEachGetACopy() throws Exception {
+        ImageLocation location = ImageLocation.of(jpeg("shared.jpg", 400, 300, null));
+        int views = 8;
+        ExecutorService pool = Executors.newFixedThreadPool(views);
+        try {
+            for (int round = 0; round < 25; round++) {
+                for (File copy : copies()) {
+                    assertTrue(copy.delete());
+                }
+                CyclicBarrier together = new CyclicBarrier(views);
+                List<Future<RegionSource>> sources = new ArrayList<>();
+                for (int i = 0; i < views; i++) {
+                    sources.add(pool.submit(() -> {
+                        together.await();
+                        return ImageSources.copy(mContext, location, 400, 300,
+                                ImageSources.MAX_COPY_PIXELS);
+                    }));
+                }
+                for (Future<RegionSource> source : sources) {
+                    RegionSource copy = source.get(30, TimeUnit.SECONDS);
+                    assertEquals(400, copy.getWidth());
+                    assertNotNull(copy.decode(new Rect(0, 0, 400, 300), 1));
+                    copy.close();
+                }
+                assertEquals(1, copies().length);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test
