@@ -1611,6 +1611,16 @@ public class MediaView extends FrameLayout {
         return true;
     }
 
+    /**
+     * Takes no part in taps and holds itself: the gesture detector, which sees every touch,
+     * answers them. A view the app listens to for clicks or holds would otherwise answer a tap
+     * here too, playing and pausing at once.
+     */
+    @Override
+    public boolean onTouchEvent(@NonNull MotionEvent event) {
+        return isEnabled();
+    }
+
     /** A tap: plays or pauses, where tapping does. */
     @Override
     public boolean performClick() {
@@ -1655,19 +1665,23 @@ public class MediaView extends FrameLayout {
             if (selectWordUnder(event)) {
                 return;
             }
-            if (mType == MOTION_PHOTO && mHoldToPlay) {
-                // What the still was doing with the finger stops there.
-                MotionEvent cancel = MotionEvent.obtain(event);
-                cancel.setAction(MotionEvent.ACTION_CANCEL);
-                if (mTextSelection != null && mContent != null) {
-                    // Touches go straight to the picture while there is text over it.
-                    dispatchToChild(mContent, cancel);
-                } else {
-                    MediaView.super.dispatchTouchEvent(cancel);
-                }
-                cancel.recycle();
-                startClip();
+            if (mType != MOTION_PHOTO || !mHoldToPlay) {
+                // Whatever shows, a hold reaches the app's long-click listener, such as a chat's
+                // long press to share. The picture or video under the finger keeps the touch.
+                performLongClick();
+                return;
             }
+            // What the still was doing with the finger stops there.
+            MotionEvent cancel = MotionEvent.obtain(event);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            if (mTextSelection != null && mContent != null) {
+                // Touches go straight to the picture while there is text over it.
+                dispatchToChild(mContent, cancel);
+            } else {
+                MediaView.super.dispatchTouchEvent(cancel);
+            }
+            cancel.recycle();
+            startClip();
         }
     }
 
