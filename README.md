@@ -23,6 +23,10 @@ device workarounds in the Camera2 backend. Nothing from 3.0 is removed. See the
 [3.1.1](https://github.com/Xlythe/CameraView/releases/tag/3.1.1) and
 [3.1.2](https://github.com/Xlythe/CameraView/releases/tag/3.1.2) release notes for its fixes.
 
+Version 3.2 lets an app hear when media starts and stops playing, from `MediaListener` or
+Compose's `Media`. See the
+[3.2.0 release notes](https://github.com/Xlythe/CameraView/releases/tag/3.2.0).
+
 - [Getting started](#getting-started)
 - [Compose](#compose)
 - [Taking pictures](#taking-pictures)
@@ -45,7 +49,7 @@ layout. That's all it takes to show a preview and take a picture.
 ### Where to Download
 ```groovy
 dependencies {
-  implementation 'com.xlythe:camera-view:3.1.2'
+  implementation 'com.xlythe:camera-view:3.2.0'
 }
 ```
 
@@ -1528,8 +1532,8 @@ because it carries a native decoder, which an app that never shows JPEG XL shoul
 Add it beside camera-view, at the same version:
 ```groovy
 dependencies {
-  implementation 'com.xlythe:camera-view:3.1.2'
-  implementation 'com.xlythe:camera-view-jxl:3.1.2'
+  implementation 'com.xlythe:camera-view:3.2.0'
+  implementation 'com.xlythe:camera-view-jxl:3.2.0'
 }
 ```
 There is nothing to call. The picture shows upright, in HDR where the device can, and its
