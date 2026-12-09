@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Constraints
+import com.xlythe.view.camera.MediaTestFiles
 import com.xlythe.view.camera.text.RecognizedText
 import com.xlythe.view.camera.text.TextSelectionView
 import com.xlythe.view.camera.text.TranslatedText
@@ -28,6 +29,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -37,8 +39,11 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
+import org.robolectric.shadows.ShadowMediaPlayer
 import org.robolectric.shadows.ShadowSensor
+import org.robolectric.shadows.util.DataSource
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * The Compose wrappers around the viewers: each makes its view, hands it the file, and reports
@@ -66,6 +71,12 @@ class ViewersComposableTest {
         picture.deleteOnExit()
         val bitmap = Bitmap.createBitmap(640, 320, Bitmap.Config.ARGB_8888)
         picture.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+    }
+
+    @After
+    fun tearDown() {
+        DataSource.reset()
+        ShadowMediaPlayer.resetStaticState()
     }
 
     @Test
@@ -211,6 +222,51 @@ class ViewersComposableTest {
         assertEquals(0.5f, view.volume, 0f)
         // The library's own icon comes back.
         assertNotNull(view.errorPlaceholder)
+    }
+
+    /**
+     * Media reports each start, pause and end once, through the lambdas the latest composition
+     * passed rather than the first.
+     */
+    @Test
+    fun mediaReportsPlaybackThroughTheLatestLambdas() {
+        val duration = 4000
+        // Every recording here plays for the same time.
+        DataSource.setFileDescriptorTransform { _, _ -> "viewers-composable-test" }
+        ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(duration, 0) }
+        val recording = File.createTempFile("recording", ".mp3")
+        recording.deleteOnExit()
+        recording.writeBytes(MediaTestFiles.mp3WithCover(null))
+        val first = mutableListOf<String>()
+        val second = mutableListOf<String>()
+        val heard = mutableStateOf(first)
+        var loaded = 0
+        compose.setContent {
+            val into = heard.value
+            Media(
+                modifier = SQUARE,
+                file = recording,
+                onLoaded = { loaded++ },
+                onPlaybackStarted = { into.add("started") },
+                onPlaybackPaused = { into.add("paused") },
+                onPlaybackEnded = { into.add("ended") },
+            )
+        }
+        awaitTrue { loaded > 0 }
+        val view = find(MediaView::class.java)
+        compose.runOnUiThread {
+            assertTrue(view.play())
+            assertTrue(view.pause())
+            assertFalse(view.pause())
+        }
+        assertEquals(listOf("started", "paused"), first)
+
+        heard.value = second
+        compose.waitForIdle()
+        compose.runOnUiThread { assertTrue(view.play()) }
+        ShadowLooper.idleMainLooper(duration + 1000L, TimeUnit.MILLISECONDS)
+        assertEquals(listOf("started", "paused"), first)
+        assertEquals(listOf("started", "ended"), second)
     }
 
     /** The released hdr parameter still compiles, and changes nothing. */

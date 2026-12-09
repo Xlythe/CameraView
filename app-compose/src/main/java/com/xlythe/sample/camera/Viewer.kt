@@ -4,9 +4,15 @@ import android.content.Context
 import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.net.Uri
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -16,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.xlythe.compose.camera.Media
 import com.xlythe.view.camera.MediaTags
@@ -27,13 +34,15 @@ import java.util.Locale
 /**
  * Shows any picture, video or recording in the library's [Media], which works out what it is.
  * [onLoaded] hears what it turned out to be, for the app bar to offer what suits it: edit, or
- * look round a sphere, which [gyroscope] does by turning the phone.
+ * look round a sphere, which [gyroscope] does by turning the phone. A play button shows while
+ * what plays is paused or has played to its end.
  */
 @Composable
 fun ViewerDemoScreen(uri: Uri?, gyroscope: Boolean, onLoaded: (type: Int) -> Unit) {
     var status by remember(uri) {
         mutableStateOf(if (uri == null) "Take a picture, or open any picture, video or recording" else "")
     }
+    var paused by remember(uri) { mutableStateOf(false) }
     Box(modifier = Modifier.fillMaxSize()) {
         Media(
             modifier = Modifier.fillMaxSize(),
@@ -41,8 +50,17 @@ fun ViewerDemoScreen(uri: Uri?, gyroscope: Boolean, onLoaded: (type: Int) -> Uni
             gyroscope = gyroscope,
             onLoaded = { type -> status = ""; onLoaded(type) },
             // Media shows that it failed itself.
-            onFailed = { status = "" }
+            onFailed = { status = ""; paused = false },
+            onPlaybackStarted = { paused = false },
+            onPlaybackPaused = { paused = true },
+            onPlaybackEnded = { paused = true },
         )
+        if (paused) {
+            // It takes no taps, so a tap reaches the media under it and plays it.
+            Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White,
+                modifier = Modifier.align(Alignment.Center).size(56.dp)
+                    .background(Color.Black.copy(alpha = 0.5f), CircleShape).padding(12.dp))
+        }
         if (status.isNotEmpty()) {
             Text(status, color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.align(Alignment.Center).padding(24.dp))
