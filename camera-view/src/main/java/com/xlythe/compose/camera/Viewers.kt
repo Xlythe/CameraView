@@ -138,6 +138,13 @@ fun Photosphere(
  * @param volume How loud a video or sound plays, from 0 to 1.
  * @param onLoaded Called once the file is showing, with what it shows as.
  * @param onFailed Called if it cannot be shown, including after it showed if it cannot play.
+ * @param onPlaybackStarted Called each time what shows starts playing, whatever started it: a
+ *     tap, a playback key or a headset's button, coming back on screen, or for an animation,
+ *     being decoded. Never before [onLoaded]. See [MediaListener.onPlaybackStarted].
+ * @param onPlaybackPaused Called each time what was playing stops before its end: paused, taken
+ *     off the screen, replaced by another file, or let go of, for a motion photo's clip.
+ * @param onPlaybackEnded Called each time what was playing reaches its end. A looping video, a
+ *     GIF and an animated WebP never do.
  */
 @Composable
 fun Media(
@@ -155,10 +162,14 @@ fun Media(
     volume: Float = 1f,
     onLoaded: (Int) -> Unit = {},
     onFailed: () -> Unit = {},
+    onPlaybackStarted: () -> Unit = {},
+    onPlaybackPaused: () -> Unit = {},
+    onPlaybackEnded: () -> Unit = {},
 ) {
     Media(modifier, file, uri, type, gyroscope, tapToPlay, holdToPlay, showProgress, showError,
         scaleType, looping, volume, recognizedText = null, translatedText = null,
-        onLoaded = onLoaded, onFailed = onFailed)
+        onLoaded = onLoaded, onFailed = onFailed, onPlaybackStarted = onPlaybackStarted,
+        onPlaybackPaused = onPlaybackPaused, onPlaybackEnded = onPlaybackEnded)
 }
 
 /**
@@ -190,13 +201,22 @@ fun Media(
     translatedText: TranslatedText? = null,
     onLoaded: (Int) -> Unit = {},
     onFailed: () -> Unit = {},
+    onPlaybackStarted: () -> Unit = {},
+    onPlaybackPaused: () -> Unit = {},
+    onPlaybackEnded: () -> Unit = {},
 ) {
     val currentOnLoaded by rememberUpdatedState(onLoaded)
     val currentOnFailed by rememberUpdatedState(onFailed)
+    val currentOnPlaybackStarted by rememberUpdatedState(onPlaybackStarted)
+    val currentOnPlaybackPaused by rememberUpdatedState(onPlaybackPaused)
+    val currentOnPlaybackEnded by rememberUpdatedState(onPlaybackEnded)
     val listener = remember {
         object : MediaListener {
             override fun onMediaLoaded(type: Int) = currentOnLoaded(type)
             override fun onMediaFailed() = currentOnFailed()
+            override fun onPlaybackStarted() = currentOnPlaybackStarted()
+            override fun onPlaybackPaused() = currentOnPlaybackPaused()
+            override fun onPlaybackEnded() = currentOnPlaybackEnded()
         }
     }
     // The library's own error icon, kept from the view that made it to put back when asked.
@@ -225,6 +245,59 @@ fun Media(
             view.setTranslatedText(translatedText)
         },
     )
+}
+
+@Deprecated(
+    "Kept for binary compatibility. The overload with the playback lambdas replaces it.",
+    level = DeprecationLevel.HIDDEN,
+)
+@Composable
+fun Media(
+    modifier: Modifier = Modifier,
+    file: File? = null,
+    uri: Uri? = null,
+    @MediaView.MediaType type: Int = MediaView.UNKNOWN,
+    gyroscope: Boolean = false,
+    tapToPlay: Boolean = true,
+    holdToPlay: Boolean = true,
+    showProgress: Boolean = true,
+    showError: Boolean = true,
+    scaleType: ImageView.ScaleType = ImageView.ScaleType.FIT_CENTER,
+    looping: Boolean = false,
+    volume: Float = 1f,
+    onLoaded: (Int) -> Unit = {},
+    onFailed: () -> Unit = {},
+) {
+    Media(modifier, file, uri, type, gyroscope, tapToPlay, holdToPlay, showProgress, showError,
+        scaleType, looping, volume, onLoaded = onLoaded, onFailed = onFailed)
+}
+
+@Deprecated(
+    "Kept for binary compatibility. The overload with the playback lambdas replaces it.",
+    level = DeprecationLevel.HIDDEN,
+)
+@Composable
+fun Media(
+    modifier: Modifier = Modifier,
+    file: File? = null,
+    uri: Uri? = null,
+    @MediaView.MediaType type: Int = MediaView.UNKNOWN,
+    gyroscope: Boolean = false,
+    tapToPlay: Boolean = true,
+    holdToPlay: Boolean = true,
+    showProgress: Boolean = true,
+    showError: Boolean = true,
+    scaleType: ImageView.ScaleType = ImageView.ScaleType.FIT_CENTER,
+    looping: Boolean = false,
+    volume: Float = 1f,
+    recognizedText: RecognizedText? = null,
+    translatedText: TranslatedText? = null,
+    onLoaded: (Int) -> Unit = {},
+    onFailed: () -> Unit = {},
+) {
+    Media(modifier, file, uri, type, gyroscope, tapToPlay, holdToPlay, showProgress, showError,
+        scaleType, looping, volume, recognizedText, translatedText, onLoaded = onLoaded,
+        onFailed = onFailed)
 }
 
 /**
