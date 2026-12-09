@@ -45,6 +45,7 @@ import java.io.IOException;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -234,6 +235,12 @@ public class LargeImageView extends View {
     /** The sample size the copy was decoded at, or 0 before it is asked for. */
     private int mBaseSampleSize;
 
+    /** The picture's stored width, once open, kept with the copy while the view is detached. */
+    private int mStoredWidth;
+
+    /** And height. */
+    private int mStoredHeight;
+
     /** Whether the current picture has been reported, one way or the other. */
     private boolean mReported;
 
@@ -365,7 +372,7 @@ public class LargeImageView extends View {
     @Nullable
     int[] getUprightSize() {
         Orientation orientation = mOrientation;
-        if (mOpened == null || orientation == null) {
+        if (orientation == null) {
             return null;
         }
         return new int[] {orientation.getWidth(), orientation.getHeight()};
@@ -379,7 +386,7 @@ public class LargeImageView extends View {
     @Nullable
     RectF getShownBounds() {
         Orientation orientation = mOrientation;
-        if (mOpened == null || orientation == null || !mViewport.isReady()) {
+        if (orientation == null || !mViewport.isReady()) {
             return null;
         }
         return new RectF(mViewport.getX(), mViewport.getY(),
@@ -547,8 +554,14 @@ public class LargeImageView extends View {
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
-        // Detached views hold no pixels; the picture is opened again if this one comes back.
-        release();
+        // A list detaches a view that scrolls away and attaches it again when it scrolls back,
+        // so the low-resolution copy stays to be drawn on the first frame back. The file and the
+        // tiles go; the picture is opened again for tiles on return.
+        if (mBase == null) {
+            release();
+        } else {
+            releaseFileAndTiles();
+        }
     }
 
     @Override
@@ -606,7 +619,22 @@ public class LargeImageView extends View {
         }
         mOpened = opened;
         RegionSource source = opened.source;
-        mOrientation = Orientation.of(opened.orientation, source.getWidth(), source.getHeight());
+        Orientation orientation =
+                Orientation.of(opened.orientation, source.getWidth(), source.getHeight());
+        if (mBase != null) {
+            if (source.getWidth() == mStoredWidth && source.getHeight() == mStoredHeight
+                    && Arrays.equals(orientation.toMatrixValues(), mOrientation.toMatrixValues())) {
+                // Opened again on return to the window. The copy kept meanwhile still shows it,
+                // where it was; the next frame asks for its tiles.
+                invalidate();
+                return;
+            }
+            // The file changed while the view was away, so it starts again from the new one.
+            recycleBase();
+        }
+        mStoredWidth = source.getWidth();
+        mStoredHeight = source.getHeight();
+        mOrientation = orientation;
         mOrientationMatrix.setValues(mOrientation.toMatrixValues());
         onImageOpened(opened.gpano);
         mViewport.setImage(mOrientation.getWidth(), mOrientation.getHeight(), wraps());
@@ -627,10 +655,10 @@ public class LargeImageView extends View {
     /** Opens the picture where it starts, once both the view and the picture have a size. */
     @MainThread
     private void place() {
-        if (mOpened == null || !mViewport.isReady()) {
+        Orientation orientation = mOrientation;
+        if (orientation == null || !mViewport.isReady()) {
             return;
         }
-        Orientation orientation = mOrientation;
         place(mViewport, orientation.getWidth(), orientation.getHeight());
         invalidate();
     }
@@ -737,9 +765,32 @@ public class LargeImageView extends View {
     /** Lets go of the picture's file and every pixel decoded from it. */
     @MainThread
     private void release() {
+        releaseFileAndTiles();
+        recycleBase();
+        mOrientation = null;
+        mStoredWidth = 0;
+        mStoredHeight = 0;
+        mShown = false;
+    }
+
+    /** Lets go of the low-resolution copy. */
+    @MainThread
+    private void recycleBase() {
+        if (mBase != null) {
+            mBase.recycle();
+            mBase = null;
+        }
+        mBaseSampleSize = 0;
+    }
+
+    /**
+     * Lets go of the picture's file and its tiles, and drops whatever is on its way, keeping the
+     * low-resolution copy and where it is placed.
+     */
+    @MainThread
+    private void releaseFileAndTiles() {
         mGeneration++;
         mOpening = false;
-        mShown = false;
         for (Request request : mRequests.values()) {
             if (request.state.compareAndSet(REQUEST_PENDING, REQUEST_CANCELLED)) {
                 mReservedPixels -= request.expectedPixels;
@@ -756,16 +807,10 @@ public class LargeImageView extends View {
         }
         mTiles.clear();
         mTilePixels = 0;
-        if (mBase != null) {
-            mBase.recycle();
-            mBase = null;
-        }
-        mBaseSampleSize = 0;
         if (mOpened != null) {
             mOpened.source.close();
             mOpened = null;
         }
-        mOrientation = null;
         mScroller.forceFinished(true);
         if (mZoomAnimator != null) {
             mZoomAnimator.cancel();
@@ -782,11 +827,10 @@ public class LargeImageView extends View {
     protected void onDraw(@NonNull Canvas canvas) {
         super.onDraw(canvas);
         Bitmap base = mBase;
-        ImageSources.Opened opened = mOpened;
-        if (base == null || opened == null || !mViewport.isReady()) {
+        Orientation orientation = mOrientation;
+        if (base == null || orientation == null || !mViewport.isReady()) {
             return;
         }
-        RegionSource source = opened.source;
         notifyIfMoved();
         mDrawOrder.clear();
         mDrawOrder.addAll(mTiles.values());
@@ -799,11 +843,11 @@ public class LargeImageView extends View {
                     mViewport.getY());
             int saved = canvas.save();
             canvas.concat(mDrawMatrix);
-            mDestination.set(0, 0, source.getWidth(), source.getHeight());
+            mDestination.set(0, 0, mStoredWidth, mStoredHeight);
             canvas.drawBitmap(base, null, mDestination, mPaint);
             // Tiles fetched ahead of the screen are held but not drawn.
             double[] upright = mViewport.visible(copy);
-            double[] shown = mOrientation.toStored(upright[0], upright[1], upright[2],
+            double[] shown = orientation.toStored(upright[0], upright[1], upright[2],
                     upright[3]);
             for (Tile tile : mDrawOrder) {
                 Rect region = tile.region;

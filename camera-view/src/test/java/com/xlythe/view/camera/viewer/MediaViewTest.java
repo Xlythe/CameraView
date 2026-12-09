@@ -309,6 +309,21 @@ public class MediaViewTest {
         assertFalse(mView.getContentView() instanceof PanoramaView);
     }
 
+    /**
+     * A picture the view moves on from lets go of its low-resolution copy at once, rather than
+     * keeping it as a detached picture does for its return.
+     */
+    @Test
+    public void aPictureLeftBehindLetsGoOfItsCopy() throws Exception {
+        show(file(jpeg(64, 48, null), ".jpg"));
+        waitForThePicture();
+        Bitmap base = ((LargeImageView) mView.getContentView()).getBase();
+        assertNotNull(base);
+
+        mView.setFile(null);
+        assertTrue(base.isRecycled());
+    }
+
     @Test
     public void aWidePictureWithoutMetadataIsAPanorama() throws IOException {
         show(file(jpeg(300, 100, null), ".jpg"));

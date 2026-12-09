@@ -170,6 +170,36 @@ public class MediaLifecycleDeviceTest {
         assertNull(make(view::getContentView));
     }
 
+    /**
+     * A picture whose view is taken off the screen and put back, as a list does with a view that
+     * scrolls away and back, draws on its first frame back, before its file has opened again.
+     */
+    @Test
+    public void aPictureDrawsOnTheFirstFrameItsViewIsPutBack() throws Exception {
+        MediaView view = show(picture());
+        awaitReport();
+        assertEquals(MediaView.PICTURE, (int) mReports.get(0));
+        mScenario.onActivity(activity -> activity.getRoot().removeView(view));
+        // Long enough for anything leaving the screen set off to finish.
+        SystemClock.sleep(500);
+
+        AtomicReference<Integer> left = new AtomicReference<>();
+        mScenario.onActivity(activity -> {
+            activity.getRoot().addView(view);
+            // Drawn as the first frame is, before anything on a worker can land.
+            Bitmap frame = Bitmap.createBitmap(view.getWidth(), view.getHeight(),
+                    Bitmap.Config.ARGB_8888);
+            view.draw(new Canvas(frame));
+            left.set(frame.getPixel(view.getWidth() / 4, view.getHeight() / 2));
+            frame.recycle();
+        });
+        int color = left.get();
+        assertTrue("The first frame back drew " + Integer.toHexString(color),
+                Color.alpha(color) == 255 && Color.red(color) > 200 && Color.green(color) < 60
+                        && Color.blue(color) < 60);
+        assertEquals(Collections.singletonList(MediaView.PICTURE), new ArrayList<>(mReports));
+    }
+
     @Test
     public void aVideoPlaysAgainOnceItsViewIsPutBack() throws Exception {
         MediaView view = show(video());
