@@ -654,6 +654,8 @@ public class MediaView extends FrameLayout {
         mType = UNKNOWN;
         mReported = false;
         mFailed = false;
+        // What it measured to was the last file's shape.
+        requestLayout();
         if (location == null) {
             return;
         }
@@ -692,6 +694,104 @@ public class MediaView extends FrameLayout {
         show(mOverride == UNKNOWN ? detection.type : mOverride);
     }
 
+    /**
+     * Measures to the shape of what shows, the right way up, as an ImageView that adjusts its
+     * bounds measures to its picture's: a side left to wrap takes the length the other side
+     * gives at that shape, and at two sides held to at most a length each it is the largest that
+     * fits both. One whose shape is not known yet, or which has none of its own, measures as a
+     * frame does.
+     */
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        int[] media = shownSize();
+        if (media == null) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            return;
+        }
+        int[] measured = sizeFor(media[0], media[1], getPaddingLeft() + getPaddingRight(),
+                getPaddingTop() + getPaddingBottom(), getSuggestedMinimumWidth(),
+                getSuggestedMinimumHeight(), widthMeasureSpec, heightMeasureSpec);
+        // Its children fill it, each placing what shows by the scale type.
+        super.onMeasure(MeasureSpec.makeMeasureSpec(measured[0], MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(measured[1], MeasureSpec.EXACTLY));
+    }
+
+    /**
+     * The upright width and height of what shows, or null while it is still being worked out,
+     * for a photo sphere or 360° video, which have no shape of their own to show at, and for
+     * sound with no cover.
+     */
+    @Nullable
+    private int[] shownSize() {
+        MediaDetector.Detection detection = mDetection;
+        if (detection == null || mType == PHOTOSPHERE || mType == SPHERICAL_VIDEO) {
+            return null;
+        }
+        return detection.size;
+    }
+
+    /**
+     * The width and height to measure to for media of a shape, as ImageView works them out for
+     * a picture when it adjusts its bounds.
+     *
+     * @param padding the width and height of the padding, which is left out of the shape
+     * @return the width and height, padding included
+     */
+    @VisibleForTesting
+    @NonNull
+    static int[] sizeFor(int mediaWidth, int mediaHeight, int horizontalPadding,
+            int verticalPadding, int minimumWidth, int minimumHeight, int widthMeasureSpec,
+            int heightMeasureSpec) {
+        boolean resizeWidth = MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.EXACTLY;
+        boolean resizeHeight = MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.EXACTLY;
+        float aspect = mediaWidth / (float) mediaHeight;
+        int width = adjusted(Math.max(mediaWidth + horizontalPadding, minimumWidth),
+                widthMeasureSpec);
+        int height = adjusted(Math.max(mediaHeight + verticalPadding, minimumHeight),
+                heightMeasureSpec);
+        if (!resizeWidth && !resizeHeight) {
+            return new int[] {width, height};
+        }
+        int contentWidth = Math.max(0, width - horizontalPadding);
+        int contentHeight = Math.max(0, height - verticalPadding);
+        if (contentHeight > 0 && Math.abs(contentWidth / (float) contentHeight - aspect) < 1e-7) {
+            return new int[] {width, height};
+        }
+        if (resizeWidth) {
+            int byHeight = Math.round(aspect * contentHeight) + horizontalPadding;
+            if (!resizeHeight) {
+                // The height is fixed, so the width follows it as far as the spec allows.
+                width = adjusted(byHeight, widthMeasureSpec);
+            }
+            if (byHeight <= width) {
+                return new int[] {byHeight, height};
+            }
+        }
+        if (resizeHeight) {
+            int byWidth = Math.round(contentWidth / aspect) + verticalPadding;
+            if (!resizeWidth) {
+                height = adjusted(byWidth, heightMeasureSpec);
+            }
+            if (byWidth <= height) {
+                height = byWidth;
+            }
+        }
+        return new int[] {width, height};
+    }
+
+    /** A length a side would like, as far as its measure spec allows it. */
+    private static int adjusted(int desired, int measureSpec) {
+        int size = MeasureSpec.getSize(measureSpec);
+        switch (MeasureSpec.getMode(measureSpec)) {
+            case MeasureSpec.EXACTLY:
+                return size;
+            case MeasureSpec.AT_MOST:
+                return Math.min(desired, size);
+            default:
+                return desired;
+        }
+    }
+
     /** Shows the file as a kind of media, in place of whatever showed before. */
     @MainThread
     private void show(@MediaType int type) {
@@ -704,6 +804,8 @@ public class MediaView extends FrameLayout {
         mType = type;
         mReported = false;
         mFailed = false;
+        // Measured to this file's shape, or to none for a sphere.
+        requestLayout();
         if ((type == VIDEO || type == SPHERICAL_VIDEO) && !detection.decodable) {
             // It would play its sound over nothing.
             reportFailed();
@@ -1509,6 +1611,16 @@ public class MediaView extends FrameLayout {
         return true;
     }
 
+    /**
+     * Takes no part in taps and holds itself: the gesture detector, which sees every touch,
+     * answers them. A view the app listens to for clicks or holds would otherwise answer a tap
+     * here too, playing and pausing at once.
+     */
+    @Override
+    public boolean onTouchEvent(@NonNull MotionEvent event) {
+        return isEnabled();
+    }
+
     /** A tap: plays or pauses, where tapping does. */
     @Override
     public boolean performClick() {
@@ -1553,19 +1665,23 @@ public class MediaView extends FrameLayout {
             if (selectWordUnder(event)) {
                 return;
             }
-            if (mType == MOTION_PHOTO && mHoldToPlay) {
-                // What the still was doing with the finger stops there.
-                MotionEvent cancel = MotionEvent.obtain(event);
-                cancel.setAction(MotionEvent.ACTION_CANCEL);
-                if (mTextSelection != null && mContent != null) {
-                    // Touches go straight to the picture while there is text over it.
-                    dispatchToChild(mContent, cancel);
-                } else {
-                    MediaView.super.dispatchTouchEvent(cancel);
-                }
-                cancel.recycle();
-                startClip();
+            if (mType != MOTION_PHOTO || !mHoldToPlay) {
+                // Whatever shows, a hold reaches the app's long-click listener, such as a chat's
+                // long press to share. The picture or video under the finger keeps the touch.
+                performLongClick();
+                return;
             }
+            // What the still was doing with the finger stops there.
+            MotionEvent cancel = MotionEvent.obtain(event);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            if (mTextSelection != null && mContent != null) {
+                // Touches go straight to the picture while there is text over it.
+                dispatchToChild(mContent, cancel);
+            } else {
+                MediaView.super.dispatchTouchEvent(cancel);
+            }
+            cancel.recycle();
+            startClip();
         }
     }
 

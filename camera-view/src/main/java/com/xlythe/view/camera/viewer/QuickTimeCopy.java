@@ -56,7 +56,8 @@ final class QuickTimeCopy {
             }
         }
         File directory = new File(context.getCacheDir(), ImageSources.CACHE_DIRECTORY);
-        if (!directory.isDirectory() && !directory.mkdirs()) {
+        // Made before asking whether it is there: another view may make it in between.
+        if (!directory.mkdirs() && !directory.isDirectory()) {
             throw new IOException("Unable to make " + directory);
         }
         File copy = new File(directory,
@@ -69,13 +70,14 @@ final class QuickTimeCopy {
             return null;
         }
         byte[] fixed = withFileType(movie);
-        File partial = new File(directory, copy.getName() + ".partial");
+        File partial = ImageSources.partialFor(copy);
         try (FileOutputStream output = new FileOutputStream(partial)) {
             output.write(fixed);
+        } catch (IOException | RuntimeException e) {
+            ImageSources.delete(partial);
+            throw e;
         }
-        if (!partial.renameTo(copy)) {
-            throw new IOException("Unable to keep the copy of " + location);
-        }
+        ImageSources.keep(partial, copy, "Unable to keep the copy of " + location);
         ImageSources.trim(directory);
         return copy;
     }

@@ -79,6 +79,14 @@ final class MediaDetector {
          */
         final boolean decodable;
 
+        /**
+         * The width and height it shows at, the right way up, in pixels: a picture's or a
+         * video's own, or a recording's cover; null where it has no shape of its own, as a photo
+         * sphere or sound without a cover has none, or where it cannot be read.
+         */
+        @Nullable
+        final int[] size;
+
         Detection(@MediaView.MediaType int type, boolean hdr,
                 @Nullable MediaTags.MotionPhoto motionPhoto, @Nullable GPano sphere,
                 @NonNull float[] eye, @Nullable byte[] coverArt) {
@@ -104,6 +112,14 @@ final class MediaDetector {
                 @Nullable MediaTags.MotionPhoto motionPhoto, @Nullable GPano sphere,
                 @NonNull float[] eye, @Nullable byte[] coverArt,
                 @Nullable ImageLocation playable, boolean decodable) {
+            this(type, hdr, transfer, motionPhoto, sphere, eye, coverArt, playable, decodable,
+                    null);
+        }
+
+        Detection(@MediaView.MediaType int type, boolean hdr, @MediaTags.Transfer int transfer,
+                @Nullable MediaTags.MotionPhoto motionPhoto, @Nullable GPano sphere,
+                @NonNull float[] eye, @Nullable byte[] coverArt,
+                @Nullable ImageLocation playable, boolean decodable, @Nullable int[] size) {
             this.type = type;
             this.hdr = hdr;
             this.transfer = transfer;
@@ -113,6 +129,7 @@ final class MediaDetector {
             this.coverArt = coverArt;
             this.playable = playable;
             this.decodable = decodable;
+            this.size = size;
         }
     }
 
@@ -138,8 +155,10 @@ final class MediaDetector {
             // here rather than left to the platform's decoders, which some test environments let
             // decode anything. The add-on decodes it upright, so its shape is its upright shape.
             int[] info = JxlPictures.info(context, location);
-            return new Detection(pictureType(tags.getPanorama(), info, 0),
-                    JxlPictures.isHdr(info[2]), null, null, new float[] {0, 0, 1, 1}, null);
+            int type = pictureType(tags.getPanorama(), info, 0);
+            return new Detection(type, JxlPictures.isHdr(info[2]), MediaTags.TRANSFER_UNKNOWN,
+                    null, null, new float[] {0, 0, 1, 1}, null, null, true,
+                    shapeOf(type, upright(info, 0)));
         }
         if (tags != null && tags.getFormat() == MediaTags.FORMAT_DNG
                 && ImageSources.isJpegXlRaw(context, location)) {
@@ -150,8 +169,10 @@ final class MediaDetector {
             if (preview == null) {
                 throw new IOException(location + " has no preview this device can decode");
             }
-            return new Detection(pictureType(tags.getPanorama(), preview, tags.getRotation()),
-                    false, null, null, new float[] {0, 0, 1, 1}, null);
+            int type = pictureType(tags.getPanorama(), preview, tags.getRotation());
+            return new Detection(type, false, MediaTags.TRANSFER_UNKNOWN, null, null,
+                    new float[] {0, 0, 1, 1}, null, null, true,
+                    shapeOf(type, upright(preview, tags.getRotation())));
         }
         int kind = tags == null ? MediaTags.KIND_UNKNOWN : tags.getKind();
         int[] bounds = kind == MediaTags.KIND_IMAGE || kind == MediaTags.KIND_UNKNOWN
@@ -167,20 +188,23 @@ final class MediaDetector {
                 boolean hdr = (Build.VERSION.SDK_INT >= 34 && tags != null
                         && tags.getGainMap() != MediaTags.GAIN_MAP_NONE)
                         || (bounds != null && bounds[2] != 0);
+                int rotation = tags == null ? 0 : tags.getRotation();
+                int[] shown = upright(bounds, rotation);
                 MediaTags.MotionPhoto motion = tags == null ? null : tags.getMotionPhoto();
                 if (motion != null) {
                     boolean decodable = VideoDecoders.canDecode(context, location,
                             motion.getVideoOffset(), motion.getVideoLength());
-                    return new Detection(MediaView.MOTION_PHOTO, hdr, motion, null, wholeFrame,
-                            null, null, decodable);
+                    return new Detection(MediaView.MOTION_PHOTO, hdr, MediaTags.TRANSFER_UNKNOWN,
+                            motion, null, wholeFrame, null, null, decodable, shown);
                 }
                 if (tags != null && tags.isAnimated() && animatesHere(tags.getFormat())) {
-                    return new Detection(MediaView.ANIMATION, false, null, null, wholeFrame,
-                            null);
+                    return new Detection(MediaView.ANIMATION, false, MediaTags.TRANSFER_UNKNOWN,
+                            null, null, wholeFrame, null, null, true, shown);
                 }
-                int rotation = tags == null ? 0 : tags.getRotation();
-                return new Detection(pictureType(tags == null ? null : tags.getPanorama(),
-                        bounds, rotation), hdr, null, null, wholeFrame, null);
+                int type = pictureType(tags == null ? null : tags.getPanorama(), bounds,
+                        rotation);
+                return new Detection(type, hdr, MediaTags.TRANSFER_UNKNOWN, null, null,
+                        wholeFrame, null, null, true, shapeOf(type, shown));
             }
             case MediaTags.KIND_VIDEO: {
                 int transfer = tags == null ? MediaTags.TRANSFER_UNKNOWN
@@ -201,11 +225,14 @@ final class MediaDetector {
                             decodable);
                 }
                 return new Detection(MediaView.VIDEO, hdr, transfer, null, null, wholeFrame, null,
-                        playable, decodable);
+                        playable, decodable,
+                        videoSize(context, playable != null ? playable : location));
             }
-            case MediaTags.KIND_AUDIO:
-                return new Detection(MediaView.AUDIO, false, null, null, wholeFrame,
-                        tags == null ? null : tags.getCoverArt());
+            case MediaTags.KIND_AUDIO: {
+                byte[] cover = tags == null ? null : tags.getCoverArt();
+                return new Detection(MediaView.AUDIO, false, MediaTags.TRANSFER_UNKNOWN, null,
+                        null, wholeFrame, cover, null, true, coverSize(cover));
+            }
             default:
                 throw new IOException(location + " is no media this device knows");
         }
@@ -292,6 +319,79 @@ final class MediaDetector {
                 return new float[] {0, 0, 0.5f, 1};
             default:
                 return new float[] {0, 0, 1, 1};
+        }
+    }
+
+    /**
+     * A picture's shape as a kind of media shows it: its own, or none for a photo sphere, which
+     * is looked around from the inside at whatever shape it is given.
+     */
+    @Nullable
+    private static int[] shapeOf(@MediaView.MediaType int type, @Nullable int[] size) {
+        return type == MediaView.PHOTOSPHERE ? null : size;
+    }
+
+    /**
+     * A stored width and height turned upright, or null if either is unknown.
+     *
+     * @param rotation how far the picture turns to stand upright, in degrees
+     */
+    @VisibleForTesting
+    @Nullable
+    static int[] upright(@Nullable int[] stored, int rotation) {
+        if (stored == null || stored.length < 2 || stored[0] <= 0 || stored[1] <= 0) {
+            return null;
+        }
+        boolean turned = rotation == 90 || rotation == 270;
+        return new int[] {turned ? stored[1] : stored[0], turned ? stored[0] : stored[1]};
+    }
+
+    /** A cover picture's width and height, or null if there is none or it will not decode. */
+    @Nullable
+    private static int[] coverSize(@Nullable byte[] cover) {
+        if (cover == null) {
+            return null;
+        }
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(cover, 0, cover.length, options);
+        return upright(new int[] {options.outWidth, options.outHeight}, 0);
+    }
+
+    /**
+     * A video's upright width and height, or null if the platform cannot read them. The decoder
+     * turns the frames itself, so they show the way its rotation says.
+     */
+    @WorkerThread
+    @Nullable
+    private static int[] videoSize(@NonNull Context context, @NonNull ImageLocation location) {
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try (ParcelFileDescriptor descriptor = location.openDescriptor(context)) {
+            retriever.setDataSource(descriptor.getFileDescriptor());
+            int width = parse(retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+            int height = parse(retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+            int rotation = Build.VERSION.SDK_INT >= 17 ? parse(retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)) : 0;
+            return upright(new int[] {width, height}, rotation);
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Unable to read the size of " + location, e);
+            return null;
+        } finally {
+            try {
+                retriever.release();
+            } catch (IOException | RuntimeException ignored) {
+                // Nothing more to let go of.
+            }
+        }
+    }
+
+    private static int parse(@Nullable String number) {
+        try {
+            return number == null ? 0 : Integer.parseInt(number.trim());
+        } catch (NumberFormatException malformed) {
+            return 0;
         }
     }
 
