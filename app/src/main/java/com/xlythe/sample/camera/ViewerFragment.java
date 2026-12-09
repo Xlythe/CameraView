@@ -61,17 +61,19 @@ public class ViewerFragment extends Fragment {
     /** The argument naming the file to show. */
     static final String ARG_URI = "uri";
 
-    /** Picks a file from the gallery or the files app. */
-    private final ActivityResultLauncher<String[]> mPicker = registerForActivityResult(
-            new ActivityResultContracts.OpenDocument(), uri -> {
-                if (uri != null) {
-                    show(uri);
-                }
-            });
-
     /** The file being shown, or null before one is picked. */
     @Nullable
     private Uri mUri;
+
+    /** Picks a file from the gallery or the files app. */
+    private final ActivityResultLauncher<String[]> mPicker = registerForActivityResult(
+            new ActivityResultContracts.OpenDocument(), uri -> {
+                // MediaView keeps showing a file picked again, as it is, and reports no load,
+                // so there is nothing to wait for.
+                if (uri != null && !uri.equals(mUri)) {
+                    show(uri);
+                }
+            });
 
     /** What the file shown turned out to be, or UNKNOWN until it loads. */
     @MediaView.MediaType
