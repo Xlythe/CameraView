@@ -1444,6 +1444,37 @@ public class MediaViewTest {
     }
 
     /**
+     * What fails after its shape was worked out measures as a frame, as what fails before does,
+     * and asks to be laid out again: the error placeholder takes the minimum size, not the
+     * shape of a file that cannot show.
+     */
+    @Test
+    public void whatFailsAfterItsShapeIsKnownMeasuresAsAFrame() throws IOException {
+        ShadowMediaPlayer[] created = new ShadowMediaPlayer[1];
+        ShadowMediaPlayer.setCreateListener((player, shadow) -> created[0] = shadow);
+        mView.setMinimumWidth(120);
+        mView.setMinimumHeight(90);
+        show(file(MediaTestFiles.mp3WithCover(jpeg(600, 400, null)), ".mp3"));
+        ShadowLooper.idleMainLooper();
+        assertEquals(MediaView.AUDIO, mView.getMediaType());
+        assertArrayEquals(new int[] {300, 200}, measured(atMost(300), atMost(300)));
+        assertTrue(mView.performClick());
+
+        mView.layout(0, 0, 300, 200);
+        assertFalse(mView.isLayoutRequested());
+        created[0].invokeErrorListener(1, Integer.MIN_VALUE);
+        assertTrue(mView.hasFailed());
+        assertTrue(mView.isLayoutRequested());
+        assertArrayEquals(new int[] {120, 90}, measured(atMost(300), atMost(300)));
+        assertArrayEquals(new int[] {120, 90}, measured(atMost(400), UNSPECIFIED));
+
+        // A new file measures to its own shape again.
+        show(file(jpeg(800, 600, null), ".jpg"));
+        assertFalse(mView.hasFailed());
+        assertArrayEquals(new int[] {300, 225}, measured(atMost(300), atMost(300)));
+    }
+
+    /**
      * A view a list hands a new file measures to the new one, and asks to be laid out again
      * each time: not at the old file's shape while the new one is worked out, and at the new
      * one's once it is.
