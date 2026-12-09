@@ -698,8 +698,8 @@ public class MediaView extends FrameLayout {
      * Measures to the shape of what shows, the right way up, as an ImageView that adjusts its
      * bounds measures to its picture's: a side left to wrap takes the length the other side
      * gives at that shape, and at two sides held to at most a length each it is the largest that
-     * fits both. One whose shape is not known yet, or which has none of its own, measures as a
-     * frame does.
+     * fits both. One whose shape is not known yet, which has none of its own, or which failed,
+     * measures as a frame does.
      */
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
@@ -718,13 +718,14 @@ public class MediaView extends FrameLayout {
 
     /**
      * The upright width and height of what shows, or null while it is still being worked out,
-     * for a photo sphere or 360° video, which have no shape of their own to show at, and for
-     * sound with no cover.
+     * for a photo sphere or 360° video, which have no shape of their own to show at, for sound
+     * with no cover, and once it fails: the error placeholder shows in place of the file, at no
+     * shape of the file's.
      */
     @Nullable
     private int[] shownSize() {
         MediaDetector.Detection detection = mDetection;
-        if (detection == null || mType == PHOTOSPHERE || mType == SPHERICAL_VIDEO) {
+        if (detection == null || mFailed || mType == PHOTOSPHERE || mType == SPHERICAL_VIDEO) {
             return null;
         }
         return detection.size;
@@ -1047,6 +1048,8 @@ public class MediaView extends FrameLayout {
         mReported = true;
         mFailed = true;
         clearContent();
+        // It no longer measures at the file's shape.
+        requestLayout();
         invalidate();
         if (mListener != null) {
             mListener.onMediaFailed();
