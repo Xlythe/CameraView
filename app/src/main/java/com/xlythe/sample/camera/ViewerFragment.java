@@ -17,6 +17,7 @@ import android.view.MenuInflater;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
@@ -98,6 +99,10 @@ public class ViewerFragment extends Fragment {
     @Nullable
     private TextView mMessage;
 
+    /** Shows while what plays is paused or has played to its end. */
+    @Nullable
+    private ImageView mPaused;
+
     /** The arguments that open this on a file. */
     @NonNull
     static Bundle arguments(@NonNull Uri uri) {
@@ -118,6 +123,7 @@ public class ViewerFragment extends Fragment {
         mMedia = view.findViewById(R.id.viewer_media);
         mProgress = view.findViewById(R.id.viewer_progress);
         mMessage = view.findViewById(R.id.viewer_message);
+        mPaused = view.findViewById(R.id.viewer_paused);
 
         mMedia.setMediaListener(new MediaListener() {
             @Override
@@ -137,6 +143,22 @@ public class ViewerFragment extends Fragment {
             public void onMediaFailed() {
                 // MediaView shows that it failed itself.
                 setBusy(false, null);
+                setPaused(false);
+            }
+
+            @Override
+            public void onPlaybackStarted() {
+                setPaused(false);
+            }
+
+            @Override
+            public void onPlaybackPaused() {
+                setPaused(true);
+            }
+
+            @Override
+            public void onPlaybackEnded() {
+                setPaused(true);
             }
         });
 
@@ -175,6 +197,7 @@ public class ViewerFragment extends Fragment {
         mMedia = null;
         mProgress = null;
         mMessage = null;
+        mPaused = null;
         if (mTranscriber != null) {
             mTranscriber.cancel();
             mTranscriber = null;
@@ -196,6 +219,7 @@ public class ViewerFragment extends Fragment {
             mMedia.setUri(uri);
         }
         setBusy(true, null);
+        setPaused(false);
     }
 
     /**
@@ -295,6 +319,14 @@ public class ViewerFragment extends Fragment {
         if (mMessage != null) {
             mMessage.setText(message);
             mMessage.setVisibility(message == null ? View.GONE : View.VISIBLE);
+        }
+    }
+
+    /** Shows the play button over what plays while it is paused or has ended, or hides it. */
+    @MainThread
+    private void setPaused(boolean paused) {
+        if (mPaused != null) {
+            mPaused.setVisibility(paused ? View.VISIBLE : View.GONE);
         }
     }
 

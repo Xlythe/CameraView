@@ -99,6 +99,10 @@ final class AnimationView extends View {
     /** Whether it is playing. */
     private boolean mPlaying;
 
+    /** Hears it start, pause and end, or null. */
+    @Nullable
+    private PlaybackListener mPlaybackListener;
+
     /** When the current play began, less how far it had already played. */
     private long mStartedAt;
 
@@ -138,6 +142,12 @@ final class AnimationView extends View {
     @MainThread
     void setImageLoadListener(@Nullable ImageLoadListener listener) {
         mListener = listener;
+    }
+
+    /** Hears it start, pause and end. */
+    @MainThread
+    void setPlaybackListener(@Nullable PlaybackListener listener) {
+        mPlaybackListener = listener;
     }
 
     /** Decodes and starts playing a picture. */
@@ -342,6 +352,10 @@ final class AnimationView extends View {
         if (!isAnimated() || mPlaying) {
             return false;
         }
+        if (mFrames != null && mFrames.plays > 0 && untilNextFrame(mFrames, mPausedAt) == 0) {
+            // One that played to its end plays again from the start.
+            mPausedAt = 0;
+        }
         mPlaying = true;
         mStartedAt = SystemClock.uptimeMillis() - mPausedAt;
         if (mDrawable instanceof Animatable) {
@@ -350,6 +364,9 @@ final class AnimationView extends View {
             }
         } else {
             scheduleTick();
+        }
+        if (mPlaybackListener != null) {
+            mPlaybackListener.onPlay();
         }
         return true;
     }
@@ -366,6 +383,14 @@ final class AnimationView extends View {
                 : mGif != null ? untilNextFrame(mGif.delays, 0, played) : 0;
         if (delay > 0) {
             postDelayed(mTick, delay);
+        } else if (mFrames != null && mFrames.plays > 0) {
+            // An animated PNG that plays a set number of times has played them, and rests on its
+            // last frame until it is played again.
+            mPlaying = false;
+            mPausedAt = played;
+            if (mPlaybackListener != null) {
+                mPlaybackListener.onEnd();
+            }
         }
     }
 
@@ -394,6 +419,9 @@ final class AnimationView extends View {
         removeCallbacks(mTick);
         if (mDrawable instanceof Animatable) {
             ((Animatable) mDrawable).stop();
+        }
+        if (mPlaybackListener != null) {
+            mPlaybackListener.onPause();
         }
         return true;
     }
@@ -629,6 +657,18 @@ final class AnimationView extends View {
         TransformMath.scaleType(mScaleType, width, height, getWidth(), getHeight())
                 .mapRect(mBounds);
         return true;
+    }
+
+    /** Hears an animation start, pause and end, on the main thread. */
+    interface PlaybackListener {
+        /** It started playing, from the start or from where it was paused. */
+        void onPlay();
+
+        /** It was paused, or let go of, before its end. */
+        void onPause();
+
+        /** It played as many times as its file says, and rests on its last frame. */
+        void onEnd();
     }
 
     /**
