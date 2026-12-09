@@ -127,8 +127,9 @@ public class VideoPlayerDeviceTest {
         Screen screen = new Screen();
         Surface surface = screen.start();
 
-        // Small, and not lossy, so an encoder nobody reads from blocks within a fraction of a second.
-        int pipeBytes = 64 * 1024;
+        // A grey picture encodes to a few hundred bytes a frame, so the pipe is smaller than three
+        // seconds of stream by far, and an encoder nobody reads from blocks as soon as it fills.
+        int pipeBytes = 1024;
         PipedInputStream pipe = new PipedInputStream(pipeBytes);
         CountingInputStream reading = new CountingInputStream(pipe);
         VideoRecorder recorder = new VideoRecorder(new GreyCamera(), new PipedOutputStream(pipe));
@@ -164,7 +165,7 @@ public class VideoPlayerDeviceTest {
                 endedEarly ? "the stream ended early" : "the stream played until stopped");
         Log.i(TAG, result);
         assertTrue("the player did not read the stream without a surface: " + result,
-                readWithoutASurface > 2L * pipeBytes);
+                readWithoutASurface > 4L * pipeBytes);
         assertEquals("nothing is shown without a surface", 0, shownWithoutASurface);
         assertFalse("the player ended the stream before it was stopped: " + result, endedEarly);
         assertTrue("the player showed too few pictures: " + result, played);
