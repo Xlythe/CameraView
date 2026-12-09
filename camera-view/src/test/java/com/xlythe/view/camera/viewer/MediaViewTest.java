@@ -1235,6 +1235,83 @@ public class MediaViewTest {
                 file(MediaTestFiles.movie(), ".mp4"))).playable);
     }
 
+    /** A tap in the middle of the view, waited on until it can't be a double tap. */
+    private void tap() {
+        long now = SystemClock.uptimeMillis();
+        mView.dispatchTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 200, 150,
+                0));
+        mView.dispatchTouchEvent(MotionEvent.obtain(now, now + 50, MotionEvent.ACTION_UP, 200,
+                150, 0));
+        ShadowLooper.idleMainLooper(ViewConfiguration.getDoubleTapTimeout() + 100,
+                TimeUnit.MILLISECONDS);
+    }
+
+    /** A finger held on the middle of the view past a long press, then lifted. */
+    private void hold() {
+        long down = SystemClock.uptimeMillis();
+        mView.dispatchTouchEvent(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, 200, 150,
+                0));
+        ShadowLooper.idleMainLooper(ViewConfiguration.getLongPressTimeout() + 100,
+                TimeUnit.MILLISECONDS);
+        mView.dispatchTouchEvent(MotionEvent.obtain(down, SystemClock.uptimeMillis(),
+                MotionEvent.ACTION_UP, 200, 150, 0));
+        ShadowLooper.idleMainLooper();
+    }
+
+    /**
+     * A tap plays or pauses once, and reaches a click listener once, whether or not the app
+     * listens for clicks and holds. A view with a listener answers taps itself, so answering them
+     * there as well played and paused at once.
+     */
+    @Test
+    public void aTapPlaysOnceWhenTheAppListensForClicks() throws IOException {
+        int[] clicks = {0};
+        // Whether it plays once each click has been answered, read straight after.
+        boolean[] playing = {false};
+        mView.setOnClickListener(view -> {
+            clicks[0]++;
+            view.post(() -> playing[0] = mView.isPlaying());
+        });
+        mView.setOnLongClickListener(view -> true);
+        show(file(MediaTestFiles.mp3WithCover(null), ".mp3"));
+        assertEquals(MediaView.AUDIO, mRecorder.loaded);
+
+        tap();
+        assertEquals(1, clicks[0]);
+        assertTrue(playing[0]);
+        // Robolectric's player finishes at once, so only the count says each tap is answered once.
+        tap();
+        assertEquals(2, clicks[0]);
+    }
+
+    /**
+     * A hold reaches a long-click listener once, over a picture, a video or sound alike, as an
+     * app's long press to share or delete needs; and it plays nothing.
+     */
+    @Test
+    public void aHoldReachesTheLongClickListenerOnce() throws Exception {
+        int[] holds = {0};
+        mView.setOnLongClickListener(view -> {
+            holds[0]++;
+            return true;
+        });
+        show(file(jpeg(800, 600, null), ".jpg"));
+        waitForThePicture();
+        hold();
+        assertEquals(1, holds[0]);
+
+        show(file(MediaTestFiles.movie(), ".mp4"));
+        assertEquals(MediaView.VIDEO, mView.getMediaType());
+        hold();
+        assertEquals(2, holds[0]);
+        assertFalse(mView.isPlaying());
+
+        show(file(MediaTestFiles.mp3WithCover(null), ".mp3"));
+        hold();
+        assertEquals(3, holds[0]);
+        assertFalse(mView.isPlaying());
+    }
+
     /** Draws without anything to show, which draws nothing. */
     @Test
     public void drawsNothingWhenEmpty() {
