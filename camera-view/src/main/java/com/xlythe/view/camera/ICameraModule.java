@@ -1454,7 +1454,7 @@ public abstract class ICameraModule {
     @Nullable
     Runnable pictureMotionWriter(@NonNull File file) {
         MotionHistory history = mMotionHistory;
-        return history != null && history.hasReadings()
+        return history != null && history.canRead()
                 ? () -> writePictureMotion(file, MOTION_WAIT_MILLIS) : null;
     }
 
@@ -1576,7 +1576,7 @@ public abstract class ICameraModule {
      */
     private static long motionEndNs(@NonNull PictureExposure exposure, long fileExposureNs) {
         return exposure.startNs + exposureNs(exposure, fileExposureNs) + exposure.skewNs
-                + FrameMotion.MARGIN_NS;
+                + FrameMotion.BRACKET_NS;
     }
 
     /** Now, on the elapsed-realtime clock, in nanoseconds. */

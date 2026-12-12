@@ -118,6 +118,8 @@ final class MotionHistory implements SensorEventListener {
 
     /** When the latest reading kept was read, in nanoseconds. Guarded by this. */
     private long mLatestNs = Long.MIN_VALUE;
+    private boolean mGyroscopeRegistered;
+    private long mLatestGyroNs = Long.MIN_VALUE;
 
     MotionHistory(@NonNull Context context) {
         Context application = context.getApplicationContext();
@@ -142,7 +144,7 @@ final class MotionHistory implements SensorEventListener {
         mHandler = handler;
         boolean fullRate = MotionRecorder.mayReadAtFullRate(mContext);
         if (gyroscope != null) {
-            mSensorManager.registerListener(this, gyroscope,
+            mGyroscopeRegistered = mSensorManager.registerListener(this, gyroscope,
                     MotionRecorder.periodUs(gyroscope, GYROSCOPE_PERIOD_US, fullRate), handler);
         }
         if (accelerometer != null) {
@@ -176,6 +178,8 @@ final class MotionHistory implements SensorEventListener {
         mNext = 0;
         mCount = 0;
         mLatestNs = Long.MIN_VALUE;
+        mLatestGyroNs = Long.MIN_VALUE;
+        mGyroscopeRegistered = false;
         // Nothing more will be read for anyone waiting.
         notifyAll();
     }
@@ -230,6 +234,16 @@ final class MotionHistory implements SensorEventListener {
         return mHolders > 0;
     }
 
+    /** An active sensor can still deliver the first reading after the first JPEG. */
+    synchronized boolean canRead() {
+        return mGyroscopeRegistered || mCount > 0 || mHandler != null;
+    }
+
+    // A batch of accelerometer events can arrive ahead of the gyro over the same exposure.
+    private long throughNs() {
+        return mGyroscopeRegistered ? mLatestGyroNs : mLatestNs;
+    }
+
     /** Whether any readings are kept. */
     @AnyThread
     synchronized boolean hasReadings() {
@@ -246,7 +260,7 @@ final class MotionHistory implements SensorEventListener {
      */
     @WorkerThread
     synchronized boolean awaitReadingSince(long timeNs, long deadlineNanos) {
-        while (mHolders > 0 && mLatestNs < timeNs) {
+        while (mHolders > 0 && throughNs() < timeNs) {
             long left = deadlineNanos - System.nanoTime();
             if (left <= 0) {
                 return false;
@@ -258,7 +272,7 @@ final class MotionHistory implements SensorEventListener {
                 return false;
             }
         }
-        return mLatestNs >= timeNs;
+        return throughNs() >= timeNs;
     }
 
     /**
@@ -320,6 +334,9 @@ final class MotionHistory implements SensorEventListener {
         mNext = (mNext + 1) % CAPACITY;
         mCount = Math.min(mCount + 1, CAPACITY);
         mLatestNs = Math.max(mLatestNs, timeNs);
+        if (type == MediaTags.MotionSample.TYPE_GYROSCOPE) {
+            mLatestGyroNs = Math.max(mLatestGyroNs, timeNs);
+        }
         notifyAll();
     }
 }
