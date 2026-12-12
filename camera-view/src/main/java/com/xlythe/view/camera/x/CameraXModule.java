@@ -4914,7 +4914,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
             // After unbinding, so that an effect being let go is not closing outputs CameraX is
             // still drawing into, and before binding, because the group carries the effects.
-            List<CameraEffect> effects = reconcileEffects(drawing);
+            List<CameraEffect> effects = reconcileEffects(drawing, cameraInfo, hdrPreviewRange == null && streamPreviews.isEmpty());
             if (mFrameEffect != null) {
                 // The camera streams HLG into the effect for an HLG preview or recording, and the
                 // one output the two share is drawn in HLG to match.
@@ -5398,7 +5398,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * <p>Any other recording CameraX would draw through its own processor is drawn through a
      * render thread of ours instead: see {@link #routesRecordingThroughHost}.</p>
      */
-    @NonNull private List<CameraEffect> reconcileEffects(boolean drawing) {
+    @NonNull private List<CameraEffect> reconcileEffects(boolean drawing,
+            @NonNull CameraInfo cameraInfo, boolean ordinaryPreview) {
         CameraEffect pipeline = reconcileFrameEffect(drawing);
         TimeLapse timeLapse = mTimeLapse;
         if (!recordsTimeLapse() || timeLapse == null) {
@@ -5407,7 +5408,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 releaseRecordingHost();
                 return Collections.singletonList(pipeline);
             }
-            FrameEffect host = routesRecordingThroughHost() ? ensureRecordingHost() : null;
+            boolean shared = ordinaryPreview && !isPhotoModeOn()
+                    && wantsPreviewStabilization(cameraInfo)
+                    && Preview.getPreviewCapabilities(cameraInfo).isStabilizationSupported();
+            FrameEffect host = routesRecordingThroughHost() ? ensureRecordingHost(shared) : null;
             if (host == null) {
                 releaseRecordingHost();
                 return Collections.emptyList();
@@ -5475,11 +5479,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * up nothing. Where only the recording needs drawing, CameraX then draws nothing itself, and
      * the recording costs the same one GL pass.</p>
      *
-     * <p>Where CameraX shares one stream between the preview and the recording, as it does with
-     * stabilization on a Galaxy S25 Ultra, its sharing node still draws both, so a recording drawn
-     * through ours costs a second pass. That node's processor is the same one, writing straight
-     * into the encoder where nothing of ours is bound, so the reason to draw through ours holds
-     * there too. That it can stick the same way is inferred; it hasn't been seen to.</p>
+     * <p>Preview stabilization can make CameraX share a stream. Target both outputs
+     * there so our processor owns the sharing node itself and the encoder sees one pass.
+     * A separate custom preview or an HDR preview keeps its own path.</p>
      *
      * <p>An HDR recording stays on CameraX's processor, which draws every range the camera
      * streams, where ours draws HLG through the library's own renderers alone. So does one beside
@@ -5518,12 +5520,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * returns null where GL will not run.
      */
     @MainThread
-    @Nullable private FrameEffect ensureRecordingHost() {
+    @Nullable private FrameEffect ensureRecordingHost(boolean shared) {
+        int targets = shared ? FrameEffect.TARGETS : CameraEffect.VIDEO_CAPTURE;
+        if (mRecordingHost != null && mRecordingHost.getTargets() != targets) {
+            releaseRecordingHost();
+        }
         if (mRecordingHost == null && !mGlUnavailable) {
             // Named in its failure, because it is let go after every recording, and a surface
             // handed to it a moment before can be refused late.
             AtomicReference<FrameEffect> created = new AtomicReference<>();
-            mRecordingHost = FrameEffect.create(CameraEffect.VIDEO_CAPTURE, mMainExecutor, null,
+            mRecordingHost = FrameEffect.create(targets, mMainExecutor, null,
                     null, null /* geometrySource */,
                     error -> onFrameEffectFailed(created.get(), error));
             created.set(mRecordingHost);
