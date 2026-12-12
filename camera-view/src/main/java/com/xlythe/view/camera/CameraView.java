@@ -1935,7 +1935,7 @@ public class CameraView extends FrameLayout {
             // A rebind for a new effect on the same lens is not a new preview.
             if (getStatus() == Status.OPENING || (isOpen()
                     && (mPreviewFacing != getLensFacing()
-                    || !java.util.Objects.equals(mPreviewLens, getLens())))) {
+                    || !androidx.core.util.ObjectsCompat.equals(mPreviewLens, getLens())))) {
                 mPreviewFacing = getLensFacing();
                 mPreviewLens = getLens();
                 mAwaitingPreview = true;
@@ -1995,8 +1995,9 @@ public class CameraView extends FrameLayout {
 
     void onCameraError(Throwable error) {
         runOnMainThread(() -> {
-            if (getStatus() == Status.ERROR || getStatus() == Status.CLOSING
-                    || getStatus() == Status.CLOSED) return;
+            // A backend can fail before the view reports OPEN. Preserve its terminal
+            // status even for direct module opens and suppress only duplicate reports.
+            if (getStatus() == Status.ERROR) return;
             Log.e(TAG, "Camera operation failed", error);
             mOpenError = CameraErrors.fromThrowable("The camera failed", error);
             setStatus(Status.ERROR);
