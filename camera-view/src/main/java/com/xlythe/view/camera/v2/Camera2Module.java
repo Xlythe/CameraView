@@ -1121,6 +1121,7 @@ public class Camera2Module extends ICameraModule {
      */
     @Nullable
     private CameraDevice mSettledDevice;
+    @Nullable private volatile CameraCharacteristics mOpenedCharacteristics;
 
     /**
      * The zoom, as a ratio in the camera's own terms. Held to the active camera's range, and
@@ -1294,6 +1295,7 @@ public class Camera2Module extends ICameraModule {
 
                 mBusyRetry.cancel();
                 mCameraDevice = cameraDevice;
+                mOpenedCharacteristics = characteristicsOf(cameraDevice);
                 Session reopenedFor = mSessionAfterReopen;
                 mSessionAfterReopen = null;
                 setSession(reopenedFor != null ? reopenedFor : createIdleSession());
@@ -1568,8 +1570,11 @@ public class Camera2Module extends ICameraModule {
             mRegisteringSession = session;
             // A lens picked streams the sizes it lists, which can differ from its camera's.
             CameraLens lens = activeLens();
-            CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(
-                    lens == null ? getActiveCamera() : lens.getPhysicalCameraId());
+            CameraCharacteristics characteristics = lens == null ? getCameraCharacteristics()
+                    : mCameraManager.getCameraCharacteristics(lens.getPhysicalCameraId());
+            if (characteristics == null) {
+                throw new IllegalStateException("Camera characteristics unavailable");
+            }
             StreamConfigurationMap map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             if (map == null) {
                 throw new IllegalStateException("Camera has no stream configuration map");
@@ -4796,6 +4801,10 @@ public class Camera2Module extends ICameraModule {
      */
     @Nullable
     CameraCharacteristics getCameraCharacteristics() {
+        CameraCharacteristics opened = mOpenedCharacteristics;
+        if (mCameraDevice != null && opened != null && mCameraDevice.getId().equals(getActiveCamera())) {
+            return opened;
+        }
         try {
             return mCameraManager.getCameraCharacteristics(getActiveCamera());
         } catch (CameraAccessException | RuntimeException error) {
