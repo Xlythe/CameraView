@@ -1647,9 +1647,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             if (!DynamicRange.SDR.equals(recordingRange(here))
                     || !DynamicRange.SDR.equals(recordingRange(there))) return false;
             for (Quality q : videoQualityPriority(getQuality())) {
-                Size size = Recorder.getVideoCapabilities(here).getResolution(q, DynamicRange.SDR);
+                Size size = QualitySelector.getResolution(here, q);
                 if (size != null) {
-                    return size.equals(Recorder.getVideoCapabilities(there).getResolution(q, DynamicRange.SDR));
+                    return size.equals(QualitySelector.getResolution(there, q));
                 }
             }
         } catch (RuntimeException unavailable) {
