@@ -740,6 +740,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private int mLastHeight;
     /** Set when a layout settles during a capture, so the rebind it asks for is owed, not lost. */
     private boolean mSizeRebindPending;
+    private boolean mRatioPending;
+    private final Runnable mRatioFallback = () -> {
+        if (mRatioPending) onLayoutSettled();
+    };
     /** Monotonic token invalidating stale provider, surface, and binding callbacks. */
     private long mGeneration;
     /** Monotonic token ensuring an image request reports at most one terminal result. */
@@ -3258,7 +3262,17 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (aspectRatio == getAspectRatio()) return;
         super.setAspectRatio(aspectRatio);
         runOnMainThread(() -> {
-            if (mOpenRequested && mVideoRecording == null && !mPaused) reconcileUseCases(true);
+            if (!mOpenRequested || mVideoRecording != null || mPaused) return;
+            if (getView().isLayoutRequested() || getWidth() != mLastWidth
+                    || getHeight() != mLastHeight) {
+                mRatioPending = true;
+                // A request need not change the bounds. In that case the view never calls
+                // onLayoutSettled, so allow a traversal and then check the bounds again.
+                mMainHandler.removeCallbacks(mRatioFallback);
+                mMainHandler.postDelayed(mRatioFallback, 200);
+                return;
+            }
+            reconcileUseCases(true);
         });
     }
 
@@ -4970,6 +4984,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // The size the use cases were resolved for, so a layout that settles at it doesn't
             // bind them again, handing the camera to any view beside this one in between.
             if (getWidth() > 0 && getHeight() > 0) {
+                mRatioPending = false;
+                mMainHandler.removeCallbacks(mRatioFallback);
                 mLastWidth = getWidth();
                 mLastHeight = getHeight();
             }
@@ -7709,6 +7725,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     @Override public void onLayoutChanged() {
         runOnMainThread(() -> {
+            if (mRatioPending) {
+                mMainHandler.removeCallbacks(mRatioFallback);
+                mMainHandler.postDelayed(mRatioFallback, 200);
+            }
             applyPreviewTransform();
             updateFrameEffectOrientation();
             if (mPreview != null) mPreview.setTargetRotation(getTargetRotation());
@@ -7735,7 +7755,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         runOnMainThread(() -> {
             int width = getWidth();
             int height = getHeight();
-            if (width <= 0 || height <= 0 || (width == mLastWidth && height == mLastHeight)) return;
+            if (width <= 0 || height <= 0
+                    || (!mRatioPending && width == mLastWidth && height == mLastHeight)) return;
+            mRatioPending = false;
+            mMainHandler.removeCallbacks(mRatioFallback);
             mLastWidth = width;
             mLastHeight = height;
             if (!mOpenRequested || mPaused || mVideoRecording != null) return;
