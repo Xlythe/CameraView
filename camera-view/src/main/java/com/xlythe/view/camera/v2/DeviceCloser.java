@@ -38,6 +38,11 @@ final class DeviceCloser {
 
     private DeviceCloser() {}
 
+    /** Serialize replacement configuration with retirement and subsequent device close. */
+    static void configure(@NonNull Runnable request) {
+        handler().post(request);
+    }
+
     /** Closes a device on the closing thread, after any closed before it, and returns at once. */
     @AnyThread
     static void close(@NonNull CameraDevice device) {

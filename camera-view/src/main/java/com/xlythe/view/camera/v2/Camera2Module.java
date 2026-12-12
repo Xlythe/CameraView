@@ -2049,15 +2049,41 @@ public class Camera2Module extends ICameraModule {
      * <p>A slow-motion recording takes a constrained high-speed session instead, which names
      * neither, so it is always sRGB and SDR.</p>
      */
+    private interface ConfigureRequest {
+        void run() throws CameraAccessException;
+    }
+
+    /** Only the blocking platform call leaves main. Build outputs and handle results here. */
+    private void configure(@NonNull CameraDevice device, @NonNull Session session,
+            @NonNull ConfigureRequest request) throws CameraAccessException {
+        if (device != mSettledDevice) {
+            // A newly opened device has no previous session to drain.
+            request.run();
+            return;
+        }
+        DeviceCloser.configure(() -> {
+            try {
+                request.run();
+            } catch (CameraAccessException | RuntimeException failure) {
+                mHandler.post(() -> {
+                    if (!mIsOpen || device != mCameraDevice || session != mRegisteringSession) return;
+                    if (!fallBackFrom(session)) {
+                        failSession(session, null, "Failed to create capture session", failure);
+                    }
+                });
+            }
+        });
+    }
+
     void createCaptureSession(@NonNull Session session,
             @NonNull CameraCaptureSession.StateCallback callback) throws CameraAccessException {
         CameraDevice device = mCameraDevice;
         if (device == null) {
             throw new IllegalStateException("Camera has no device to configure");
         }
-        List<Surface> surfaces = session.getSurfaces();
+        List<Surface> surfaces = new ArrayList<>(session.getSurfaces());
         if (session.isHighSpeed() && Build.VERSION.SDK_INT >= 23) {
-            HighSpeedCapture.createSession(device, surfaces, callback, mHandler);
+            configure(device, session, () -> HighSpeedCapture.createSession(device, surfaces, callback, mHandler));
             return;
         }
         CameraLens lens = activeLens();
@@ -2070,12 +2096,12 @@ public class Camera2Module extends ICameraModule {
             return;
         }
         if (Build.VERSION.SDK_INT < 34 || getColorSpace() == CameraView.ColorSpace.SRGB) {
-            device.createCaptureSession(surfaces, callback, mHandler);
+            configure(device, session, () -> device.createCaptureSession(surfaces, callback, mHandler));
             return;
         }
         ColorSpace.Named named = namedColorSpace(getColorSpace());
         if (named == null) {
-            device.createCaptureSession(surfaces, callback, mHandler);
+            configure(device, session, () -> device.createCaptureSession(surfaces, callback, mHandler));
             return;
         }
 
@@ -2086,7 +2112,7 @@ public class Camera2Module extends ICameraModule {
         SessionConfiguration configuration = new SessionConfiguration(
                 SessionConfiguration.SESSION_REGULAR, outputs, mHandler::post, callback);
         configuration.setColorSpace(named);
-        device.createCaptureSession(configuration);
+        configure(device, session, () -> device.createCaptureSession(configuration));
     }
 
     /**
@@ -2116,7 +2142,7 @@ public class Camera2Module extends ICameraModule {
                 configuration.setColorSpace(named);
             }
         }
-        device.createCaptureSession(configuration);
+        configure(device, session, () -> device.createCaptureSession(configuration));
     }
 
     /** Whether any of a session's outputs streams in a 10-bit profile. */
@@ -2149,8 +2175,9 @@ public class Camera2Module extends ICameraModule {
             setProfile(output, session.getDynamicRangeProfile(surface));
             outputs.add(output);
         }
-        device.createCaptureSession(new SessionConfiguration(
-                SessionConfiguration.SESSION_REGULAR, outputs, mHandler::post, callback));
+        SessionConfiguration configuration = new SessionConfiguration(
+                SessionConfiguration.SESSION_REGULAR, outputs, mHandler::post, callback);
+        configure(device, session, () -> device.createCaptureSession(configuration));
     }
 
     /**
