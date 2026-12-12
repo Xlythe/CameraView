@@ -1701,6 +1701,10 @@ public abstract class ICameraModule {
      */
     public abstract boolean isRecording();
 
+    public boolean isLensSwitchWhileRecordingSupported() {
+        return false;
+    }
+
     /**
      * Whether a recording on this camera can be paused and resumed into the same file. See
      * {@link CameraView#isRecordingPauseSupported}.

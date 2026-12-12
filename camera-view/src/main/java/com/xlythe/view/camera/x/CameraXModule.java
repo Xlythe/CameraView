@@ -390,6 +390,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable private File mVideoFile;
     /** Whether the active recording reached its Start event, so its end deserves a tone. */
     private boolean mVideoStarted;
+    private boolean mPersistent;
+    private boolean mSwitchingRecordingLens;
     /** Latest CameraX preview transformation metadata. */
     @Nullable private SurfaceRequest.TransformationInfo mTransformationInfo;
     /** The largest still a camera streaming beside another is promised: s1440p. */
@@ -1629,8 +1631,57 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     @SuppressLint("MissingPermission")
+    @Override
+    public boolean isLensSwitchWhileRecordingSupported() {
+        if (mCameraProvider == null || mActiveCamera == null || mBesideOthers
+                || getSlowMotionFrameRate() > 0 || getTimeLapseSpeed() > 1
+                || getLens() != null || isPhotoModeOn() || isDrawingFrames()
+                || mLensFacing == toCameraX(CameraView.LensFacing.EXTERNAL)
+                || (mVideoRecording != null && (!mPersistent || !mVideoStarted
+                || mState == State.STOPPING))) return false;
+        int opposite = mLensFacing == CameraSelector.LENS_FACING_BACK
+                ? CameraSelector.LENS_FACING_FRONT : CameraSelector.LENS_FACING_BACK;
+        try {
+            CameraInfo here = mActiveCamera.getCameraInfo();
+            CameraInfo there = mCameraProvider.getCameraInfo(selectorFor(opposite));
+            if (!DynamicRange.SDR.equals(recordingRange(here))
+                    || !DynamicRange.SDR.equals(recordingRange(there))) return false;
+            for (Quality q : videoQualityPriority(getQuality())) {
+                Size size = Recorder.getVideoCapabilities(here).getResolution(q, DynamicRange.SDR);
+                if (size != null) {
+                    return size.equals(Recorder.getVideoCapabilities(there).getResolution(q, DynamicRange.SDR));
+                }
+            }
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+        return false;
+    }
+
     private void setLensFacingOnMainThread(int lensFacing) {
         if (!isLensAvailable(lensFacing)) return;
+        if (mVideoRecording != null && mPersistent && lensFacing != mLensFacing
+                && lensFacing != toCameraX(CameraView.LensFacing.EXTERNAL)
+                && isLensSwitchWhileRecordingSupported()) {
+            int old = mLensFacing;
+            mSwitchingRecordingLens = true;
+            try {
+                setRequestedLens(lensFacing);
+                if (!reconcileUseCases(false)) {
+                    setRequestedLens(old);
+                    mPendingLensFacing = lensFacing;
+                    if (!reconcileUseCases(false)) {
+                        stopRecordingOnMainThread();
+                        return;
+                    }
+                }
+                mState = State.RECORDING;
+                publishSnapshot();
+            } finally {
+                mSwitchingRecordingLens = false;
+            }
+            return;
+        }
         if (mVideoRecording != null) {
             mPendingLensFacing = lensFacing;
             Log.i(TAG, "Deferring CameraX lens switch until recording finalizes");
@@ -4283,6 +4334,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                             getContext(), Manifest.permission.RECORD_AUDIO)) {
                 pending = pending.withAudioEnabled();
             }
+            mPersistent = isLensSwitchWhileRecordingSupported();
+            if (mPersistent) pending = persistent(pending);
             mVideoFile = file;
             mVideoStarted = false;
             mState = State.RECORDING;
@@ -4415,6 +4468,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     @NonNull private static String describeFinalize(@NonNull VideoRecordEvent.Finalize event) {
         return String.format(Locale.US, "error=%d, stats=%s", event.getError(), event.getRecordingStats());
+    }
+
+    @OptIn(markerClass = androidx.camera.video.ExperimentalPersistentRecording.class)
+    private static PendingRecording persistent(PendingRecording pending) {
+        return pending.asPersistentRecording();
     }
 
     @Override public void stopRecording() { runOnMainThread(this::stopRecordingOnMainThread); }
@@ -4751,7 +4809,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mState = State.WAITING_FOR_PROVIDER;
             return false;
         }
-        if (mVideoRecording != null) return true;
+        if (mVideoRecording != null && !mSwitchingRecordingLens) return true;
         // Before anything is let go, so a view that waits keeps streaming what it has.
         if (isHeldByRecordingBeside()) return holdBind(reportFailure);
         mBindHeld = false;

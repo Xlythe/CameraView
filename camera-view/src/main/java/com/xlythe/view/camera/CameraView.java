@@ -1201,6 +1201,7 @@ public class CameraView extends FrameLayout {
      */
     @Nullable
     private CameraError mOpenError;
+    @Nullable private LensFacing mAfterRecordingLens;
 
     private boolean mIsImageConfirmationEnabled;
     private boolean mIsVideoConfirmationEnabled;
@@ -1956,6 +1957,7 @@ public class CameraView extends FrameLayout {
             return;
         }
 
+        mAfterRecordingLens = null;
         setStatus(Status.CLOSING);
         try {
             onClose();
@@ -2407,7 +2409,7 @@ public class CameraView extends FrameLayout {
             if (getOnVideoCapturedListener() != null) {
                 getOnVideoCapturedListener().onVideoConfirmation();
             }
-            mCameraModule.onVideoReported();
+            videoReported();
         } else {
             deliverVideo(file);
         }
@@ -2425,7 +2427,7 @@ public class CameraView extends FrameLayout {
             getOnVideoCapturedListener().onVideoCaptured(file);
         }
         succeed(request, Collections.singletonList(Uri.fromFile(file)), file);
-        CaptureResults.afterReported(mCameraModule::onVideoReported);
+        CaptureResults.afterReported(this::videoReported);
     }
 
     /** Whether a capture was written by {@link #takePicture()} or {@link #startRecording()}. */
@@ -2452,7 +2454,7 @@ public class CameraView extends FrameLayout {
                 succeed(request, uris, null);
             }
             if (isVideo) {
-                CaptureResults.afterReported(mCameraModule::onVideoReported);
+                CaptureResults.afterReported(this::videoReported);
                 OnVideoCapturedListener listener = getOnVideoCapturedListener();
                 if (listener == null) {
                     return;
@@ -2534,7 +2536,7 @@ public class CameraView extends FrameLayout {
             if (getOnVideoCapturedListener() != null) {
                 getOnVideoCapturedListener().onFailure();
             }
-            mCameraModule.onVideoReported();
+            videoReported();
         });
     }
 
@@ -3729,6 +3731,24 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isRecording() {
         return mCameraModule.isRecording();
+    }
+
+    /**
+     * Whether a front/back switch can continue the same clip. Otherwise the last
+     * requested lens waits for finalization. Closing the view cancels that request.
+     */
+    @MainThread
+    public boolean isLensSwitchWhileRecordingSupported() {
+        return isOpen() && mCameraModule.isLensSwitchWhileRecordingSupported();
+    }
+
+    private void videoReported() {
+        mCameraModule.onVideoReported();
+        LensFacing next = mAfterRecordingLens;
+        if (next != null && !isRecording() && isOpen()) {
+            mAfterRecordingLens = null;
+            setLensFacing(next);
+        }
     }
 
     /**
@@ -6101,6 +6121,11 @@ public class CameraView extends FrameLayout {
         cancelZoomAnimation();
         releaseLongPressLock();
         mRequestedLensFacing = null;
+        if (isRecording() && !isLensSwitchWhileRecordingSupported()) {
+            LensFacing from = mAfterRecordingLens == null ? getLensFacing() : mAfterRecordingLens;
+            mAfterRecordingLens = from == LensFacing.BACK ? LensFacing.FRONT : LensFacing.BACK;
+            return;
+        }
         // A subject seen through one lens is not in the other's frames, and the frames are sized
         // for the old lens, so both go; the next tap starts them again.
         mSubjectTracking.release();
@@ -6121,6 +6146,12 @@ public class CameraView extends FrameLayout {
             return;
         }
         mRequestedLensFacing = lensFacing;
+        if (isRecording() && (!isLensSwitchWhileRecordingSupported()
+                || lensFacing == LensFacing.EXTERNAL)) {
+            mAfterRecordingLens = lensFacing;
+            return;
+        }
+        mAfterRecordingLens = null;
         if (getLensFacing().equals(lensFacing)) {
             return;
         }
