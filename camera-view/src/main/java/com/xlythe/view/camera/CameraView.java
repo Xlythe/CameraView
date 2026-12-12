@@ -870,6 +870,13 @@ public class CameraView extends FrameLayout {
         @Override
         public void onSurfaceTextureUpdated(SurfaceTexture texture) {
             mCameraModule.dispatchPreviewFrameShown();
+            // All preview paths, including HDR and GL, end at this TextureView.
+            if (mAwaitingPreview && isOpen() && texture == getSurfaceTexture()) {
+                mAwaitingPreview = false;
+                if (mOnCameraStateChangedListener != null) {
+                    mOnCameraStateChangedListener.onPreviewStarted();
+                }
+            }
             if (mExposureTools != null) {
                 mExposureTools.onPreviewFrame();
             }
@@ -1201,6 +1208,9 @@ public class CameraView extends FrameLayout {
      */
     @Nullable
     private CameraError mOpenError;
+    private boolean mAwaitingPreview;
+    private LensFacing mPreviewFacing;
+    @Nullable private CameraLens mPreviewLens;
 
     private boolean mIsImageConfirmationEnabled;
     private boolean mIsVideoConfirmationEnabled;
@@ -1922,6 +1932,14 @@ public class CameraView extends FrameLayout {
      */
     void onCameraReady() {
         runOnMainThread(() -> {
+            // A rebind for a new effect on the same lens is not a new preview.
+            if (getStatus() == Status.OPENING || (isOpen()
+                    && (mPreviewFacing != getLensFacing()
+                    || !java.util.Objects.equals(mPreviewLens, getLens())))) {
+                mPreviewFacing = getLensFacing();
+                mPreviewLens = getLens();
+                mAwaitingPreview = true;
+            }
             if (getStatus() != Status.OPENING) {
                 return;
             }
@@ -1977,9 +1995,14 @@ public class CameraView extends FrameLayout {
 
     void onCameraError(Throwable error) {
         runOnMainThread(() -> {
+            if (getStatus() == Status.ERROR || getStatus() == Status.CLOSING
+                    || getStatus() == Status.CLOSED) return;
             Log.e(TAG, "Camera operation failed", error);
             mOpenError = CameraErrors.fromThrowable("The camera failed", error);
             setStatus(Status.ERROR);
+            if (mOnCameraStateChangedListener != null) {
+                mOnCameraStateChangedListener.onCameraError(mOpenError);
+            }
         });
     }
 
@@ -9302,6 +9325,14 @@ public class CameraView extends FrameLayout {
     public interface OnCameraStateChangedListener {
         void onCameraOpened();
         void onCameraClosed();
+
+        /** The first preview frame after opening or switching lenses has reached the view. */
+        @MainThread
+        default void onPreviewStarted() {}
+
+        /** Opening or operation failed after retries. A later capture reports the same error. */
+        @MainThread
+        default void onCameraError(@NonNull CameraError error) {}
 
         /**
          * A camera was plugged in or out, such as a USB webcam, while this one was open, so a
