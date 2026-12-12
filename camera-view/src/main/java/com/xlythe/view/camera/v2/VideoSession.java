@@ -1063,6 +1063,14 @@ class VideoSession extends PictureSession {
             mHighSpeed = highSpeed;
         }
 
+        Size sizeFor(StreamConfigurationMap map, CameraView.Quality quality) {
+            Size verified = mCameraView.verifiedSize(Camera2Quirks.Output.PRIVATE);
+            mSize = verified != null ? verified : chooseSize(getSizes(map), mPreviewSurface.mSize, quality);
+            cropToViewShape(mCameraView.recordsHdr() || mCameraView.getVideoCodec() == CameraView.VideoCodec.HEVC
+                    ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC);
+            return getRecordedSize();
+        }
+
         /** The size the camera writes this recording's frames at. */
         @NonNull
         Size chooseCameraSize(@NonNull StreamConfigurationMap map) {

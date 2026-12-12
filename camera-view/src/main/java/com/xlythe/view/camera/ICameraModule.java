@@ -1701,6 +1701,12 @@ public abstract class ICameraModule {
      */
     public abstract boolean isRecording();
 
+    @RequiresApi(21)
+    @Nullable
+    public android.util.Size getVideoSize(@NonNull CameraView.Quality quality) {
+        return null;
+    }
+
     /**
      * Whether a recording on this camera can be paused and resumed into the same file. See
      * {@link CameraView#isRecordingPauseSupported}.

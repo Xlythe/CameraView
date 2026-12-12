@@ -5143,6 +5143,27 @@ public class Camera2Module extends ICameraModule {
      */
     @Nullable
     private VideoSession.HighSpeed highSpeedFor(int frameRate) {
+        return highSpeedFor(frameRate, getQuality());
+    }
+
+    @Override
+    @Nullable
+    public Size getVideoSize(@NonNull CameraView.Quality quality) {
+        if (getSlowMotionFrameRate() > 0 && Build.VERSION.SDK_INT >= 23) {
+            VideoSession.HighSpeed chosen = highSpeedFor(getSlowMotionFrameRate(), quality);
+            return chosen == null ? null : chosen.mSize;
+        }
+        CameraCharacteristics camera = getCameraCharacteristics();
+        if (camera == null || !(mActiveSession instanceof PreviewSession)) return null;
+        StreamConfigurationMap map = camera.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        if (map == null) return null;
+        // Size selection only. No recorder, file or surface is opened.
+        return new VideoSession.VideoSurface(this, new File(""),
+                ((PreviewSession) mActiveSession).getPreviewSurface(), null).sizeFor(map, quality);
+    }
+
+    @Nullable
+    private VideoSession.HighSpeed highSpeedFor(int frameRate, CameraView.Quality quality) {
         StreamConfigurationMap map = highSpeedConfigurations();
         if (map == null) {
             return null;
@@ -5154,7 +5175,7 @@ public class Camera2Module extends ICameraModule {
                 return null;
             }
             Size size = SlowMotion.sizeFor(
-                    Arrays.asList(map.getHighSpeedVideoSizesFor(range)), getQuality());
+                    Arrays.asList(map.getHighSpeedVideoSizesFor(range)), quality);
             return size == null ? null : new VideoSession.HighSpeed(size, range);
         } catch (IllegalArgumentException error) {
             Log.w(TAG, "The camera publishes no sizes for its own high-speed range", error);

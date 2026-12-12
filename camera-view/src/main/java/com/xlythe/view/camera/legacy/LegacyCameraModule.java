@@ -1403,7 +1403,23 @@ public class LegacyCameraModule extends ICameraModule {
      */
     @NonNull
     private CamcorderProfile chooseProfile() {
-        switch (getQuality()) {
+        return chooseProfile(getQuality());
+    }
+
+    @Override
+    @androidx.annotation.RequiresApi(21)
+    @Nullable
+    public android.util.Size getVideoSize(@NonNull CameraView.Quality quality) {
+        CamcorderProfile profile = chooseProfile(quality);
+        if (profile == null) return null;
+        Point shaped = outputRatio() > 0 ? shapedVideoSize(listedVideoSizes(),
+                profile.videoFrameWidth, profile.videoFrameHeight) : null;
+        return shaped == null ? new android.util.Size(profile.videoFrameWidth, profile.videoFrameHeight)
+                : new android.util.Size(shaped.x, shaped.y);
+    }
+
+    private CamcorderProfile chooseProfile(CameraView.Quality quality) {
+        switch (quality) {
             case MAX:
                 if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_HIGH)) {
                     return CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_HIGH);

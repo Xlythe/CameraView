@@ -2637,6 +2637,24 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * The video size selected before recording, in sensor order, or null while closed or
+     * unavailable. Query again after changing lens, aspect ratio, frame rate or HDR.
+     * A device may negotiate a different size at bind time.
+     */
+    @MainThread
+    @RequiresApi(21)
+    @Nullable
+    public Size getVideoSize(@NonNull Quality quality) {
+        if (!isOpen()) return null;
+        try {
+            return mCameraModule.getVideoSize(quality);
+        } catch (RuntimeException unavailable) {
+            Log.w(TAG, "Cannot resolve recording dimensions", unavailable);
+            return null;
+        }
+    }
+
+    /**
      * Sets the maximum video duration before {@link OnVideoCapturedListener#onVideoCaptured(File)}
      * is called automatically. Use {@link #INDEFINITE_VIDEO_DURATION} to disable the timeout.
      */
