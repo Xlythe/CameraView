@@ -131,18 +131,41 @@ public final class HeifPictures {
     @RequiresApi(28)
     @WorkerThread
     static boolean rewrite(@NonNull File file, int quality) {
+        return rewrite(file, quality, false);
+    }
+
+    @RequiresApi(28)
+    @WorkerThread
+    static boolean rewrite(@NonNull File file, int quality, boolean square) {
         Encoder encoder = sEncoder;
         File partial = new File(file.getPath() + PARTIAL_SUFFIX);
         try {
             int format = MediaTags.open(file).getFormat();
-            if (format == MediaTags.FORMAT_HEIF) {
+            if (format == MediaTags.FORMAT_HEIF && !square) {
                 return true;
             }
-            if (format != MediaTags.FORMAT_JPEG || encoder == null) {
+            if ((format != MediaTags.FORMAT_JPEG && format != MediaTags.FORMAT_HEIF)
+                    || encoder == null) {
                 Log.w(TAG, "Left " + file + " as it is: it isn't a JPEG this device can rewrite");
                 return false;
             }
-            encoder.encode(file, quality, partial);
+            if (square) {
+                // Encode just the stored centre region, before rotating. Works for both a
+                // camera HEIC and a JPEG without a second lossy JPEG or HEIF generation.
+                android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                android.graphics.BitmapFactory.decodeFile(file.getPath(), bounds);
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    throw new IOException("Cannot read picture dimensions");
+                }
+                if (format == MediaTags.FORMAT_HEIF && bounds.outWidth == bounds.outHeight) {
+                    return true;
+                }
+                HeifEncoder.encodeRegion(file, SquareCrop.centreSquare(
+                        bounds.outWidth, bounds.outHeight), quality, partial);
+            } else {
+                encoder.encode(file, quality, partial);
+            }
             MediaTags heif = MediaTags.open(partial);
             if (!MediaTags.open(file).copyTo(heif)) {
                 Log.w(TAG, "Some of " + file + "'s tags couldn't be carried into its HEIF");
@@ -154,7 +177,7 @@ public final class HeifPictures {
             return true;
         } catch (IOException | RuntimeException | OutOfMemoryError e) {
             // OutOfMemoryError too: a picture too large to encode is still a picture.
-            Log.w(TAG, "Kept " + file + " as a JPEG", e);
+            Log.w(TAG, "Kept original picture " + file, e);
             if (partial.exists() && !partial.delete()) {
                 Log.w(TAG, "Unable to delete " + partial);
             }
