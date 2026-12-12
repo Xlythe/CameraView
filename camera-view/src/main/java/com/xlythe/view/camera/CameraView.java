@@ -69,6 +69,7 @@ import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.ColorLut;
 import com.xlythe.view.camera.gl.FaceMask;
 import com.xlythe.view.camera.gl.FrameRenderer;
+import com.xlythe.view.camera.gl.RecordingInset;
 import com.xlythe.view.camera.gl.LogCurve;
 import com.xlythe.view.camera.gl.SegmentationMask;
 import com.xlythe.view.camera.legacy.LegacyCameraModule;
@@ -1201,6 +1202,8 @@ public class CameraView extends FrameLayout {
      */
     @Nullable
     private CameraError mOpenError;
+    @Nullable private RecordingInset mInset;
+    @Nullable private CameraView mInsetSource;
 
     private boolean mIsImageConfirmationEnabled;
     private boolean mIsVideoConfirmationEnabled;
@@ -2759,6 +2762,7 @@ public class CameraView extends FrameLayout {
 
     @MainThread
     protected void onClose() {
+        if (mInset != null) setRecordingInset(null, null);
         if (postedToMainThread("onClose", () -> onClose())) {
             return;
         }
@@ -6195,6 +6199,62 @@ public class CameraView extends FrameLayout {
     public boolean canStreamWith(@NonNull LensFacing other) {
         return mCameraModule.canStreamWith(other);
     }
+
+    /** Both previews must be open together. The inset owns the primary renderer slot. */
+    @MainThread
+    public boolean isRecordingInsetSupported(@NonNull CameraView other) {
+        return this != other && isOpen() && other.isOpen() && getBackend() != Backend.LEGACY
+                && getBackend() == other.getBackend() && isFrameEffectSupported()
+                && (getFrameRenderer() == null || getFrameRenderer() == mInset)
+                && other.mInset == null && getCameraTextureProvider() == null
+                && canStreamWith(other.getLensFacing());
+    }
+
+    /**
+     * Compose a live preview and one recording with this view's audio. Bounds are
+     * fractions of the upright picture from top left. Set before recording, or pass
+     * two nulls to clear. The inset samples the other preview at up to 15 fps.
+     */
+    @MainThread
+    public void setRecordingInset(@Nullable CameraView other, @Nullable RectF bounds) {
+        if (other != null || bounds != null) {
+            if (other == null || bounds == null || !(bounds.left >= 0 && bounds.top >= 0
+                    && bounds.right <= 1 && bounds.bottom <= 1
+                    && bounds.width() > 0 && bounds.height() > 0)) {
+                throw new IllegalArgumentException("Expected normalized inset bounds");
+            }
+            if (isRecording() || !isRecordingInsetSupported(other)) {
+                throw new IllegalStateException("Inset unavailable with these cameras");
+            }
+        }
+        mHandler.removeCallbacks(mSampleInset);
+        RecordingInset previous = mInset;
+        if (previous != null) previous.offer(null);
+        mInsetSource = other;
+        mInset = bounds == null ? null : new RecordingInset(bounds);
+        if (mInset != null || (previous != null && getFrameRenderer() == previous)) {
+            setFrameRenderer(mInset);
+        }
+        if (mInset != null) mHandler.post(mSampleInset);
+    }
+
+    private final Runnable mSampleInset = new Runnable() {
+        @Override public void run() {
+            CameraView source = mInsetSource;
+            RecordingInset inset = mInset;
+            if (source == null || inset == null || getFrameRenderer() != inset) return;
+            TextureView preview = source.mCameraView;
+            if (source.isOpen() && preview.isAvailable() && preview.getWidth() > 0
+                    && preview.getHeight() > 0) {
+                float scale = Math.min(1f, 480f / Math.max(preview.getWidth(), preview.getHeight()));
+                inset.offer(preview.getBitmap(Math.max(1, Math.round(preview.getWidth() * scale)),
+                        Math.max(1, Math.round(preview.getHeight() * scale))));
+            } else {
+                inset.offer(null);
+            }
+            mHandler.postDelayed(this, 67);
+        }
+    };
 
     /**
      * Focuses the camera on the given area. Limited from -1000 to 1000.
