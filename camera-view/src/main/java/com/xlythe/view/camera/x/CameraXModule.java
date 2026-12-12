@@ -4715,17 +4715,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (Build.VERSION.SDK_INT >= 23 && getSlowMotionFrameRate() > 0) {
             CameraXSlowMotion.Choice choice = CameraXSlowMotion.choose(
                     slowMotionRanges(), getSlowMotionFrameRate(), quality);
-            return choice == null ? null : Recorder.getHighSpeedVideoCapabilities(info)
-                    .getResolution(choice.mQuality, DynamicRange.SDR);
+            return choice == null ? null : QualitySelector.getResolution(info, choice.mQuality);
         }
         androidx.camera.video.VideoCapabilities caps = Recorder.getVideoCapabilities(info);
         DynamicRange range = getTimeLapseSpeed() > 1 ? DynamicRange.SDR : recordingRange(info);
         List<Quality> supported = caps.getSupportedQualities(range);
         if (supported.isEmpty()) return null;
         for (Quality candidate : videoQualityPriority(mBesideOthers ? CameraView.Quality.HIGH : quality)) {
-            if (supported.contains(candidate)) return caps.getResolution(candidate, range);
+            if (supported.contains(candidate)) return QualitySelector.getResolution(info, candidate);
         }
-        return caps.getResolution(supported.get(supported.size() - 1), range);
+        return QualitySelector.getResolution(info, supported.get(supported.size() - 1));
     }
 
     @NonNull private QualitySelector createQualitySelector() {
