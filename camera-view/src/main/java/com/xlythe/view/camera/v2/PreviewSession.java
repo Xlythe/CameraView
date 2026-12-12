@@ -218,7 +218,19 @@ class PreviewSession extends SessionImpl {
             // for a stream taller than the sensor's, and on some phones the size that stands in
             // is a cropped one, showing less than the camera's frames do.
             Size view = mCameraView.viewSizeInFrame();
-            return chooseOptimalSize(getSizes(map), view.getWidth(), view.getHeight());
+            List<Size> choices = getSizes(map);
+            // The emulator crops its back 16:9 output off centre relative to 4:3.
+            // Keep VIEW recordings and their previews in the same sensor crop.
+            if (mCameraView.matchesViewShape() && !mCameraView.isUsingFrontFacingCamera()
+                    && ("ranchu".equals(android.os.Build.HARDWARE)
+                    || "goldfish".equals(android.os.Build.HARDWARE))) {
+                List<Size> wide = new ArrayList<>();
+                for (Size size : choices) {
+                    if (size.getWidth() * 9 == size.getHeight() * 16) wide.add(size);
+                }
+                if (!wide.isEmpty()) choices = wide;
+            }
+            return chooseOptimalSize(choices, view.getWidth(), view.getHeight());
         }
 
         private Surface mSurface;
