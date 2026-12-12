@@ -38,9 +38,28 @@ final class DeviceCloser {
 
     private DeviceCloser() {}
 
-    /** Serialize replacement configuration with retirement and subsequent device close. */
+    // Distinct from the closer. After the abort timeout the next configuration
+    // must be able to run even if a vendor abort has not returned yet.
+    private static final java.util.concurrent.Executor CONFIGURATION =
+            java.util.concurrent.Executors.newSingleThreadExecutor(task -> {
+                Thread thread = new Thread(task, "CameraView-Configure");
+                thread.setDaemon(true);
+                return thread;
+            });
+
     static void configure(@NonNull Runnable request) {
-        handler().post(request);
+        CONFIGURATION.execute(request);
+    }
+
+    @VisibleForTesting
+    static void awaitConfigurationForTesting() {
+        CountDownLatch done = new CountDownLatch(1);
+        configure(done::countDown);
+        try {
+            done.await(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /** Closes a device on the closing thread, after any closed before it, and returns at once. */
