@@ -4801,12 +4801,14 @@ public class Camera2Module extends ICameraModule {
      */
     @Nullable
     CameraCharacteristics getCameraCharacteristics() {
-        CameraCharacteristics opened = mOpenedCharacteristics;
-        if (mCameraDevice != null && opened != null && mCameraDevice.getId().equals(getActiveCamera())) {
-            return opened;
-        }
         try {
-            return mCameraManager.getCameraCharacteristics(getActiveCamera());
+            CameraDevice device = mCameraDevice;
+            CameraCharacteristics opened = mOpenedCharacteristics;
+            String active = getActiveCamera();
+            if (device != null && opened != null && device.getId().equals(active)) {
+                return opened;
+            }
+            return mCameraManager.getCameraCharacteristics(active);
         } catch (CameraAccessException | RuntimeException error) {
             if (DEBUG) Log.d(TAG, "Camera cannot report its characteristics", error);
             return null;
