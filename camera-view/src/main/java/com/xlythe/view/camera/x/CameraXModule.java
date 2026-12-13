@@ -215,6 +215,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     /** Delay allowing a removed stream surface to settle before restoring stabilization. */
     private static final long STREAM_RECONFIGURE_DELAY_MILLIS = 500;
     /**
+     * How long after the last layout pass a waiting aspect ratio binds without a settle. Longer
+     * than CameraView's settle delay, so a resize that does change the bounds settles first.
+     */
+    private static final long RATIO_FALLBACK_MILLIS = 200;
+    /**
      * How long a bound camera's auto-exposure and white balance run before a hold keeps them,
      * since CameraX says nothing of when they settle.
      */
@@ -740,7 +745,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private int mLastHeight;
     /** Set when a layout settles during a capture, so the rebind it asks for is owed, not lost. */
     private boolean mSizeRebindPending;
+    /**
+     * Set while a new aspect ratio waits for a resize to settle, which binds it; any bind clears
+     * it. Main thread only.
+     */
     private boolean mRatioPending;
+    /** Binds a waiting ratio when the layout it waited for left the view's bounds as they were. */
     private final Runnable mRatioFallback = () -> {
         if (mRatioPending) onLayoutSettled();
     };
@@ -3261,7 +3271,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         // Unchanged, a rebind would only stall the preview.
         if (aspectRatio == getAspectRatio()) return;
         super.setAspectRatio(aspectRatio);
-        runOnMainThread(() -> {
+        // Decided a message later, so a resize the app asks for right after the ratio, to shape
+        // its viewfinder to it, is pending by then and binds the ratio when it settles.
+        mMainHandler.post(() -> {
             if (!mOpenRequested || mVideoRecording != null || mPaused) return;
             if (getView().isLayoutRequested() || getWidth() != mLastWidth
                     || getHeight() != mLastHeight) {
@@ -3269,7 +3281,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 // A request need not change the bounds. In that case the view never calls
                 // onLayoutSettled, so allow a traversal and then check the bounds again.
                 mMainHandler.removeCallbacks(mRatioFallback);
-                mMainHandler.postDelayed(mRatioFallback, 200);
+                mMainHandler.postDelayed(mRatioFallback, RATIO_FALLBACK_MILLIS);
                 return;
             }
             reconcileUseCases(true);
@@ -7727,7 +7739,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         runOnMainThread(() -> {
             if (mRatioPending) {
                 mMainHandler.removeCallbacks(mRatioFallback);
-                mMainHandler.postDelayed(mRatioFallback, 200);
+                mMainHandler.postDelayed(mRatioFallback, RATIO_FALLBACK_MILLIS);
             }
             applyPreviewTransform();
             updateFrameEffectOrientation();
