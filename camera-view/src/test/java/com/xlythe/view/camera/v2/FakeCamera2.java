@@ -582,8 +582,10 @@ public final class FakeCamera2 {
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         // Devices close on a thread of their own and report onClosed back on the main looper,
         // which is what a lens switch waits for before opening the next lens.
-        for (int round = 0; round < 2; round++) {
+        // A refused replacement can schedule another retirement and a fallback bind.
+        for (int round = 0; round < 4; round++) {
             DeviceCloser.awaitIdleForTesting();
+            DeviceCloser.awaitConfigurationForTesting();
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         }
     }

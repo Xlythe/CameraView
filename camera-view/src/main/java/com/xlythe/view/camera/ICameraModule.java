@@ -1454,7 +1454,7 @@ public abstract class ICameraModule {
     @Nullable
     Runnable pictureMotionWriter(@NonNull File file) {
         MotionHistory history = mMotionHistory;
-        return history != null && history.hasReadings()
+        return history != null && history.canRead()
                 ? () -> writePictureMotion(file, MOTION_WAIT_MILLIS) : null;
     }
 
