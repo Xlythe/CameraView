@@ -12,7 +12,9 @@ public sealed interface MediaDestination {
     /**
      * A file at [path], which the app names and owns once it's written. The library writes beside
      * it and moves the finished file into place, so the path never holds a partial file, and a
-     * file already there is replaced only by a complete one.
+     * file already there is replaced only by a complete one. Windows doesn't replace a file
+     * that's open unless it was opened to allow that, so there the write can fail with
+     * [MediaFailure.AccessDenied], leaving the file as it was.
      */
     public class File(
         /** The file's path, in the platform's form. */
@@ -24,7 +26,9 @@ public sealed interface MediaDestination {
 
     /**
      * A file the library makes in the system's temporary folder, and deletes when the [Media]
-     * it returns is closed. For media the app shows or sends and then lets go of.
+     * it returns is closed. For media the app shows or sends and then lets go of. Close it once
+     * nothing reads the file: Windows doesn't delete a file that's open, so it would stay in the
+     * temporary folder.
      */
     public data object Temporary : MediaDestination
 
@@ -201,7 +205,10 @@ public sealed interface MediaFailure {
     /** The storage is full. */
     public data object StorageFull : MediaFailure
 
-    /** The app may not write or read there, or the storage is read-only. */
+    /**
+     * The app may not write or read there, the storage is read-only, or, on Windows, the file
+     * is open.
+     */
     public data object AccessDenied : MediaFailure
 
     /** The file read from, or the folder written into, doesn't exist. */

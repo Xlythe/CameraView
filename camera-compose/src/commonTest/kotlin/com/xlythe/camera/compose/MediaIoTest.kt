@@ -15,6 +15,7 @@ import okio.IOException
 import okio.Path
 import okio.Path.Companion.toPath
 import okio.SYSTEM
+import okio.buffer
 import okio.use
 import kotlin.random.Random
 import kotlin.test.AfterTest
@@ -50,6 +51,9 @@ class MediaIoTest {
     private fun newFolder(): Path =
         (FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "camera-compose-test-${Random.nextLong().toULong()}")
             .also { FileSystem.SYSTEM.createDirectories(it, mustCreate = true) }
+
+    /** Whether the tests run on Windows, whose files differ from the others' when they're open. */
+    private val isWindows = Path.DIRECTORY_SEPARATOR == "\\"
 
     private fun contentsOf(path: Path): ByteArray = files.read(path) { readByteArray() }
 
@@ -133,6 +137,47 @@ class MediaIoTest {
         ) { path -> muxInto(path) }
         assertContentEquals(MP4, assertIs<MediaSource.Memory>(muxedToMemory.source).bytes)
         assertEquals(emptyList(), namesIn(temporary), "the file it was muxed into is gone")
+    }
+
+    @Test
+    fun aMuxReplacesTheFileThere() = runTest {
+        val clip = folder / "clip.mp4"
+        files.write(clip) { writeUtf8("an older clip") }
+
+        media.writeFile(MediaDestination.File(clip.toString()), MimeType.MP4, MediaOrientation.NORMAL) {
+            path -> muxInto(path)
+        }
+
+        assertContentEquals(MP4, contentsOf(clip))
+        assertEquals(listOf("clip.mp4"), namesIn(folder))
+    }
+
+    @Test
+    fun aFileBeingReadIsReplacedWholeOrNotAtAll() = runTest {
+        val photo = folder / "photo.jpg"
+        files.write(photo) { writeUtf8("an older photo") }
+
+        val result = files.source(photo).buffer().use { reader ->
+            val result = runCatching {
+                media.write(MediaDestination.File(photo.toString()), MimeType.JPEG, MediaOrientation.NORMAL) {
+                    writeInPieces(it, JPEG)
+                }
+            }
+            assertEquals("an older photo", reader.readUtf8(), "the reader reads the older photo whole")
+            result
+        }
+
+        if (isWindows) {
+            // Windows doesn't replace a file that's open without sharing its deletion, which is
+            // how the JVM opens a file to read it.
+            val failed = assertIs<MediaException>(result.exceptionOrNull())
+            assertEquals(MediaFailure.AccessDenied, failed.failure)
+            assertEquals("an older photo", files.read(photo) { readUtf8() })
+        } else {
+            result.getOrThrow()
+            assertContentEquals(JPEG, contentsOf(photo))
+        }
+        assertEquals(listOf("photo.jpg"), namesIn(folder))
     }
 
     @Test
@@ -275,9 +320,13 @@ class MediaIoTest {
         val job = launch {
             media.writeFile(MediaDestination.File(clip.toString()), MimeType.MP4, MediaOrientation.NORMAL) {
                 path ->
-                files.write(path.toPath()) { write(MP4, 0, 100) }
-                started.complete(Unit)
-                CompletableDeferred<Unit>().await()
+                // Cancelled with its file still open, which it closes as it unwinds.
+                files.sink(path.toPath()).buffer().use { file ->
+                    file.write(MP4, 0, 100)
+                    file.flush()
+                    started.complete(Unit)
+                    CompletableDeferred<Unit>().await()
+                }
             }
         }
         started.await()
