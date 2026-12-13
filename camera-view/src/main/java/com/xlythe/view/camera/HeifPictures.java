@@ -1,5 +1,7 @@
 package com.xlythe.view.camera;
 
+import android.graphics.BitmapFactory;
+import android.graphics.Rect;
 import android.os.Build;
 import android.util.Log;
 
@@ -41,6 +43,19 @@ public final class HeifPictures {
     @VisibleForTesting
     @Nullable
     static Encoder sEncoder = Build.VERSION.SDK_INT >= 28 ? HeifEncoder::encodeJpeg : null;
+
+    /** Encodes part of a JPEG or a HEIF into a HEIF: a seam for the tests, as Encoder is. */
+    @VisibleForTesting
+    interface RegionEncoder {
+        void encode(@NonNull File picture, @NonNull Rect region, int quality, @NonNull File heif)
+                throws IOException;
+    }
+
+    /** The device's own region encoder, used outside the tests; null before API 28. */
+    @VisibleForTesting
+    @Nullable
+    static RegionEncoder sRegionEncoder =
+            Build.VERSION.SDK_INT >= 28 ? HeifEncoder::encodeRegion : null;
 
     /** Whether HEIF is supported, once asked, or null before. */
     @VisibleForTesting
@@ -134,10 +149,20 @@ public final class HeifPictures {
         return rewrite(file, quality, false);
     }
 
+    /**
+     * {@link #rewrite(File, int)}, keeping only the picture's centre square when asked. A square
+     * is encoded straight from the stored pixels, a JPEG's or a HEIF the camera wrote, so it
+     * costs no second lossy generation; the centre square of the stored pixels is the centre
+     * square however the picture turns. A HEIF that is square already is left as it is.
+     *
+     * @param square whether to keep only the centre square
+     * @return whether the file is now a HEIF, of the shape asked for
+     */
     @RequiresApi(28)
     @WorkerThread
     static boolean rewrite(@NonNull File file, int quality, boolean square) {
         Encoder encoder = sEncoder;
+        RegionEncoder regionEncoder = sRegionEncoder;
         File partial = new File(file.getPath() + PARTIAL_SUFFIX);
         try {
             int format = MediaTags.open(file).getFormat();
@@ -145,24 +170,23 @@ public final class HeifPictures {
                 return true;
             }
             if ((format != MediaTags.FORMAT_JPEG && format != MediaTags.FORMAT_HEIF)
-                    || encoder == null) {
+                    || (square ? regionEncoder == null : encoder == null)) {
                 Log.w(TAG, "Left " + file + " as it is: it isn't a JPEG this device can rewrite");
                 return false;
             }
             if (square) {
-                // Encode just the stored centre region, before rotating. Works for both a
-                // camera HEIC and a JPEG without a second lossy JPEG or HEIF generation.
-                android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
                 bounds.inJustDecodeBounds = true;
-                android.graphics.BitmapFactory.decodeFile(file.getPath(), bounds);
+                BitmapFactory.decodeFile(file.getPath(), bounds);
                 if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
                     throw new IOException("Cannot read picture dimensions");
                 }
                 if (format == MediaTags.FORMAT_HEIF && bounds.outWidth == bounds.outHeight) {
                     return true;
                 }
-                HeifEncoder.encodeRegion(file, SquareCrop.centreSquare(
-                        bounds.outWidth, bounds.outHeight), quality, partial);
+                regionEncoder.encode(file,
+                        SquareCrop.centreSquare(bounds.outWidth, bounds.outHeight), quality,
+                        partial);
             } else {
                 encoder.encode(file, quality, partial);
             }
