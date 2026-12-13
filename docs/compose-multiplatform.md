@@ -3,9 +3,11 @@ CameraView Compose on Kotlin Multiplatform
 
 Kotlin Multiplatform support for the Compose API is tracked in
 [#632](https://github.com/Xlythe/CameraView/issues/632). This file holds what that work keeps fixed
-on Android, what the Compose API is built on today, and what each platform is to support.
+on Android, where the shared code lives and what builds it, what the Compose API is built on today,
+and what each platform is to support.
 
 - [The Android baseline](#the-android-baseline)
+- [The shared module](#the-shared-module)
 - [The Compose API today](#the-compose-api-today)
 - [Capability matrix](#capability-matrix)
 
@@ -41,6 +43,33 @@ member. It is compiled and never run.
 Neither covers the core build (`-Pcameraview.core=true`), which compiles a subset of the same
 sources and isn't published, or `com.xlythe:camera-view-jxl`, which builds only with the NDK. The
 View API's generic type arguments are held only as far as the samples in `app` use them.
+
+
+The shared module
+-----------------
+The Compose API every platform shares is `camera-compose`: artifact `com.xlythe:camera-compose`,
+package `com.xlythe.camera.compose`. The Android-only `com.xlythe.compose.camera` in camera-view
+stays as it is. The module's Android target depends on camera-view and nothing depends on the
+module, so an app that doesn't add it resolves exactly what it did before.
+
+| Target | Source set | Built and tested |
+|---|---|---|
+| Common | `commonMain` | On CI |
+| Android | `androidMain` | On CI, with the tests on Robolectric |
+| Desktop JVM, for macOS, Windows and Linux | `desktopMain` | On CI on Linux, and on a Mac and a Windows machine for each change |
+| iOS device and simulator, on Apple silicon | `iosMain` | On a Mac for each change, with the tests in the simulator |
+
+CI runs `:camera-compose:lint`, `:camera-compose:compileCommonMainKotlinMetadata`,
+`:camera-compose:testAndroidHostTest` and `:camera-compose:desktopTest`. A change also runs
+`:camera-compose:desktopTest`, `:camera-compose:iosSimulatorArm64Test` and
+`:camera-compose:linkDebugTestIosArm64` on a Mac and `:camera-compose:desktopTest` on Windows, and
+its PR gives the results.
+
+Every module compiles with the Kotlin that AGP puts on the root classpath, 2.2.10, so this one does
+too. Compose Multiplatform is pinned at 1.10.3, the newest whose iOS libraries that Kotlin can
+read: 1.11 needs Kotlin 2.3 for iOS, and 1.13 needs 2.4. A newer Compose Multiplatform needs a
+newer Kotlin on the root classpath, which recompiles camera-view and raises the Kotlin its users
+need.
 
 
 The Compose API today
