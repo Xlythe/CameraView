@@ -12,7 +12,6 @@ import android.graphics.Color;
 import android.graphics.Paint;
 
 import androidx.annotation.NonNull;
-import androidx.annotation.RequiresApi;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SdkSuppress;
@@ -37,7 +36,6 @@ import java.io.OutputStream;
  */
 @RunWith(AndroidJUnit4.class)
 @SdkSuppress(minSdkVersion = 28)
-@RequiresApi(28)
 public final class HeifSquareDeviceTest {
     /** The drawn picture's width, 4:3 with its height. */
     private static final int WIDTH = 640;
