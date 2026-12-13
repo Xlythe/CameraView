@@ -1590,13 +1590,6 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
-     * Delivers a recording MediaRecorder ended on its own at a duration or size limit.
-     *
-     * <p>Capturing has already stopped by this point, but the file is only finalized by stop(),
-     * so finish it the way an explicit stopRecording() would. Posted because the callback arrives
-     * on MediaRecorder's own thread.</p>
-     */
-    /**
      * True from API 21 wherever GL runs: the camera then writes into a renderer, which draws the
      * preview and a recording, the recording into MediaRecorder's surface. Before API 21
      * MediaRecorder takes its frames from the camera itself, so nothing can draw on them.
@@ -1742,6 +1735,13 @@ public class LegacyCameraModule extends ICameraModule {
         }
     }
 
+    /**
+     * Delivers a recording MediaRecorder ended on its own at a duration or size limit.
+     *
+     * <p>Capturing has already stopped by this point, but the file is only finalized by stop(),
+     * so finish it the way an explicit stopRecording() would. Posted because the callback arrives
+     * on MediaRecorder's own thread.</p>
+     */
     private void finishLimitedRecording() {
         onRecorderStoppedItself();
         new Handler(Looper.getMainLooper()).post(() -> {
