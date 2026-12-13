@@ -16,6 +16,8 @@ import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -38,19 +40,24 @@ final class DeviceCloser {
 
     private DeviceCloser() {}
 
-    // Distinct from the closer. After the abort timeout the next configuration
-    // must be able to run even if a vendor abort has not returned yet.
-    private static final java.util.concurrent.Executor CONFIGURATION =
-            java.util.concurrent.Executors.newSingleThreadExecutor(task -> {
-                Thread thread = new Thread(task, "CameraView-Configure");
-                thread.setDaemon(true);
-                return thread;
-            });
+    /**
+     * The thread replacement sessions are asked for on, one at a time. It is not the closing
+     * thread: once an abort has timed out the next session goes ahead, and a vendor abort that
+     * never returns would hold the closing thread, and every session after it, for good.
+     */
+    private static final Executor CONFIGURATION = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "CameraView-Configure");
+        thread.setDaemon(true);
+        return thread;
+    });
 
+    /** Asks for a session on the configuring thread, after any asked for before it. */
+    @AnyThread
     static void configure(@NonNull Runnable request) {
         CONFIGURATION.execute(request);
     }
 
+    /** Waits up to 5 s for every session asked for so far to have been asked for. */
     @VisibleForTesting
     static void awaitConfigurationForTesting() {
         CountDownLatch done = new CountDownLatch(1);
