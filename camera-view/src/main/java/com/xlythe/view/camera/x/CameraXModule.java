@@ -4776,6 +4776,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Override
     @MainThread
     @Nullable
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
     public Size getVideoSize(@NonNull CameraView.Quality quality) {
         if (mActiveCamera == null) return null;
         CameraInfo info = mActiveCamera.getCameraInfo();
