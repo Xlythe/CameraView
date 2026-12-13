@@ -4914,7 +4914,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
             // After unbinding, so that an effect being let go is not closing outputs CameraX is
             // still drawing into, and before binding, because the group carries the effects.
-            List<CameraEffect> effects = reconcileEffects(drawing, cameraInfo, hdrPreviewRange == null && streamPreviews.isEmpty());
+            List<CameraEffect> effects = reconcileEffects(drawing, cameraInfo,
+                    hdrPreviewRange == null && streamPreviews.isEmpty());
             if (mFrameEffect != null) {
                 // The camera streams HLG into the effect for an HLG preview or recording, and the
                 // one output the two share is drawn in HLG to match.
@@ -5397,7 +5398,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      *
      * <p>Any other recording CameraX would draw through its own processor is drawn through a
      * render thread of ours instead: see {@link #routesRecordingThroughHost}.</p>
+     *
+     * @param drawing whether the caller's effect draws the frames
+     * @param cameraInfo the camera being bound
+     * @param ordinaryPreview whether the only preview is the view's own, in SDR: no custom stream
+     *     binds a second one, and no HDR range is asked of it
      */
+    @MainThread
     @NonNull private List<CameraEffect> reconcileEffects(boolean drawing,
             @NonNull CameraInfo cameraInfo, boolean ordinaryPreview) {
         CameraEffect pipeline = reconcileFrameEffect(drawing);
@@ -5479,9 +5486,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * up nothing. Where only the recording needs drawing, CameraX then draws nothing itself, and
      * the recording costs the same one GL pass.</p>
      *
-     * <p>Preview stabilization can make CameraX share a stream. Target both outputs
-     * there so our processor owns the sharing node itself and the encoder sees one pass.
-     * A separate custom preview or an HDR preview keeps its own path.</p>
+     * <p>With the preview stabilized, CameraX shares one stream between the preview and the
+     * recording, as it does on a Galaxy S25 Ultra, and draws both through a sharing node. The
+     * render thread then targets both outputs, so it is that node's processor and the recording
+     * costs one pass rather than a second one behind the node (#525). Where CameraX wouldn't have
+     * shared the stream, targeting both makes it, and the preview is drawn in the same pass. A
+     * preview for a custom stream, or an HDR one, keeps the recording to itself: the render thread
+     * draws neither the second preview nor any range but SDR.</p>
      *
      * <p>An HDR recording stays on CameraX's processor, which draws every range the camera
      * streams, where ours draws HLG through the library's own renderers alone. So does one beside
@@ -5518,10 +5529,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     /**
      * Brings up the render thread a recording is drawn through in place of CameraX's own, or
      * returns null where GL will not run.
+     *
+     * @param shared whether it draws the preview too, as the processor of the stream CameraX
+     *     shares between the two
      */
     @MainThread
     @Nullable private FrameEffect ensureRecordingHost(boolean shared) {
         int targets = shared ? FrameEffect.TARGETS : CameraEffect.VIDEO_CAPTURE;
+        // An effect's targets are fixed when it is made, so one made for the other outputs is
+        // let go and made again.
         if (mRecordingHost != null && mRecordingHost.getTargets() != targets) {
             releaseRecordingHost();
         }
