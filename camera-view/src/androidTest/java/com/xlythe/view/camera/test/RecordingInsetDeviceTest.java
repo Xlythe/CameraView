@@ -135,7 +135,12 @@ public final class RecordingInsetDeviceTest {
                 assertTrue(mBackend + " read the other preview at " + cost.readsPerSecond()
                         + " a second", cost.readsPerSecond() >= 10);
 
+                int uploadsBefore = inset.getUploads();
                 Recorded with = record(pair.back);
+                Log.i(TAG, mBackend + " uploads while recording: "
+                        + (inset.getUploads() - uploadsBefore));
+                Cost after = measure(inset);
+                Log.i(TAG, mBackend + " reading the other preview after recording: " + after);
                 Log.i(TAG, String.format(Locale.US, "%s recording fps without the inset %.1f,"
                         + " with it %.1f", mBackend, without.fps, with.fps));
                 assertTrue(mBackend + " recorded at " + with.fps + " fps with the inset, "
