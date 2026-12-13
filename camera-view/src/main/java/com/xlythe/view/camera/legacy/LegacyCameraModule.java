@@ -25,6 +25,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.util.Size;
 
 import com.xlythe.view.camera.Barcode;
 import com.xlythe.view.camera.Burst;
@@ -1406,19 +1407,26 @@ public class LegacyCameraModule extends ICameraModule {
         return chooseProfile(getQuality());
     }
 
+    /** The profile's size, or the camera's size of the shape asked for, as a recording sets. */
     @Override
-    @androidx.annotation.RequiresApi(21)
+    @MainThread
+    @RequiresApi(21)
     @Nullable
-    public android.util.Size getVideoSize(@NonNull CameraView.Quality quality) {
+    public Size getVideoSize(@NonNull CameraView.Quality quality) {
         CamcorderProfile profile = chooseProfile(quality);
-        if (profile == null) return null;
-        Point shaped = outputRatio() > 0 ? shapedVideoSize(listedVideoSizes(),
-                profile.videoFrameWidth, profile.videoFrameHeight) : null;
-        return shaped == null ? new android.util.Size(profile.videoFrameWidth, profile.videoFrameHeight)
-                : new android.util.Size(shaped.x, shaped.y);
+        List<Point> videoSizes = outputRatio() > 0 ? listedVideoSizes() : null;
+        Point shaped = videoSizes == null ? null
+                : shapedVideoSize(videoSizes, profile.videoFrameWidth, profile.videoFrameHeight);
+        return shaped == null ? new Size(profile.videoFrameWidth, profile.videoFrameHeight)
+                : new Size(shaped.x, shaped.y);
     }
 
-    private CamcorderProfile chooseProfile(CameraView.Quality quality) {
+    /**
+     * The open camera's own profile for a quality, stepping down to the next it has. See
+     * {@link #chooseProfile()}.
+     */
+    @NonNull
+    private CamcorderProfile chooseProfile(@NonNull CameraView.Quality quality) {
         switch (quality) {
             case MAX:
                 if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_HIGH)) {

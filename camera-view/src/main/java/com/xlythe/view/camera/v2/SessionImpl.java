@@ -983,7 +983,9 @@ abstract class SessionImpl implements Camera2Module.Session {
             return chooseSize(choices, recommendedSize, getQuality());
         }
 
-        Size chooseSize(List<Size> choices, Size recommendedSize, CameraView.Quality quality) {
+        /** The size of the choices to stream at for a quality, as {@link #chooseSize} chooses. */
+        Size chooseSize(List<Size> choices, Size recommendedSize,
+                @NonNull CameraView.Quality quality) {
             if (choices == null || choices.isEmpty()) {
                 Log.e(TAG, "No available sizes to choose from");
                 throw new IllegalStateException("No available sizes to choose from");

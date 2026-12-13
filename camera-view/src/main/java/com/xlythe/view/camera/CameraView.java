@@ -2637,9 +2637,17 @@ public class CameraView extends FrameLayout {
     }
 
     /**
-     * The video size selected before recording, in sensor order, or null while closed or
-     * unavailable. Query again after changing lens, aspect ratio, frame rate or HDR.
-     * A device may negotiate a different size at bind time.
+     * The size a recording at a quality would be made at on this camera now, for a settings
+     * sheet that names each quality by what it gives here, such as 4K or 1080p. Qualities that
+     * give the same size on this camera return equal sizes.
+     *
+     * <p>The width is the longer side, as the camera's sensor sees the frame, before the file is
+     * turned upright and before a recording that matches the view's shape is cropped to it. The
+     * size follows the lens, {@link #setAspectRatio}, HDR, slow motion and a camera streaming
+     * beside this one, so ask again after changing any of them.</p>
+     *
+     * @return the size, or null while the camera is not open, or where this camera would refuse
+     *     to record, such as at a slow-motion rate it does not have
      */
     @MainThread
     @RequiresApi(21)

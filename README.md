@@ -650,6 +650,14 @@ val settings = rememberCameraSettings {
 ```
 `CameraState.supportedVideoFrameRates` and `supportedVideoCodecs` say what the camera offers.
 
+getVideoSize says what each quality records at on the open camera, so a quality picker can name
+it (4K, 1080p) and show one chip for qualities that give the same size. Its width is the longer
+side; ask again after a lens switch or a new aspect ratio.
+```java
+Size high = mCameraView.getVideoSize(CameraView.Quality.HIGH); // 1920x1080, or null if closed
+```
+In Compose, `controller.getVideoSize(Quality.HIGH)`.
+
 ### Sound
 Recordings take their sound from the microphone facing the camera unless you pick another input:
 getAudioInputs lists the built-in microphones and whatever is plugged in or paired, such as a USB

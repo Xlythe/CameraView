@@ -4767,7 +4767,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return DynamicRange.SDR;
     }
 
+    /**
+     * The size a recording's selector would settle on, as {@link #createRecorder} builds it: the
+     * first quality in its order that the camera records in the recording's dynamic range, no
+     * higher than FHD beside another camera. In 4:3, CameraX binds a 4:3 size of the camera's own
+     * whose height is in that quality's span, stepping down where the camera has none.
+     */
     @Override
+    @MainThread
     @Nullable
     public Size getVideoSize(@NonNull CameraView.Quality quality) {
         if (mActiveCamera == null) return null;
@@ -4777,14 +4784,86 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     slowMotionRanges(), getSlowMotionFrameRate(), quality);
             return choice == null ? null : QualitySelector.getResolution(info, choice.mQuality);
         }
-        androidx.camera.video.VideoCapabilities caps = Recorder.getVideoCapabilities(info);
+        VideoCapabilities capabilities = Recorder.getVideoCapabilities(info);
         DynamicRange range = getTimeLapseSpeed() > 1 ? DynamicRange.SDR : recordingRange(info);
-        List<Quality> supported = caps.getSupportedQualities(range);
-        if (supported.isEmpty()) return null;
-        for (Quality candidate : videoQualityPriority(mBesideOthers ? CameraView.Quality.HIGH : quality)) {
-            if (supported.contains(candidate)) return QualitySelector.getResolution(info, candidate);
+        List<Quality> supported = capabilities.getSupportedQualities(range);
+        List<Quality> order = selectorOrder(mBesideOthers
+                ? Collections.singletonList(Quality.FHD)
+                : videoQualityPriority(quality));
+        if (recorderAspectRatio() == AspectRatio.RATIO_4_3) {
+            StreamConfigurationMap map = Camera2CameraInfo.from(info).getCameraCharacteristic(
+                    CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            Size[] sizes = map == null ? null : map.getOutputSizes(SurfaceTexture.class);
+            for (Quality candidate : order) {
+                Size size = sizes == null || !supported.contains(candidate)
+                        ? null : largestFourByThree(sizes, candidate);
+                if (size != null) return size;
+            }
+            return null;
         }
-        return QualitySelector.getResolution(info, supported.get(supported.size() - 1));
+        for (Quality candidate : order) {
+            if (supported.contains(candidate)) {
+                return QualitySelector.getResolution(info, candidate);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The qualities a selector from {@code priorities} tries, in order: those, then, as
+     * {@link FallbackStrategy#lowerQualityOrHigherThan} the last of them, each lower one and then
+     * each higher one.
+     */
+    @NonNull
+    @VisibleForTesting
+    static List<Quality> selectorOrder(@NonNull List<Quality> priorities) {
+        List<Quality> all =
+                Arrays.asList(Quality.UHD, Quality.QHD, Quality.FHD, Quality.HD, Quality.SD);
+        List<Quality> order = new ArrayList<>(priorities);
+        int lowest = all.indexOf(priorities.get(priorities.size() - 1));
+        for (int i = lowest + 1; i < all.size(); i++) {
+            if (!order.contains(all.get(i))) order.add(all.get(i));
+        }
+        for (int i = lowest - 1; i >= 0; i--) {
+            if (!order.contains(all.get(i))) order.add(all.get(i));
+        }
+        return order;
+    }
+
+    /**
+     * The camera's largest 4:3 size whose height is in a quality's span, as CameraX groups sizes
+     * by quality for each shape, or null where it has none.
+     */
+    @Nullable
+    private static Size largestFourByThree(@NonNull Size[] sizes, @NonNull Quality quality) {
+        int low;
+        int high;
+        if (quality == Quality.UHD) {
+            low = 2160;
+            high = 4319;
+        } else if (quality == Quality.QHD) {
+            low = 1440;
+            high = 2159;
+        } else if (quality == Quality.FHD) {
+            low = 1080;
+            high = 1439;
+        } else if (quality == Quality.HD) {
+            low = 720;
+            high = 1079;
+        } else {
+            low = 241;
+            high = 719;
+        }
+        Size best = null;
+        for (Size size : sizes) {
+            int longSide = Math.max(size.getWidth(), size.getHeight());
+            int shortSide = Math.min(size.getWidth(), size.getHeight());
+            if (shortSide < low || shortSide > high || longSide * 3 != shortSide * 4) continue;
+            if (best == null || longSide * shortSide > best.getWidth() * best.getHeight()) {
+                best = size;
+            }
+        }
+        return best;
     }
 
     @NonNull private QualitySelector createQualitySelector() {
