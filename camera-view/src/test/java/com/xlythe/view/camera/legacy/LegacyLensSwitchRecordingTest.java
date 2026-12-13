@@ -15,6 +15,7 @@ import android.net.Uri;
 import androidx.annotation.NonNull;
 
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.CaptureResultsAccess;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
 
@@ -148,16 +149,14 @@ public class LegacyLensSwitchRecordingTest {
     }
 
     /**
-     * Waits for the recording to be reported. Its motion track is written on a thread of its own,
-     * and the report comes back to the main thread after.
+     * Waits for the recording to be reported, and for whatever waited on the report. Its motion
+     * track is written on a thread of its own, and the report comes back to the main thread
+     * after, by way of the reporting thread.
      */
-    private void awaitReport() throws InterruptedException {
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (!reported.get() && System.currentTimeMillis() < deadline) {
-            idle();
-            Thread.sleep(10);
-        }
+    private void awaitReport() throws Exception {
+        CaptureResultsAccess.idleUntil(LegacyLensSwitchRecordingTest::idle, reported::get);
         assertTrue("the recording was never reported", reported.get());
+        CaptureResultsAccess.awaitReports();
         idle();
     }
 

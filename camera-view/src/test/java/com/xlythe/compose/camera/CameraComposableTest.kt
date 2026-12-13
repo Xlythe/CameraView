@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.CaptureResultsAccess
 import com.xlythe.view.camera.CaptureDelivery
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
 import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager
@@ -1239,7 +1240,10 @@ class CameraComposableTest {
         assertEquals(CameraView.LensFacing.BACK, requireCameraView().lensFacing)
 
         camera.stopRecording()
-        compose.waitForIdle()
+        // The recording is filed and reported off the main thread before the switch.
+        CaptureResultsAccess.idleUntil({ compose.waitForIdle() }) {
+            requireCameraView().lensFacing == CameraView.LensFacing.FRONT
+        }
         assertEquals(CameraView.LensFacing.FRONT, requireCameraView().lensFacing)
     }
 

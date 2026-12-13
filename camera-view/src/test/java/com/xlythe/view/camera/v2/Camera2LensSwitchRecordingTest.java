@@ -9,6 +9,7 @@ import android.Manifest;
 import android.app.Application;
 
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.CaptureResultsAccess;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
@@ -132,9 +133,15 @@ public class Camera2LensSwitchRecordingTest {
         assertTrue("the recording should have started", cameraView.isRecording());
     }
 
-    private void stop() {
+    /**
+     * Stops the recording and waits for its report, which comes back to the main thread from the
+     * reporting thread, and for whatever waited on it.
+     */
+    private void stop() throws Exception {
         cameraView.stopRecording();
         FakeCamera2.idleMainLooper();
         assertFalse(cameraView.isRecording());
+        CaptureResultsAccess.awaitReports();
+        FakeCamera2.idleMainLooper();
     }
 }
