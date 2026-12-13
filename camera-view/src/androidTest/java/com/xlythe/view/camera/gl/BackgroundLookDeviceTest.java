@@ -149,9 +149,10 @@ public class BackgroundLookDeviceTest {
             mReplacer.setMask(new SegmentationMask(confidence, 3, 3, false, TIMESTAMP_NANOS));
             GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 8);
             int[] odd = draw(frame);
-            assertEquals("left column is still the subject", Color.red(plain[0]),
-                    Color.red(odd[0]), 2);
-            assertEquals("right column is still the background", 0, Color.red(odd[SIZE - 1]), 2);
+            // The earlier 4:3 mask is cropped and interpolated at the first pixel.
+            // Check the two ends of this square mask directly against their own colors.
+            assertTrue("left column is the red subject", Color.red(odd[0]) > 240);
+            assertEquals("right column is the black background", 0, Color.red(odd[SIZE - 1]), 2);
             int[] alignment = new int[1];
             GLES20.glGetIntegerv(GLES20.GL_UNPACK_ALIGNMENT, alignment, 0);
             assertEquals("preserve the caller's unpack alignment", 8, alignment[0]);
