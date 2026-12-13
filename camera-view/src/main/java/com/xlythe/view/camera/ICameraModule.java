@@ -1576,7 +1576,7 @@ public abstract class ICameraModule {
      */
     private static long motionEndNs(@NonNull PictureExposure exposure, long fileExposureNs) {
         return exposure.startNs + exposureNs(exposure, fileExposureNs) + exposure.skewNs
-                + FrameMotion.BRACKET_NS;
+                + FrameMotion.MARGIN_NS;
     }
 
     /** Now, on the elapsed-realtime clock, in nanoseconds. */
