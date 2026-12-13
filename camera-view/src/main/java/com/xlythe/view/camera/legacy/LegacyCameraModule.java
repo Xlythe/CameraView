@@ -2498,7 +2498,7 @@ public class LegacyCameraModule extends ICameraModule {
         }
         // The old API numbers the cameras as camera2 names them, which is how this module's
         // cameras are recorded as open beside others' too.
-        return streamTogether(getContext(), String.valueOf(mine), String.valueOf(theirs));
+        return Concurrency.streamTogether(getContext(), String.valueOf(mine), String.valueOf(theirs));
     }
 
     /** The first camera facing that way, as setLensFacing() picks it, or -1 if there is none. */
@@ -2514,24 +2514,33 @@ public class LegacyCameraModule extends ICameraModule {
         return -1;
     }
 
-    /** Whether one of the device's concurrent sets holds both cameras. */
+    /**
+     * Asks the camera service which cameras stream together. A class of its own, because a
+     * class that catches CameraAccessException fails to load before API 19.
+     */
     @RequiresApi(30)
-    private static boolean streamTogether(@NonNull Context context, @NonNull String mine,
-            @NonNull String theirs) {
-        CameraManager manager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
-        if (manager == null) {
+    private static final class Concurrency {
+        private Concurrency() {}
+
+        /** Whether one of the device's concurrent sets holds both cameras. */
+        static boolean streamTogether(@NonNull Context context, @NonNull String mine,
+                @NonNull String theirs) {
+            CameraManager manager =
+                    (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
+            if (manager == null) {
+                return false;
+            }
+            try {
+                for (Set<String> set : manager.getConcurrentCameraIds()) {
+                    if (set.contains(mine) && set.contains(theirs)) {
+                        return true;
+                    }
+                }
+            } catch (CameraAccessException | RuntimeException e) {
+                Log.w(TAG, "Unable to ask which cameras can stream together", e);
+            }
             return false;
         }
-        try {
-            for (Set<String> set : manager.getConcurrentCameraIds()) {
-                if (set.contains(mine) && set.contains(theirs)) {
-                    return true;
-                }
-            }
-        } catch (CameraAccessException | RuntimeException e) {
-            Log.w(TAG, "Unable to ask which cameras can stream together", e);
-        }
-        return false;
     }
 
     @Override
