@@ -53,11 +53,15 @@ kotlin {
                 // the build's.
                 implementation 'org.jetbrains.compose.runtime:runtime:1.10.3'
                 implementation 'org.jetbrains.compose.foundation:foundation:1.10.3'
+                // The version Compose Multiplatform 1.10.3 already brings, named because the
+                // session's own code uses it.
+                implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0'
             }
         }
         commonTest {
             dependencies {
                 implementation 'org.jetbrains.kotlin:kotlin-test'
+                implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0'
                 implementation 'org.jetbrains.compose.ui:ui-test:1.10.3'
             }
         }
