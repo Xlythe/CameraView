@@ -16,6 +16,8 @@ import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
 import android.graphics.YuvImage;
 import android.hardware.Camera;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraManager;
 import android.location.Location;
 import android.media.AudioDeviceInfo;
 import android.media.CamcorderProfile;
@@ -2474,6 +2476,62 @@ public class LegacyCameraModule extends ICameraModule {
      */
     private boolean isOpenOrOpening() {
         return getView().isOpen() || mBusyRetry.isPending();
+    }
+
+    /**
+     * True from API 30 where the device lists this view's camera and the one a view set to
+     * {@code other} would open as a set that streams together. The old API opens the second
+     * camera as it opens any, the camera service deciding, and a recording inset asks only for
+     * its preview.
+     */
+    @MainThread
+    @Override
+    public boolean canPreviewBesideRecording(@NonNull CameraView.LensFacing other) {
+        if (Build.VERSION.SDK_INT < 30 || other == CameraView.LensFacing.EXTERNAL) {
+            return false;
+        }
+        int theirs = cameraFacing(other == CameraView.LensFacing.FRONT
+                ? Camera.CameraInfo.CAMERA_FACING_FRONT : Camera.CameraInfo.CAMERA_FACING_BACK);
+        int mine = getActiveCamera();
+        if (theirs < 0 || theirs == mine) {
+            return false;
+        }
+        // The old API numbers the cameras as camera2 names them, which is how this module's
+        // cameras are recorded as open beside others' too.
+        return streamTogether(getContext(), String.valueOf(mine), String.valueOf(theirs));
+    }
+
+    /** The first camera facing that way, as setLensFacing() picks it, or -1 if there is none. */
+    private static int cameraFacing(int facing) {
+        int numberOfCameras = Camera.getNumberOfCameras();
+        for (int i = 0; i < numberOfCameras; i++) {
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            Camera.getCameraInfo(i, info);
+            if (info.facing == facing) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Whether one of the device's concurrent sets holds both cameras. */
+    @RequiresApi(30)
+    private static boolean streamTogether(@NonNull Context context, @NonNull String mine,
+            @NonNull String theirs) {
+        CameraManager manager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
+        if (manager == null) {
+            return false;
+        }
+        try {
+            for (Set<String> set : manager.getConcurrentCameraIds()) {
+                if (set.contains(mine) && set.contains(theirs)) {
+                    return true;
+                }
+            }
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.w(TAG, "Unable to ask which cameras can stream together", e);
+        }
+        return false;
     }
 
     @Override
