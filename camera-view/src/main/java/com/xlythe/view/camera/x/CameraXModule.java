@@ -1329,8 +1329,42 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 Log.w(TAG, "The phone maker's photo modes are unavailable", error);
                 return;
             }
-            future.addListener(() -> onExtensionsManagerReady(future), mMainExecutor);
+            future.addListener(() -> {
+                askForPhotoModes(future);
+                mMainExecutor.execute(() -> onExtensionsManagerReady(future));
+            }, CHARACTERISTICS_EXECUTOR);
         });
+    }
+
+    /**
+     * Asks which photo modes each lens has, as publishSnapshot does, so CameraX reads each
+     * camera's extension characteristics here and keeps them. Starting up, CameraX stops reading
+     * at the first camera that has a mode, and publishSnapshot runs on the main thread, where a
+     * camera it hadn't read yet costs a call to the camera service.
+     */
+    @WorkerThread
+    private static void askForPhotoModes(@NonNull ListenableFuture<ExtensionsManager> future) {
+        ExtensionsManager extensionsManager;
+        try {
+            extensionsManager = future.get();
+        } catch (ExecutionException | RuntimeException error) {
+            // onExtensionsManagerReady reports it.
+            return;
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        for (int lensFacing : new int[] {
+                CameraSelector.LENS_FACING_BACK, CameraSelector.LENS_FACING_FRONT}) {
+            for (int photoMode : OWN_PHOTO_MODES) {
+                try {
+                    extensionsManager.isExtensionAvailable(
+                            selectorFor(lensFacing), toExtensionMode(photoMode));
+                } catch (RuntimeException error) {
+                    if (DEBUG) Log.d(TAG, "Camera cannot list its photo modes", error);
+                }
+            }
+        }
     }
 
     /** Puts the phone maker's photo modes to use, once CameraX has said which there are. */

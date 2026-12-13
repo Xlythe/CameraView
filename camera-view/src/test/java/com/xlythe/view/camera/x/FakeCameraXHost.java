@@ -14,6 +14,7 @@ import androidx.camera.camera2.impl.DisplayInfoManager;
 import androidx.camera.core.CameraXConfig;
 import androidx.camera.core.ExperimentalRetryPolicy;
 import androidx.camera.core.RetryPolicy;
+import androidx.camera.extensions.ExtensionsManager;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.camera.video.internal.utils.CodecUtil;
 
@@ -27,6 +28,7 @@ import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowPackageManager;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -289,6 +291,14 @@ public final class FakeCameraXHost {
         // waits on a clock Robolectric holds still. Dropping the lookup makes the next start find
         // the current test's display.
         DisplayInfoManager.Companion.releaseInstance();
+        // ExtensionsManager is a process singleton that keeps the cameras, and whether any of
+        // them had photo modes, from whichever test made it. Each test starts without one, so it
+        // finds the photo modes its own cameras list.
+        ExtensionsManager extensions =
+                ReflectionHelpers.getStaticField(ExtensionsManager.class, "sExtensionsManager");
+        if (extensions != null) {
+            awaitDone(extensions.shutdown());
+        }
         sConfigured = false;
     }
 
