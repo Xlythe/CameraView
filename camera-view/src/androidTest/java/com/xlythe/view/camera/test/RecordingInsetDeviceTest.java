@@ -256,10 +256,6 @@ public final class RecordingInsetDeviceTest {
         awaitOpen(pair.back);
         Assume.assumeTrue("this device has no front camera",
                 onMain(() -> pair.back.hasCamera(CameraView.LensFacing.FRONT)));
-        boolean together = onMain(() -> pair.back.canStreamWith(CameraView.LensFacing.FRONT));
-        Log.i(TAG, mBackend + ": canStreamWith(FRONT) is " + together);
-        Assume.assumeTrue(mBackend + " does not stream the front camera beside the back one",
-                together);
         scenario.onActivity(activity -> {
             CameraView front = new CameraView(activity);
             pair.front = front;
@@ -272,6 +268,10 @@ public final class RecordingInsetDeviceTest {
             front.open();
         });
         awaitOpen(pair.front);
+        boolean supported = onMain(() -> pair.back.isRecordingInsetSupported(pair.front));
+        Log.i(TAG, mBackend + ": isRecordingInsetSupported(front) is " + supported);
+        Assume.assumeTrue(mBackend + " can't record the front camera into the back one here",
+                supported);
         return pair;
     }
 

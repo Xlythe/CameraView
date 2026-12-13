@@ -6227,8 +6227,8 @@ public class CameraView extends FrameLayout {
 
     /**
      * Whether {@link #setRecordingInset} can draw the other view's camera into this one's
-     * recordings now. Both cameras must be open and streaming side by side, which
-     * {@link #canStreamWith} says of the other view's lens, and this view must draw its frames,
+     * recordings now. Both cameras must be open, with the device able to preview the other
+     * camera while this one records, and this view must draw its frames,
      * which {@link #isFrameEffectSupported()} says, with no {@link #setFrameRenderer renderer},
      * face mask or camera texture provider of the app's in the way. A view can't inset itself,
      * nor a view that insets this one.
@@ -6240,7 +6240,7 @@ public class CameraView extends FrameLayout {
                 && isFrameEffectSupported()
                 && (renderer == null || renderer == mInset)
                 && getCameraTextureProvider() == null
-                && canStreamWith(other.getLensFacing());
+                && mCameraModule.canPreviewBesideRecording(other.getLensFacing());
     }
 
     /**

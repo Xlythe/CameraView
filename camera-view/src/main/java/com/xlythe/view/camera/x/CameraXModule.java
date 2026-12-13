@@ -1631,6 +1631,58 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return false;
     }
 
+    /**
+     * True where CameraX lists this view's camera and one facing the other way as a concurrent
+     * set. The two then bind together, each with its own effects, and only a second recording
+     * would end this one.
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @MainThread
+    @Override public boolean canPreviewBesideRecording(@NonNull CameraView.LensFacing other) {
+        ProcessCameraProvider provider = mCameraProvider;
+        Camera camera = mActiveCamera;
+        if (provider == null || camera == null || other == CameraView.LensFacing.EXTERNAL) {
+            return false;
+        }
+        try {
+            String mine = Camera2CameraInfo.from(camera.getCameraInfo()).getCameraId();
+            List<Map<String, Integer>> sets = new ArrayList<>();
+            for (List<CameraInfo> infos : provider.getAvailableConcurrentCameraInfos()) {
+                Map<String, Integer> set = new HashMap<>();
+                for (CameraInfo info : infos) {
+                    set.put(Camera2CameraInfo.from(info).getCameraId(), info.getLensFacing());
+                }
+                sets.add(set);
+            }
+            return holdsPair(sets, mine, other == CameraView.LensFacing.FRONT
+                    ? CameraSelector.LENS_FACING_FRONT : CameraSelector.LENS_FACING_BACK);
+        } catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "Unable to ask which cameras can stream together", error);
+            return false;
+        }
+    }
+
+    /**
+     * Whether one of the concurrent sets, each from camera2 id to CameraX lens facing, holds the
+     * camera {@code mine} and another facing {@code facing}.
+     */
+    @VisibleForTesting
+    static boolean holdsPair(@NonNull List<Map<String, Integer>> sets, @NonNull String mine,
+            int facing) {
+        for (Map<String, Integer> set : sets) {
+            Integer myFacing = set.get(mine);
+            if (myFacing == null || myFacing == facing) {
+                continue;
+            }
+            for (Map.Entry<String, Integer> camera : set.entrySet()) {
+                if (!camera.getKey().equals(mine) && camera.getValue() == facing) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     @SuppressLint("MissingPermission")
     @Override public void toggleCamera() {
         runOnMainThread(() -> {
