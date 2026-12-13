@@ -966,7 +966,8 @@ public class LegacyCameraModule extends ICameraModule {
         transformPreview(getWidth(), getHeight(), getPreviewWidth(), getPreviewHeight(), cameraOrientation);
         if (Build.VERSION.SDK_INT >= 21 && mEffect != null) {
             // Which way round a renderer's drawing goes turns with the preview.
-            mEffect.setShownOrientation(cameraOrientation, isUsingFrontFacingCamera());
+            mEffect.setShownOrientation(shownRotation(cameraOrientation),
+                    isUsingFrontFacingCamera());
         }
     }
 
@@ -1680,7 +1681,22 @@ public class LegacyCameraModule extends ICameraModule {
         }
         mEffect = effect;
         effect.show(mCamera, texture, getPreviewWidth(), getPreviewHeight(),
-                getRelativeCameraOrientation(), isUsingFrontFacingCamera());
+                shownRotation(getRelativeCameraOrientation()), isUsingFrontFacingCamera());
+    }
+
+    /**
+     * How far the camera's frame is turned clockwise to be shown before it is mirrored, from the
+     * display orientation the camera was given. The camera mirrors a front camera's frame before
+     * it turns it, so that turn runs the other way.
+     */
+    @VisibleForTesting
+    static int shownRotation(int displayOrientation, boolean frontFacing) {
+        return frontFacing ? (360 - displayOrientation) % 360 : displayOrientation;
+    }
+
+    /** {@link #shownRotation(int, boolean)} for the camera in use. */
+    private int shownRotation(int displayOrientation) {
+        return shownRotation(displayOrientation, isUsingFrontFacingCamera());
     }
 
     /** Stops the renderer, once the camera no longer writes into it. */

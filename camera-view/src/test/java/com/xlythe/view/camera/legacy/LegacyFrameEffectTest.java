@@ -237,6 +237,19 @@ public class LegacyFrameEffectTest {
         assertNotSame(cameraView.getSurfaceTexture(), previewTexture());
     }
 
+    /**
+     * A renderer draws a front camera's frames turned the other way from the display orientation
+     * the camera is given, since the camera mirrors that frame before it turns it.
+     */
+    @Test
+    public void aFrontCamerasFrameTurnsTheOtherWay() {
+        assertEquals(90, LegacyCameraModule.shownRotation(90, false));
+        assertEquals(270, LegacyCameraModule.shownRotation(90, true));
+        assertEquals(90, LegacyCameraModule.shownRotation(270, true));
+        assertEquals(0, LegacyCameraModule.shownRotation(0, true));
+        assertEquals(180, LegacyCameraModule.shownRotation(180, true));
+    }
+
     private void open() {
         module.open();
         ShadowLooper.shadowMainLooper().idle();
