@@ -48,6 +48,9 @@ kotlin {
     sourceSets {
         commonMain {
             dependencies {
+                // Files on every platform, for the media the module writes and reads. Its types
+                // stay inside the module: no public signature names one.
+                implementation 'com.squareup.okio:okio:3.18.2'
                 // An exact version, unlike camera-view's floors: a Compose Multiplatform release
                 // states the Kotlin it needs on iOS, and a newer one would need a newer Kotlin than
                 // the build's.
@@ -56,10 +59,6 @@ kotlin {
                 // The version Compose Multiplatform 1.10.3 already brings, named because this
                 // module's own code uses it.
                 implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0'
-                // Files on every platform, for media written and read. Inside the module only: its
-                // types appear in no public signature. 3.16.0 is built with Kotlin 2.2, which the
-                // build's Kotlin/Native can read; later releases are built with 2.2.20 and up.
-                implementation 'com.squareup.okio:okio:3.16.0'
             }
         }
         commonTest {
