@@ -57,6 +57,15 @@ jobs:
           gradle --no-daemon --stacktrace
           :camera-view:apiCheck
           :compat-fixture:compileReleaseKotlin
+      # camera-compose's common, Android and desktop targets. Its iOS targets build only on macOS,
+      # which CI doesn't run, so a change builds and tests them on a Mac and says so in its PR.
+      - name: Verify the multiplatform module
+        run: >-
+          gradle --no-daemon --stacktrace
+          :camera-compose:lint
+          :camera-compose:compileCommonMainKotlinMetadata
+          :camera-compose:testAndroidHostTest
+          :camera-compose:desktopTest
       # The core build is held at its minSdk by lint for its own code and by verifyCoreMinSdk for
       # what it depends on.
       - name: Verify the core build
