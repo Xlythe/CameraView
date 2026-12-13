@@ -8,6 +8,7 @@ and what each platform is to support.
 
 - [The Android baseline](#the-android-baseline)
 - [The shared module](#the-shared-module)
+- [Cameras and sessions](#cameras-and-sessions)
 - [The Compose API today](#the-compose-api-today)
 - [Capability matrix](#capability-matrix)
 
@@ -70,6 +71,29 @@ too. Compose Multiplatform is pinned at 1.10.3, the newest whose iOS libraries t
 read: 1.11 needs Kotlin 2.3 for iOS, and 1.13 needs 2.4. A newer Compose Multiplatform needs a
 newer Kotlin on the root classpath, which recompiles camera-view and raises the Kotlin its users
 need.
+
+
+Cameras and sessions
+--------------------
+What every platform reports about its cameras, in `commonMain` (#601):
+
+- **Discovery.** `CameraInfo` lists a camera's `CameraId`, which stays the same across launches
+  and reconnects, its facing, its lenses and its formats. A camera made of several lenses is one
+  camera; its lenses' zoom ratios count from its main lens, at 1, as Android's do.
+- **Capabilities.** `CameraCapabilities` belong to the open camera's combination: the camera, its
+  format and what runs beside it. Each is a `Capability`: `Supported`, with its range where it has
+  one; `Unsupported` where the device can't; `NotImplemented` where this library doesn't yet on
+  that platform; or `Unavailable`, for a permission, an interruption or the combination.
+- **Session state.** `CameraSessionState` is `Closed`, `Opening`, `Open`, `Interrupted` or
+  `Failed`, with a typed `CameraFailure`.
+
+Each platform implements the internal `CameraProvider`, which only reports: it lists cameras and
+permissions, and opens a camera with callbacks from any thread. The common `CameraSession` keeps
+the state. It gives up an open whose caller is cancelled, closes a camera that opens after it was
+given up, ignores callbacks for an open it has left, and releases each opened camera exactly once.
+It also fails a camera that leaves the system's list or loses its permission, and marks sound
+`Unavailable` without the microphone permission. A fake provider in `commonTest` holds every
+platform to that.
 
 
 The Compose API today
