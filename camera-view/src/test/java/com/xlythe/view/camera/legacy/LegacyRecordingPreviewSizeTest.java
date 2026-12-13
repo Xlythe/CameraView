@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.legacy;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
@@ -40,11 +41,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The preview size a recording starts at on the old camera API. A camera that lists no video
- * sizes records its preview frames, so its preview has to be at the recording's size when the
- * recorder takes the camera, and the size may only change while the preview is stopped. The
- * API 21 and 22 emulators' cameras are such cameras: left at another size, their recordings got
- * no frames or crashed the media server.
+ * The preview size around a recording on the old camera API. A camera that lists no video sizes
+ * records its preview frames, so its preview has to be at the recording's size when the recorder
+ * takes the camera, and the size may only change while the preview is stopped. The API 21 and 22
+ * emulators' cameras are such cameras: left at another size, their recordings got no frames or
+ * crashed the media server. Once the recording is over, the preview and the picture size go back.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(minSdk = 21, shadows = {
@@ -56,8 +57,14 @@ public class LegacyRecordingPreviewSizeTest {
     /** The camera's id, its sensor a quarter turn from the portrait display. */
     private static final int BACK = 0;
 
-    /** The sizes the camera previews and takes pictures at, as the API 22 emulator's front lens. */
-    private static final int[][] SIZES = {{640, 480}, {352, 288}, {320, 240}};
+    /** The sizes the API 22 emulator's front lens previews and takes pictures at. */
+    private static final int[][] EMULATOR_SIZES = {{640, 480}, {352, 288}, {320, 240}};
+
+    /** Preview sizes of two shapes: 4:3 for a landscape view, and 16:9 for a 720p recording. */
+    private static final int[][] TWO_SHAPED_PREVIEWS = {{640, 480}, {1280, 720}, {320, 240}};
+
+    /** A picture size in each of those shapes. */
+    private static final int[][] TWO_SHAPED_PICTURES = {{1280, 960}, {1280, 720}};
 
     @Rule
     public final TemporaryFolder folder = new TemporaryFolder();
@@ -113,18 +120,26 @@ public class LegacyRecordingPreviewSizeTest {
         }
     }
 
-    /** A recorder that notes the camera's preview size as it starts. */
+    /** A recorder that notes the camera's sizes as it starts, and can refuse to start. */
     @Implements(MediaRecorder.class)
     public static class ShadowCameraReadingMediaRecorder extends ShadowMediaRecorder {
         /** The camera being recorded through. */
         @Nullable private static Camera sCamera;
 
-        /** The camera's preview size when the recorder started, or null if it hasn't. */
+        /** The camera's preview size when the recorder last started, or null if it hasn't. */
         @Nullable private static String sPreviewSizeAtStart;
+
+        /** The camera's picture size when the recorder last started, or null if it hasn't. */
+        @Nullable private static String sPictureSizeAtStart;
+
+        /** Whether start() throws, as it does for a camera the recorder can't use. */
+        private static boolean sStartFails;
 
         static void forget() {
             sCamera = null;
             sPreviewSizeAtStart = null;
+            sPictureSizeAtStart = null;
+            sStartFails = false;
         }
 
         @Implementation
@@ -137,9 +152,14 @@ public class LegacyRecordingPreviewSizeTest {
         @Implementation
         @Override
         protected void start() {
+            if (sStartFails) {
+                throw new IllegalStateException("start failed");
+            }
             super.start();
             if (sCamera != null) {
-                sPreviewSizeAtStart = describe(sCamera.getParameters().getPreviewSize());
+                Camera.Parameters parameters = sCamera.getParameters();
+                sPreviewSizeAtStart = describe(parameters.getPreviewSize());
+                sPictureSizeAtStart = describe(parameters.getPictureSize());
             }
         }
     }
@@ -157,14 +177,7 @@ public class LegacyRecordingPreviewSizeTest {
         info.canDisableShutterSound = true;
         ShadowCamera.addCameraInfo(BACK, info);
         // The emulator's only profile size, smaller than the preview the view is given.
-        for (int quality : new int[] {CamcorderProfile.QUALITY_LOW,
-                CamcorderProfile.QUALITY_HIGH}) {
-            ShadowCamcorderProfile.addProfile(BACK, quality,
-                    ShadowCamcorderProfile.createProfile(30, quality,
-                            MediaRecorder.OutputFormat.MPEG_4,
-                            MediaRecorder.VideoEncoder.MPEG_4_SP, 128_000, 15, 320, 240,
-                            MediaRecorder.AudioEncoder.AMR_NB, 12_200, 8_000, 1));
-        }
+        addProfiles(320, 240);
         cameraView = new TestCameraView(context);
         cameraView.layout(0, 0, 480, 640);
         module = new LegacyCameraModule(cameraView);
@@ -184,7 +197,7 @@ public class LegacyRecordingPreviewSizeTest {
      */
     @Test
     public void aCameraThatListsNoVideoSizesPreviewsAtTheRecordingsSize() throws Exception {
-        listSizes(null);
+        listSizes(EMULATOR_SIZES, EMULATOR_SIZES, null);
         module.open();
         assertEquals("the view's preview", "640x480", previewSize());
 
@@ -198,7 +211,7 @@ public class LegacyRecordingPreviewSizeTest {
     /** A camera with video sizes of its own records apart from its preview, which stays. */
     @Test
     public void aCameraThatListsVideoSizesKeepsItsPreview() throws Exception {
-        listSizes("640x480,352x288,320x240");
+        listSizes(EMULATOR_SIZES, EMULATOR_SIZES, "640x480,352x288,320x240");
         module.open();
 
         module.startRecording(folder.newFile("video.mp4"));
@@ -208,12 +221,55 @@ public class LegacyRecordingPreviewSizeTest {
     }
 
     /**
-     * Frames read after the recording are read at the size the preview moved to, not the one
-     * it opened at.
+     * Once a recording stops, the preview is back at its own size, and the picture size that
+     * followed the recording's shape is back too, recording after recording.
      */
     @Test
-    public void framesReadAfterTheRecordingHaveThePreviewsNewSize() throws Exception {
-        listSizes(null);
+    public void thePreviewAndPictureSizesGoBackAfterEachRecording() throws Exception {
+        addProfiles(1280, 720);
+        listSizes(TWO_SHAPED_PREVIEWS, TWO_SHAPED_PICTURES, null);
+        // A landscape view, which 640x480 covers as it stands.
+        cameraView.layout(0, 0, 640, 480);
+        module.open();
+        String preview = previewSize();
+        String picture = pictureSize();
+        assertEquals("the view's preview", "640x480", preview);
+        assertEquals("the preview's shape", "1280x960", picture);
+
+        for (int i = 1; i <= 2; i++) {
+            module.startRecording(folder.newFile("video" + i + ".mp4"));
+            assertEquals("1280x720", ShadowCameraReadingMediaRecorder.sPreviewSizeAtStart);
+            assertEquals("1280x720", ShadowCameraReadingMediaRecorder.sPictureSizeAtStart);
+            module.stopRecording();
+            module.onVideoReported();
+
+            assertEquals("preview after recording " + i, preview, previewSize());
+            assertEquals("picture after recording " + i, picture, pictureSize());
+        }
+        assertEquals(0, ShadowSizeCheckingCamera.sChangesWhilePreviewing);
+    }
+
+    /** A recorder that won't start gives the preview back at its own size at once. */
+    @Test
+    public void aRecorderThatWontStartGivesThePreviewBack() throws Exception {
+        listSizes(EMULATOR_SIZES, EMULATOR_SIZES, null);
+        module.open();
+        ShadowCameraReadingMediaRecorder.sStartFails = true;
+
+        module.startRecording(folder.newFile("video.mp4"));
+
+        assertFalse(module.isRecording());
+        assertEquals("640x480", previewSize());
+        assertEquals(0, ShadowSizeCheckingCamera.sChangesWhilePreviewing);
+    }
+
+    /**
+     * Frames read after the recording are read at the preview's own size again, not the size
+     * the recording moved it to.
+     */
+    @Test
+    public void framesReadAfterTheRecordingHaveThePreviewsOwnSize() throws Exception {
+        listSizes(EMULATOR_SIZES, EMULATOR_SIZES, null);
         module.open();
         List<String> sizes = new ArrayList<>();
         module.setPreviewFrameListener(
@@ -223,9 +279,21 @@ public class LegacyRecordingPreviewSizeTest {
         module.onVideoReported();
 
         Camera camera = ReflectionHelpers.getField(module, "mCamera");
-        Shadows.shadowOf(camera).invokePreviewCallback(new byte[320 * 240 * 3 / 2]);
+        Shadows.shadowOf(camera).invokePreviewCallback(new byte[640 * 480 * 3 / 2]);
 
-        assertEquals("[320x240]", sizes.toString());
+        assertEquals("[640x480]", sizes.toString());
+    }
+
+    /** Gives the camera one recording size, at the qualities the module asks for. */
+    private static void addProfiles(int width, int height) {
+        for (int quality : new int[] {CamcorderProfile.QUALITY_LOW,
+                CamcorderProfile.QUALITY_HIGH}) {
+            ShadowCamcorderProfile.addProfile(BACK, quality,
+                    ShadowCamcorderProfile.createProfile(30, quality,
+                            MediaRecorder.OutputFormat.MPEG_4,
+                            MediaRecorder.VideoEncoder.MPEG_4_SP, 128_000, 15, width, height,
+                            MediaRecorder.AudioEncoder.AMR_NB, 12_200, 8_000, 1));
+        }
     }
 
     /**
@@ -233,14 +301,17 @@ public class LegacyRecordingPreviewSizeTest {
      * Robolectric keeps one set of parameters for each camera id, so the module's camera opens
      * with them.
      */
-    private static void listSizes(@Nullable String videoSizes) {
+    private static void listSizes(@NonNull int[][] previews, @NonNull int[][] pictures,
+            @Nullable String videoSizes) {
         Camera camera = Camera.open(BACK);
         Camera.Parameters parameters = camera.getParameters();
         ShadowCamera.ShadowParameters shadow = Shadow.extract(parameters);
         shadow.initSupportedPreviewSizes();
-        StringBuilder listed = new StringBuilder();
-        for (int[] size : SIZES) {
+        for (int[] size : previews) {
             shadow.addSupportedPreviewSize(size[0], size[1]);
+        }
+        StringBuilder listed = new StringBuilder();
+        for (int[] size : pictures) {
             listed.append(listed.length() == 0 ? "" : ",").append(size[0]).append('x')
                     .append(size[1]);
         }
@@ -258,6 +329,13 @@ public class LegacyRecordingPreviewSizeTest {
     private String previewSize() {
         Camera camera = ReflectionHelpers.getField(module, "mCamera");
         return describe(camera.getParameters().getPreviewSize());
+    }
+
+    /** The module's camera's picture size, as WIDTHxHEIGHT. */
+    @NonNull
+    private String pictureSize() {
+        Camera camera = ReflectionHelpers.getField(module, "mCamera");
+        return describe(camera.getParameters().getPictureSize());
     }
 
     @NonNull
