@@ -5,9 +5,12 @@ import static org.junit.Assert.assertEquals;
 import android.content.Context;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
+import android.media.CamcorderProfile;
+import android.media.MediaRecorder;
 import android.util.Size;
 
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
 
 import org.junit.After;
 import org.junit.Before;
@@ -17,6 +20,8 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowBuild;
+import org.robolectric.shadows.ShadowCamcorderProfile;
 import org.robolectric.shadows.ShadowCamera;
 
 /**
@@ -128,6 +133,49 @@ public class LegacyPreviewSizeTest {
         module.open();
         ShadowCamera.ShadowParameters shadow = Shadow.extract(parameters);
         return new Size(shadow.getPreviewWidth(), shadow.getPreviewHeight());
+    }
+
+    /**
+     * The emulator's back camera crops each size differently, so where a recording takes the
+     * view's shape, its preview is the recording's own size, here the 720p profile's.
+     */
+    @Test
+    @Config(shadows = ShadowListingCamcorderProfile.class)
+    public void theEmulatorsBackCameraPreviewsAtTheRecordingsSize() {
+        ShadowBuild.setHardware("ranchu");
+        addProfiles(BACK);
+        Camera.Parameters parameters = listSizes(BACK, new int[][] {
+                {1280, 720}, {1440, 1080}, {1920, 1080}, {1920, 1440}, {4032, 3024}},
+                FOUR_BY_THREE_PICTURES);
+        module.setAspectRatio(CameraView.AspectRatio.VIEW);
+
+        assertEquals(new Size(1280, 720), openOn(720, 1280, parameters));
+    }
+
+    /** A phone's back camera previews at the size that covers the view, as before. */
+    @Test
+    @Config(shadows = ShadowListingCamcorderProfile.class)
+    public void aPhonesBackCameraPreviewsForTheViewWhateverItRecords() {
+        ShadowBuild.setHardware("qcom");
+        addProfiles(BACK);
+        Camera.Parameters parameters = listSizes(BACK, new int[][] {
+                {1280, 720}, {1440, 1080}, {1920, 1080}, {1920, 1440}, {4032, 3024}},
+                FOUR_BY_THREE_PICTURES);
+        module.setAspectRatio(CameraView.AspectRatio.VIEW);
+
+        assertEquals(new Size(1920, 1440), openOn(720, 1280, parameters));
+    }
+
+    /** Gives the camera a 720p recording profile and a low one, and none larger. */
+    private static void addProfiles(int cameraId) {
+        for (int quality : new int[] {CamcorderProfile.QUALITY_LOW,
+                CamcorderProfile.QUALITY_720P}) {
+            ShadowCamcorderProfile.addProfile(cameraId, quality,
+                    ShadowCamcorderProfile.createProfile(30, quality,
+                            MediaRecorder.OutputFormat.MPEG_4, MediaRecorder.VideoEncoder.H264,
+                            8_000_000, 30, 1280, 720, MediaRecorder.AudioEncoder.AAC, 96_000,
+                            44_100, 1));
+        }
     }
 
     /**

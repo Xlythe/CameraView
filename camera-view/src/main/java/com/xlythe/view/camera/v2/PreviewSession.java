@@ -219,11 +219,11 @@ class PreviewSession extends SessionImpl {
             // is a cropped one, showing less than the camera's frames do.
             Size view = mCameraView.viewSizeInFrame();
             List<Size> choices = getSizes(map);
-            // The emulator crops its back 16:9 output off centre relative to 4:3.
-            // Keep VIEW recordings and their previews in the same sensor crop.
+            // The emulator's back camera crops its 16:9 sizes off centre from its 4:3 ones, so a
+            // 4:3 preview shows a different part of the scene than a 16:9 recording of the view's
+            // shape does. A 16:9 preview there shows what the recording holds.
             if (mCameraView.matchesViewShape() && !mCameraView.isUsingFrontFacingCamera()
-                    && ("ranchu".equals(android.os.Build.HARDWARE)
-                    || "goldfish".equals(android.os.Build.HARDWARE))) {
+                    && ("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))) {
                 List<Size> wide = new ArrayList<>();
                 for (Size size : choices) {
                     if (size.getWidth() * 9 == size.getHeight() * 16) wide.add(size);
