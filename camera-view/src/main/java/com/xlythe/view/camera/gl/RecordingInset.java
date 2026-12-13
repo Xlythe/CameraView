@@ -5,7 +5,6 @@ import android.graphics.RectF;
 import android.opengl.GLES20;
 import android.opengl.GLUtils;
 import android.opengl.Matrix;
-import android.os.SystemClock;
 import android.view.TextureView;
 
 import androidx.annotation.AnyThread;
@@ -91,10 +90,10 @@ public final class RecordingInset implements FrameRenderer {
             return;
         }
         float scale = Math.min(1f, (float) MAX_READ_SIDE / Math.max(width, height));
-        long start = SystemClock.elapsedRealtimeNanos();
+        long start = System.nanoTime();
         Bitmap picture = preview.getBitmap(Math.max(1, Math.round(width * scale)),
                 Math.max(1, Math.round(height * scale)));
-        long took = SystemClock.elapsedRealtimeNanos() - start;
+        long took = System.nanoTime() - start;
         mReads++;
         mReadNanos += took;
         mLongestReadNanos = Math.max(mLongestReadNanos, took);
