@@ -441,8 +441,9 @@ if (!coreOnly) {
     }
     dependencies {
         // BCV adds the reader for Kotlin's metadata, which tells it what is internal, only beside
-        // a Kotlin plugin it knows. It moves with the compiler, set by the Compose plugin above.
-        add('bcv-rt-jvm-cp', 'org.jetbrains.kotlin:kotlin-metadata-jvm:2.3.21')
+        // a Kotlin plugin it knows, and at that plugin's version. This is the version it would
+        // pick: the Kotlin that AGP puts on the root classpath, which compiles this module.
+        add('bcv-rt-jvm-cp', 'org.jetbrains.kotlin:kotlin-metadata-jvm:2.2.10')
     }
     def apiBuild = tasks.register('apiBuild', KotlinApiBuildTask) {
         description = 'Dumps the public API of the release build.'
