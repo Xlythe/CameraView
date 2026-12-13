@@ -2,6 +2,7 @@ package com.xlythe.view.camera.x;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
@@ -30,6 +31,8 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.util.ReflectionHelpers;
+
+import java.util.List;
 
 /**
  * A lens switch asked of a CameraX view during a recording. Where both cameras record alike, the
@@ -108,11 +111,17 @@ public class CameraXLensSwitchRecordingTest {
     /**
      * A switch once the recording has started binds the same recording's VideoCapture to the
      * front camera, and the recording carries on.
+     *
+     * <p>The switch rebinds on the main thread, within the call. What it did is read straight
+     * after, before the main looper runs again: the fake camera feeds no encoder, so the
+     * Recorder can end the recording on its own threads at any moment after, which a device
+     * does not (LensSwitchRecordingDeviceTest).</p>
      */
     @Test
     public void aRecordingMovesToTheOtherCamera() throws Exception {
         view.startRecording(folder.newFile("a.mp4"));
-        FakeCameraXHost.idle();
+        assertTrue("the recording starts", FakeCameraXHost.await(
+                () -> ReflectionHelpers.getField(module, "mVideoRecording") != null));
         assertTrue(view.isRecording());
         assertFalse("not until the recorder says it started",
                 view.isLensSwitchWhileRecordingSupported());
@@ -124,17 +133,22 @@ public class CameraXLensSwitchRecordingTest {
         assertTrue(view.isLensSwitchWhileRecordingSupported());
         Object recording = ReflectionHelpers.getField(module, "mVideoRecording");
         Object capture = ReflectionHelpers.getField(module, "mVideoCapture");
-        long before = module.bindGenerationForTesting();
+        Object backCamera = ReflectionHelpers.getField(module, "mActiveCamera");
 
         view.toggleCamera();
-        assertTrue("the front camera binds", FakeCameraXHost.await(() ->
-                module.bindGenerationForTesting() > before && module.isCameraBoundForTesting()));
 
-        assertEquals(CameraView.LensFacing.FRONT, view.getLensFacing());
-        assertTrue("the recording carries on", view.isRecording());
-        assertSame(recording, ReflectionHelpers.getField(module, "mVideoRecording"));
-        assertSame("the same VideoCapture is bound to the front camera",
+        String state = "state " + ReflectionHelpers.getField(module, "mState")
+                + ", pending lens " + ReflectionHelpers.getField(module, "mPendingLensFacing");
+        assertEquals(state, CameraView.LensFacing.FRONT, view.getLensFacing());
+        assertTrue("the recording carries on: " + state, view.isRecording());
+        assertSame(state, recording, ReflectionHelpers.getField(module, "mVideoRecording"));
+        assertSame("the same VideoCapture is kept: " + state,
                 capture, ReflectionHelpers.getField(module, "mVideoCapture"));
+        assertTrue("a camera is bound: " + state, module.isCameraBoundForTesting());
+        assertNotSame("the front camera is bound: " + state,
+                backCamera, ReflectionHelpers.getField(module, "mActiveCamera"));
+        assertTrue("the VideoCapture is bound to it: " + state, ReflectionHelpers
+                .<List<?>>getField(module, "mBoundUseCases").contains(capture));
     }
 
     /** A switch during a time-lapse waits for it, and happens once it is reported. */
@@ -142,11 +156,11 @@ public class CameraXLensSwitchRecordingTest {
     public void aTimeLapseSwitchWaitsForTheRecording() throws Exception {
         view.setTimeLapseSpeed(8);
         view.startRecording(folder.newFile("a.mp4"));
-        FakeCameraXHost.idle();
-        assertTrue(view.isRecording());
+        assertTrue("the time-lapse starts", FakeCameraXHost.await(
+                () -> ReflectionHelpers.getField(module, "mVideoRecording") != null));
 
+        // The view keeps the switch for later within the call.
         view.toggleCamera();
-        FakeCameraXHost.idle();
         assertTrue("the time-lapse runs on", view.isRecording());
         assertEquals(CameraView.LensFacing.BACK, view.getLensFacing());
 

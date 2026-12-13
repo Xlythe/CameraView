@@ -108,6 +108,8 @@ public class LegacyLensSwitchRecordingTest {
         cameraView.stopRecording();
         awaitReport();
         assertFalse(cameraView.isRecording());
+        CaptureResultsAccess.idleUntil(LegacyLensSwitchRecordingTest::idle,
+                () -> cameraView.getLensFacing() == CameraView.LensFacing.FRONT);
         assertEquals(CameraView.LensFacing.FRONT, cameraView.getLensFacing());
     }
 

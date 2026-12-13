@@ -81,6 +81,7 @@ public class Camera2LensSwitchRecordingTest {
         assertEquals(CameraView.LensFacing.BACK, cameraView.getLensFacing());
 
         stop();
+        awaitLens(CameraView.LensFacing.FRONT);
         assertEquals(CameraView.LensFacing.FRONT, cameraView.getLensFacing());
     }
 
@@ -108,6 +109,7 @@ public class Camera2LensSwitchRecordingTest {
         assertEquals(CameraView.LensFacing.BACK, cameraView.getLensFacing());
 
         stop();
+        awaitLens(CameraView.LensFacing.FRONT);
         assertEquals(CameraView.LensFacing.FRONT, cameraView.getLensFacing());
     }
 
@@ -125,6 +127,12 @@ public class Camera2LensSwitchRecordingTest {
 
         assertTrue(cameraView.isOpen());
         assertEquals(CameraView.LensFacing.BACK, cameraView.getLensFacing());
+    }
+
+    /** Idles until the camera is on the lens, for ten seconds at most. */
+    private void awaitLens(CameraView.LensFacing lens) throws Exception {
+        CaptureResultsAccess.idleUntil(FakeCamera2::idleMainLooper,
+                () -> cameraView.getLensFacing() == lens);
     }
 
     private void record() throws Exception {
