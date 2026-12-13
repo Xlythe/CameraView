@@ -621,6 +621,13 @@ interface CameraController {
      * and 1440p pictures and recordings. Open the second before this one starts recording.
      */
     fun canStreamWith(other: LensFacing): Boolean = false
+
+    /**
+     * Whether [toggleCamera] during a recording switches lens and carries the recording on into
+     * the same file. Where it is false, the switch waits for the recording to end. See
+     * [CameraView.isLensSwitchWhileRecordingSupported].
+     */
+    fun isLensSwitchWhileRecordingSupported(): Boolean = false
     fun confirmPicture()
     fun confirmVideo()
 
@@ -1149,6 +1156,10 @@ private class CameraControllerImpl(
 
     override fun canStreamWith(other: LensFacing): Boolean {
         return getView()?.canStreamWith(other.toCameraView()) ?: false
+    }
+
+    override fun isLensSwitchWhileRecordingSupported(): Boolean {
+        return getView()?.isLensSwitchWhileRecordingSupported ?: false
     }
 
     override fun confirmPicture() {

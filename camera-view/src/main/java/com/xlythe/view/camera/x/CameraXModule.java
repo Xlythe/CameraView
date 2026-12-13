@@ -90,6 +90,7 @@ import androidx.camera.core.resolutionselector.ResolutionSelector;
 import androidx.camera.core.resolutionselector.ResolutionStrategy;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.camera.video.ExperimentalMimeTypeApi;
+import androidx.camera.video.ExperimentalPersistentRecording;
 import androidx.camera.video.FallbackStrategy;
 import androidx.camera.video.FileOutputOptions;
 import androidx.camera.video.PendingRecording;
@@ -395,7 +396,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable private File mVideoFile;
     /** Whether the active recording reached its Start event, so its end deserves a tone. */
     private boolean mVideoStarted;
+    /**
+     * Whether the active recording was started persistent, so CameraX carries it on while its
+     * VideoCapture is bound to another camera.
+     */
     private boolean mPersistent;
+    /**
+     * Whether a recording's lens switch is binding the other camera, which is the one bind a
+     * recording lets through.
+     */
     private boolean mSwitchingRecordingLens;
     /** Latest CameraX preview transformation metadata. */
     @Nullable private SurfaceRequest.TransformationInfo mTransformationInfo;
@@ -1678,8 +1687,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
-    @SuppressLint("MissingPermission")
+    /**
+     * True where a persistent recording can move to the other built-in camera: both record SDR at
+     * the same size for the quality, nothing is drawn into the frames, and no lens, photo mode,
+     * time-lapse, slow motion or camera beside this one pins the bind. During a recording, only
+     * once it has started and until it is stopping.
+     */
     @Override
+    @MainThread
     public boolean isLensSwitchWhileRecordingSupported() {
         if (mCameraProvider == null || mActiveCamera == null || mBesideOthers
                 || getSlowMotionFrameRate() > 0 || getTimeLapseSpeed() > 1
@@ -1706,6 +1721,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return false;
     }
 
+    @SuppressLint("MissingPermission")
     private void setLensFacingOnMainThread(int lensFacing) {
         if (!isLensAvailable(lensFacing)) return;
         if (mVideoRecording != null && mPersistent && lensFacing != mLensFacing
@@ -4530,8 +4546,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return String.format(Locale.US, "error=%d, stats=%s", event.getError(), event.getRecordingStats());
     }
 
-    @OptIn(markerClass = androidx.camera.video.ExperimentalPersistentRecording.class)
-    private static PendingRecording persistent(PendingRecording pending) {
+    /** The recording, kept going when its VideoCapture is bound to another camera. */
+    @OptIn(markerClass = ExperimentalPersistentRecording.class)
+    @NonNull
+    private static PendingRecording persistent(@NonNull PendingRecording pending) {
         return pending.asPersistentRecording();
     }
 

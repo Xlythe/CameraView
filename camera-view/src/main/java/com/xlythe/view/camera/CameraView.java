@@ -1201,7 +1201,14 @@ public class CameraView extends FrameLayout {
      */
     @Nullable
     private CameraError mOpenError;
-    @Nullable private LensFacing mAfterRecordingLens;
+
+    /**
+     * The lens asked for during a recording that cannot switch lens and carry on, which the view
+     * switches to once the recording is reported; null when none is waiting. Closing the camera
+     * drops it.
+     */
+    @Nullable
+    private LensFacing mAfterRecordingLens;
 
     private boolean mIsImageConfirmationEnabled;
     private boolean mIsVideoConfirmationEnabled;
@@ -3734,16 +3741,41 @@ public class CameraView extends FrameLayout {
     }
 
     /**
-     * Whether a front/back switch can continue the same clip. Otherwise the last
-     * requested lens waits for finalization. Closing the view cancels that request.
+     * Whether {@link #toggleCamera()} or {@link #setLensFacing} during a recording switches lens
+     * and carries the recording on into the same file, for an app that shows its flip button while
+     * recording. Asked before a recording, it says whether one started now could. Ask again after
+     * changing the quality, HDR, a time-lapse, slow motion, a lens or a photo mode, which each
+     * decide it.
+     *
+     * <p>Where it is false, a switch asked for during a recording waits for the recording to be
+     * reported, and then happens; the recording is never cut short for it. Closing the camera
+     * drops a switch that is waiting.</p>
      */
     @MainThread
     public boolean isLensSwitchWhileRecordingSupported() {
         return isOpen() && mCameraModule.isLensSwitchWhileRecordingSupported();
     }
 
+    /**
+     * Tells the backend that the recording has been reported, and makes the lens switch that
+     * waited for it.
+     */
+    @MainThread
     private void videoReported() {
         mCameraModule.onVideoReported();
+        if (mAfterRecordingLens != null) {
+            // A backend can report a recording from inside its stop, before it counts as
+            // stopped, so the switch waits for the stop to return.
+            mHandler.post(this::switchAfterRecording);
+        }
+    }
+
+    /**
+     * Makes the lens switch asked for during a recording, once that recording has stopped. One
+     * still waiting for another recording, or for the camera to open, stays.
+     */
+    @MainThread
+    private void switchAfterRecording() {
         LensFacing next = mAfterRecordingLens;
         if (next != null && !isRecording() && isOpen()) {
             mAfterRecordingLens = null;
@@ -6111,7 +6143,8 @@ public class CameraView extends FrameLayout {
 
     /**
      * Toggles the active camera to the next available camera. Typically, this toggles between
-     * the front and back facing cameras.
+     * the front and back facing cameras. During a recording, see
+     * {@link #isLensSwitchWhileRecordingSupported()}.
      */
     @MainThread
     public void toggleCamera() {

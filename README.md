@@ -710,6 +710,13 @@ Toggles between the various cameras on the device (typically the front and back 
 ```java
 mCameraView.toggleCamera();
 ```
+During a recording, a switch carries the recording on into the same file where
+isLensSwitchWhileRecordingSupported says so; elsewhere it waits for the recording to end, and the
+recording is never cut for it.
+```java
+mFlipButton.setEnabled(!mCameraView.isRecording()
+        || mCameraView.isLensSwitchWhileRecordingSupported());
+```
 Picks a camera plugged into the device, such as a USB webcam, where the device offers one to
 apps. hasCamera says whether one is plugged in now. One unplugged while in use gives way to the
 back camera, and the camera goes back to it when it is plugged in again.

@@ -1217,6 +1217,32 @@ class CameraComposableTest {
         compose.waitForIdle()
     }
 
+    /**
+     * The controller says what the view says of a lens switch during a recording, and a toggle
+     * Camera2 cannot carry the recording through waits for the recording to end.
+     */
+    @Test
+    fun aToggleDuringARecordingWaitsWhereTheCameraCannotSwitch() {
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent { Camera(lensFacing = LensFacing.BACK, controller = controller) }
+        compose.waitForIdle()
+        val camera = requireNotNull(controller.value)
+        assertEquals(requireCameraView().isLensSwitchWhileRecordingSupported,
+            camera.isLensSwitchWhileRecordingSupported())
+        camera.startRecording()
+        compose.waitForIdle()
+        assertFalse(camera.isLensSwitchWhileRecordingSupported())
+
+        camera.toggleCamera()
+        compose.waitForIdle()
+        assertTrue(requireCameraView().isRecording)
+        assertEquals(CameraView.LensFacing.BACK, requireCameraView().lensFacing)
+
+        camera.stopRecording()
+        compose.waitForIdle()
+        assertEquals(CameraView.LensFacing.FRONT, requireCameraView().lensFacing)
+    }
+
     /** The controller pauses and resumes a recording, and the published state follows. */
     @Test
     fun theControllerPausesAndResumesARecording() {

@@ -177,6 +177,10 @@ internal class HoistedCameraController : CameraController {
     override fun canStreamWith(other: LensFacing): Boolean =
         bound.value?.canStreamWith(other) ?: false
 
+    /** Promises no switch while no camera shows this controller. */
+    override fun isLensSwitchWhileRecordingSupported(): Boolean =
+        bound.value?.isLensSwitchWhileRecordingSupported() ?: false
+
     override fun confirmPicture() {
         target("confirmPicture")?.confirmPicture()
     }
