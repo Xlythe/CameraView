@@ -14,6 +14,7 @@ import androidx.camera.camera2.impl.DisplayInfoManager;
 import androidx.camera.core.CameraXConfig;
 import androidx.camera.core.ExperimentalRetryPolicy;
 import androidx.camera.core.RetryPolicy;
+import androidx.camera.core.impl.ExtendedCameraConfigProviderStore;
 import androidx.camera.extensions.ExtensionsManager;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.camera.video.internal.utils.CodecUtil;
@@ -30,7 +31,10 @@ import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowPackageManager;
 import org.robolectric.util.ReflectionHelpers;
 
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 
@@ -60,6 +64,10 @@ public final class FakeCameraXHost {
     private static final long AWAIT_POLL_MILLIS = 20;
 
     private static boolean sConfigured;
+
+    /** ExtensionsManager's process-wide fields, which {@link #forgetExtensions} clears. */
+    private static final String[] EXTENSIONS_STATE =
+            {"sInitializeFuture", "sDeinitializeFuture", "sExtensionsManager"};
 
     /** How many CameraX starts have failed an attempt in this process, for a test to wait on. */
     private static final AtomicInteger sFailedAttempts = new AtomicInteger();
@@ -291,15 +299,44 @@ public final class FakeCameraXHost {
         // waits on a clock Robolectric holds still. Dropping the lookup makes the next start find
         // the current test's display.
         DisplayInfoManager.Companion.releaseInstance();
-        // ExtensionsManager is a process singleton that keeps the cameras, and whether any of
-        // them had photo modes, from whichever test made it. Each test starts without one, so it
-        // finds the photo modes its own cameras list.
-        ExtensionsManager extensions =
-                ReflectionHelpers.getStaticField(ExtensionsManager.class, "sExtensionsManager");
-        if (extensions != null) {
-            awaitDone(extensions.shutdown());
-        }
+        forgetExtensions();
         sConfigured = false;
+    }
+
+    /**
+     * Drops ExtensionsManager's process-wide state, so the next test makes one for its own
+     * cameras.
+     *
+     * <p>ExtensionsManager keeps the manager it made, and whether its cameras had photo modes,
+     * for the rest of the process. A start that failed is kept too, and is what every later ask
+     * returns. Its own shutdown neither drops a failed start nor, below API 33, the manager, so
+     * the fields are cleared here. A module asks for it on its characteristics thread, which is
+     * waited out first: an ask from a test that has ended runs against cameras Robolectric has
+     * taken away, fails, and would otherwise be what the next test is handed.</p>
+     */
+    private static void forgetExtensions() {
+        Executor executor =
+                ReflectionHelpers.getStaticField(CameraXModule.class, "CHARACTERISTICS_EXECUTOR");
+        // Twice: the ask queues what it does with the answer behind whatever comes after it.
+        awaitQueued(executor);
+        awaitQueued(executor);
+        for (String field : EXTENSIONS_STATE) {
+            ReflectionHelpers.setStaticField(ExtensionsManager.class, field, null);
+        }
+        ExtendedCameraConfigProviderStore.clear();
+    }
+
+    /** Waits for what an executor that runs one task at a time has been handed so far. */
+    private static void awaitQueued(@NonNull Executor executor) {
+        CountDownLatch done = new CountDownLatch(1);
+        executor.execute(done::countDown);
+        try {
+            if (!done.await(AWAIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+                throw new AssertionError("The executor never caught up");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**
