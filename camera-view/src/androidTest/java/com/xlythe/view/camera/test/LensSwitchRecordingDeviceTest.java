@@ -61,11 +61,18 @@ public final class LensSwitchRecordingDeviceTest {
     private static final long RECORD_MILLIS = 2_500;
 
     /**
-     * The longest gap allowed between two frames of a recording carried through a switch, in
-     * microseconds: the time the other camera takes to open and stream, which CameraX does in
-     * well under this on a phone, and a little over a second on an emulator.
+     * The longest gap allowed between two frames of a recording carried through a switch on a
+     * phone, in microseconds: the time the other camera takes to open and stream, which CameraX
+     * took 0.8 to 0.9 s for on a Galaxy S25 Ultra.
      */
     private static final long MAX_SWITCH_GAP_US = 2_500_000;
+
+    /**
+     * The same on an emulator, whose emulated cameras open slowly: CameraX's switch left gaps of
+     * 3.2 and 3.3 s on the API 37 emulator. A file with no frames after the switch fails the
+     * length check whatever the gap.
+     */
+    private static final long MAX_EMULATOR_SWITCH_GAP_US = 5_000_000;
 
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
@@ -270,8 +277,8 @@ public final class LensSwitchRecordingDeviceTest {
                 switched ? " carried through a switch" : "", tracks));
         assertTrue(mBackend + " recorded no frames", tracks.video.size() > 10);
         long gap = tracks.largestGap();
-        assertTrue(mBackend + " left a " + gap + " us gap: " + tracks,
-                gap <= MAX_SWITCH_GAP_US);
+        long maxGap = DeviceState.isEmulator() ? MAX_EMULATOR_SWITCH_GAP_US : MAX_SWITCH_GAP_US;
+        assertTrue(mBackend + " left a " + gap + " us gap: " + tracks, gap <= maxGap);
         if (switched) {
             // Both cameras' stretches are in the one file.
             long durationMillis = tracks.end() / 1000;
