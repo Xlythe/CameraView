@@ -1,21 +1,36 @@
 package com.xlythe.view.camera.legacy;
 
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.PixelFormat;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
+import android.media.Image;
+import android.media.ImageReader;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Size;
 import android.view.Surface;
 
+import androidx.annotation.AnyThread;
+import androidx.annotation.GuardedBy;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
+import androidx.annotation.WorkerThread;
 
+import com.xlythe.view.camera.DrawnPictures;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.GlMath;
 
+import java.io.File;
 import java.io.IOException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Draws the old camera API's frames through GL: the camera writes into the renderer's input, and
@@ -26,6 +41,11 @@ import java.io.IOException;
  */
 @RequiresApi(21)
 final class LegacyEffect {
+    /** How long the renderer may take to draw a picture. */
+    private static final long DRAW_TIMEOUT_MILLIS = 10_000;
+    /** How long the drawing may take to reach its reader once drawn. */
+    private static final long READBACK_TIMEOUT_MILLIS = 1_000;
+
     /** The thread with the GL context that draws every frame. */
     private final FrameRenderThread mRenderer;
     /** Identifies the preview output to the renderer. */
@@ -38,6 +58,12 @@ final class LegacyEffect {
     private boolean mShowing;
     /** Whether the renderer draws into a recording now. */
     private boolean mRecording;
+    /** Pictures taken and not yet drawn, which keep the renderer running past a stop. */
+    @GuardedBy("this")
+    private int mPicturesPending;
+    /** Whether a stop waits for {@link #mPicturesPending} to be drawn. */
+    @GuardedBy("this")
+    private boolean mStopPending;
 
     private LegacyEffect(@NonNull FrameRenderThread renderer,
             @Nullable CameraTextureProvider provider) {
@@ -152,12 +178,129 @@ final class LegacyEffect {
         }
     }
 
-    /** Stops the renderer, once the camera no longer writes into it. */
+    /**
+     * Stops the renderer, once the camera no longer writes into it, or once the pictures the
+     * camera has taken are drawn, since a picture past its shutter is still to be drawn.
+     */
     @MainThread
     void stop() {
         hide();
         stopRecording();
+        synchronized (this) {
+            if (mPicturesPending > 0) {
+                mStopPending = true;
+                return;
+            }
+        }
         mRenderer.stop();
+    }
+
+    /** Keeps the renderer running for a picture being taken, until {@link #releasePicture}. */
+    @AnyThread
+    synchronized void holdForPicture() {
+        mPicturesPending++;
+    }
+
+    /** Lets go of a picture's hold, stopping the renderer if a stop waited for it. */
+    @AnyThread
+    void releasePicture() {
+        boolean stop;
+        synchronized (this) {
+            mPicturesPending--;
+            stop = mPicturesPending == 0 && mStopPending;
+            if (stop) {
+                mStopPending = false;
+            }
+        }
+        if (stop) {
+            mRenderer.stop();
+        }
+    }
+
+    /**
+     * Draws a picture the camera wrote through the renderer, as Camera2 draws the still its
+     * camera writes into the renderer: the camera's frame in, neither turned nor mirrored, drawn
+     * the right way up, and read back. So a renderer is handed a picture as it is handed every
+     * preview frame, and draws on it what it draws on them.
+     *
+     * @param jpeg the camera's picture, as it wrote it
+     * @param rotationDegrees how far the picture is turned clockwise to be shown
+     * @param mirrored whether it is then shown mirrored, as a front camera's preview is
+     * @return the drawing, upright
+     */
+    @WorkerThread
+    @NonNull
+    Bitmap drawPicture(@NonNull File jpeg, @GlMath.Rotation int rotationDegrees,
+            boolean mirrored) throws IOException, InterruptedException {
+        Bitmap frame = BitmapFactory.decodeFile(jpeg.getPath());
+        if (frame == null) {
+            throw new IOException("The camera's JPEG does not decode");
+        }
+        Size size = new Size(frame.getWidth(), frame.getHeight());
+        Size shown = rotationDegrees % 180 == 0
+                ? size : new Size(size.getHeight(), size.getWidth());
+        ImageReader reader = ImageReader.newInstance(
+                shown.getWidth(), shown.getHeight(), PixelFormat.RGBA_8888, 1);
+        try {
+            // Heard on the main thread, because this one has no looper to hear it on.
+            CountDownLatch readable = new CountDownLatch(1);
+            reader.setOnImageAvailableListener(available -> readable.countDown(),
+                    new Handler(Looper.getMainLooper()));
+            CountDownLatch drawn = new CountDownLatch(1);
+            try {
+                putStill(frame, size, shown, rotationDegrees, mirrored, reader.getSurface(),
+                        drawn);
+            } finally {
+                // In the renderer's input now, or never going there.
+                frame.recycle();
+            }
+            if (!drawn.await(DRAW_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+                throw new IOException("The renderer never drew the picture");
+            }
+            if (!readable.await(READBACK_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+                throw new IOException("The drawing never reached its reader");
+            }
+            Image image = reader.acquireLatestImage();
+            if (image == null) {
+                throw new IOException("The drawing never reached its reader");
+            }
+            try {
+                return DrawnPictures.toBitmap(image);
+            } finally {
+                image.close();
+            }
+        } finally {
+            reader.close();
+        }
+    }
+
+    /** Arms the renderer to draw its next still into {@code into}, then hands it the frame. */
+    @WorkerThread
+    private void putStill(@NonNull Bitmap frame, @NonNull Size size, @NonNull Size shown,
+            @GlMath.Rotation int rotationDegrees, boolean mirrored, @NonNull Surface into,
+            @NonNull CountDownLatch drawn) throws IOException {
+        Surface input = mRenderer.createStillInput(size);
+        if (input == null || !mRenderer.drawStillInto(into, shown,
+                GlMath.ScaleType.FILL_CENTER,
+                (surfaceTextureMatrix, matrix) -> System.arraycopy(
+                        GlMath.uprightMatrix(surfaceTextureMatrix, rotationDegrees, mirrored), 0,
+                        matrix, 0, matrix.length),
+                drawn::countDown)) {
+            throw new IOException("The renderer has stopped");
+        }
+        Canvas canvas;
+        try {
+            canvas = input.lockCanvas(null);
+        } catch (IllegalArgumentException | IllegalStateException
+                | Surface.OutOfResourcesException error) {
+            mRenderer.cancelStill();
+            throw new IOException("The renderer's still input would not take the picture", error);
+        }
+        try {
+            canvas.drawBitmap(frame, 0f, 0f, null);
+        } finally {
+            input.unlockCanvasAndPost(canvas);
+        }
     }
 
     /**

@@ -160,6 +160,11 @@ public class LegacyCameraModule extends ICameraModule {
      * camera is open; null otherwise.
      */
     @Nullable private LegacyEffect mEffect;
+    /**
+     * The picture asked for last, single or in a burst, which lets the renderer go if the camera
+     * never hands it over. Main thread.
+     */
+    @Nullable private LegacyPictureListener mPictureListener;
     /** Whether GL would not start here, after which the frames are shown as the camera writes. */
     private boolean mGlUnavailable;
     /**
@@ -890,6 +895,12 @@ public class LegacyCameraModule extends ICameraModule {
             mCamera.stopPreview();
             mCamera.release();
             mCamera = null;
+            // A picture the released camera never handed over lets the renderer go.
+            LegacyPictureListener listener = mPictureListener;
+            mPictureListener = null;
+            if (listener != null) {
+                listener.abandon();
+            }
             // Once the camera no longer writes into it.
             stopFrameEffect();
             mPreviewSize = null;
@@ -1080,6 +1091,7 @@ public class LegacyCameraModule extends ICameraModule {
         LegacyPictureListener listener = new LegacyPictureListener(
                 file, getRelativeCameraOrientation(false /* isPreview */),
                 isUsingFrontFacingCamera(), exifCaptureParameters(), this);
+        mPictureListener = listener;
         mTakingPicture = true;
         mPictureExposed = false;
         try {
@@ -1100,6 +1112,7 @@ public class LegacyCameraModule extends ICameraModule {
             // Thrown rather than reported, as for a picture asked for while the preview is
             // stopped.
             mTakingPicture = false;
+            listener.abandon();
             Log.w(TAG, "The camera refused to take a picture", e);
             onImageFailed(CameraErrors.fromThrowable("The camera refused to take a picture", e));
         }
@@ -1168,6 +1181,33 @@ public class LegacyCameraModule extends ICameraModule {
             return;
         }
         mBurstFile = file;
+        LegacyPictureListener listener = new LegacyPictureListener(
+                file, getRelativeCameraOrientation(false /* isPreview */),
+                isUsingFrontFacingCamera(), exifCaptureParameters(), this,
+                burst.getExecutor(),
+                new LegacyPictureListener.Callback() {
+                    @Override
+                    public void onPreviewRestarted(boolean restarted) {
+                        mBurstFile = null;
+                        if (!restarted) {
+                            burst.end();
+                            return;
+                        }
+                        awaitPreviewFrame(() -> takeBurstPicture(burst));
+                    }
+
+                    @Override
+                    public void onPictureSaved(@NonNull File saved) {
+                        burst.onPictureTaken(saved);
+                    }
+
+                    @Override
+                    public void onPictureFailed(@NonNull File failed,
+                            @Nullable Throwable cause) {
+                        burst.onPictureFailed(failed);
+                    }
+                });
+        mPictureListener = listener;
         try {
             // The shutter callback plays nothing: the burst's sound starts with the first
             // picture, and the platform clicks for each only where it cannot be silenced. It is
@@ -1175,34 +1215,10 @@ public class LegacyCameraModule extends ICameraModule {
             camera.takePicture(() -> {
                 onPictureShutter(file);
                 onBurstShutter();
-            }, null, new LegacyPictureListener(
-                    file, getRelativeCameraOrientation(false /* isPreview */),
-                    isUsingFrontFacingCamera(), exifCaptureParameters(), this,
-                    burst.getExecutor(),
-                    new LegacyPictureListener.Callback() {
-                        @Override
-                        public void onPreviewRestarted(boolean restarted) {
-                            mBurstFile = null;
-                            if (!restarted) {
-                                burst.end();
-                                return;
-                            }
-                            awaitPreviewFrame(() -> takeBurstPicture(burst));
-                        }
-
-                        @Override
-                        public void onPictureSaved(@NonNull File saved) {
-                            burst.onPictureTaken(saved);
-                        }
-
-                        @Override
-                        public void onPictureFailed(@NonNull File failed,
-                                @Nullable Throwable cause) {
-                            burst.onPictureFailed(failed);
-                        }
-                    }));
+            }, null, listener);
         } catch (RuntimeException e) {
             Log.e(TAG, "Failed to take a burst picture", e);
+            listener.abandon();
             mBurstFile = null;
             burst.onPictureFailed(file);
         }
@@ -1693,6 +1709,13 @@ public class LegacyCameraModule extends ICameraModule {
         effect.record(mVideoRecorder.getSurface(), new Size(recorded.x, recorded.y),
                 getPreviewWidth(), getPreviewHeight(),
                 getRelativeCameraOrientation(false /* isPreview */), isUsingFrontFacingCamera());
+    }
+
+    /** The renderer the frames are drawn through now, which draws pictures too; or null. */
+    @RequiresApi(21)
+    @Nullable
+    LegacyEffect getEffect() {
+        return mEffect;
     }
 
     /** Stops drawing into the recorder's surface, if anything was. */
