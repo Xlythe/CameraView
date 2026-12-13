@@ -1291,6 +1291,11 @@ public class LegacyCameraModule extends ICameraModule {
             mHoldingFrameRate = true;
         }
         List<Point> videoSizes = outputRatio() > 0 ? listedVideoSizes() : null;
+        CamcorderProfile profile = chooseProfile();
+        Point shapedVideoSize = videoSizes == null ? null
+                : shapedVideoSize(videoSizes, profile.videoFrameWidth, profile.videoFrameHeight);
+        previewAtRecordingSize(shapedVideoSize != null ? shapedVideoSize
+                : new Point(profile.videoFrameWidth, profile.videoFrameHeight));
         mCamera.unlock();
         mVideoRecorder.setCamera(mCamera);
 
@@ -1319,7 +1324,6 @@ public class LegacyCameraModule extends ICameraModule {
             }
         }
         mVideoRecorder.setVideoSource(MediaRecorder.VideoSource.DEFAULT);
-        CamcorderProfile profile = chooseProfile();
         CameraView.VideoCodec codec = videoCodec();
         int encoder = codec == CameraView.VideoCodec.AUTO
                 ? profile.videoCodec : VideoFormats.mediaRecorderEncoder(codec);
@@ -1344,8 +1348,6 @@ public class LegacyCameraModule extends ICameraModule {
             mVideoRecorder.setVideoEncodingBitRate((int) Math.min(Integer.MAX_VALUE,
                     (long) profile.videoBitRate * frameRate / profile.videoFrameRate));
         }
-        Point shapedVideoSize = videoSizes == null ? null
-                : shapedVideoSize(videoSizes, profile.videoFrameWidth, profile.videoFrameHeight);
         if (shapedVideoSize != null) {
             mVideoRecorder.setVideoSize(shapedVideoSize.x, shapedVideoSize.y);
         }
@@ -1380,6 +1382,67 @@ public class LegacyCameraModule extends ICameraModule {
             Log.e(TAG, "Could not start the recorder", e);
             abandonRecorder();
             onVideoFailed(recordingError("Could not start the recorder", file, e));
+        }
+    }
+
+    /**
+     * Moves the preview to a recording's size on a camera with no video stream of its own.
+     *
+     * <p>A camera that lists no video sizes records its preview frames, so MediaRecorder sets
+     * the preview to the recording's size. It does that with the preview running, which the old
+     * API doesn't allow, and a camera that carries on at the old size hands the encoder frames
+     * of the wrong size: on the API 21 and 22 emulators the recording gets no frames or the
+     * media server crashes copying one. So the preview stops while its size changes here, as
+     * Camera.Parameters asks, and the recorder finds it at the size it wants. The preview then
+     * shows what the recording holds.</p>
+     */
+    private void previewAtRecordingSize(@NonNull Point size) {
+        Camera camera = mCamera;
+        try {
+            Camera.Parameters parameters = camera.getParameters();
+            Camera.Size current = parameters.getPreviewSize();
+            if (parameters.getSupportedVideoSizes() != null
+                    || (current.width == size.x && current.height == size.y)) {
+                return;
+            }
+            Camera.Size listed = null;
+            for (Camera.Size preview : parameters.getSupportedPreviewSizes()) {
+                if (preview.width == size.x && preview.height == size.y) {
+                    listed = preview;
+                    break;
+                }
+            }
+            if (listed == null) {
+                // MediaRecorder refuses a size the camera can't preview at, and reports it.
+                return;
+            }
+            camera.stopPreview();
+            try {
+                parameters.setPreviewSize(listed.width, listed.height);
+                Camera.Size previous = mPreviewSize;
+                mPreviewSize = listed;
+                // The picture keeps the preview's shape, as it does when the camera opens.
+                applyPictureSize(parameters);
+                try {
+                    camera.setParameters(parameters);
+                } catch (RuntimeException e) {
+                    mPreviewSize = previous;
+                    throw e;
+                }
+                transformPreview(getWidth(), getHeight(), listed.width, listed.height,
+                        getRelativeCameraOrientation());
+                SurfaceTexture texture = getSurfaceTexture();
+                if (texture != null) {
+                    setPreviewBufferSize(this, texture, listed.width, listed.height);
+                }
+            } finally {
+                camera.startPreview();
+            }
+            // Whatever reads the preview's frames reads them at the new size.
+            restartStreams();
+            installPreviewCallback();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not preview at the recording's size", e);
         }
     }
 
