@@ -53,11 +53,19 @@ kotlin {
                 // the build's.
                 implementation 'org.jetbrains.compose.runtime:runtime:1.10.3'
                 implementation 'org.jetbrains.compose.foundation:foundation:1.10.3'
+                // The version Compose Multiplatform 1.10.3 already brings, named because this
+                // module's own code uses it.
+                implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0'
+                // Files on every platform, for media written and read. Inside the module only: its
+                // types appear in no public signature. 3.16.0 is built with Kotlin 2.2, which the
+                // build's Kotlin/Native can read; later releases are built with 2.2.20 and up.
+                implementation 'com.squareup.okio:okio:3.16.0'
             }
         }
         commonTest {
             dependencies {
                 implementation 'org.jetbrains.kotlin:kotlin-test'
+                implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0'
                 implementation 'org.jetbrains.compose.ui:ui-test:1.10.3'
             }
         }
