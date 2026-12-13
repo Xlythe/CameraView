@@ -16,6 +16,8 @@ import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -37,6 +39,35 @@ final class DeviceCloser {
     private static Handler sHandler;
 
     private DeviceCloser() {}
+
+    /**
+     * The thread replacement sessions are asked for on, one at a time. It is not the closing
+     * thread: once an abort has timed out the next session goes ahead, and a vendor abort that
+     * never returns would hold the closing thread, and every session after it, for good.
+     */
+    private static final Executor CONFIGURATION = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "CameraView-Configure");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    /** Asks for a session on the configuring thread, after any asked for before it. */
+    @AnyThread
+    static void configure(@NonNull Runnable request) {
+        CONFIGURATION.execute(request);
+    }
+
+    /** Waits up to 5 s for every session asked for so far to have been asked for. */
+    @VisibleForTesting
+    static void awaitConfigurationForTesting() {
+        CountDownLatch done = new CountDownLatch(1);
+        configure(done::countDown);
+        try {
+            done.await(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
 
     /** Closes a device on the closing thread, after any closed before it, and returns at once. */
     @AnyThread
