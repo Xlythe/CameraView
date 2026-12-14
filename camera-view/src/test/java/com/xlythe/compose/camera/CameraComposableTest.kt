@@ -11,6 +11,7 @@ import android.media.FakeImage
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.util.Size
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -18,11 +19,14 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CameraStateRecorder
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResultsAccess
 import com.xlythe.view.camera.CaptureDelivery
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
 import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager
+import com.xlythe.view.camera.shadow.ShadowDisabledCameraManager
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
@@ -249,6 +253,48 @@ class CameraComposableTest {
         assertEquals(listOf("second"), closed)
     }
 
+    /** The preview's first frame reaches the callback once, after the camera opens. */
+    @Test
+    fun thePreviewStartingIsReported() {
+        val events = mutableListOf<String>()
+
+        compose.setContent {
+            Camera(
+                settings = rememberCameraSettings(),
+                onCameraOpened = { events.add("opened") },
+                onPreviewStarted = { events.add("preview") },
+            )
+        }
+        compose.waitForIdle()
+        assertTrue(requireCameraView().isOpen)
+        CameraStateRecorder.showFrame(requireCameraView())
+        CameraStateRecorder.showFrame(requireCameraView())
+        compose.waitForIdle()
+
+        assertEquals(listOf("opened", "preview"), events)
+    }
+
+    /** A camera the device refuses to open reaches the error callback once, and never opens. */
+    @Test
+    @Config(shadows = [ShadowDisabledCameraManager::class])
+    fun aCameraThatCannotOpenIsReported() {
+        val errors = mutableListOf<CameraError>()
+        var opened = 0
+
+        compose.setContent {
+            Camera(
+                settings = rememberCameraSettings(),
+                onCameraOpened = { opened++ },
+                onCameraError = { error -> errors.add(error) },
+            )
+        }
+        compose.waitForIdle()
+
+        assertEquals(1, errors.size)
+        assertEquals(0, opened)
+        assertFalse(requireCameraView().isOpen)
+    }
+
     /** The controller's actions are safe to call whatever state the camera is in. */
     @Test
     fun theControllerDeclinesWhatItCannotDoYet() {
@@ -328,6 +374,19 @@ class CameraComposableTest {
         compose.waitForIdle()
 
         assertEquals(CameraView.LensFacing.FRONT, requireCameraView().lensFacing)
+    }
+
+    /** The controller says what each quality records at, as the view does. */
+    @Test
+    fun theControllerSaysWhatEachQualityRecordsAt() {
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent { Camera(controller = controller) }
+        compose.waitForIdle()
+        val camera = requireNotNull(controller.value)
+
+        assertEquals(Size(1920, 1080), camera.getVideoSize(Quality.HIGH))
+        assertEquals(requireCameraView().getVideoSize(CameraView.Quality.LOW),
+            camera.getVideoSize(Quality.LOW))
     }
 
     /** A camera plugged into the device is a lens like the others. */
