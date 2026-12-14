@@ -203,7 +203,7 @@ internal class CameraViewCapture(
      * given for [CaptureLocation.Given].
      */
     private fun tagWith(location: CaptureLocation) {
-        view.givenLocation = (location as? CaptureLocation.Given)?.location?.toAndroid()
+        view.tagCapturesWith((location as? CaptureLocation.Given)?.location?.toAndroid())
         view.isLocationTaggingEnabled = location != CaptureLocation.None
     }
 

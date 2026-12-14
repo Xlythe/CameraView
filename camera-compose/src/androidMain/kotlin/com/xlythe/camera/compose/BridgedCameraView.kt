@@ -86,13 +86,6 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
     /** Told on the main thread once a recording's recorder starts taking frames. */
     var recordingStarted: (() -> Unit)? = null
 
-    /**
-     * The place the next captures are tagged with, given by the app, or null for camera-view's
-     * own tagging. Read on whichever thread a capture is written on.
-     */
-    @Volatile
-    var givenLocation: Location? = null
-
     init {
         // What shows beside frames the viewfinder fits inside it is the app's.
         setBackgroundColor(Color.TRANSPARENT)
@@ -130,9 +123,13 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
 
     override fun recordsSound(): Boolean = soundWanted
 
-    // A copy, as camera-view's writers may change what they're handed.
-    override fun getCaptureLocation(): Location? =
-        givenLocation?.let(::Location) ?: super.getCaptureLocation()
+    /**
+     * Tags the captures that follow with [location], given by the app, or with camera-view's own
+     * tagging where null.
+     */
+    fun tagCapturesWith(location: Location?) {
+        setCaptureLocationForLibrary(location)
+    }
 
     override fun onRecordingStarted() {
         recordingStarted?.invoke()
