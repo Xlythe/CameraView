@@ -141,7 +141,8 @@ it has opened, since camera-view picks its stream itself.
 Android runs a camera only into a surface on screen, so an open waits for a `Viewfinder`, and a
 session whose viewfinder leaves is `Interrupted(NOT_SHOWN)` until one shows it again. While the
 app is stopped it's `Interrupted(BACKGROUND)`, with the camera free for other apps. The module's
-manifest declares the camera permission.
+manifest declares the camera permission. An app that records sound declares the microphone's
+itself, and the app asks for both at run time.
 
 
 The Compose API today
@@ -266,6 +267,16 @@ capabilities, writes each file to its destination through `MediaIo`, counts the 
 its clock, and ends captures as the camera closes or is interrupted. A fake platform in
 `commonTest` holds every platform to that, on the test's clock. The volume-key shutter and the
 actions beside suggestions have no shared API: an app's own key handler or button calls these.
+
+On Android (#606), camera-view's own capture takes them, on whichever backend the app chose:
+`takePicture`, `startBurst` and `startRecording` into the file the session names, with the flash,
+quality and limits set on the view first. The view takes the viewfinder's shape (camera-view's
+`AspectRatio.VIEW`) while the viewfinder crops the frames, and the whole frame while it shows all
+of it; an off-centre alignment still captures the centred part. A recording without sound has no
+sound track and needs no microphone, through a hook camera-view keeps to its library group.
+`Library` is MediaStore, under Pictures/CameraView and Movies/CameraView as camera-view's own
+gallery captures are. A burst never fires the flash, so `FlashMode.ON` in a burst, or in a picture
+during a recording, is `Unsupported`.
 
 
 Capability matrix
