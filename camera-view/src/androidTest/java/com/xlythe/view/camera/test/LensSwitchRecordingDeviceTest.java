@@ -15,6 +15,7 @@ import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.lifecycle.Lifecycle;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
@@ -75,6 +76,12 @@ public final class LensSwitchRecordingDeviceTest {
      * length check whatever the gap.
      */
     private static final long MAX_EMULATOR_SWITCH_GAP_US = 5_000_000;
+
+    /**
+     * How far either side of when a switch was asked for and said done its gap is looked for:
+     * the file's clock starts up to about this long after the recording was asked for.
+     */
+    private static final long SWITCH_WINDOW_MILLIS = 1_500;
 
     /** Long enough for exposure and white balance to settle before a stretch is compared. */
     private static final long SETTLE_MILLIS = 1_500;
@@ -151,7 +158,7 @@ public final class LensSwitchRecordingDeviceTest {
             Session session = open(scenario);
             boolean live = switchDuringARecording(session);
             File saved = stop(session);
-            assertPlays(saved, live);
+            assertPlays(saved, live ? session : null);
             awaitLens(session.camera, CameraView.LensFacing.FRONT);
 
             onMain(session.camera::close);
@@ -159,7 +166,7 @@ public final class LensSwitchRecordingDeviceTest {
             assertEquals(CameraView.LensFacing.FRONT, onMain(session.camera::getLensFacing));
             startRecording(session);
             SystemClock.sleep(RECORD_MILLIS);
-            assertPlays(stop(session), false);
+            assertPlays(stop(session), null);
             onMain(session.camera::close);
         }
     }
@@ -212,7 +219,7 @@ public final class LensSwitchRecordingDeviceTest {
             assertEquals(live ? CameraView.LensFacing.FRONT : CameraView.LensFacing.BACK,
                     onMain(session.camera::getLensFacing));
 
-            assertPlays(stop(session), live);
+            assertPlays(stop(session), live ? session : null);
             awaitLens(session.camera, CameraView.LensFacing.FRONT);
             scenario.onActivity(activity -> activity.setRequestedOrientation(
                     ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED));
@@ -261,10 +268,12 @@ public final class LensSwitchRecordingDeviceTest {
                     waitFor(session.camera::isLensSwitchWhileRecordingSupported));
             SystemClock.sleep(RECORD_MILLIS);
             Bitmap fromPreview = ShownFrames.onScreen(session.camera);
-            long toggledAt = SystemClock.elapsedRealtime();
-            onMain(session.camera::toggleCamera);
+            session.switchedAt = SystemClock.elapsedRealtime();
+            // A lens set rather than a toggle, which the old API turns through every camera it
+            // lists, a second front camera among them on some phones.
+            onMain(() -> session.camera.setLensFacing(to));
             awaitLens(session.camera, to);
-            long switchedMillis = SystemClock.elapsedRealtime() - toggledAt;
+            session.switchMillis = SystemClock.elapsedRealtime() - session.switchedAt;
             SystemClock.sleep(switchAllowanceMillis() + RECORD_MILLIS);
             Bitmap toPreview = ShownFrames.onScreen(session.camera);
             SystemClock.sleep(COMPARE_MARGIN_MILLIS);
@@ -274,29 +283,32 @@ public final class LensSwitchRecordingDeviceTest {
             onMain(session.camera::close);
 
             Tracks tracks = Tracks.of(saved);
-            int split = tracks.largestGapIndex();
+            int split = switchIndex(tracks, session);
             int after = tracks.video.size() - split;
-            long gapUs = tracks.largestGap();
+            long gapUs = tracks.gapAt(split);
             String fromMirror = mirrorOf(saved, fromPreview,
                     tracks.video.get(Math.max(split - 1, 0)) - COMPARE_MARGIN_MILLIS * 1_000);
             String toMirror = mirrorOf(saved, toPreview,
                     tracks.end() - COMPARE_MARGIN_MILLIS * 1_000);
             Log.i(TAG, String.format(Locale.US, "PROOF %s %s>%s frames=%d (%d+%d) gapMs=%d"
+                            + " gapEndMs=%d askedAtMs=%d largestGapMs=%d"
                             + " switchMs=%d lengthMs=%d audioSamples=%d audioGapMs=%d"
                             + " audioRegressions=%d audioLengthMs=%d %s=%s %s=%s",
                     mBackend, from, to, tracks.video.size(), split, after, gapUs / 1000,
-                    switchedMillis, tracks.end() / 1000, tracks.audio.size(),
+                    tracks.video.get(split) / 1000, session.switchedAt - session.startedAt,
+                    tracks.largestGap() / 1000,
+                    session.switchMillis, tracks.end() / 1000, tracks.audio.size(),
                     tracks.largestAudioGap() / 1000, tracks.audioRegressions(),
                     tracks.audioEnd() / 1000, from, fromMirror, to, toMirror));
 
             long maxGap = DeviceState.isEmulator() ? MAX_EMULATOR_SWITCH_GAP_US : MAX_SWITCH_GAP_US;
-            assertTrue(mBackend + " left a " + gapUs + " us gap: " + tracks, gapUs <= maxGap);
-            // Half the frames a stretch would have at 30 a second.
-            long stretch = RECORD_MILLIS * 30 / 1000 / 2;
-            assertTrue(mBackend + " kept " + split + " frames from the " + from + " camera",
-                    split > stretch);
-            assertTrue(mBackend + " kept " + after + " frames from the " + to + " camera",
-                    after > stretch);
+            assertTrue(mBackend + " left a " + tracks.largestGap() + " us gap: " + tracks,
+                    tracks.largestGap() <= maxGap);
+            // Half the time each camera recorded for, whatever its frame rate.
+            assertTrue(mBackend + " kept " + tracks.before(split) / 1000 + " ms from the "
+                            + from + " camera", tracks.before(split) > RECORD_MILLIS * 500);
+            assertTrue(mBackend + " kept " + tracks.after(split) / 1000 + " ms from the "
+                            + to + " camera", tracks.after(split) > RECORD_MILLIS * 500);
             // An emulator's microphone has no audio behind it and writes sound at the wrong
             // rate, so the sound is judged on a phone.
             if (!DeviceState.isEmulator()) {
@@ -356,9 +368,11 @@ public final class LensSwitchRecordingDeviceTest {
                 + live);
         SystemClock.sleep(RECORD_MILLIS);
 
+        session.switchedAt = SystemClock.elapsedRealtime();
         onMain(session.camera::toggleCamera);
         if (live) {
             awaitLens(session.camera, CameraView.LensFacing.FRONT);
+            session.switchMillis = SystemClock.elapsedRealtime() - session.switchedAt;
             SystemClock.sleep(switchAllowanceMillis());
         } else {
             SystemClock.sleep(500);
@@ -389,6 +403,7 @@ public final class LensSwitchRecordingDeviceTest {
                 ApplicationProvider.getApplicationContext().getCacheDir());
         mFiles.add(file);
         session.reset();
+        session.startedAt = SystemClock.elapsedRealtime();
         onMain(() -> session.camera.startRecording(file));
         long deadline = SystemClock.uptimeMillis() + TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS);
         while (file.length() == 0 && SystemClock.uptimeMillis() < deadline) {
@@ -412,29 +427,43 @@ public final class LensSwitchRecordingDeviceTest {
 
     /**
      * Checks that a recording plays: frames from start to end, with no gap longer than a switch
-     * takes where it was carried through one.
+     * takes, and where it was carried through the session's switch, each camera's stretch.
      */
-    private void assertPlays(@NonNull File file, boolean switched) throws Exception {
+    private void assertPlays(@NonNull File file, @Nullable Session switched) throws Exception {
         Tracks tracks = Tracks.of(file);
         Log.i(TAG, String.format(Locale.US, "%s%s: %s", mBackend,
-                switched ? " carried through a switch" : "", tracks));
+                switched != null ? " carried through a switch" : "", tracks));
         assertTrue(mBackend + " recorded no frames", tracks.video.size() > 10);
         long gap = tracks.largestGap();
         long maxGap = DeviceState.isEmulator() ? MAX_EMULATOR_SWITCH_GAP_US : MAX_SWITCH_GAP_US;
         assertTrue(mBackend + " left a " + gap + " us gap: " + tracks, gap <= maxGap);
-        if (switched) {
-            // Both cameras' stretches are in the one file, each most of the time it was
+        if (switched != null) {
+            // Both cameras' stretches are in the one file, each at least half the time it was
             // recorded for. A backend that says it has switched before the next camera streams
-            // counts the switch inside the second stretch's time, so the stretches are counted
-            // in frames rather than from the file's length.
-            int split = tracks.largestGapIndex();
-            int after = tracks.video.size() - split;
-            long stretch = RECORD_MILLIS * 30 / 1000 / 2;
-            assertTrue(mBackend + " kept " + split + " frames before the switch: " + tracks,
-                    split > stretch);
-            assertTrue(mBackend + " kept " + after + " frames after the switch: " + tracks,
-                    after > stretch);
+            // counts the switch inside the second stretch's time, so each stretch is measured
+            // on its own rather than from the file's length.
+            int split = switchIndex(tracks, switched);
+            assertTrue(mBackend + " kept " + tracks.before(split) / 1000
+                            + " ms before the switch: " + tracks,
+                    tracks.before(split) > RECORD_MILLIS * 500);
+            assertTrue(mBackend + " kept " + tracks.after(split) / 1000
+                            + " ms after the switch: " + tracks,
+                    tracks.after(split) > RECORD_MILLIS * 500);
         }
+    }
+
+    /**
+     * The index of the first frame after the switch: the one after the longest gap in the
+     * stretch the switch can fall in, from a little before the switch was asked for, as the
+     * file's clock starts a little after the recording was, to as long after it as the view
+     * took to say it had switched and the camera was then given to stream. An emulator's frames
+     * come unevenly enough that the file's longest gap can be elsewhere.
+     */
+    private static int switchIndex(@NonNull Tracks tracks, @NonNull Session session) {
+        long askedAt = session.switchedAt - session.startedAt;
+        return tracks.largestGapIndex((askedAt - SWITCH_WINDOW_MILLIS) * 1000,
+                (askedAt + session.switchMillis + switchAllowanceMillis() + SWITCH_WINDOW_MILLIS)
+                        * 1000);
     }
 
     /**
@@ -472,6 +501,12 @@ public final class LensSwitchRecordingDeviceTest {
         CountDownLatch finished = new CountDownLatch(1);
         /** The file the latest recording reported, or null for a failure. */
         final AtomicReference<File> saved = new AtomicReference<>();
+        /** When the latest recording was asked to start, on the elapsed-realtime clock. */
+        long startedAt;
+        /** When a switch during the latest recording was asked for, on the same clock. */
+        long switchedAt;
+        /** How long the view took to say it was on the lens that switch asked for. */
+        long switchMillis;
 
         Session(@NonNull CameraView camera) {
             this.camera = camera;
@@ -481,6 +516,8 @@ public final class LensSwitchRecordingDeviceTest {
         void reset() {
             finished = new CountDownLatch(1);
             saved.set(null);
+            switchedAt = 0;
+            switchMillis = 0;
         }
 
         /** Listens, and opens the camera if it is not open. */
@@ -551,17 +588,36 @@ public final class LensSwitchRecordingDeviceTest {
             extractor.unselectTrack(track);
         }
 
-        /** The index of the first frame after the longest gap: where a switch split the file. */
-        int largestGapIndex() {
+        /**
+         * The index of the first frame after the longest gap among the frames timed between the
+         * two times, or 0 for none there.
+         */
+        int largestGapIndex(long fromUs, long toUs) {
             int index = 0;
             long gap = -1;
             for (int i = 1; i < video.size(); i++) {
-                if (video.get(i) - video.get(i - 1) > gap) {
+                if (video.get(i) >= fromUs && video.get(i) <= toUs
+                        && video.get(i) - video.get(i - 1) > gap) {
                     gap = video.get(i) - video.get(i - 1);
                     index = i;
                 }
             }
             return index;
+        }
+
+        /** The gap before the frame at the index. */
+        long gapAt(int index) {
+            return index == 0 ? 0 : video.get(index) - video.get(index - 1);
+        }
+
+        /** How long the frames before the index span. */
+        long before(int index) {
+            return index == 0 ? 0 : video.get(index - 1) - video.get(0);
+        }
+
+        /** How long the frames from the index on span. */
+        long after(int index) {
+            return index == 0 ? 0 : end() - video.get(index);
         }
 
         /** The longest time between two sound samples. */
