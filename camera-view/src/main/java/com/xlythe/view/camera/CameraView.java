@@ -5217,7 +5217,7 @@ public class CameraView extends FrameLayout {
             Log.w(TAG, "Frames cannot be analyzed while a face mask is shown");
             return false;
         }
-        if (Build.VERSION.SDK_INT < 19 || !mCameraModule.isFrameAnalysisSupported()) {
+        if (Build.VERSION.SDK_INT < 19 || !mCameraModule.isFrameStreamSupported(params)) {
             Log.w(TAG, "The " + getBackend() + " backend cannot analyze frames");
             return false;
         }
