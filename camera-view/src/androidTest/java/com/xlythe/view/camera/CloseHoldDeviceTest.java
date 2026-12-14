@@ -49,6 +49,7 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 @RunWith(Parameterized.class)
 public final class CloseHoldDeviceTest {
+    /** The tag the times are logged under. */
     private static final String TAG = "CloseHold";
 
     /** How long an open, or the cameras coming free, may take. */

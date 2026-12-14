@@ -37,6 +37,7 @@ import java.util.concurrent.TimeUnit;
  */
 @RestrictTo(RestrictTo.Scope.LIBRARY)
 public final class LegacyCameraCloser {
+    /** The tag a failed release is logged under. */
     private static final String TAG = "LegacyCameraCloser";
 
     /** Guards {@link #sReleasing} and {@link #sOnceReleased}. */
