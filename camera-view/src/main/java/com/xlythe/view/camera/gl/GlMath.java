@@ -228,6 +228,28 @@ public final class GlMath {
     }
 
     /**
+     * Moves the part of a camera texture a matrix reads, without turning or resizing it, so that
+     * its middle is the middle of the camera's frame. The texture's own matrix says where the
+     * frame is, so a frame the camera has cut is centred on what it kept.
+     *
+     * @param matrix the matrix an output reads the texture with, changed in place
+     * @param surfaceTextureMatrix what the texture reported for the frame, which reads all of it
+     */
+    public static void centerOnFrame(@NonNull float[] matrix,
+            @NonNull float[] surfaceTextureMatrix) {
+        int u = 3 * MATRIX_SIDE;
+        int v = u + 1;
+        matrix[u] += middle(surfaceTextureMatrix, 0) - middle(matrix, 0);
+        matrix[v] += middle(surfaceTextureMatrix, 1) - middle(matrix, 1);
+    }
+
+    /** Where a texture matrix takes the middle of what it draws, along one texture axis. */
+    private static float middle(@NonNull float[] matrix, int axis) {
+        return 0.5f * matrix[axis] + 0.5f * matrix[MATRIX_SIDE + axis]
+                + matrix[3 * MATRIX_SIDE + axis];
+    }
+
+    /**
      * The matrix to draw a frame with so that it comes out the right way up as it is shown, with
      * nothing left for a tag to do.
      *

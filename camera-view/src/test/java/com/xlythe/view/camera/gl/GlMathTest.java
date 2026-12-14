@@ -400,6 +400,36 @@ public final class GlMathTest {
     }
 
     /**
+     * A cut taken from the corner of a camera's frame is moved to the middle of what the camera
+     * kept, unturned and unresized, and a cut already there stays put, whichever way it is turned.
+     */
+    @Test
+    public void aCutIsMovedToTheMiddleOfTheFrame() {
+        float[] flip = {1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1};
+        float[] top = {1, 0, 0, 0, 0, -0.8f, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1};
+        GlMath.centerOnFrame(top, flip);
+        assertArrayEquals(new float[] {1, 0, 0, 0, 0, -0.8f, 0, 0, 0, 0, 1, 0, 0, 0.9f, 0, 1},
+                top, 1e-6f);
+
+        float[] middle = {1, 0, 0, 0, 0, -0.8f, 0, 0, 0, 0, 1, 0, 0, 0.9f, 0, 1};
+        GlMath.centerOnFrame(middle, flip);
+        assertArrayEquals(new float[] {1, 0, 0, 0, 0, -0.8f, 0, 0, 0, 0, 1, 0, 0, 0.9f, 0, 1},
+                middle, 1e-6f);
+
+        float[] turned = {0, 0.8f, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1};
+        GlMath.centerOnFrame(turned, flip);
+        assertArrayEquals(new float[] {0, 0.8f, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 1, 0.1f, 0, 1},
+                turned, 1e-6f);
+
+        // A camera that kept the middle 90% of its buffer, and a cut from that part's corner.
+        float[] kept = {0.9f, 0, 0, 0, 0, -0.9f, 0, 0, 0, 0, 1, 0, 0.05f, 0.95f, 0, 1};
+        float[] cornerOfKept = {0.9f, 0, 0, 0, 0, -0.72f, 0, 0, 0, 0, 1, 0, 0.05f, 0.95f, 0, 1};
+        GlMath.centerOnFrame(cornerOfKept, kept);
+        assertArrayEquals(new float[] {0.9f, 0, 0, 0, 0, -0.72f, 0, 0, 0, 0, 1, 0, 0.05f, 0.86f,
+                0, 1}, cornerOfKept, 1e-6f);
+    }
+
+    /**
      * Where the preview shows only part of the next camera's frame, that part is drawn, as on the
      * camera the recording started on, and cut further about its centre only where its shape is
      * not the file's.
