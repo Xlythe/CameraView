@@ -796,7 +796,7 @@ public class Camera2Module extends ICameraModule {
 
     /**
      * True for a front recording that went through GL, which mirrors it as its preview is
-     * mirrored, and false for one that could not, which is left for the confirmation to flip.
+     * mirrored, and false for one that could not, which plays unmirrored.
      */
     @Override
     public boolean isFrontVideoMirrored() {
