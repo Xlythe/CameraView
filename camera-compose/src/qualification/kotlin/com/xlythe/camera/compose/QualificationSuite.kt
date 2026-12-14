@@ -392,8 +392,16 @@ internal class QualificationSuite(
         val after = preview.after
         val elapsed = preview.elapsed
         if (before?.cpuNanos != null && after?.cpuNanos != null && elapsed != null) {
-            val cores = (after.cpuNanos - before.cpuNanos) / elapsed.toDouble(DurationUnit.NANOSECONDS)
-            measurements += Measurement("cpuWhilePreviewing", cores, "cores", Budget.atMost(budgets.cpuCores))
+            val nanos = elapsed.toDouble(DurationUnit.NANOSECONDS)
+            val cores = (after.cpuNanos - before.cpuNanos) / nanos
+            val work = if (before.workNanos != null && after.workNanos != null && after.workNanos >= before.workNanos) {
+                (after.workNanos - before.workNanos) / nanos
+            } else {
+                null
+            }
+            measurements += Measurement(
+                "cpuWhilePreviewing", cores, "cores", Budget.atMost(budgets.cpuCores), cpuDoubt(cores, work))
+            work?.let { measurements += Measurement("timedWorkWhilePreviewing", it, "cores") }
         }
         if (baseline.memoryBytes != null && after?.memoryBytes != null) {
             measurements += Measurement(
@@ -416,6 +424,22 @@ internal class QualificationSuite(
             emptyList(),
             testPatternNeeds("a camera driver's and image processor's own cost"),
         )
+    }
+
+    /**
+     * Why a CPU reading of [cores] can't be trusted, where something says so: a counter that went
+     * backwards, more than the processors hold, or well under the [work] the host timed itself, in
+     * cores, as a counter charged by sampling rather than by the time each thread runs reads.
+     */
+    private fun cpuDoubt(cores: Double, work: Double?): String? = when {
+        cores < 0 -> "the CPU counter went backwards, as one that resets or wraps does"
+        cores > host.processors ->
+            "it's more than the machine's ${host.processors} processors can give, as a counter of " +
+                "another process, or in the wrong unit, reads"
+        work != null && cores < work * TIMED_WORK_SHARE ->
+            "it's under half the ${format(work)} cores the process was timed spending on frames " +
+                "alone, as a counter charged by sampling reads"
+        else -> null
     }
 
     /** Opens [camera], timing the answer and, where the host counts frames, the first frame. */
@@ -504,6 +528,9 @@ internal class QualificationSuite(
     private companion object {
         /** The checks that need a camera the app may open. */
         val CAMERA_CHECKS = listOf("open-close", "switching", "interruption", "frame-rate", "resources")
+
+        /** The least share of its own timed work a believable CPU reading shows. */
+        const val TIMED_WORK_SHARE = 0.5
 
         /** A share's scale as a percentage. */
         const val PERCENT = 100.0
