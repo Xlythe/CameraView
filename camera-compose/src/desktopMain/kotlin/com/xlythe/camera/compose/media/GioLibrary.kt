@@ -104,6 +104,12 @@ internal interface GLibVariantLibrary : Library {
 
     fun g_variant_get_string(value: Pointer, length: Pointer?): String?
 
+    fun g_variant_get_boolean(value: Pointer): Boolean
+
+    fun g_variant_n_children(value: Pointer): Long
+
+    fun g_variant_lookup_value(dictionary: Pointer, key: String, type: Pointer?): Pointer?
+
     fun g_variant_unref(value: Pointer)
 
     fun g_variant_type_new(type: String): Pointer

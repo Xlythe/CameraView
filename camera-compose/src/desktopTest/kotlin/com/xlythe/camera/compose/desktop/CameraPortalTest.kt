@@ -22,10 +22,12 @@ import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -48,8 +50,9 @@ class CameraPortalTest {
                     assertEquals(PermissionStatus.GRANTED, runBlocking { client.accessCamera() })
                     portal.response = 2
                     assertEquals(PermissionStatus.DENIED, runBlocking { client.accessCamera() })
+                    // A dismissed dialog is a no the portal keeps, not a question still open.
                     portal.response = 1
-                    assertEquals(PermissionStatus.REQUESTABLE, runBlocking { client.accessCamera() })
+                    assertEquals(PermissionStatus.DENIED, runBlocking { client.accessCamera() })
                     assertEquals(3, portal.asked)
 
                     val fd = assertNotNull(client.openPipeWireRemote())
@@ -57,6 +60,54 @@ class CameraPortalTest {
                     LibC.INSTANCE.close(fd)
                     Unit
                 }
+            }
+        }
+    }
+
+    @Test
+    fun thePermissionStoreSaysAtOnceWhenTheUserChangesTheAnswer() {
+        val bus = PrivateBus.start() ?: return
+        bus.use {
+            FakePortal(bus.address).use { portal ->
+                CameraPortal.connect(bus.address)!!.use { client ->
+                    val heard = LinkedBlockingQueue<PermissionStatus>()
+                    val watch = client.watchPermission(APP) { heard += it }
+
+                    portal.storeChanged("{'$APP': ['no'], 'org.example.Other': ['yes']}")
+                    assertEquals(PermissionStatus.DENIED, heard.poll(5, TimeUnit.SECONDS))
+                    portal.storeChanged("{'$APP': ['yes']}")
+                    assertEquals(PermissionStatus.GRANTED, heard.poll(5, TimeUnit.SECONDS))
+                    // Gone from the record, or set to ask, the portal would show its dialog again.
+                    portal.storeChanged("{'org.example.Other': ['yes']}")
+                    assertEquals(PermissionStatus.REQUESTABLE, heard.poll(5, TimeUnit.SECONDS))
+                    portal.storeChanged("{'$APP': ['ask']}")
+                    assertEquals(PermissionStatus.REQUESTABLE, heard.poll(5, TimeUnit.SECONDS))
+                    portal.storeChanged("@a{sas} {}", deleted = true)
+                    assertEquals(PermissionStatus.REQUESTABLE, heard.poll(5, TimeUnit.SECONDS))
+                    // Another record is another device's.
+                    portal.storeChanged("{'$APP': ['no']}", record = "microphone")
+                    assertNull(heard.poll(300, TimeUnit.MILLISECONDS))
+
+                    watch.close()
+                    portal.storeChanged("{'$APP': ['no']}")
+                    assertNull(heard.poll(300, TimeUnit.MILLISECONDS), "nothing once it's closed")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun thePortalSaysWithoutADialogWhetherItStillLetsTheAppIn() {
+        val bus = PrivateBus.start() ?: return
+        bus.use {
+            CameraPortal.connect(bus.address)!!.use { client ->
+                FakePortal(bus.address).use { portal ->
+                    assertEquals(true, client.stillAllowed())
+                    portal.remoteAllowed = false
+                    assertEquals(false, client.stillAllowed())
+                    assertEquals(0, portal.asked, "no dialog")
+                }
+                assertNull(client.stillAllowed(), "a portal that's gone can't say")
             }
         }
     }
@@ -222,6 +273,10 @@ class CameraPortalTest {
         @Volatile
         var response: Int? = 0
 
+        /** Whether OpenPipeWireRemote hands out a connection, as the portal does after a yes. */
+        @Volatile
+        var remoteAllowed = true
+
         /** How many times the app has asked. */
         @Volatile
         var asked = 0
@@ -254,7 +309,12 @@ class CameraPortalTest {
         private val onCall = GioServer.MethodCall { _, sender, path, _, method, parameters, invocation, _ ->
             when (method) {
                 "AccessCamera" -> accessCamera(sender!!, parameters!!, invocation!!)
-                "OpenPipeWireRemote" -> openPipeWireRemote(invocation!!)
+                "OpenPipeWireRemote" -> if (remoteAllowed) {
+                    openPipeWireRemote(invocation!!)
+                } else {
+                    server.g_dbus_method_invocation_return_dbus_error(
+                        invocation!!, "org.freedesktop.portal.Error.NotAllowed", "Permission denied")
+                }
                 "Close" -> {
                     server.g_dbus_method_invocation_return_value(invocation!!, null)
                     closed.countDown()
@@ -295,11 +355,13 @@ class CameraPortalTest {
                 val camera = server.g_dbus_node_info_lookup_interface(nodeInfo, CameraPortal.CAMERA)!!
                 server.g_dbus_connection_register_object(
                     connection, CameraPortal.PATH, camera, vtable, null, null, error)
-                val owned = dbus.gio.g_dbus_connection_call_sync(
-                    connection, "org.freedesktop.DBus", "/org/freedesktop/DBus",
-                    "org.freedesktop.DBus", "RequestName",
-                    dbus.variant("('${CameraPortal.PORTAL}', uint32 4)"), null, 0, 5_000, null, error)
-                owned?.let(dbus.glib::g_variant_unref)
+                for (name in listOf(CameraPortal.PORTAL, STORE)) {
+                    val owned = dbus.gio.g_dbus_connection_call_sync(
+                        connection, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                        "org.freedesktop.DBus", "RequestName",
+                        dbus.variant("('$name', uint32 4)"), null, 0, 5_000, null, error)
+                    owned?.let(dbus.glib::g_variant_unref)
+                }
                 ready.countDown()
                 while (!stopping) dbus.glib.g_main_context_iteration(context, true)
                 dbus.gobject.g_object_unref(connection)
@@ -331,6 +393,18 @@ class CameraPortalTest {
             server.g_dbus_connection_emit_signal(
                 connection!!, sender, handle, CameraPortal.REQUEST, "Response",
                 dbus.variant("(uint32 $code, @a{sv} {})"), error)
+        }
+
+        /**
+         * Says, as the permission store does, that [record] in its device table changed to
+         * [answers], every app's, in GVariant's text format, or was [deleted].
+         */
+        fun storeChanged(answers: String, record: String = "camera", deleted: Boolean = false) {
+            val error = PointerByReference()
+            server.g_dbus_connection_emit_signal(
+                connection!!, null, STORE_PATH, STORE, "Changed",
+                dbus.variant("('devices', '$record', $deleted, <byte 0>, $answers)"), error)
+            dbus.takeError(error)?.let { error(it) }
         }
 
         /** Hands out a connection to PipeWire, or a socket pair's end where it isn't running. */
@@ -372,6 +446,12 @@ class CameraPortalTest {
                 }
                 return fd
             }
+
+            /** The permission store: its bus name and interface, which are the same. */
+            private const val STORE = "org.freedesktop.impl.portal.PermissionStore"
+
+            /** The permission store's object. */
+            private const val STORE_PATH = "/org/freedesktop/impl/portal/PermissionStore"
 
             /** AF_UNIX. */
             private const val AF_UNIX = 1
@@ -495,5 +575,10 @@ class CameraPortalTest {
             /** Linux's C library. */
             val INSTANCE: Sockets by lazy { Native.load("c", Sockets::class.java) }
         }
+    }
+
+    private companion object {
+        /** The app the tests' changes are for, as the portal identifies it. */
+        const val APP = "com.example.Camera"
     }
 }

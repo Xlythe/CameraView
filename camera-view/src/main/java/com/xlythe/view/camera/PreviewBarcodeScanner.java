@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Scans the preview frames the old camera API hands its callback, as NV21 bytes, for barcodes.
@@ -84,8 +85,9 @@ public final class PreviewBarcodeScanner implements ICameraModule.PreviewFrameLi
     @UiThread
     @Override
     public void onPreviewFrame(@NonNull byte[] nv21, int width, int height, int rotationDegrees,
-            boolean frontFacing) {
+            boolean frontFacing, @NonNull Runnable release) {
         if (mClosed || mScanning) {
+            release.run();
             return;
         }
         // The old API stamps its callback frames with nothing, so the frame's age runs from now.
@@ -95,17 +97,21 @@ public final class PreviewBarcodeScanner implements ICameraModule.PreviewFrameLi
             image = InputImage.fromByteArray(nv21, width, height, rotationDegrees,
                     InputImage.IMAGE_FORMAT_NV21);
         } catch (IllegalArgumentException error) {
+            release.run();
             Log.w(TAG, "A preview frame could not be scanned", error);
             return;
         }
         mScanning = true;
-        // Without an executor, ML Kit answers on the main thread.
+        // Without an executor, ML Kit answers on the main thread. It reads the frame's bytes
+        // until then, and the highlight cuts codes out of them after.
         mScanner.process(image).addOnCompleteListener(task -> {
             mScanning = false;
             if (mClosed) {
+                release.run();
                 return;
             }
             if (!task.isSuccessful()) {
+                release.run();
                 Log.w(TAG, "Barcode processing failed", task.getException());
                 return;
             }
@@ -115,10 +121,21 @@ public final class PreviewBarcodeScanner implements ICameraModule.PreviewFrameLi
                 barcodes.add(new Barcode(barcode));
             }
             BarcodeHighlight.Feed feed = BarcodeHighlight.Scanning.feedOf(mListener);
-            if (feed != null) {
-                // The camera handed this frame's bytes over to keep, so they can be cut later.
-                highlightThread().execute(() -> offer(feed, nv21, width, height,
-                        rotationDegrees, frontFacing, arrivedNanos, barcodes));
+            if (feed == null) {
+                release.run();
+            } else {
+                try {
+                    highlightThread().execute(() -> {
+                        try {
+                            offer(feed, nv21, width, height, rotationDegrees, frontFacing,
+                                    arrivedNanos, barcodes);
+                        } finally {
+                            release.run();
+                        }
+                    });
+                } catch (RejectedExecutionException closed) {
+                    release.run();
+                }
             }
             mListener.onBarcodeFound(barcodes);
         });

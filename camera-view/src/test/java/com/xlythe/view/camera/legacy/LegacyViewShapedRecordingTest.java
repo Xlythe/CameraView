@@ -299,11 +299,14 @@ public class LegacyViewShapedRecordingTest {
     }
 
     /**
-     * Where GL runs, a camera that lists a size of the view's shape still writes the recording
-     * itself, at that size: there is nothing to cut.
+     * Where GL runs, a lone camera that lists a size of the view's shape still writes the
+     * recording itself, at that size: there is nothing to cut. Another camera to switch to would
+     * draw it through GL, to carry it on to that camera.
      */
     @Test
     public void whereGlRunsACameraListingTheShapeStillWritesIt() throws Exception {
+        ShadowCamera.clearCameraInfo();
+        addCamera(BACK, Camera.CameraInfo.CAMERA_FACING_BACK, 90);
         ReflectionHelpers.setField(module, "mGlUnavailable", false);
         listVideoSizes(BACK, TALL_PHONE_VIDEO_SIZES);
 
@@ -343,9 +346,14 @@ public class LegacyViewShapedRecordingTest {
         assertEquals("2400x1080", previewSize());
     }
 
-    /** With nothing drawn, the preview keeps the size chosen for the view. */
+    /**
+     * With nothing drawn, a lone camera's preview keeps the size chosen for the view. Another
+     * camera to switch to would draw the recording through GL, to carry it on to that camera.
+     */
     @Test
     public void withNothingDrawnThePreviewKeepsItsSize() throws Exception {
+        ShadowCamera.clearCameraInfo();
+        addCamera(BACK, Camera.CameraInfo.CAMERA_FACING_BACK, 90);
         listVideoSizes(BACK, TALL_PHONE_VIDEO_SIZES);
         listPreviewSizes(BACK, 1920, 1440, 2400, 1080, 1920, 1080, 1280, 720);
 

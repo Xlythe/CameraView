@@ -1,0 +1,16 @@
+plugins {
+    // The versions the library builds with, which an app's Kotlin and Compose must be at least.
+    id 'com.android.application' version '9.3.1' apply false
+    id 'org.jetbrains.kotlin.jvm' version '2.2.10' apply false
+    id 'org.jetbrains.kotlin.multiplatform' version '2.2.10' apply false
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.2.10' apply false
+    id 'org.jetbrains.compose' version '1.10.3' apply false
+}
+
+subprojects {
+    // The published version under test, which every app here depends on.
+    ext.cameraviewVersion = providers.gradleProperty('cameraview.version')
+            .orElse(providers.provider {
+                throw new GradleException('Name the published version with -Pcameraview.version')
+            })
+}

@@ -5,7 +5,10 @@ import com.sun.jna.ptr.PointerByReference
 import com.xlythe.camera.compose.PermissionStatus
 import com.xlythe.camera.compose.media.DBusBindings
 import com.xlythe.camera.compose.media.GioLibrary
+import com.xlythe.camera.compose.media.LibC
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 
@@ -19,6 +22,12 @@ internal interface CameraAccess {
 
     /** A connection to PipeWire's cameras; see [CameraPortal.openPipeWireRemote]. */
     fun openPipeWireRemote(): Int?
+
+    /** Whether the app may still reach the cameras; see [CameraPortal.stillAllowed]. */
+    fun stillAllowed(): Boolean?
+
+    /** Follows the user's answer as they change it; see [CameraPortal.watchPermission]. */
+    fun watchPermission(appId: String, changed: (PermissionStatus) -> Unit): AutoCloseable
 }
 
 /**
@@ -56,8 +65,9 @@ internal class CameraPortal private constructor(
 
     /**
      * Asks for the camera, and returns the user's answer: [PermissionStatus.GRANTED], or
-     * [PermissionStatus.DENIED] where they refused, or [PermissionStatus.REQUESTABLE] where the
-     * dialog was dismissed without an answer. Null where the portal couldn't be asked. Cancelling
+     * [PermissionStatus.DENIED] for anything else. The portal answers only yes or no, and keeps a
+     * dialog dismissed without an answer as a no, which it gives again without a dialog until
+     * the user changes it in their settings. Null where the portal couldn't be asked. Cancelling
      * the caller closes the dialog.
      */
     override suspend fun accessCamera(): PermissionStatus? = suspendCancellableCoroutine { continuation ->
@@ -70,7 +80,36 @@ internal class CameraPortal private constructor(
      * A connection to PipeWire that reaches the cameras the user has let the app use, as a file
      * descriptor the caller closes, or null where the portal refused it.
      */
-    override fun openPipeWireRemote(): Int? {
+    override fun openPipeWireRemote(): Int? = openRemote().fd
+
+    /**
+     * Whether the user still lets the app reach the cameras: true or false, or null where the
+     * portal couldn't be asked. The portal gives a PipeWire connection only while it keeps a yes
+     * for the app, and refuses one without a dialog otherwise, so asking for one, and closing it
+     * at once, reads the answer even where the sandbox hides the permission store.
+     */
+    override fun stillAllowed(): Boolean? {
+        val remote = openRemote()
+        remote.fd?.let {
+            LibC.INSTANCE.close(it)
+            return true
+        }
+        return if (remote.error?.contains(NOT_ALLOWED) == true) false else null
+    }
+
+    /**
+     * Follows the permission store's record of the camera permission of the app with [appId],
+     * as the portal identifies it, and calls [changed] with where it stands each time the store
+     * changes it: [PermissionStatus.GRANTED] for a yes, [PermissionStatus.DENIED] for a no, and
+     * [PermissionStatus.REQUESTABLE] where the record is gone or says to ask, so the portal would
+     * show its dialog again. Closing it stops following. Only a sandbox that lets the app talk to
+     * the store hears from it; Flatpak's doesn't by default, and there [changed] never runs.
+     */
+    override fun watchPermission(appId: String, changed: (PermissionStatus) -> Unit): AutoCloseable =
+        PermissionWatch(appId, changed).also { it.start() }
+
+    /** Asks the portal for a PipeWire connection. */
+    private fun openRemote(): Remote {
         val error = PointerByReference()
         val fds = PointerByReference()
         val type = glib.g_variant_type_new("(h)")
@@ -78,20 +117,24 @@ internal class CameraPortal private constructor(
             connection, PORTAL, PATH, CAMERA, "OpenPipeWireRemote",
             dbus.variant("(@a{sv} {},)"), type, 0, TIMEOUT_MILLIS, null, fds, null, error)
         glib.g_variant_type_free(type)
-        if (reply == null) {
-            dbus.takeError(error)
-            return null
-        }
+        if (reply == null) return Remote(null, dbus.takeError(error))
         val handle = glib.g_variant_get_child_value(reply, 0)
         val index = glib.g_variant_get_handle(handle)
         glib.g_variant_unref(handle)
         glib.g_variant_unref(reply)
-        val list = fds.value ?: return null
+        val list = fds.value ?: return Remote(null, null)
         val fd = gio.g_unix_fd_list_get(list, index, error)
         dbus.gobject.g_object_unref(list)
-        dbus.takeError(error)
-        return fd.takeIf { it >= 0 }
+        return Remote(fd.takeIf { it >= 0 }, dbus.takeError(error))
     }
+
+    /** What asking for a PipeWire connection gave. */
+    private class Remote(
+        /** The connection's file descriptor, or null where there's none. */
+        val fd: Int?,
+        /** Why there's none, as GDBus says it, where it said. */
+        val error: String?,
+    )
 
     override fun close() = dbus.gobject.g_object_unref(connection)
 
@@ -128,7 +171,7 @@ internal class CameraPortal private constructor(
         @Volatile
         private var cancelled = false
 
-        /** The portal's response code, once it has answered: 0 yes, 1 dismissed, 2 no. */
+        /** The portal's response code, once it has answered: 0 yes, anything else no. */
         @Volatile
         private var response: Int? = null
 
@@ -183,7 +226,6 @@ internal class CameraPortal private constructor(
                 answered(
                     when (response) {
                         0 -> PermissionStatus.GRANTED
-                        1 -> PermissionStatus.REQUESTABLE
                         null -> null
                         else -> PermissionStatus.DENIED
                     },
@@ -210,6 +252,111 @@ internal class CameraPortal private constructor(
         }
     }
 
+    /**
+     * Follows the store's Changed signal on its own thread, which runs its own main context for
+     * the signal to be delivered in, until closed.
+     */
+    private inner class PermissionWatch(
+        /** The app whose record is followed, as the portal identifies it. */
+        private val appId: String,
+        /** Takes where the permission stands after each change. */
+        private val changed: (PermissionStatus) -> Unit,
+    ) : AutoCloseable {
+        /** The context the signal is delivered in. */
+        private val context = glib.g_main_context_new()
+
+        /** Whether [close] has run. */
+        @Volatile
+        private var closed = false
+
+        /** Counted down once the bus routes the signal to the watch. */
+        private val subscribed = CountDownLatch(1)
+
+        /** Takes the Changed signal; held here so it isn't collected while subscribed. */
+        private val onChanged = GioLibrary.SignalCallback { _, _, _, _, _, parameters, _ ->
+            parameters?.let(::statusIn)?.let(changed)
+        }
+
+        /** Runs [context]. */
+        private val thread = Thread(::run, "camera-permission-watch").apply { isDaemon = true }
+
+        /** Starts following, and returns once the store's next change is sure to be heard. */
+        fun start() {
+            // As a request does, the watch keeps the connection until its thread is done with it.
+            dbus.gobject.g_object_ref(connection)
+            thread.start()
+            subscribed.await(TIMEOUT_MILLIS.toLong(), TimeUnit.MILLISECONDS)
+        }
+
+        override fun close() {
+            closed = true
+            glib.g_main_context_wakeup(context)
+            thread.join(TIMEOUT_MILLIS.toLong())
+        }
+
+        private fun run() {
+            glib.g_main_context_push_thread_default(context)
+            val subscription = gio.g_dbus_connection_signal_subscribe(
+                connection, STORE, STORE, "Changed", STORE_PATH, DEVICES, 0, onChanged, null, null)
+            try {
+                // The bus takes the match rule before this call, as it answers in order.
+                busCall("GetId")?.let(glib::g_variant_unref)
+                subscribed.countDown()
+                while (!closed) glib.g_main_context_iteration(context, true)
+            } finally {
+                gio.g_dbus_connection_signal_unsubscribe(connection, subscription)
+                // Signals already queued for the context are dropped with it.
+                while (glib.g_main_context_iteration(context, false)) Unit
+                glib.g_main_context_pop_thread_default(context)
+                glib.g_main_context_unref(context)
+                dbus.gobject.g_object_unref(connection)
+            }
+        }
+
+        /**
+         * Where the app's camera permission stands after the change in [parameters]: the
+         * signal's table, record, whether the record was deleted, its data and every app's
+         * answers. Null where the change is to another record.
+         */
+        private fun statusIn(parameters: Pointer): PermissionStatus? {
+            val record = glib.g_variant_get_child_value(parameters, 1)
+            val camera = glib.g_variant_get_string(record, null) == CAMERA_RECORD
+            glib.g_variant_unref(record)
+            if (!camera) return null
+            val deletion = glib.g_variant_get_child_value(parameters, 2)
+            val deleted = glib.g_variant_get_boolean(deletion)
+            glib.g_variant_unref(deletion)
+            if (deleted) return PermissionStatus.REQUESTABLE
+            val apps = glib.g_variant_get_child_value(parameters, 4)
+            val type = glib.g_variant_type_new("as")
+            val answers = glib.g_variant_lookup_value(apps, appId, type)
+            glib.g_variant_type_free(type)
+            glib.g_variant_unref(apps)
+            val values = answers?.let { array ->
+                val strings = (0 until glib.g_variant_n_children(array)).map { index ->
+                    val value = glib.g_variant_get_child_value(array, index)
+                    glib.g_variant_get_string(value, null).also { glib.g_variant_unref(value) }
+                }
+                glib.g_variant_unref(array)
+                strings
+            }.orEmpty()
+            return when {
+                YES in values -> PermissionStatus.GRANTED
+                NO in values -> PermissionStatus.DENIED
+                else -> PermissionStatus.REQUESTABLE
+            }
+        }
+
+        /** Calls [method] on the bus itself. */
+        private fun busCall(method: String): Pointer? {
+            val error = PointerByReference()
+            val reply = gio.g_dbus_connection_call_sync(
+                connection, BUS, BUS_PATH, BUS, method, null, null, 0, TIMEOUT_MILLIS, null, error)
+            if (reply == null) dbus.takeError(error)
+            return reply
+        }
+    }
+
     companion object {
         /** The portal's bus name. */
         const val PORTAL = "org.freedesktop.portal.Desktop"
@@ -225,6 +372,33 @@ internal class CameraPortal private constructor(
 
         /** The standard properties interface. */
         private const val PROPERTIES = "org.freedesktop.DBus.Properties"
+
+        /** The permission store: its bus name and interface, which are the same. */
+        private const val STORE = "org.freedesktop.impl.portal.PermissionStore"
+
+        /** The permission store's object. */
+        private const val STORE_PATH = "/org/freedesktop/impl/portal/PermissionStore"
+
+        /** The store's table of device permissions. */
+        private const val DEVICES = "devices"
+
+        /** The record in [DEVICES] of every app's answer for the camera. */
+        private const val CAMERA_RECORD = "camera"
+
+        /** An app's answer in the store where the user let it use the camera. */
+        private const val YES = "yes"
+
+        /** An app's answer in the store where the user refused it the camera. */
+        private const val NO = "no"
+
+        /** The error the portal refuses a PipeWire connection with, where it keeps no yes. */
+        private const val NOT_ALLOWED = "org.freedesktop.portal.Error.NotAllowed"
+
+        /** The message bus itself: its name and interface, which are the same. */
+        private const val BUS = "org.freedesktop.DBus"
+
+        /** The message bus's object. */
+        private const val BUS_PATH = "/org/freedesktop/DBus"
 
         /** The session bus, as GDBus numbers it. */
         private const val SESSION_BUS = 2

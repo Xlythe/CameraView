@@ -655,13 +655,16 @@ public abstract class ICameraModule {
         /**
          * Called on the main thread with each preview frame.
          *
-         * @param nv21 the frame, which the listener may keep
+         * @param nv21 the frame, which the listener may read until it runs {@code release}
          * @param rotationDegrees the clockwise turn that stands the frame upright
          * @param frontFacing whether the frame came from a lens facing the user
+         * @param release run once, on any thread, when the listener no longer reads
+         *     {@code nv21}: straight away for a frame it skips. The camera writes later frames
+         *     into the same bytes after that.
          */
         @UiThread
         void onPreviewFrame(@NonNull byte[] nv21, int width, int height, int rotationDegrees,
-                boolean frontFacing);
+                boolean frontFacing, @NonNull Runnable release);
     }
 
     /**
@@ -4138,6 +4141,19 @@ public abstract class ICameraModule {
     }
 
     /**
+     * Whether a {@link FrameStream} an app starts with these params gets this camera's frames.
+     * Every camera that hands out an analysis surface does; one whose own readers take its frames
+     * another way may still feed a stream, at a cost those readers have no need to pay.
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public boolean isFrameStreamSupported(@NonNull FrameStream.Params params) {
+        return isFrameAnalysisSupported();
+    }
+
+    /**
      * Whether this camera can follow a subject: it needs preview frames to find the subject in,
      * and an area it can be told to focus or meter on to keep the subject sharp and exposed.
      */
@@ -4477,6 +4493,20 @@ public abstract class ICameraModule {
     public final void dispatchPreviewFrameShown() {
         mPreviewTransition.onFrameShown();
         onPreviewFrameShown();
+    }
+
+    /**
+     * Whether the frames reaching the preview come from the camera as it was last configured, so
+     * the next one shown can be told as the preview starting.
+     *
+     * <p>A backend that closes one camera before it configures the next has nothing else streaming
+     * into the view, and says yes. One that binds the next while the last streams on into the view
+     * until it closes says no until the next has begun capturing.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean isPreviewStreaming() {
+        return true;
     }
 
     public void setOnImageCapturedListener(CameraView.OnImageCapturedListener l) {

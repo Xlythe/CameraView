@@ -155,6 +155,17 @@ jobs:
           :camera-compose:desktopTest
           :samples:multiplatform:androidApp:assembleDebug
           :samples:multiplatform:desktopApp:test
+      # The module as an app gets it: published unsigned into a Maven repository of its own, then
+      # resolved from there alone by consumer-fixture's Android and desktop apps, which build and
+      # show a session. The fixture's iOS app builds only on macOS.
+      - name: Verify the publications resolve
+        run: |
+          repo="$RUNNER_TEMP/m2"
+          gradle --no-daemon --stacktrace --init-script consumer-fixture/publish-locally.gradle \
+            -Pcameraview.localVersion=0.0.0-ci -Dmaven.repo.local="$repo" \
+            :camera-view:publishToMavenLocal :camera-compose:publishToMavenLocal
+          gradle --no-daemon --stacktrace -p consumer-fixture -Pcameraview.version=0.0.0-ci \
+            -Dmaven.repo.local="$repo" :android:assembleDebug :desktop:test
       - name: Upload verification reports
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

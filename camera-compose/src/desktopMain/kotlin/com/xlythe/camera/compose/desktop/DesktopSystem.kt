@@ -16,6 +16,8 @@ import com.xlythe.camera.compose.media.DesktopOs
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 /**
@@ -37,6 +39,13 @@ internal interface DesktopSystem {
      * prompt an app can show; elsewhere it returns at once. [permission] reads the answer.
      */
     suspend fun request(permission: Permission) {}
+
+    /**
+     * Calls [changed], from any thread, as soon as the OS says a permission may have changed,
+     * until the returned handle is closed. [permission] then reads where each stands. Where the
+     * OS says nothing, it never runs, and reading [permission] again finds the change.
+     */
+    fun watchPermissions(changed: () -> Unit): AutoCloseable = AutoCloseable {}
 
     /** Which way the device with these GStreamer [properties] faces. */
     fun facing(properties: Map<String, String>): CameraFacing
@@ -446,6 +455,8 @@ internal class LinuxSystem(
     private val root: File = File("/"),
     /** Connects to the camera portal, which a sandboxed app asks; null where there's none. */
     portal: () -> CameraAccess? = { CameraPortal.connect() },
+    /** How often, once the portal has said yes, it's asked again whether it still does. */
+    private val portalCheckMillis: Long = PORTAL_CHECK_MILLIS,
     /** The process's environment. */
     private val env: (String) -> String? = System::getenv,
 ) : DesktopSystem {
@@ -457,9 +468,20 @@ internal class LinuxSystem(
     /** The camera portal, connected on first use, and only in a sandbox. */
     private val cameraPortal: CameraAccess? by lazy { if (sandboxed) portal() else null }
 
-    /** The portal's answer in this process, or null until it has been asked. */
+    /**
+     * The portal's answer, or null until it has been asked, or since the user changed it in a way
+     * that would have the portal ask again.
+     */
     @Volatile
     private var portalAnswer: PermissionStatus? = null
+
+    /**
+     * The app's id as the portal knows it: the application's name in a Flatpak, and `snap.` and
+     * the snap's name in a Snap; null outside a sandbox.
+     */
+    private val appId: String? by lazy {
+        flatpakName() ?: (env("SNAP_INSTANCE_NAME") ?: env("SNAP_NAME"))?.let { "snap.$it" }
+    }
 
     override fun permission(permission: Permission): PermissionStatus {
         if (permission == Permission.MICROPHONE) return PermissionStatus.GRANTED
@@ -494,6 +516,37 @@ internal class LinuxSystem(
     }
 
     /**
+     * In a sandbox, follows the user's answer for the camera as they change it in their settings,
+     * whatever the session manager does with the PipeWire connections already made. The
+     * permission store says at once, where the sandbox lets the app hear it. Flatpak's doesn't by
+     * default, so once the portal has said yes, it's also asked every [portalCheckMillis] whether
+     * it still does, which it answers without a dialog: where it doesn't, the answer is unknown
+     * again, as a refusal and a reset look the same from there, and asking again tells them apart.
+     */
+    override fun watchPermissions(changed: () -> Unit): AutoCloseable {
+        val portal = cameraPortal?.takeIf { it.available } ?: return AutoCloseable {}
+        val store = appId?.let { app ->
+            portal.watchPermission(app) { status ->
+                portalAnswer = status.takeIf { it != PermissionStatus.REQUESTABLE }
+                changed()
+            }
+        }
+        val checks = ScheduledThreadPoolExecutor(1) {
+            Thread(it, "camera-permission-check").apply { isDaemon = true }
+        }
+        checks.scheduleWithFixedDelay({
+            if (portalAnswer == PermissionStatus.GRANTED && portal.stillAllowed() == false) {
+                portalAnswer = null
+                changed()
+            }
+        }, portalCheckMillis, portalCheckMillis, TimeUnit.MILLISECONDS)
+        return AutoCloseable {
+            checks.shutdownNow()
+            store?.close()
+        }
+    }
+
+    /**
      * A connection to PipeWire that reaches the cameras the portal has let the app use, which
      * the caller closes, or null until the portal has.
      */
@@ -504,6 +557,20 @@ internal class LinuxSystem(
         properties["api.libcamera.location"]?.let { return libcameraFacing(it) }
         val sysfs = properties["sysfs.path"] ?: return CameraFacing.EXTERNAL
         return removableFacing(removable(File(root, sysfs.removePrefix("/"))))
+    }
+
+    /** The application's name in `/.flatpak-info`, in a Flatpak. */
+    private fun flatpakName(): String? {
+        val info = File(root, ".flatpak-info").takeIf { it.isFile } ?: return null
+        var section = ""
+        for (line in info.readLines().map(String::trim)) {
+            when {
+                line.startsWith("[") -> section = line
+                section == "[Application]" && line.startsWith("name=") ->
+                    return line.substringAfter('=')
+            }
+        }
+        return null
     }
 
     /** The `removable` attribute of the nearest USB device above [device] in sysfs. */
@@ -520,6 +587,9 @@ internal class LinuxSystem(
     companion object {
         /** A V4L2 device node's name. */
         private val VIDEO_NODE = Regex("video[0-9]+")
+
+        /** How often the portal is asked whether it still says yes, as the provider polls. */
+        private const val PORTAL_CHECK_MILLIS = 2_000L
 
         /** libcamera's location property: front, back or external. */
         fun libcameraFacing(location: String): CameraFacing = when (location) {

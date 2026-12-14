@@ -879,7 +879,9 @@ public class CameraView extends FrameLayout {
             mCameraModule.dispatchPreviewFrameShown();
             // Every way the preview is drawn, the camera's own frames, a renderer's, and the HDR
             // and Ultra HDR paths, ends in this view, and only the current view has this listener.
-            if (mAwaitingPreview && isOpen()) {
+            // A camera being replaced can stream on into it after the new one is configured, and
+            // its frames are not the new one's.
+            if (mAwaitingPreview && isOpen() && mCameraModule.isPreviewStreaming()) {
                 mAwaitingPreview = false;
                 if (mOnCameraStateChangedListener != null) {
                     mOnCameraStateChangedListener.onPreviewStarted();
@@ -1230,8 +1232,9 @@ public class CameraView extends FrameLayout {
     private LensFacing mAfterRecordingLens;
 
     /**
-     * Whether the next frame the preview shows is the first since the camera opened or changed
-     * lens, and so is reported through {@link OnCameraStateChangedListener#onPreviewStarted}.
+     * Whether the next frame the preview shows from the camera as it is now configured is the first
+     * since the camera opened or changed lens, and so is reported through
+     * {@link OnCameraStateChangedListener#onPreviewStarted}.
      */
     private boolean mAwaitingPreview;
 
@@ -5214,7 +5217,7 @@ public class CameraView extends FrameLayout {
             Log.w(TAG, "Frames cannot be analyzed while a face mask is shown");
             return false;
         }
-        if (Build.VERSION.SDK_INT < 19 || !mCameraModule.isFrameAnalysisSupported()) {
+        if (Build.VERSION.SDK_INT < 19 || !mCameraModule.isFrameStreamSupported(params)) {
             Log.w(TAG, "The " + getBackend() + " backend cannot analyze frames");
             return false;
         }
@@ -5685,9 +5688,10 @@ public class CameraView extends FrameLayout {
                     });
             mPanoramaFrames.start();
         } else if (!mCameraModule.setPreviewFrameListener(
-                (nv21, width, height, rotationDegrees, frontFacing) -> session.offerFrame(
-                        PanoramaFrame.fromNv21(nv21, width, height, rotationDegrees,
-                                frontFacing, SystemClock.elapsedRealtimeNanos())))) {
+                (nv21, width, height, rotationDegrees, frontFacing, release) ->
+                        session.offerFrame(PanoramaFrame.fromNv21(nv21, width, height,
+                                rotationDegrees, frontFacing, SystemClock.elapsedRealtimeNanos()),
+                                release))) {
             session.cancel();
             Log.w(TAG, "The " + getBackend() + " backend cannot deliver frames to a sweep");
             updateDetections();

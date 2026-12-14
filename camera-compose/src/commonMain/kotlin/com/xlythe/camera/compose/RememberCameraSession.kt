@@ -37,7 +37,7 @@ internal val LocalCameraProvider: ProvidableCompositionLocal<CameraProvider?> =
 
 /**
  * The cameras of the platform this runs on, for as long as the call stays in the composition:
- * on Android, camera-view's; [NoCameras] on a platform this library doesn't reach yet.
+ * camera-view's on Android, AVFoundation's on iOS, and GStreamer's on the desktop.
  */
 @Composable
 internal expect fun rememberPlatformCameraProvider(): CameraProvider
