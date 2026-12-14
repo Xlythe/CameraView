@@ -83,6 +83,12 @@ public final class LensSwitchRecordingDeviceTest {
      */
     private static final long SWITCH_WINDOW_MILLIS = 1_500;
 
+    /**
+     * How far past the switch an emulator's carried file has to run: see
+     * {@link #assertBothStretches}.
+     */
+    private static final long EMULATOR_PAST_SWITCH_MILLIS = 1_000;
+
     /** Long enough for exposure and white balance to settle before a stretch is compared. */
     private static final long SETTLE_MILLIS = 1_500;
 
@@ -445,15 +451,22 @@ public final class LensSwitchRecordingDeviceTest {
 
     /**
      * Checks that a file carried through the session's switch holds both cameras' stretches.
-     * Its frames run with no gap over the limit, so a file that runs on past the switch, and
-     * half the next camera's stretch after the time the view was given to switch, holds both:
-     * a recording started again at the switch, or one the next camera never fed, ends sooner.
-     * The switch itself is not found from the frames, as an emulator's back camera leaves gaps
-     * as long as a switch's.
+     * Its frames run with no gap over the limit, so on a phone a file that runs on past the
+     * switch, and half the next camera's stretch after the time the view was given to switch,
+     * holds both: a recording started again at the switch, or one the next camera never fed,
+     * ends sooner. The switch itself is not found from the frames, as an emulator's back camera
+     * leaves gaps as long as a switch's.
+     *
+     * <p>On an emulator the file only has to run on past the switch. Its back camera on the old
+     * API ends a recording seconds early, switch or not: 9 s recorded there kept 7.1 s of
+     * frames with the camera writing into the recorder, and 6.7 s with the frames drawn. That
+     * the two stretches are one recording is shown on phones, and by the unit tests, which
+     * check that the recorder is the same one.</p>
      */
     private void assertBothStretches(@NonNull Tracks tracks, @NonNull Session session) {
-        long needed = session.switchedAt - session.startedAt + session.switchMillis
-                + switchAllowanceMillis() + RECORD_MILLIS / 2;
+        long switched = session.switchedAt - session.startedAt + session.switchMillis;
+        long needed = DeviceState.isEmulator() ? switched + EMULATOR_PAST_SWITCH_MILLIS
+                : switched + switchAllowanceMillis() + RECORD_MILLIS / 2;
         assertTrue(mBackend + " ended the recording at " + tracks.end() / 1000 + " ms, short of "
                         + needed + " ms for both cameras' stretches: " + tracks,
                 tracks.end() / 1000 >= needed);
