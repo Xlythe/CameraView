@@ -48,6 +48,8 @@ internal class CameraViewProvider(
     /** The view that does the work. */
     private val view = BridgedCameraView(context).also { it.events = Events() }
 
+    override val library: MediaLibrary = MediaStoreLibrary(context)
+
     /** What [view] streams, for a viewfinder to show. */
     private val preview = ViewPreview(view)
 
@@ -260,8 +262,9 @@ internal class CameraViewProvider(
     }
 
     /**
-     * What the open camera can do, as camera-view says. Capture is #606's; zoom and exposure are
-     * what the device offers, to be set once the shared controls exist.
+     * What the open camera can do, as camera-view says. Every backend takes pictures, bursts and
+     * recordings; a picture beside a recording, a pause and the flash are the camera's. Zoom and
+     * exposure are what the device offers, to be set once the shared controls exist.
      */
     @MainThread
     private fun capabilities(): CameraCapabilities {
@@ -269,9 +272,15 @@ internal class CameraViewProvider(
         val maxZoom = view.maxZoomRatio
         val step = view.exposureCompensationStep
         return CameraCapabilities(
-            photo = Capability.NotImplemented,
-            video = Capability.NotImplemented,
-            audio = Capability.NotImplemented,
+            photo = Capability.Supported(Unit),
+            video = Capability.Supported(Unit),
+            // Its permission is the session's to weigh.
+            audio = supportedIf(
+                context.packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE)),
+            snapshot = supportedIf(view.isSnapshotWhileRecordingSupported),
+            pause = supportedIf(view.isRecordingPauseSupported),
+            burst = Capability.Supported(Unit),
+            flash = supportedIf(view.hasFlash()),
             zoomRatio = if (maxZoom > minZoom) {
                 Capability.Supported(SupportedRange(minZoom..maxZoom, 0f))
             } else {
@@ -441,6 +450,12 @@ internal class CameraViewProvider(
         override val preview: CameraPreview
             get() = this@CameraViewProvider.preview
 
+        override val capture: CameraCapture = CameraViewCapture(
+            view,
+            isCurrent = { current === this },
+            microphone = { readPermission(Permission.MICROPHONE) },
+        )
+
         override fun cancel() = close(this)
 
         override fun close() = close(this)
@@ -461,6 +476,10 @@ internal class CameraViewProvider(
         /** The facing [id] names, or null where it names none. */
         fun facingOf(id: CameraId): CameraView.LensFacing? =
             CameraView.LensFacing.entries.firstOrNull { idOf(it) == id }
+
+        /** Supported where [supported], and otherwise unsupported. */
+        fun supportedIf(supported: Boolean): Capability<Unit> =
+            if (supported) Capability.Supported(Unit) else Capability.Unsupported
 
         /** As the shared API says it. */
         fun CameraView.LensFacing.toShared(): CameraFacing = when (this) {

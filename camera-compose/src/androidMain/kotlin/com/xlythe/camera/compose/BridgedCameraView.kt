@@ -75,6 +75,15 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
     /** Where the viewfinder places the frames, or null until it knows. */
     private var placement: PreviewTransform? = null
 
+    /**
+     * Whether the next recording records sound. Without, it has no sound track and leaves the
+     * microphone, and its permission, alone.
+     */
+    var soundWanted = true
+
+    /** Told on the main thread once a recording's recorder starts taking frames. */
+    var recordingStarted: (() -> Unit)? = null
+
     init {
         // What shows beside frames the viewfinder fits inside it is the app's.
         setBackgroundColor(Color.TRANSPARENT)
@@ -85,6 +94,9 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
         // The frames are reported whole, and the viewfinder decides how much of them shows; a
         // stream cut to the view's shape would leave nothing for it to decide.
         setMatchPreviewAspectRatio(false)
+        // Captures take the shape of what the viewfinder shows: the view's, centred, as its
+        // default placement crops the frames. place() keeps it to the placement.
+        aspectRatio = AspectRatio.VIEW
         setOnCameraStateChangedListener(object : OnCameraStateChangedListener {
             override fun onCameraOpened() {
                 // The legacy backend asks for its transform before it sizes the frames.
@@ -105,6 +117,12 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
 
     override fun onCameraFailed(error: CameraError) {
         events?.onFailed(error)
+    }
+
+    override fun recordsSound(): Boolean = soundWanted
+
+    override fun onRecordingStarted() {
+        recordingStarted?.invoke()
     }
 
     override fun setTransform(matrix: Matrix) {
@@ -133,7 +151,23 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
     /** Places the frames where [transform] says, once it's for the frames the view streams. */
     fun place(transform: PreviewTransform?) {
         placement = transform
+        shapeCaptures(transform)
         show()
+    }
+
+    /**
+     * Takes pictures and recordings in the shape of what [transform] shows: the whole frame where
+     * it shows all of it, and otherwise the view's shape, centred, which is what a cropping
+     * placement shows at its default alignment. Left alone while a recording runs, which a new
+     * shape would reconfigure the camera under.
+     */
+    private fun shapeCaptures(transform: PreviewTransform?) {
+        if (transform == null || transform.geometry != mutableGeometry.value || isRecording) return
+        val shown = transform.visibleFrame ?: return
+        val whole = shown.left <= WHOLE && shown.top <= WHOLE &&
+            shown.right >= 1 - WHOLE && shown.bottom >= 1 - WHOLE
+        val shape = if (whole) AspectRatio.AUTO else AspectRatio.VIEW
+        if (aspectRatio != shape) aspectRatio = shape
     }
 
     /**
@@ -176,6 +210,9 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
     private companion object {
         /** How far inside the view, in pixels, an edge of the frames still counts as covering it. */
         const val EDGE = 0.5f
+
+        /** How far inside the frame, as a fraction of it, an edge shown still counts as its edge. */
+        const val WHOLE = 0.001f
 
         /** As Android's [Matrix]. */
         fun Affine.toAndroidMatrix(): Matrix = Matrix().apply {
