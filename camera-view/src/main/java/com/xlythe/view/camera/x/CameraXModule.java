@@ -112,6 +112,7 @@ import androidx.lifecycle.Observer;
 import androidx.lifecycle.ViewTreeLifecycleOwner;
 
 import com.google.common.util.concurrent.ListenableFuture;
+import com.xlythe.view.camera.BusyCameraRetry;
 import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraErrors;
 import com.xlythe.view.camera.CameraLens;
@@ -348,6 +349,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * {@link CameraRecovery#DEADLINE_MILLIS}; null while no recovery is under way. Main thread.
      */
     @Nullable private Runnable mRecoveryDeadline;
+    /**
+     * Fails the observed camera as busy if it hasn't opened within
+     * {@link BusyCameraRetry#WINDOW_MILLIS} of CameraX first reporting another client holds it;
+     * null while it isn't reported busy. Main thread.
+     */
+    @Nullable private Runnable mBusyDeadline;
+    /** The last busy error the observed camera reported, while it is busy. Main thread. */
+    @Nullable private CameraState.StateError mBusyError;
     /** CameraX provider after its asynchronous initialization completes. */
     @Nullable private ProcessCameraProvider mCameraProvider;
     /** Whether CameraX has been asked for its extension manager. Main thread. */
@@ -1404,6 +1413,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mObservedCameraState.removeObserver(mCameraStateObserver);
         }
         cancelRecoveryDeadline();
+        cancelBusyDeadline();
         long generation = mGeneration;
         LiveData<CameraState> source = camera.getCameraInfo().getCameraState();
         CameraStateSinceBind sinceBind = new CameraStateSinceBind(source.getValue());
@@ -1420,6 +1430,18 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     + CameraRecovery.DEADLINE_MILLIS + " ms of camera error " + error.getCode());
             failOnCriticalError(error);
         };
+        Runnable busyDeadline = () -> {
+            CameraState.StateError error = mBusyError;
+            mBusyDeadline = null;
+            mBusyError = null;
+            if (generation != mGeneration || camera != mActiveCamera
+                    || source != mObservedCameraState || error == null) {
+                return;
+            }
+            Log.w(TAG, "CameraX didn't open the camera within " + BusyCameraRetry.WINDOW_MILLIS
+                    + " ms of camera error " + error.getCode());
+            failBusyCamera(error);
+        };
         Observer<CameraState> observer = cameraState -> {
             if (generation != mGeneration || camera != mActiveCamera
                     || source != mObservedCameraState) {
@@ -1432,7 +1454,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 }
                 return;
             }
-            onCameraStateChanged(cameraState, recovery, recoveryDeadline);
+            onCameraStateChanged(cameraState, recovery, recoveryDeadline, busyDeadline);
         };
         mObservedCameraState = source;
         mCameraStateObserver = observer;
@@ -1444,10 +1466,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      *
      * @param recovery the observed camera's recovery from a fatal error
      * @param recoveryDeadline what fails that recovery, posted as it starts
+     * @param busyDeadline what fails the camera as busy, posted when it is first reported busy
      */
     @MainThread
     private void onCameraStateChanged(@NonNull CameraState cameraState,
-            @NonNull CameraRecovery recovery, @NonNull Runnable recoveryDeadline) {
+            @NonNull CameraRecovery recovery, @NonNull Runnable recoveryDeadline,
+            @NonNull Runnable busyDeadline) {
         CameraState.StateError error = cameraState.getError();
         switch (recovery.onStateChanged(cameraState)) {
             case CameraRecovery.STARTED:
@@ -1473,10 +1497,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (error == null) {
             mLastCriticalCameraError = null;
             if (cameraState.getType() == CameraState.Type.OPEN) {
+                cancelBusyDeadline();
                 // The first moment the camera takes a zoom, so one asked for while it was opening
                 // is asked for again.
                 applyZoomOnMainThread();
             }
+            return;
+        }
+        if (isBusy(error)) {
+            onCameraBusy(error, busyDeadline);
             return;
         }
         if (error.getType() == CameraState.ErrorType.RECOVERABLE) {
@@ -1503,6 +1532,70 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (deadline != null) mMainHandler.removeCallbacks(deadline);
     }
 
+    /** Whether an error says another client holds the camera, or too many cameras are open. */
+    @AnyThread
+    static boolean isBusy(@NonNull CameraState.StateError error) {
+        return error.getCode() == CameraState.ERROR_CAMERA_IN_USE
+                || error.getCode() == CameraState.ERROR_MAX_CAMERAS_IN_USE;
+    }
+
+    /**
+     * Starts the busy window on the first report that another client holds the camera.
+     *
+     * <p>CameraX counts a busy camera as an error it recovers from, and waits for it with no end,
+     * opening it the moment the other client lets it go. A camera changing hands, as it does when
+     * the user switches apps, opens within the window, and nothing is reported. One held for
+     * longer fails when the window runs out, so the app is told what Camera2 and the old API tell
+     * it.</p>
+     *
+     * @param busyDeadline what fails the camera, posted unless the window has already started
+     */
+    @MainThread
+    private void onCameraBusy(@NonNull CameraState.StateError error,
+            @NonNull Runnable busyDeadline) {
+        mBusyError = error;
+        if (mBusyDeadline != null) return;
+        Log.w(TAG, "CameraX is waiting for a camera another client holds, camera error "
+                + error.getCode(), error.getCause());
+        mBusyDeadline = busyDeadline;
+        mMainHandler.postDelayed(busyDeadline, BusyCameraRetry.WINDOW_MILLIS);
+    }
+
+    /** Takes back the observed camera's busy deadline, if one is posted. */
+    @MainThread
+    private void cancelBusyDeadline() {
+        Runnable deadline = mBusyDeadline;
+        mBusyDeadline = null;
+        mBusyError = null;
+        if (deadline != null) mMainHandler.removeCallbacks(deadline);
+    }
+
+    /**
+     * Fails a camera another client has held for the whole busy window: closes it, which also
+     * stops CameraX waiting for it, and reports it busy. A failed view's camera has stopped, as it
+     * has on the other backends, and stays stopped until the view is opened again; left waiting,
+     * CameraX would open the camera behind a view that says it failed.
+     */
+    @MainThread
+    private void failBusyCamera(@NonNull CameraState.StateError error) {
+        CameraError busy = new CameraError.CameraBusy(
+                error.getCode() == CameraState.ERROR_MAX_CAMERAS_IN_USE
+                        ? "Too many cameras are open" : "Camera in use by another client",
+                error.getCause());
+        cancelRecoveryDeadline();
+        // Before the close, which would otherwise wait for a picture past its shutter that a
+        // camera held elsewhere won't deliver, or call it cancelled.
+        failPendingImage(busy);
+        // A recording the close stops lets the camera go as it finalizes, and stays failed.
+        mCriticalCameraFailure = true;
+        closeOnMainThread();
+        if (mVideoRecording == null) {
+            mState = State.ERROR;
+            publishSnapshot();
+        }
+        onCameraError(busy);
+    }
+
     /**
      * Fails the camera on a critical error: the view lets its camera go and reports the error,
      * and stays failed until it is opened again.
@@ -1510,6 +1603,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @MainThread
     private void failOnCriticalError(@NonNull CameraState.StateError error) {
         if (mLastCriticalCameraError != null && mLastCriticalCameraError.equals(error.getCode())) return;
+        cancelBusyDeadline();
         mLastCriticalCameraError = error.getCode();
         mCriticalCameraFailure = true;
         mState = State.ERROR;
@@ -4768,6 +4862,106 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return DynamicRange.SDR;
     }
 
+    /**
+     * The size a recording's selector would settle on, as {@link #createRecorder} builds it: the
+     * first quality in its order that the camera records in the recording's dynamic range, no
+     * higher than FHD beside another camera. In 4:3, CameraX binds a 4:3 size of the camera's own
+     * whose height is in that quality's span, stepping down where the camera has none.
+     */
+    @Override
+    @MainThread
+    @Nullable
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    public Size getVideoSize(@NonNull CameraView.Quality quality) {
+        if (mActiveCamera == null) return null;
+        CameraInfo info = mActiveCamera.getCameraInfo();
+        if (Build.VERSION.SDK_INT >= 23 && getSlowMotionFrameRate() > 0) {
+            CameraXSlowMotion.Choice choice = CameraXSlowMotion.choose(
+                    slowMotionRanges(), getSlowMotionFrameRate(), quality);
+            return choice == null ? null : QualitySelector.getResolution(info, choice.mQuality);
+        }
+        VideoCapabilities capabilities = Recorder.getVideoCapabilities(info);
+        DynamicRange range = getTimeLapseSpeed() > 1 ? DynamicRange.SDR : recordingRange(info);
+        List<Quality> supported = capabilities.getSupportedQualities(range);
+        List<Quality> order = selectorOrder(mBesideOthers
+                ? Collections.singletonList(Quality.FHD)
+                : videoQualityPriority(quality));
+        if (recorderAspectRatio() == AspectRatio.RATIO_4_3) {
+            StreamConfigurationMap map = Camera2CameraInfo.from(info).getCameraCharacteristic(
+                    CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            Size[] sizes = map == null ? null : map.getOutputSizes(SurfaceTexture.class);
+            for (Quality candidate : order) {
+                Size size = sizes == null || !supported.contains(candidate)
+                        ? null : largestFourByThree(sizes, candidate);
+                if (size != null) return size;
+            }
+            return null;
+        }
+        for (Quality candidate : order) {
+            if (supported.contains(candidate)) {
+                return QualitySelector.getResolution(info, candidate);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The qualities a selector from {@code priorities} tries, in order: those, then, as
+     * {@link FallbackStrategy#lowerQualityOrHigherThan} the last of them, each lower one and then
+     * each higher one.
+     */
+    @NonNull
+    @VisibleForTesting
+    static List<Quality> selectorOrder(@NonNull List<Quality> priorities) {
+        List<Quality> all =
+                Arrays.asList(Quality.UHD, Quality.QHD, Quality.FHD, Quality.HD, Quality.SD);
+        List<Quality> order = new ArrayList<>(priorities);
+        int lowest = all.indexOf(priorities.get(priorities.size() - 1));
+        for (int i = lowest + 1; i < all.size(); i++) {
+            if (!order.contains(all.get(i))) order.add(all.get(i));
+        }
+        for (int i = lowest - 1; i >= 0; i--) {
+            if (!order.contains(all.get(i))) order.add(all.get(i));
+        }
+        return order;
+    }
+
+    /**
+     * The camera's largest 4:3 size whose height is in a quality's span, as CameraX groups sizes
+     * by quality for each shape, or null where it has none.
+     */
+    @Nullable
+    private static Size largestFourByThree(@NonNull Size[] sizes, @NonNull Quality quality) {
+        int low;
+        int high;
+        if (quality == Quality.UHD) {
+            low = 2160;
+            high = 4319;
+        } else if (quality == Quality.QHD) {
+            low = 1440;
+            high = 2159;
+        } else if (quality == Quality.FHD) {
+            low = 1080;
+            high = 1439;
+        } else if (quality == Quality.HD) {
+            low = 720;
+            high = 1079;
+        } else {
+            low = 241;
+            high = 719;
+        }
+        Size best = null;
+        for (Size size : sizes) {
+            int longSide = Math.max(size.getWidth(), size.getHeight());
+            int shortSide = Math.min(size.getWidth(), size.getHeight());
+            if (shortSide < low || shortSide > high || longSide * 3 != shortSide * 4) continue;
+            if (best == null || longSide * shortSide > best.getWidth() * best.getHeight()) {
+                best = size;
+            }
+        }
+        return best;
+    }
+
     @NonNull private QualitySelector createQualitySelector() {
         List<Quality> priorities = videoQualityPriority(getQuality());
         Quality lowestPreference = priorities.get(priorities.size() - 1);
@@ -7041,6 +7235,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mObservedCameraState = null;
         mCameraStateObserver = null;
         cancelRecoveryDeadline();
+        cancelBusyDeadline();
         mActiveCamera = null;
         mPreview = null;
         mImageCapture = null;

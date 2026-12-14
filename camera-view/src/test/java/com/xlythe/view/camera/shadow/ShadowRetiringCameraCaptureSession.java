@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit;
 /**
  * Keeps each time a session is stopped, aborted or closed, and on which thread, on top of
  * everything {@link ShadowCallbackCameraCaptureSession} does; and holds an abort back for a test
- * that stands in for a HAL slow to flush.
+ * that stands in for a HAL slow to flush, or a stop off the main thread for one slow to stop.
  *
  * <p>Robolectric runs no resetter for a shadow a test names in its own {@code @Config}, so such
  * a test calls {@link #reset} itself.</p>
@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit;
 @Implements(className = "android.hardware.camera2.impl.CameraCaptureSessionImpl",
         isInAndroidSdk = false)
 public class ShadowRetiringCameraCaptureSession extends ShadowCallbackCameraCaptureSession {
-    /** How long a held abort waits at most, so a test that forgets to let it go still ends. */
+    /** How long a held step waits at most, so a test that forgets to let it go still ends. */
     private static final long HOLD_SECONDS = 10;
 
     /** Each step since the last reset, oldest first, with where it ran. */
@@ -30,6 +30,9 @@ public class ShadowRetiringCameraCaptureSession extends ShadowCallbackCameraCapt
 
     /** What a held abort waits on, or null while aborts return at once. */
     private static volatile CountDownLatch sAbortHold;
+
+    /** What a held stop off the main thread waits on, or null while stops return at once. */
+    private static volatile CountDownLatch sStopHold;
 
     /**
      * Each stop, abort and close since the last reset, oldest first, as "abortCaptures off main",
@@ -59,9 +62,27 @@ public class ShadowRetiringCameraCaptureSession extends ShadowCallbackCameraCapt
         }
     }
 
+    /**
+     * Has every stop of the repeating request off the main thread from now on wait until
+     * {@link #releaseStops}. One on the main thread goes ahead, as holding it would hold the test.
+     */
+    public static void holdStops() {
+        sStopHold = new CountDownLatch(1);
+    }
+
+    /** Lets every held stop return. */
+    public static void releaseStops() {
+        CountDownLatch hold = sStopHold;
+        sStopHold = null;
+        if (hold != null) {
+            hold.countDown();
+        }
+    }
+
     /** Lets held aborts go and forgets the steps kept, and everything the shadow it extends kept. */
     public static void reset() {
         releaseAborts();
+        releaseStops();
         sEvents.clear();
         ShadowCallbackCameraCaptureSession.reset();
     }
@@ -69,6 +90,10 @@ public class ShadowRetiringCameraCaptureSession extends ShadowCallbackCameraCapt
     @Implementation
     protected void stopRepeating() {
         record("stopRepeating");
+        CountDownLatch hold = sStopHold;
+        if (hold != null && Thread.currentThread() != Looper.getMainLooper().getThread()) {
+            await(hold);
+        }
     }
 
     @Implementation
@@ -76,11 +101,16 @@ public class ShadowRetiringCameraCaptureSession extends ShadowCallbackCameraCapt
         record("abortCaptures");
         CountDownLatch hold = sAbortHold;
         if (hold != null) {
-            try {
-                hold.await(HOLD_SECONDS, TimeUnit.SECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+            await(hold);
+        }
+    }
+
+    /** Waits for a hold to be let go, or for {@link #HOLD_SECONDS}. */
+    private static void await(CountDownLatch hold) {
+        try {
+            hold.await(HOLD_SECONDS, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
