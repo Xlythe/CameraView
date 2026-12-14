@@ -10,7 +10,10 @@ import android.Manifest;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.hardware.Camera;
+import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Matrix;
 import android.graphics.Rect;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
@@ -484,6 +487,213 @@ public final class BackendMatrixDeviceTest {
 
         assertNotNull("a resize cost the capture on " + backend, captured.get());
         assertTrue(captured.get().length() > 0);
+    }
+
+    /**
+     * A picture asked for during a recording, from the back camera and then the front, is taken
+     * where the backend says it can take one and refused where it says it cannot, and the
+     * recording goes on either way. The old camera API can wherever the camera takes video
+     * snapshots, and wherever the recording is drawn through GL, as a front camera's is. A
+     * picture taken is mirrored as a still taken just before it is, which is as the preview
+     * shows it.
+     */
+    @Test
+    public void aPictureDuringARecordingIsTakenWhereTheCameraCan() throws Exception {
+        DeviceState.assumeTheBackendCanRecord(backend);
+        for (boolean front : new boolean[] {false, true}) {
+            if (front && !hasAFrontCamera()) {
+                continue;
+            }
+            boolean videoSnapshots = takesVideoSnapshots(front);
+            File video = temporaryFile(".mp4");
+            File picture = temporaryFile(".jpg");
+            File still = temporaryFile(".jpg");
+            AtomicReference<File> stillTaken = new AtomicReference<>();
+            CountDownLatch recorded = new CountDownLatch(1);
+            AtomicReference<File> saved = new AtomicReference<>();
+            AtomicBoolean supported = new AtomicBoolean();
+            AtomicBoolean drawnThroughGl = new AtomicBoolean();
+            AtomicReference<File> taken = new AtomicReference<>();
+            AtomicLong pictureMillis = new AtomicLong(-1);
+            AtomicBoolean recordingAfter = new AtomicBoolean();
+
+            withOpenCamera(camera -> {
+                if (front) {
+                    switchToTheFrontCamera(camera, backend);
+                }
+                onMain(() -> camera.setShutterSoundEnabled(false));
+                stillTaken.set(takePicture(camera, still));
+                onMain(() -> {
+                    camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
+                        @Override public void onVideoConfirmation() {}
+
+                        @Override public void onVideoCaptured(File file) {
+                            saved.set(file);
+                            recorded.countDown();
+                        }
+
+                        @Override public void onFailure() {
+                            recorded.countDown();
+                        }
+                    });
+                    camera.startRecording(video);
+                });
+                awaitRecording(camera);
+                sleep(1_500);
+                onMain(() -> {
+                    supported.set(camera.isSnapshotWhileRecordingSupported());
+                    // The old camera API draws a front camera's recording through GL wherever
+                    // GL runs, to mirror it as the preview shows it.
+                    drawnThroughGl.set(backend == CameraView.Backend.LEGACY && front
+                            && camera.isFrameEffectSupported());
+                });
+                long start = SystemClock.elapsedRealtime();
+                taken.set(takePicture(camera, picture));
+                pictureMillis.set(SystemClock.elapsedRealtime() - start);
+                sleep(1_500);
+                recordingAfter.set(onMain(camera::isRecording));
+                onMain(camera::stopRecording);
+                assertTrue("the recording never reported on " + backend,
+                        recorded.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+            });
+
+            String lens = front ? "front" : "back";
+            BitmapFactory.Options size = taken.get() == null ? null : bounds(taken.get());
+            double asShown = Double.NaN;
+            double mirrored = Double.NaN;
+            if (taken.get() != null && stillTaken.get() != null) {
+                double[] reference = columnProfile(stillTaken.get());
+                double[] profile = columnProfile(taken.get());
+                asShown = correlation(reference, profile, false);
+                mirrored = correlation(reference, profile, true);
+            }
+            Log.i(TAG, String.format(Locale.US, "snapshot backend=%s lens=%s videoSnapshots=%b"
+                            + " supported=%b drawnThroughGl=%b taken=%b pictureMillis=%d"
+                            + " picture=%s pictureBytes=%d recordingAfter=%b videoBytes=%d"
+                            + " columnsAsStillR=%.2f columnsMirroredR=%.2f",
+                    backend, lens, videoSnapshots, supported.get(), drawnThroughGl.get(),
+                    taken.get() != null, pictureMillis.get(),
+                    size == null ? "none" : size.outWidth + "x" + size.outHeight,
+                    taken.get() == null ? 0 : taken.get().length(), recordingAfter.get(),
+                    saved.get() == null ? 0 : saved.get().length(), asShown, mirrored));
+            boolean pictureFiled = taken.get() != null;
+            boolean videoFiled = saved.get() != null && saved.get().length() > 0;
+            deleteIfThere(picture);
+            deleteIfThere(still);
+            deleteIfThere(video);
+
+            if (backend == CameraView.Backend.LEGACY) {
+                // The camera's own answer, or a recording drawn through GL, whose next frame is
+                // the picture.
+                assertTrue("the " + lens + " camera takes video snapshots, and the old camera API"
+                        + " says it cannot", !videoSnapshots || supported.get());
+                assertTrue("the " + lens + " recording is drawn through GL, and the old camera"
+                        + " API says it cannot", !drawnThroughGl.get() || supported.get());
+            }
+            assertEquals("a picture during a " + lens + " recording is taken where " + backend
+                    + " says it can be, and refused where it says not", supported.get(),
+                    pictureFiled);
+            assertTrue("the " + lens + " recording goes on past the picture on " + backend,
+                    recordingAfter.get());
+            assertTrue("the " + lens + " recording is filed on " + backend, videoFiled);
+            // Only where the scene tells the two apart: a flat one correlates either way.
+            assertFalse("the " + lens + " picture during a recording is mirrored against a still"
+                    + " on " + backend + ": r " + asShown + " as the still, " + mirrored
+                    + " mirrored", mirrored > asShown + 0.5);
+        }
+    }
+
+    /**
+     * A picture's mean brightness down each of 64 columns, shown as its Exif says: flipped first
+     * where it is, then turned.
+     */
+    private static double[] columnProfile(@NonNull File picture) throws Exception {
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = 8;
+        Bitmap decoded = BitmapFactory.decodeFile(picture.getPath(), options);
+        assertNotNull(picture.getName() + " does not decode", decoded);
+        ExifInterface exif = new ExifInterface(picture.getPath());
+        Matrix shown = new Matrix();
+        if (exif.isFlipped()) {
+            shown.postScale(-1f, 1f);
+        }
+        shown.postRotate(exif.getRotationDegrees());
+        Bitmap upright = Bitmap.createBitmap(decoded, 0, 0, decoded.getWidth(),
+                decoded.getHeight(), shown, true);
+        int columns = 64;
+        int rows = Math.max(1, Math.round(columns * (float) upright.getHeight()
+                / upright.getWidth()));
+        Bitmap small = Bitmap.createScaledBitmap(upright, columns, rows, true);
+        double[] profile = new double[columns];
+        for (int x = 0; x < columns; x++) {
+            double sum = 0;
+            for (int y = 0; y < rows; y++) {
+                int pixel = small.getPixel(x, y);
+                sum += 0.299 * Color.red(pixel) + 0.587 * Color.green(pixel)
+                        + 0.114 * Color.blue(pixel);
+            }
+            profile[x] = sum / rows;
+        }
+        return profile;
+    }
+
+    /** Pearson's r between two profiles, the second read backwards where {@code mirrored}. */
+    private static double correlation(@NonNull double[] a, @NonNull double[] b,
+            boolean mirrored) {
+        int n = a.length;
+        double meanA = 0;
+        double meanB = 0;
+        for (int i = 0; i < n; i++) {
+            meanA += a[i];
+            meanB += b[mirrored ? n - 1 - i : i];
+        }
+        meanA /= n;
+        meanB /= n;
+        double covariance = 0;
+        double varianceA = 0;
+        double varianceB = 0;
+        for (int i = 0; i < n; i++) {
+            double da = a[i] - meanA;
+            double db = b[mirrored ? n - 1 - i : i] - meanB;
+            covariance += da * db;
+            varianceA += da * da;
+            varianceB += db * db;
+        }
+        return varianceA == 0 || varianceB == 0 ? 0
+                : covariance / Math.sqrt(varianceA * varianceB);
+    }
+
+    /**
+     * Whether the old camera API's camera facing this way takes a picture during a recording, as
+     * its own parameters say. Read before the view opens it, since only one client may.
+     */
+    private boolean takesVideoSnapshots(boolean front) {
+        if (backend != CameraView.Backend.LEGACY) {
+            return false;
+        }
+        int facing = front ? Camera.CameraInfo.CAMERA_FACING_FRONT
+                : Camera.CameraInfo.CAMERA_FACING_BACK;
+        for (int i = 0; i < Camera.getNumberOfCameras(); i++) {
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            Camera.getCameraInfo(i, info);
+            if (info.facing != facing) {
+                continue;
+            }
+            Camera camera = Camera.open(i);
+            try {
+                return camera.getParameters().isVideoSnapshotSupported();
+            } finally {
+                camera.release();
+            }
+        }
+        return false;
+    }
+
+    /** Deletes a capture the test made, so none is left on the device. */
+    private static void deleteIfThere(@NonNull File file) {
+        if (file.exists() && !file.delete()) {
+            Log.w(TAG, "Could not delete " + file);
+        }
     }
 
     /** And so does a recording. */
