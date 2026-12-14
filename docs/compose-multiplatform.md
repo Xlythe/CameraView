@@ -9,6 +9,7 @@ and what each platform is to support.
 - [The Android baseline](#the-android-baseline)
 - [The shared module](#the-shared-module)
 - [Desktop runtime](#desktop-runtime)
+- [Cameras and sessions](#cameras-and-sessions)
 - [The Compose API today](#the-compose-api-today)
 - [Media in and out](#media-in-and-out)
 - [Capability matrix](#capability-matrix)
@@ -135,6 +136,29 @@ The library ships no GStreamer binaries and publishes none to Maven. The app pro
   for the codec patent licensing they need. For example, H.264 on Linux: distributions build
   OpenH264 themselves, and Cisco's H.264 patent licence covers only the binaries Cisco
   distributes.
+
+
+Cameras and sessions
+--------------------
+What every platform reports about its cameras, in `commonMain` (#601):
+
+- **Discovery.** `CameraInfo` lists a camera's `CameraId`, which stays the same across launches
+  and reconnects, its facing, its lenses and its formats. A camera made of several lenses is one
+  camera; its lenses' zoom ratios count from its main lens, at 1, as Android's do.
+- **Capabilities.** `CameraCapabilities` belong to the open camera's combination: the camera, its
+  format and what runs beside it. Each is a `Capability`: `Supported`, with its range where it has
+  one; `Unsupported` where the device can't; `NotImplemented` where this library doesn't yet on
+  that platform; or `Unavailable`, for a permission, an interruption or the combination.
+- **Session state.** `CameraSessionState` is `Closed`, `Opening`, `Open`, `Interrupted` or
+  `Failed`, with a typed `CameraFailure`.
+
+Each platform implements the internal `CameraProvider`, which only reports: it lists cameras and
+permissions, and opens a camera with callbacks from any thread. The common `CameraSession` keeps
+the state. It gives up an open whose caller is cancelled, closes a camera that opens after it was
+given up, ignores callbacks for an open it has left, and releases each opened camera exactly once.
+It also fails a camera that leaves the system's list or loses its permission, and marks sound
+`Unavailable` without the microphone permission. A fake provider in `commonTest` holds every
+platform to that.
 
 
 The Compose API today
