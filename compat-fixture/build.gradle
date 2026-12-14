@@ -1,0 +1,38 @@
+plugins {
+    id 'com.android.library'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.3.21'
+}
+
+// Calls each public Compose declaration of the library as an app's source would: by name, with
+// every argument named, and with only the arguments that have no default. A change that breaks
+// such a caller fails to compile here. Compiled on CI, never run or published.
+android {
+    namespace = 'com.xlythe.compat.fixture'
+    compileSdk 37
+
+    defaultConfig {
+        minSdk 21
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildFeatures {
+        compose = true
+    }
+}
+
+Properties projectProperties = new Properties()
+projectProperties.load(rootProject.file('gradle.properties').newDataInputStream())
+
+// An app depends on the library by its published coordinates, so the fixture does too, and they
+// resolve to this checkout's library.
+configurations.configureEach {
+    resolutionStrategy.dependencySubstitution {
+        substitute module('com.xlythe:camera-view') using project(':camera-view')
+    }
+}
+
+dependencies {
+    implementation "com.xlythe:camera-view:${projectProperties.getProperty('bintray.libraryVersion')}"
+}
