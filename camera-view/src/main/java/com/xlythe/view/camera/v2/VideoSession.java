@@ -7,6 +7,7 @@ import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureFailure;
@@ -35,7 +36,6 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.MicrophoneDirections;
-import com.xlythe.view.camera.PictureCrop;
 import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.VideoFormats;
 import com.xlythe.view.camera.gl.FrameRenderThread;
@@ -721,8 +721,7 @@ class VideoSession extends PictureSession {
         int orientation = mVideoSurface.mOrientationHint;
         // An HDR recording through the effect is drawn the camera's HLG as it is.
         boolean hlg = mPath == RecordingPath.EFFECT && mVideoSurface.mHdr;
-        float[] crop = GlMath.centerCrop((float) recorded.getWidth() / cameraSize.getWidth(),
-                (float) recorded.getHeight() / cameraSize.getHeight());
+        float[] crop = recordingCrop(recorded, cameraSize);
         renderer.addEncoderOutput(mVideoSurface, mVideoSurface.getSurface(), recorded,
                 (surfaceTextureMatrix, into) -> System.arraycopy(GlMath.multiply(
                         GlMath.recordingMatrix(surfaceTextureMatrix, orientation, frontFacing),
@@ -730,6 +729,30 @@ class VideoSession extends PictureSession {
                 orientation, frontFacing, hlg ? HdrEglSurface.HLG : HdrEglSurface.NONE,
                 mVideoSurface.mTimeLapse);
         module.setRecordingMirrored(frontFacing);
+    }
+
+    /**
+     * What part of its input a renderer draws into the recorder: the part of the camera's frame
+     * the recorder is given, on this session's renderer, whose input is that frame. An effect
+     * draws from the preview stream instead, whose shape may not be the recording stream's, so
+     * it draws the part of the preview stream that shows what the preview shows.
+     *
+     * @param recorded the size the recorder writes
+     * @param cameraSize the size the camera writes the recording's frames at
+     */
+    @MainThread
+    @NonNull
+    @VisibleForTesting
+    float[] recordingCrop(@NonNull Size recorded, @NonNull Size cameraSize) {
+        if (mPath == RecordingPath.EFFECT) {
+            Size preview = getPreviewSurface().mSize;
+            Rect shown = preview == null ? null : mVideoSurface.viewShapedCrop(preview);
+            return shown == null ? GlMath.identity() : GlMath.centerCrop(
+                    (float) shown.width() / preview.getWidth(),
+                    (float) shown.height() / preview.getHeight());
+        }
+        return GlMath.centerCrop((float) recorded.getWidth() / cameraSize.getWidth(),
+                (float) recorded.getHeight() / cameraSize.getHeight());
     }
 
     /**
@@ -1095,26 +1118,33 @@ class VideoSession extends PictureSession {
         }
 
         /**
-         * The centred part of a camera frame that has the view's shape once the file is turned
-         * upright, as CameraX's view port keeps; null where the whole frame is kept. That is
-         * where outputs do not take the view's shape (matching the preview's aspect ratio is off,
-         * or a ratio was asked for, which wins over the view's), where the frame is the view's
-         * shape already, and in slow motion, which the camera writes itself.
+         * The centred part of a camera stream that shows what the preview shows, which has the
+         * view's shape once the file is turned upright, as CameraX's view port keeps; null where
+         * the whole stream is kept. That is where outputs do not take the view's shape (matching
+         * the preview's aspect ratio is off, or a ratio was asked for, which wins over the
+         * view's), where the stream shows just what the preview does already, and in slow
+         * motion, which the camera writes itself.
+         *
+         * @param frame the size of the stream the recording is drawn from: its own, or the
+         *     preview's where an effect draws it
          */
         @Nullable
         Rect viewShapedCrop(@NonNull Size frame) {
             if (mHighSpeed != null || !mCameraView.matchesViewShape()) {
                 return null;
             }
-            return PictureCrop.centerCrop(frame.getWidth(), frame.getHeight(),
+            CameraCharacteristics characteristics = mCameraView.getCameraCharacteristics();
+            Rect activeArray = characteristics == null ? null
+                    : characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            return ShownPart.of(frame, mPreviewSurface.mSize, activeArray,
                     mCameraView.getRelativeCameraOrientation(), mCameraView.getWidth(),
                     mCameraView.getHeight());
         }
 
         /**
-         * Cuts what the recorder writes to the view's shape, where a renderer draws it: the
-         * camera writes only the sizes it lists, a renderer any. Each side is rounded down to a
-         * size the encoder takes.
+         * Cuts what the recorder writes to what the preview shows, in the view's shape, where a
+         * renderer draws it: the camera writes only the sizes it lists, a renderer any. Each side
+         * is rounded down to a size the encoder takes.
          *
          * @param mimeType the type of video the recorder encodes
          */

@@ -1835,6 +1835,10 @@ private fun Extension.toCameraView() = when (this) {
  * @param onVideoCaptured Receives a video from [CameraController.startRecording] given a file.
  * @param onVideoSaved Receives where a video from [CameraController.startRecording] without a
  *  file was filed.
+ * @param onPreviewStarted Called as the preview's first frame shows, after the camera opens and
+ *  again after each switch of lens.
+ * @param onCameraError Called once when the camera fails to open, or fails while open, and the
+ *  library has stopped trying, with why. A capture asked for afterwards fails with the same error.
  * @param onGesture Called as one of [CameraSettings.gestures] finishes. The camera does nothing
  *  with it itself: switching cameras on it, say, is [CameraController.toggleCamera].
  * @param onCountdown Called as a capture delayed by [CameraSettings.captureDelayMillis] starts
@@ -1881,6 +1885,8 @@ fun Camera(
     onVideoCaptureFailed: () -> Unit = {},
     onCameraOpened: () -> Unit = {},
     onCameraClosed: () -> Unit = {},
+    onPreviewStarted: () -> Unit = {},
+    onCameraError: (error: CameraError) -> Unit = {},
     onGesture: (gesture: Gesture) -> Unit = {},
     onCountdown: (remainingMillis: Long) -> Unit = {},
     onCountdownCancelled: () -> Unit = {},
@@ -2008,6 +2014,8 @@ fun Camera(
         onVideoCaptureFailed = onVideoCaptureFailed,
         onCameraOpened = onCameraOpened,
         onCameraClosed = onCameraClosed,
+        onPreviewStarted = onPreviewStarted,
+        onCameraError = onCameraError,
         onGesture = onGesture,
         onReadings = onReadings,
         onZoomChanged = { ratio ->
@@ -2016,6 +2024,74 @@ fun Camera(
             zoomSync.onReported(ratio)
             settings.zoomRatio = ratio
         },
+    )
+}
+
+@Deprecated(
+    "Kept for binary compatibility. The overload with onPreviewStarted and onCameraError " +
+        "replaces it.",
+    level = DeprecationLevel.HIDDEN,
+)
+@RequiresPermission(Manifest.permission.CAMERA)
+@Composable
+fun Camera(
+    settings: CameraSettings = rememberCameraSettings(),
+    controller: CameraController = rememberCameraController(),
+    modifier: Modifier = Modifier,
+    frameRenderer: FrameRenderer? = null,
+    cameraTextureProvider: CameraTextureProvider? = null,
+    audioProcessor: AudioProcessor? = null,
+    onShutter: () -> Unit = {},
+    onImageConfirmation: () -> Unit = {},
+    onImageCaptured: (file: File) -> Unit = {},
+    onImageSaved: (uri: Uri) -> Unit = {},
+    onImageCaptureFailed: () -> Unit = {},
+    onVideoConfirmation: () -> Unit = {},
+    onVideoCaptured: (file: File) -> Unit = {},
+    onVideoSaved: (uri: Uri) -> Unit = {},
+    onVideoCaptureFailed: () -> Unit = {},
+    onCameraOpened: () -> Unit = {},
+    onCameraClosed: () -> Unit = {},
+    onGesture: (gesture: Gesture) -> Unit = {},
+    onCountdown: (remainingMillis: Long) -> Unit = {},
+    onCountdownCancelled: () -> Unit = {},
+    onReadings: ((readings: CameraReadings) -> Unit)? = null,
+    onAudioLevel: ((peakDbfs: Float, rmsDbfs: Float) -> Unit)? = null,
+    onHistogram: ((histogram: Histogram) -> Unit)? = null,
+    onWaveform: ((waveform: Waveform) -> Unit)? = null,
+    onSuggestions: (suggestions: List<Suggestion>) -> Unit = {},
+    onCreateSuggestionActions: ((suggestion: Suggestion, menu: Menu) -> Unit)? = null,
+    onSuggestionActionClicked: (suggestion: Suggestion, item: MenuItem) -> Boolean =
+        { _, _ -> false },
+) {
+    Camera(
+        settings = settings,
+        controller = controller,
+        modifier = modifier,
+        frameRenderer = frameRenderer,
+        cameraTextureProvider = cameraTextureProvider,
+        audioProcessor = audioProcessor,
+        onShutter = onShutter,
+        onImageConfirmation = onImageConfirmation,
+        onImageCaptured = onImageCaptured,
+        onImageSaved = onImageSaved,
+        onImageCaptureFailed = onImageCaptureFailed,
+        onVideoConfirmation = onVideoConfirmation,
+        onVideoCaptured = onVideoCaptured,
+        onVideoSaved = onVideoSaved,
+        onVideoCaptureFailed = onVideoCaptureFailed,
+        onCameraOpened = onCameraOpened,
+        onCameraClosed = onCameraClosed,
+        onGesture = onGesture,
+        onCountdown = onCountdown,
+        onCountdownCancelled = onCountdownCancelled,
+        onReadings = onReadings,
+        onAudioLevel = onAudioLevel,
+        onHistogram = onHistogram,
+        onWaveform = onWaveform,
+        onSuggestions = onSuggestions,
+        onCreateSuggestionActions = onCreateSuggestionActions,
+        onSuggestionActionClicked = onSuggestionActionClicked,
     )
 }
 
@@ -2047,8 +2123,9 @@ fun Camera(
  * @param imageConfirmationEnabled Requires images to be confirmed via {@link CameraController#confirmPicture()} before saved. A preview of the image will be displayed.
  * @param videoConfirmationEnabled Requires videos to be confirmed via {@link CameraController#confirmVideo()} before saved. A preview of the video will be displayed.
  * @param matchPreviewAspectRatioEnabled Attempts to match image and video outputs to the preview aspect ratio,
- *  cutting each to the part of the camera's frame the view shows. On the old camera API a recording
- *  keeps the size the camera writes, because the camera feeds the recorder directly.
+ *  cutting each to the part of the camera's frame the view shows. On the old camera API the camera
+ *  feeds the recorder directly, so a recording takes the view's shape only where the camera records
+ *  a size of that shape at the quality's resolution.
  * @param zoomRatio The zoom in the camera's own terms, where 1 is the main lens, from
  *  [CameraState.minZoomRatio] to [CameraState.maxZoomRatio]. Null leaves the zoom to the camera,
  *  which is what [pinchToZoom] drives. A ratio reaches the camera when it changes, so an
@@ -2947,6 +3024,8 @@ private fun CameraImpl(
     onVideoCaptureFailed: () -> Unit,
     onCameraOpened: () -> Unit,
     onCameraClosed: () -> Unit,
+    onPreviewStarted: () -> Unit = {},
+    onCameraError: (error: CameraError) -> Unit = {},
     onGesture: (gesture: Gesture) -> Unit,
     onReadings: ((readings: CameraReadings) -> Unit)? = null,
     onZoomChanged: (ratio: Float) -> Unit,
@@ -2970,6 +3049,8 @@ private fun CameraImpl(
     val currentOnVideoCaptureFailed by rememberUpdatedState(onVideoCaptureFailed)
     val currentOnCameraOpened by rememberUpdatedState(onCameraOpened)
     val currentOnCameraClosed by rememberUpdatedState(onCameraClosed)
+    val currentOnPreviewStarted by rememberUpdatedState(onPreviewStarted)
+    val currentOnCameraError by rememberUpdatedState(onCameraError)
     val currentOnZoomChanged by rememberUpdatedState(onZoomChanged)
     val currentOnCountdown by rememberUpdatedState(onCountdown)
     val currentOnCountdownCancelled by rememberUpdatedState(onCountdownCancelled)
@@ -3084,6 +3165,15 @@ private fun CameraImpl(
                 override fun onCameraClosed() {
                     publishState(this@apply)
                     currentOnCameraClosed()
+                }
+
+                override fun onPreviewStarted() {
+                    currentOnPreviewStarted()
+                }
+
+                override fun onCameraError(error: CameraError) {
+                    publishState(this@apply)
+                    currentOnCameraError(error)
                 }
 
                 override fun onCamerasChanged() {

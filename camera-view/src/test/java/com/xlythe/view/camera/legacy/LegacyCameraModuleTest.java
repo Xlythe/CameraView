@@ -196,7 +196,7 @@ public class LegacyCameraModuleTest {
     }
 
     @Test
-    public void togglingWalksTheCameraList() {
+    public void togglingGoesToTheOtherSide() {
         module.open();
         assertFalse(module.isUsingFrontFacingCamera());
 

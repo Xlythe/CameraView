@@ -62,6 +62,7 @@ import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 import androidx.core.content.ContextCompat;
+import androidx.core.util.ObjectsCompat;
 
 import com.xlythe.view.camera.ar.ArSupport;
 import com.xlythe.view.camera.gl.BackgroundReplacer;
@@ -789,7 +790,8 @@ public class CameraView extends FrameLayout {
      * shape the quality allows, on every backend.</p>
      *
      * <p>{@link #RATIO_1_1} takes a picture at 4:3 and crops it to its centre square, on every
-     * backend. A recording is taken at 4:3: no backend can crop one without drawing every frame.
+     * backend, HEIF included. A recording is taken at 4:3: no backend can crop one without
+     * drawing every frame.
      * An Ultra HDR picture or a motion photo also keeps 4:3, since a crop would lose its gain map
      * or its clip, and so does the DNG of a RAW picture.</p>
      */
@@ -870,6 +872,14 @@ public class CameraView extends FrameLayout {
         @Override
         public void onSurfaceTextureUpdated(SurfaceTexture texture) {
             mCameraModule.dispatchPreviewFrameShown();
+            // Every way the preview is drawn, the camera's own frames, a renderer's, and the HDR
+            // and Ultra HDR paths, ends in this view, and only the current view has this listener.
+            if (mAwaitingPreview && isOpen()) {
+                mAwaitingPreview = false;
+                if (mOnCameraStateChangedListener != null) {
+                    mOnCameraStateChangedListener.onPreviewStarted();
+                }
+            }
             if (mExposureTools != null) {
                 mExposureTools.onPreviewFrame();
             }
@@ -1201,6 +1211,23 @@ public class CameraView extends FrameLayout {
      */
     @Nullable
     private CameraError mOpenError;
+
+    /**
+     * Whether the next frame the preview shows is the first since the camera opened or changed
+     * lens, and so is reported through {@link OnCameraStateChangedListener#onPreviewStarted}.
+     */
+    private boolean mAwaitingPreview;
+
+    /**
+     * The side the preview last started on, so a rebind on the same lens, for an effect or a
+     * format, is told apart from a switch to another.
+     */
+    @Nullable
+    private LensFacing mPreviewFacing;
+
+    /** The lens the preview last started on, or null for the side's default. */
+    @Nullable
+    private CameraLens mPreviewLens;
 
     private boolean mIsImageConfirmationEnabled;
     private boolean mIsVideoConfirmationEnabled;
@@ -1922,6 +1949,14 @@ public class CameraView extends FrameLayout {
      */
     void onCameraReady() {
         runOnMainThread(() -> {
+            // A rebind for a new effect on the same lens is not a new preview.
+            if (getStatus() == Status.OPENING || (isOpen()
+                    && (mPreviewFacing != getLensFacing()
+                    || !ObjectsCompat.equals(mPreviewLens, getLens())))) {
+                mPreviewFacing = getLensFacing();
+                mPreviewLens = getLens();
+                mAwaitingPreview = true;
+            }
             if (getStatus() != Status.OPENING) {
                 return;
             }
@@ -1977,9 +2012,15 @@ public class CameraView extends FrameLayout {
 
     void onCameraError(Throwable error) {
         runOnMainThread(() -> {
+            // A failure is told once. A backend can fail before the view is open, so the
+            // status it fails from can be any but ERROR, which only a failure already told sets.
+            if (getStatus() == Status.ERROR) return;
             Log.e(TAG, "Camera operation failed", error);
             mOpenError = CameraErrors.fromThrowable("The camera failed", error);
             setStatus(Status.ERROR);
+            if (mOnCameraStateChangedListener != null) {
+                mOnCameraStateChangedListener.onCameraError(mOpenError);
+            }
         });
     }
 
@@ -2540,9 +2581,10 @@ public class CameraView extends FrameLayout {
 
     /**
      * Attempts to match image and video outputs to the preview aspect ratio: each is cut to the
-     * part of the camera's frame the view shows. On the old camera API a recording keeps the
-     * size the camera writes, because the camera feeds the recorder directly; it matches only
-     * where the camera has a size of the view's shape.
+     * part of the camera's frame the view shows. On the old camera API the camera feeds the
+     * recorder directly, so a recording takes the view's shape only where the camera records a
+     * size of that shape at the quality's resolution; elsewhere it keeps the camera's whole
+     * frame.
      */
     @MainThread
     public void setMatchPreviewAspectRatio(boolean enabled) {
@@ -9328,6 +9370,22 @@ public class CameraView extends FrameLayout {
     public interface OnCameraStateChangedListener {
         void onCameraOpened();
         void onCameraClosed();
+
+        /**
+         * The preview is showing frames: its first frame has reached the view, after
+         * {@link #onCameraOpened} and again after each switch of lens. Told once each time, and
+         * not for a rebind on the same lens.
+         */
+        @MainThread
+        default void onPreviewStarted() {}
+
+        /**
+         * The camera failed to open, or failed while open, and the library has stopped trying.
+         * Told once per failure; a retry that works tells nothing. A capture asked for afterwards
+         * fails with the same error, until {@link CameraView#open} is called again.
+         */
+        @MainThread
+        default void onCameraError(@NonNull CameraError error) {}
 
         /**
          * A camera was plugged in or out, such as a USB webcam, while this one was open, so a
