@@ -6,6 +6,7 @@ import android.util.Size;
 import androidx.annotation.AnyThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 
 import com.xlythe.view.camera.PictureCrop;
 
@@ -19,6 +20,7 @@ import com.xlythe.view.camera.PictureCrop;
  * the preview stream's part, cut to the view's shape as the preview is, then found in the
  * stream.</p>
  */
+@RequiresApi(21)
 final class ShownPart {
     /** The least a side has to lose, as a fraction of it, to be worth cutting; PictureCrop's. */
     private static final float MIN_TRIM = 0.01f;
