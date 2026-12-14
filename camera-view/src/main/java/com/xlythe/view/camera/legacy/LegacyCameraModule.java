@@ -2599,10 +2599,34 @@ public class LegacyCameraModule extends ICameraModule {
     public void toggleCamera() {
         boolean shouldOpen = isOpenOrOpening();
         close();
-        mActiveCamera = (mActiveCamera + 1) % Camera.getNumberOfCameras();
+        mActiveCamera = cameraAcross();
         if (shouldOpen) {
             open();
         }
+    }
+
+    /**
+     * The camera a toggle goes to: the first one facing the other way, as
+     * {@link #setLensFacing} picks it. A phone can list a second front camera to the old API
+     * (back, front, front), so the next one in the list is not always on the other side. Where
+     * every camera faces the same way, the toggle steps to the next one instead.
+     */
+    private int cameraAcross() {
+        int numberOfCameras = Camera.getNumberOfCameras();
+        int activeCamera = getActiveCamera();
+        if (activeCamera == INVALID_CAMERA_ID) {
+            return INVALID_CAMERA_ID;
+        }
+        Camera.CameraInfo active = new Camera.CameraInfo();
+        Camera.getCameraInfo(activeCamera, active);
+        for (int i = 0; i < numberOfCameras; i++) {
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            Camera.getCameraInfo(i, info);
+            if (info.facing != active.facing) {
+                return i;
+            }
+        }
+        return (activeCamera + 1) % numberOfCameras;
     }
 
     @Override
