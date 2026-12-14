@@ -1566,8 +1566,12 @@ public class Camera2Module extends ICameraModule {
                 if (!reopen) {
                     mNextSession = session;
                 }
+                // Aborting gets the next session configured sooner, but on a few phones it
+                // crashes the camera, so there the old session finishes its captures first.
+                boolean abort = captureSession != null && !Camera2Quirks.ABORT_CAPTURES_CRASHES
+                        .matches(getCameraCharacteristics());
                 // Before reopening, so the device closes after the camera session it ran.
-                retire(captureSession, retired);
+                retire(captureSession, retired, abort);
                 if (reopen) {
                     reopenFor(session);
                 }
@@ -1669,17 +1673,15 @@ public class Camera2Module extends ICameraModule {
      * which took up to a tenth of a second on the main thread. The sessions' own surfaces are
      * released back here once it has, as the camera may draw into them until then, and then
      * {@link #mNextSession} is built.
+     *
+     * @param abort whether the captures under way are aborted rather than left to finish
      */
     @MainThread
     private void retire(@Nullable CameraCaptureSession captureSession,
-            @NonNull List<Session> sessions) {
+            @NonNull List<Session> sessions, boolean abort) {
         Retirement retirement = new Retirement(sessions);
         mRetirement = retirement;
         mHandler.postDelayed(retirement, RETIRE_TIMEOUT_MILLIS);
-        // Aborting gets the next session configured sooner, but on a few phones it crashes the
-        // camera, so there the old session finishes its captures first.
-        boolean abort = captureSession != null
-                && !Camera2Quirks.ABORT_CAPTURES_CRASHES.matches(getCameraCharacteristics());
         DeviceCloser.retire(captureSession, abort, () -> mHandler.post(retirement::finish));
     }
 
@@ -2497,37 +2499,63 @@ public class Camera2Module extends ICameraModule {
     }
 
     private void closeCameraResources() {
-        if (mRetirement == null) {
-            // Before the session, as the current effect is in close().
-            stopLeavingEffects();
-        }
         CameraCaptureSession captureSession = mCaptureSession;
         Session registeringSession = mRegisteringSession;
         Session activeSession = mActiveSession;
         CameraDevice cameraDevice = mCameraDevice;
+        List<Session> sessions = new ArrayList<>(2);
+        if (registeringSession != null) {
+            sessions.add(registeringSession);
+        }
+        if (activeSession != null && activeSession != registeringSession) {
+            sessions.add(activeSession);
+        }
+        // Retired as a swap retires it: stopping a camera that had only just started held the
+        // main thread for about a tenth of a second. A failed device answers at once, and what
+        // its sessions lose is reported as its failure, so they close here instead; so do
+        // sessions this does not know how to fail the captures of.
+        boolean retiring = captureSession != null && cameraDevice != null
+                && mDeviceFailure == null && retiresOnClose(sessions);
+        if (retiring) {
+            for (Session session : sessions) {
+                if (session instanceof PictureSession) {
+                    // A picture whose shutter has not fired fails as the camera closes.
+                    ((PictureSession) session).abandonPictures();
+                }
+            }
+            // While the device is still the open one, whose characteristics are kept. Its
+            // queued requests finish as they always have, unless it is a LEGACY camera.
+            retire(captureSession, sessions, abortsBeforeClosing(getCameraCharacteristics()));
+        } else if (mRetirement == null) {
+            // Before the session, as the current effect is in close().
+            stopLeavingEffects();
+        }
         mCaptureSession = null;
         mRegisteringSession = null;
         mActiveSession = null;
         mCameraDevice = null;
         dropSessionAfterReopen();
 
-        if (captureSession != null) {
-            if (cameraDevice != null && abortsBeforeClosing(cameraDevice)) {
-                abortCapturesBeforeClosing(captureSession);
+        if (!retiring) {
+            if (captureSession != null) {
+                if (cameraDevice != null && abortsBeforeClosing(cameraDevice)) {
+                    abortCapturesBeforeClosing(captureSession);
+                }
+                try {
+                    captureSession.close();
+                } catch (RuntimeException e) {
+                    Log.e(TAG, "Failed to close Camera2 capture session", e);
+                }
             }
-            try {
-                captureSession.close();
-            } catch (RuntimeException e) {
-                Log.e(TAG, "Failed to close Camera2 capture session", e);
+            closeSession(registeringSession);
+            if (activeSession != registeringSession) {
+                closeSession(activeSession);
             }
-        }
-        closeSession(registeringSession);
-        if (activeSession != registeringSession) {
-            closeSession(activeSession);
         }
         if (cameraDevice != null) {
             // Off the main thread, and not waited for: closing returns only once the HAL has torn
             // the device down, which a stalled one never does. A lens switch waits for onClosed.
+            // A session retired above closes first, on the same thread.
             mClosingDevice = cameraDevice;
             DeviceCloser.close(cameraDevice);
         }
@@ -2541,9 +2569,28 @@ public class Camera2Module extends ICameraModule {
      */
     @AnyThread
     private boolean abortsBeforeClosing(@NonNull CameraDevice device) {
-        CameraCharacteristics characteristics = characteristicsOf(device);
+        return abortsBeforeClosing(characteristicsOf(device));
+    }
+
+    /** Whether a closing session of a camera with these characteristics is aborted first. */
+    @AnyThread
+    private static boolean abortsBeforeClosing(@Nullable CameraCharacteristics characteristics) {
         return isLegacy(characteristics)
                 && !Camera2Quirks.ABORT_CAPTURES_CRASHES.matches(characteristics);
+    }
+
+    /**
+     * Whether closing sessions can wait for their camera session to stop: preview and picture
+     * sessions, whose pictures can be failed as the camera closes, as a close promises.
+     */
+    @MainThread
+    private static boolean retiresOnClose(@NonNull List<Session> sessions) {
+        for (Session session : sessions) {
+            if (!(session instanceof PreviewSession)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
