@@ -297,10 +297,14 @@ public class LegacyFrameEffectTest {
         assertNull(recordingTimeLapse());
     }
 
-    /** Without a renderer, the recorder keeps a time-lapse's frames itself, at a capture rate. */
+    /**
+     * Without a renderer, a lone camera's recorder keeps a time-lapse's frames itself, at a
+     * capture rate.
+     */
     @Test
     @Config(shadows = ShadowGeotaggingMediaRecorder.class)
     public void withoutARendererTheRecorderKeepsATimeLapse() throws Exception {
+        onlyTheBackCamera();
         ShadowGeotaggingMediaRecorder.forgetEverything();
         module.setTimeLapseSpeed(10);
         open();
@@ -418,7 +422,8 @@ public class LegacyFrameEffectTest {
 
     /**
      * The recorder keeps the limit from Android 12, where its stop checks the encoder is still
-     * there, and wherever the camera writes into it itself, with no surface.
+     * there, and wherever the camera writes into it itself, with no surface, as a lone camera
+     * does with nothing drawn.
      */
     @Test
     @Config(shadows = ShadowGeotaggingMediaRecorder.class)
@@ -430,6 +435,7 @@ public class LegacyFrameEffectTest {
         assertEquals("no limit", 0, LegacyCameraModule.ownDurationLimitMillis(
                 CameraView.INDEFINITE_VIDEO_DURATION, 28));
 
+        onlyTheBackCamera();
         ShadowGeotaggingMediaRecorder.forgetEverything();
         module.setMaxVideoDuration(MAX_DURATION_MILLIS);
         open();
