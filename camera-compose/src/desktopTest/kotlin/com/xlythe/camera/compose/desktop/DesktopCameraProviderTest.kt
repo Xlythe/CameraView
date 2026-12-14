@@ -1,5 +1,12 @@
 package com.xlythe.camera.compose.desktop
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.runComposeUiTest
 import com.sun.jna.Pointer
 import com.xlythe.camera.compose.CameraCallback
 import com.xlythe.camera.compose.CameraCapabilities
@@ -9,13 +16,16 @@ import com.xlythe.camera.compose.CameraFormat
 import com.xlythe.camera.compose.CameraId
 import com.xlythe.camera.compose.Capability
 import com.xlythe.camera.compose.InterruptionReason
+import com.xlythe.camera.compose.LocalCameraProvider
 import com.xlythe.camera.compose.OpenedCamera
 import com.xlythe.camera.compose.Permission
 import com.xlythe.camera.compose.PermissionStatus
 import com.xlythe.camera.compose.Resolution
 import com.xlythe.camera.compose.media.DesktopOs
+import com.xlythe.camera.compose.rememberCameraSession
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.runBlocking
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -49,6 +59,43 @@ class DesktopCameraProviderTest {
     @AfterTest
     fun closeTheProvider() {
         provider.close()
+    }
+
+    @Test
+    fun askingShowsTheOsPromptThenReadsTheAnswerAndListsTheDevicesAgain() {
+        system.permissions[Permission.CAMERA] = PermissionStatus.REQUESTABLE
+        system.answer = PermissionStatus.GRANTED
+        val refreshes = devices.refreshes
+
+        runBlocking { provider.request(Permission.CAMERA) }
+
+        assertEquals(listOf(Permission.CAMERA), system.requests)
+        assertEquals(PermissionStatus.GRANTED, provider.permissionStatus(Permission.CAMERA).value)
+        assertTrue(devices.refreshes > refreshes, "the answer may have opened up devices")
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun aRememberedSessionAsksThroughTheDesktopsPrompt() = runComposeUiTest {
+        system.permissions[Permission.CAMERA] = PermissionStatus.REQUESTABLE
+        system.answer = PermissionStatus.DENIED
+        var answers by mutableStateOf(emptyList<PermissionStatus>())
+        setContent {
+            CompositionLocalProvider(LocalCameraProvider provides provider) {
+                val session = rememberCameraSession()
+                LaunchedEffect(session) {
+                    answers = listOf(
+                        session.requestPermission(Permission.CAMERA),
+                        // Refused, so not asked again.
+                        session.requestPermission(Permission.CAMERA),
+                    )
+                }
+            }
+        }
+        waitUntil(timeoutMillis = 5_000) { answers.isNotEmpty() }
+
+        assertEquals(listOf(PermissionStatus.DENIED, PermissionStatus.DENIED), answers)
+        assertEquals(listOf(Permission.CAMERA), system.requests)
     }
 
     @Test
@@ -214,6 +261,55 @@ class DesktopCameraProviderTest {
     }
 
     @Test
+    fun aCameraStopsAsSoonAsTheOsSaysItsPermissionWasTakenBack() {
+        // A poll too slow to see it, so only the OS's word stops the camera.
+        val provider = DesktopCameraProvider(
+            system, devices, streams, permissionPollMillis = 60_000, retryMillis = 50)
+        try {
+            val callback = RecordingCallback()
+            provider.open(provider.cameras.value.single(), null, callback)
+            val opened = callback.next<Event.Opened>()
+            val running = streams.started.single()
+
+            system.permissions[Permission.CAMERA] = PermissionStatus.DENIED
+            system.watcher!!()
+
+            assertEquals(
+                Event.Failed(CameraFailure.PermissionDenied(PermissionStatus.DENIED)),
+                callback.next<Event.Failed>())
+            assertTrue(running.stream.closed)
+            assertEquals(PermissionStatus.DENIED, provider.permissionStatus(Permission.CAMERA).value)
+            assertIs<DesktopPreview>(opened.camera.preview).frames.close()
+        } finally {
+            provider.close()
+        }
+        assertNull(system.watcher, "the provider stops watching as it closes")
+    }
+
+    @Test
+    fun aCameraStopsWithinAPollWhereTheOsNeverSaysItsPermissionWasTakenBack() {
+        val callback = RecordingCallback()
+        provider.open(provider.cameras.value.single(), null, callback)
+        val opened = callback.next<Event.Opened>()
+        val running = streams.started.single()
+
+        // A reset, after which the OS would ask again.
+        system.permissions[Permission.CAMERA] = PermissionStatus.REQUESTABLE
+
+        assertEquals(
+            Event.Failed(CameraFailure.PermissionDenied(PermissionStatus.REQUESTABLE)),
+            callback.next<Event.Failed>())
+        assertTrue(running.stream.closed)
+        assertIs<DesktopPreview>(opened.camera.preview).frames.close()
+
+        // Given back, the camera opens again.
+        system.permissions[Permission.CAMERA] = PermissionStatus.GRANTED
+        val again = RecordingCallback()
+        provider.open(provider.cameras.value.single(), null, again)
+        assertIs<DesktopPreview>(again.next<Event.Opened>().camera.preview).frames.close()
+    }
+
+    @Test
     fun aCameraUnpluggedWhileStreamingIsDisconnected() {
         val callback = RecordingCallback()
         provider.open(provider.cameras.value.single(), null, callback)
@@ -337,7 +433,28 @@ class DesktopCameraProviderTest {
         @Volatile
         var facing: CameraFacing = CameraFacing.EXTERNAL
 
+        /** The answer the OS's prompt gives, or null where it shows none. */
+        @Volatile
+        var answer: PermissionStatus? = null
+
+        /** Every prompt shown, in order. */
+        val requests: MutableList<Permission> = java.util.concurrent.CopyOnWriteArrayList()
+
+        /** Takes the OS's word that a permission changed, while the provider watches. */
+        @Volatile
+        var watcher: (() -> Unit)? = null
+
         override fun permission(permission: Permission): PermissionStatus = permissions.getValue(permission)
+
+        override fun watchPermissions(changed: () -> Unit): AutoCloseable {
+            watcher = changed
+            return AutoCloseable { watcher = null }
+        }
+
+        override suspend fun request(permission: Permission) {
+            requests += permission
+            answer?.let { permissions[permission] = it }
+        }
 
         override fun facing(properties: Map<String, String>): CameraFacing = facing
     }
@@ -425,7 +542,7 @@ class DesktopCameraProviderTest {
         }
     }
 
-    private companion object {
+    internal companion object {
         /** How long anything the test waits for may take. */
         const val WAIT_SECONDS = 5L
 

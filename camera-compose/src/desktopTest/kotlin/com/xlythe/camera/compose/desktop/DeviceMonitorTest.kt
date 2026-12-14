@@ -8,7 +8,6 @@ import com.xlythe.camera.compose.CameraFacing
 import com.xlythe.camera.compose.CameraId
 import com.xlythe.camera.compose.media.DesktopOs
 import com.xlythe.camera.compose.media.MediaRuntime
-import com.xlythe.camera.compose.media.devices
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -56,7 +55,7 @@ class DeviceMonitorTest {
         val source = GstDeviceSource(runtime, polling = false, facingOf = { CameraFacing.EXTERNAL })
         val fakes = FakeDevices(runtime)
         val before = source.records.value.size
-        val bus = runtime.devices.gst.gst_device_monitor_get_bus(source.monitor)!!
+        val bus = source.watch.bus()!!
         try {
             val webcam = fakes.device(
                 "Test Webcam",
