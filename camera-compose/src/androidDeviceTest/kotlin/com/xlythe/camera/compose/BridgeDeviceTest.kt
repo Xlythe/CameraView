@@ -213,7 +213,7 @@ class BridgeDeviceTest {
                 // Then fitted: the frames end where the shared transform says, whatever the
                 // backend did to stand them upright.
                 set { Scene.contentScale = ContentScale.Fit }
-                val fitError = await("fitted") { fitError(scenario, view, geometry) }
+                val (fitted, fitError) = awaitFitted(scenario, view)
                 set { Scene.contentScale = ContentScale.Crop }
                 awaitTrue("cropped again") {
                     onMain { view.asTextureView().getTransform(null) } == transform
@@ -237,6 +237,8 @@ class BridgeDeviceTest {
                         ContentScale.Crop, Alignment.Center, LayoutDirection.Ltr)?.shown,
                     "fitEdgeErrorPx" to fitError,
                     "fitEdges" to edges,
+                    "buffer" to geometry.buffer,
+                    "bufferFitted" to fitted?.buffer,
                     "thumbnailR" to correlation(ownThumbnail, thumbnail),
                     "mirroredR" to correlation(ownThumbnail, mirror(thumbnail)),
                     "turnedR" to correlation(ownThumbnail, turnHalf(thumbnail)),
@@ -267,19 +269,8 @@ class BridgeDeviceTest {
             val turnMillis = SystemClock.elapsedRealtime() - start
             val view = assertNotNull(bridged(scenario))
             val fps = framesPerSecond(scenario) { view.asTextureView() }.camera
-            // The geometry may change with the placement: captures follow what shows, and on the
-            // emulator's back camera the stream follows the captures' shape. The frames are held
-            // to the geometry as it stands once they settle.
-            var fitted = after
-            var fitError = Float.MAX_VALUE
             set { Scene.contentScale = ContentScale.Fit }
-            runCatching {
-                awaitTrue("fitted") {
-                    val now = session.preview.value?.geometry?.value ?: return@awaitTrue false
-                    fitError(scenario, view, now)?.let { fitted = now; fitError = it }
-                    fitError < 3f
-                }
-            }
+            val (fitted, fitError) = awaitFitted(scenario, view)
             states.stop()
             scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
             val seen = states.seen()
@@ -287,7 +278,7 @@ class BridgeDeviceTest {
                 "turnKept", "turnBefore" to before.rotationDegrees, "turnAfter" to after.rotationDegrees,
                 "turnMillis" to turnMillis, "fpsAfter" to fps, "fitEdgeErrorPx" to fitError,
                 "fitEdges" to edges,
-                "bufferBefore" to after.buffer, "bufferFitted" to fitted.buffer,
+                "bufferBefore" to after.buffer, "bufferFitted" to fitted?.buffer,
                 "states" to seen.map { it::class.simpleName })
             assertTrue(seen.all { it is CameraSessionState.Open }, "never interrupted: $seen")
             assertTrue(fps >= MIN_FPS, "frames arrive after the turn: $fps fps")
@@ -520,6 +511,32 @@ class BridgeDeviceTest {
         val a = corners.copyOf().also { expected.mapPoints(it) }
         val b = corners.copyOf().also { actual.mapPoints(it) }
         return a.indices.maxOf { abs(a[it] - b[it]) }
+    }
+
+    /**
+     * Waits until the fitted frames on screen end where the shared transform puts them, and
+     * returns the geometry they were measured against with the error, in pixels, last measured.
+     * The geometry may change with the placement: captures follow what shows, and on the
+     * emulator's back camera, Camera2 streams in the captures' shape. So the frames are held to
+     * the geometry as it stands, for as long as the test waits for anything.
+     */
+    private fun awaitFitted(
+        scenario: ActivityScenario<out Activity>,
+        view: View,
+    ): Pair<PreviewGeometry?, Float> {
+        var fitted: PreviewGeometry? = null
+        var error = Float.MAX_VALUE
+        runCatching {
+            awaitTrue("fitted") {
+                val now = Scene.session?.preview?.value?.geometry?.value
+                now?.let { fitError(scenario, view, it) }?.let {
+                    fitted = now
+                    error = it
+                }
+                error < 3f
+            }
+        }
+        return fitted to error
     }
 
     /** The fitted frames' edges last measured, and where the shared transform puts them. */
