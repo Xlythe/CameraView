@@ -740,6 +740,14 @@ it before the first starts recording.
 frontCameraView.setVisibility(
         mCameraView.canStreamWith(CameraView.LensFacing.FRONT) ? View.VISIBLE : View.GONE);
 ```
+Draws the other view's camera into a corner of this one's frames, so a recording holds both
+cameras picture in picture. Bounds are fractions of the upright frame from its top left. Set it
+while both are open and before recording; null for both takes it off.
+```java
+if (mCameraView.isRecordingInsetSupported(frontCameraView)) {
+  mCameraView.setRecordingInset(frontCameraView, new RectF(0.65f, 0.05f, 0.95f, 0.35f));
+}
+```
 Reports when the camera opens and closes, and when a camera is plugged in or out. CameraFragment
 already implements this.
 ```java

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.hardware.Sensor
 import android.hardware.SensorManager
@@ -22,6 +23,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraStateRecorder
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.CameraViewAccess
 import com.xlythe.view.camera.CaptureResultsAccess
 import com.xlythe.view.camera.CaptureDelivery
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
@@ -218,6 +220,7 @@ class CameraComposableTest {
             Camera(controller = controller, onCameraOpened = { opened.add(label) })
         }
         compose.waitForIdle()
+        awaitUntil { opened.isNotEmpty() }
         assertEquals("the lifecycle opened it once", listOf("first"), opened)
 
         which.value = "second"
@@ -226,7 +229,9 @@ class CameraComposableTest {
         camera.close()
         compose.waitForIdle()
         camera.open()
-        compose.waitForIdle()
+        // The camera closed first is let go on a thread of its own, and the next one opens only
+        // once it is, so the main looper can be idle before the open is announced.
+        awaitUntil { opened.size >= 2 }
 
         assertEquals("the second composition's callback is the live one",
                 listOf("first", "second"), opened)
@@ -357,6 +362,43 @@ class CameraComposableTest {
 
             assertTrue(camera.canStreamWith(LensFacing.FRONT))
             assertFalse(camera.canStreamWith(LensFacing.BACK))
+        } finally {
+            // Robolectric runs no resetter for a shadow named in a test's own @Config.
+            ShadowConcurrentCameraManager.reset()
+        }
+    }
+
+    /**
+     * One camera's controller insets another's into its recordings where both stream together,
+     * and takes it off again with nulls.
+     */
+    @Test
+    @Config(shadows = [ShadowConcurrentCameraManager::class])
+    fun theControllerInsetsAnotherCameraIntoItsRecordings() {
+        ShadowConcurrentCameraManager.setConcurrentCameraIds(
+            FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID)
+        try {
+            val backController = mutableStateOf<CameraController?>(null)
+            val frontController = mutableStateOf<CameraController?>(null)
+            compose.setContent {
+                Camera(lensFacing = LensFacing.BACK, controller = backController)
+                Camera(lensFacing = LensFacing.FRONT, controller = frontController)
+            }
+            compose.waitForIdle()
+            val back = requireNotNull(backController.value)
+            val front = requireNotNull(frontController.value)
+            val backView = requireNotNull(back.shownView())
+            assertEquals(backView.isRecordingInsetSupported(requireNotNull(front.shownView())),
+                back.isRecordingInsetSupported(front))
+            assertTrue(back.isRecordingInsetSupported(front))
+
+            back.setRecordingInset(front, RectF(0.6f, 0.05f, 0.95f, 0.4f))
+            compose.waitForIdle()
+            assertNotNull(CameraViewAccess.getRecordingInset(backView))
+
+            back.setRecordingInset(null, null)
+            compose.waitForIdle()
+            assertNull(CameraViewAccess.getRecordingInset(backView))
         } finally {
             // Robolectric runs no resetter for a shadow named in a test's own @Config.
             ShadowConcurrentCameraManager.reset()
