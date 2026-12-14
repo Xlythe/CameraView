@@ -1,0 +1,302 @@
+package com.xlythe.view.camera.legacy;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+
+import android.Manifest;
+import android.content.Context;
+import android.graphics.SurfaceTexture;
+import android.hardware.Camera;
+import android.media.CamcorderProfile;
+import android.media.MediaRecorder;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.gl.FrameRenderer;
+import com.xlythe.view.camera.gl.GlFrame;
+import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
+import com.xlythe.view.camera.shadow.ShadowFrameSurfaceTexture;
+import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
+import com.xlythe.view.camera.shadow.ShadowRecordingEglExt;
+import com.xlythe.view.camera.shadow.ShadowRecordingGles20;
+
+import java.io.File;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowCamcorderProfile;
+import org.robolectric.shadows.ShadowCamera;
+import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowMediaRecorder;
+import org.robolectric.util.ReflectionHelpers;
+
+/**
+ * The old camera API's frames drawn through GL while a renderer draws them: the camera writes
+ * into the renderer, which draws the preview into the view and a recording into MediaRecorder's
+ * surface. With nothing drawing, the camera writes into the view and the recorder as before.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = {29, 37}, shadows = {
+        ShadowAvailableTextureView.class,
+        ShadowListingCamcorderProfile.class,
+        ShadowFrameSurfaceTexture.class,
+        ShadowRecordingGles20.class,
+        ShadowRecordingEglExt.class,
+        LegacyFrameEffectTest.ShadowTexturedCamera.class})
+public class LegacyFrameEffectTest {
+    @Rule
+    public final TemporaryFolder folder = new TemporaryFolder();
+
+    /** The view, whose texture a camera writing straight into it is given. */
+    private TestCameraView cameraView;
+    /** The backend under test. */
+    private LegacyCameraModule module;
+    /** Counts the frames it is asked to draw, and draws the camera's. */
+    private final CountingRenderer renderer = new CountingRenderer();
+
+    /** Supplies the SurfaceTexture a TextureView never produces without a hardware layer. */
+    private static class TestCameraView extends CameraView {
+        /** The view's texture. */
+        private final SurfaceTexture mSurfaceTexture = new SurfaceTexture(0);
+
+        TestCameraView(Context context) {
+            super(context);
+        }
+
+        @Override
+        public SurfaceTexture getSurfaceTexture() {
+            return mSurfaceTexture;
+        }
+
+        void release() {
+            mSurfaceTexture.release();
+        }
+    }
+
+    /** A camera that remembers the texture its preview was pointed at. */
+    @Implements(Camera.class)
+    public static class ShadowTexturedCamera extends ShadowCamera {
+        /** Where the preview goes, or null before it is pointed anywhere. */
+        @Nullable private SurfaceTexture mPreviewTexture;
+
+        @Implementation
+        protected void setPreviewTexture(SurfaceTexture texture) {
+            mPreviewTexture = texture;
+        }
+
+        @Nullable
+        SurfaceTexture getPreviewTexture() {
+            return mPreviewTexture;
+        }
+    }
+
+    /** Draws the camera's frame, counting each. */
+    private static final class CountingRenderer implements FrameRenderer {
+        /** How many frames it drew. */
+        final AtomicInteger frames = new AtomicInteger();
+
+        @Override
+        public boolean onDrawFrame(@NonNull GlFrame frame) {
+            frames.incrementAndGet();
+            frame.drawCameraFrame();
+            return true;
+        }
+    }
+
+    @Before
+    public void setUp() {
+        ShadowFrameSurfaceTexture.reset();
+        Context context = RuntimeEnvironment.getApplication();
+        Shadows.shadowOf((android.app.Application) context).grantPermissions(
+                Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
+        addCamera(0, Camera.CameraInfo.CAMERA_FACING_BACK);
+        addCamera(1, Camera.CameraInfo.CAMERA_FACING_FRONT);
+        cameraView = new TestCameraView(context);
+        cameraView.layout(0, 0, 1080, 1920);
+        module = new LegacyCameraModule(cameraView);
+    }
+
+    @After
+    public void tearDown() {
+        module.close();
+        ShadowLooper.shadowMainLooper().idle();
+        cameraView.release();
+        ShadowCamera.clearCameraInfo();
+        ShadowFrameSurfaceTexture.reset();
+    }
+
+    /** GL runs here, so the old API draws frames as the other backends do. */
+    @Test
+    public void framesCanBeDrawn() {
+        assertTrue(module.isFrameEffectSupported());
+    }
+
+    /** With a renderer, the camera writes into it and it draws each frame for the view. */
+    @Test
+    public void aRendererDrawsThePreview() {
+        module.setFrameRenderer(renderer);
+        open();
+
+        SurfaceTexture written = previewTexture();
+        assertNotNull(written);
+        assertNotSame("the camera writes into the renderer", cameraView.getSurfaceTexture(),
+                written);
+        ShadowFrameSurfaceTexture.deliverFrame(written);
+        assertEquals(1, renderer.frames.get());
+    }
+
+    /** Without one, the camera writes into the view, as it always has. */
+    @Test
+    public void withoutARendererTheCameraWritesIntoTheView() {
+        open();
+
+        assertSame(cameraView.getSurfaceTexture(), previewTexture());
+    }
+
+    /** Setting and taking off a renderer moves an open camera's frames to it and back. */
+    @Test
+    public void aRendererSetOrTakenOffMovesAnOpenCamera() {
+        open();
+        module.setFrameRenderer(renderer);
+        ShadowLooper.shadowMainLooper().idle();
+
+        SurfaceTexture written = previewTexture();
+        assertNotSame(cameraView.getSurfaceTexture(), written);
+        ShadowFrameSurfaceTexture.deliverFrame(written);
+        assertEquals(1, renderer.frames.get());
+
+        module.setFrameRenderer(null);
+        ShadowLooper.shadowMainLooper().idle();
+        assertSame(cameraView.getSurfaceTexture(), previewTexture());
+    }
+
+    /**
+     * A recording with a renderer is drawn into the recorder's surface: the camera stays this
+     * process's, and a front camera's frames are written mirrored, as its preview shows them.
+     */
+    @Test
+    public void aRecordingIsDrawnThroughTheRenderer() throws Exception {
+        module.setLensFacing(CameraView.LensFacing.FRONT);
+        module.setFrameRenderer(renderer);
+        open();
+
+        module.startRecording(folder.newFile("drawn.mp4"));
+
+        assertTrue(module.isRecording());
+        assertEquals(MediaRecorder.VideoSource.SURFACE, videoSource());
+        assertFalse("the camera stays this process's", isUnlocked());
+        assertTrue(module.isFrontVideoMirrored());
+        module.stopRecording();
+    }
+
+    /** Without a renderer, the recorder takes the camera's frames itself, unmirrored. */
+    @Test
+    public void withoutARendererTheRecorderTakesTheCamera() throws Exception {
+        module.setLensFacing(CameraView.LensFacing.FRONT);
+        open();
+
+        module.startRecording(folder.newFile("direct.mp4"));
+
+        assertTrue(module.isRecording());
+        assertEquals(MediaRecorder.VideoSource.DEFAULT, videoSource());
+        assertTrue("the recorder has the camera", isUnlocked());
+        assertFalse(module.isFrontVideoMirrored());
+        module.stopRecording();
+    }
+
+    /** A renderer set during a recording moves the camera once the recording ends. */
+    @Test
+    public void aRendererSetDuringARecordingWaitsForItToEnd() throws Exception {
+        open();
+        module.startRecording(folder.newFile("waits.mp4"));
+
+        module.setFrameRenderer(renderer);
+        ShadowLooper.shadowMainLooper().idle();
+        assertTrue("the recording carries on", module.isRecording());
+
+        module.stopRecording();
+        ShadowLooper.shadowMainLooper().idle();
+        assertNotSame(cameraView.getSurfaceTexture(), previewTexture());
+    }
+
+    /**
+     * A renderer draws a front camera's frames turned the other way from the display orientation
+     * the camera is given, since the camera mirrors that frame before it turns it.
+     */
+    @Test
+    public void aFrontCamerasFrameTurnsTheOtherWay() {
+        assertEquals(90, LegacyCameraModule.shownRotation(90, false));
+        assertEquals(270, LegacyCameraModule.shownRotation(90, true));
+        assertEquals(90, LegacyCameraModule.shownRotation(270, true));
+        assertEquals(0, LegacyCameraModule.shownRotation(0, true));
+        assertEquals(180, LegacyCameraModule.shownRotation(180, true));
+    }
+
+    private void open() {
+        module.open();
+        ShadowLooper.shadowMainLooper().idle();
+        assertNotNull("the camera opened", camera());
+    }
+
+    private Camera camera() {
+        return ReflectionHelpers.getField(module, "mCamera");
+    }
+
+    /** The texture the open camera writes its preview into. */
+    private SurfaceTexture previewTexture() {
+        ShadowTexturedCamera shadow = Shadow.extract(camera());
+        return shadow.getPreviewTexture();
+    }
+
+    /** Whether the camera was handed to a recorder. */
+    private boolean isUnlocked() {
+        return !Shadows.shadowOf(camera()).isLocked();
+    }
+
+    /** The video source the running recorder was given. */
+    private int videoSource() {
+        MediaRecorder recorder = ReflectionHelpers.getField(module, "mVideoRecorder");
+        assertNotNull("a recorder runs", recorder);
+        ShadowMediaRecorder shadow = Shadows.shadowOf(recorder);
+        return shadow.getVideoSource();
+    }
+
+    private static void addCamera(int id, int facing) {
+        Camera.CameraInfo info = new Camera.CameraInfo();
+        info.facing = facing;
+        info.orientation = facing == Camera.CameraInfo.CAMERA_FACING_FRONT ? 270 : 90;
+        info.canDisableShutterSound = true;
+        ShadowCamera.addCameraInfo(id, info);
+        for (int quality : new int[] {
+                CamcorderProfile.QUALITY_LOW,
+                CamcorderProfile.QUALITY_HIGH,
+                CamcorderProfile.QUALITY_480P,
+                CamcorderProfile.QUALITY_720P,
+                CamcorderProfile.QUALITY_1080P,
+        }) {
+            ShadowCamcorderProfile.addProfile(id, quality,
+                    ShadowCamcorderProfile.createProfile(30, quality,
+                            MediaRecorder.OutputFormat.MPEG_4, MediaRecorder.VideoEncoder.H264,
+                            8_000_000, 30, 1280, 720, MediaRecorder.AudioEncoder.AAC, 96_000,
+                            44_100, 1));
+        }
+    }
+}
