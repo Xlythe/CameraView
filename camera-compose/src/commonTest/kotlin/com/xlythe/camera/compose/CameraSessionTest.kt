@@ -320,6 +320,29 @@ class CameraSessionTest {
     }
 
     @Test
+    fun aCameraStoppedForAnUnnamedReasonIsInterruptedAndComesBack() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val camera = openNow(session, provider, BACK)
+        val open = session.state.value
+
+        provider.opens.single().callback.onInterrupted(InterruptionReason.OTHER)
+        runCurrent()
+
+        val interrupted = assertIs<CameraSessionState.Interrupted>(session.state.value)
+        assertEquals(InterruptionReason.OTHER, interrupted.reason)
+        assertEquals(
+            Capability.Unavailable(UnavailableReason.Interrupted(InterruptionReason.OTHER)),
+            interrupted.capabilities.photo)
+        assertEquals(0, camera.closes, "an interrupted camera stays open")
+
+        provider.opens.single().callback.onInterruptionEnded()
+        runCurrent()
+
+        assertEquals(open, session.state.value)
+    }
+
+    @Test
     fun anInterruptionAsTheCameraOpensShowsOnceItHasOpened() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)

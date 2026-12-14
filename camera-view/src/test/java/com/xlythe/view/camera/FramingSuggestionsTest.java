@@ -56,6 +56,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -417,6 +419,61 @@ public class FramingSuggestionsTest {
         assertTrue(textReader.reads.get() >= 1);
     }
 
+    /**
+     * Turning detections off never waits on the main thread (#651). The stream's thread gives the
+     * camera's surface back through the main thread as it ends, so a wait there for that thread
+     * only runs out, 300 ms each time.
+     */
+    @Test
+    public void turningDetectionsOffNeverWaitsOnTheMainThread() throws Exception {
+        readAFrameHeldOpen();
+
+        MainThreadWatch watch = new MainThreadWatch(Thread.currentThread());
+        String waited;
+        try {
+            cameraView.setDetections(0);
+        } finally {
+            waited = watch.stop();
+            textReader.hold.countDown();
+        }
+
+        assertNull("the main thread waited" + waited, waited);
+    }
+
+    /** Nor does closing the camera with detections on (#651). */
+    @Test
+    public void closingWithDetectionsOnNeverWaitsOnTheMainThread() throws Exception {
+        readAFrameHeldOpen();
+
+        MainThreadWatch watch = new MainThreadWatch(Thread.currentThread());
+        String waited;
+        try {
+            cameraView.close();
+        } finally {
+            waited = watch.stop();
+            textReader.hold.countDown();
+        }
+
+        assertNull("the main thread waited" + waited, waited);
+    }
+
+    /**
+     * A camera2 stream's readers go once the frame being read with them is done, which the main
+     * thread doesn't wait for.
+     */
+    @Test
+    public void theReadersGoOnceTheFrameBeingReadIsDone() throws Exception {
+        readAFrameHeldOpen();
+
+        cameraView.setDetections(0);
+        assertFalse("the model went while a frame was read with it", textReader.closed);
+        textReader.hold.countDown();
+
+        assertTrue(ModelReleases.awaitReleased(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
+        assertTrue("the model goes once the frame is done", textReader.closed);
+        assertFalse(textReader.closedWhileReading);
+    }
+
     @Test
     public void closingLetsTheTextModelGo() throws Exception {
         Legacy legacy = openLegacy();
@@ -550,6 +607,69 @@ public class FramingSuggestionsTest {
         }
     }
 
+    /**
+     * Watches a thread until stopped for it waiting on anything, as a main thread held up by a
+     * join or a lock's condition does.
+     */
+    private static final class MainThreadWatch {
+        /** The thread watched. */
+        private final Thread mWatched;
+
+        /** The thread watching. */
+        private final Thread mWatcher;
+
+        /** Whether to keep watching. */
+        private volatile boolean mWatching = true;
+
+        /** Where the watched thread was first seen waiting, or null. */
+        @Nullable
+        private volatile String mWaited;
+
+        MainThreadWatch(@NonNull Thread watched) {
+            mWatched = watched;
+            mWatcher = new Thread(this::watch, "MainThreadWatch");
+            mWatcher.setDaemon(true);
+            mWatcher.start();
+        }
+
+        /** Looks at the watched thread for as long as it's watched. */
+        private void watch() {
+            while (mWatching && mWaited == null) {
+                if (isWaiting()) {
+                    StackTraceElement[] stack = mWatched.getStackTrace();
+                    // Still waiting once the stack is taken, and still watched, so the stack is
+                    // of the wait and of the call being watched.
+                    if (mWatching && isWaiting()) {
+                        StringBuilder where = new StringBuilder();
+                        for (int i = 0; i < Math.min(8, stack.length); i++) {
+                            where.append("\n    at ").append(stack[i]);
+                        }
+                        mWaited = where.toString();
+                    }
+                }
+                Thread.yield();
+            }
+        }
+
+        /** Whether the watched thread is waiting now. */
+        private boolean isWaiting() {
+            Thread.State state = mWatched.getState();
+            return state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING;
+        }
+
+        /**
+         * Stops watching.
+         *
+         * @return where the watched thread was seen waiting, or null if it never was
+         */
+        @Nullable
+        String stop() throws InterruptedException {
+            mWatching = false;
+            mWatcher.join();
+            return mWaited;
+        }
+    }
+
     /** Reads the text a test sets out of every frame, and counts the reads. */
     private static final class FakeTextReader implements FramingAnalysis.TextReader {
         /** What every frame says, in the frame turned upright. */
@@ -564,12 +684,57 @@ public class FramingSuggestionsTest {
         /** Whether the model has been let go. */
         volatile boolean closed;
 
+        /** Holds each camera2 frame's read until counted down, where set. */
+        @Nullable
+        volatile CountDownLatch hold;
+
+        /** Counted down as a camera2 frame's read starts. */
+        final CountDownLatch reading = new CountDownLatch(1);
+
+        /** Whether a camera2 frame is being read now. */
+        volatile boolean isReading;
+
+        /** Whether the model was let go while a frame was being read with it. */
+        volatile boolean closedWhileReading;
+
         @Nullable
         @Override
         public RecognizedText read(@NonNull Image image, int rotationDegrees) {
-            reads.incrementAndGet();
-            lastRotation = rotationDegrees;
-            return text;
+            isReading = true;
+            try {
+                reads.incrementAndGet();
+                lastRotation = rotationDegrees;
+                reading.countDown();
+                awaitHold();
+                return text;
+            } finally {
+                isReading = false;
+            }
+        }
+
+        /**
+         * Waits for {@link #hold}, as a model's read waits for its native work, which a stream
+         * closing doesn't interrupt.
+         */
+        private void awaitHold() {
+            CountDownLatch latch = hold;
+            if (latch == null) {
+                return;
+            }
+            boolean interrupted = false;
+            while (true) {
+                try {
+                    if (!latch.await(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+                        throw new AssertionError("the held read was never let go");
+                    }
+                    break;
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
 
         @Nullable
@@ -583,6 +748,7 @@ public class FramingSuggestionsTest {
 
         @Override
         public void close() {
+            closedWhileReading |= isReading;
             closed = true;
         }
     }
@@ -679,6 +845,27 @@ public class FramingSuggestionsTest {
             ShadowCamera shadowCamera = Shadow.extract(camera);
             shadowCamera.invokePreviewCallback(nv21);
         }
+    }
+
+    /**
+     * Opens a camera2 camera reading text, and hands it a frame whose read holds until the test
+     * counts {@link FakeTextReader#hold} down.
+     */
+    private void readAFrameHeldOpen() throws Exception {
+        FakeCamera2.addBackAndFrontCameras(context);
+        cameraView = laidOut();
+        textReader.hold = new CountDownLatch(1);
+        assertEquals(Suggestion.TEXT, cameraView.setDetections(Suggestion.TEXT));
+        cameraView.open();
+        idle();
+        ImageReader reader = awaitReader();
+        int width = reader.getWidth();
+        int height = reader.getHeight();
+        ShadowSystemClock.advanceBy(Duration.ofMillis(FRAME_GAP_MILLIS));
+        ShadowInjectableImageReader.offerImage(reader,
+                FakeImage.yuv420Luma(width, height, width, render(null, width, height)));
+        assertTrue("the frame is read",
+                textReader.reading.await(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS));
     }
 
     private int analysisCount() {
