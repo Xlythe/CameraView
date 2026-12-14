@@ -1604,7 +1604,7 @@ public class LegacyCameraModule extends ICameraModule {
             // MediaRecorder takes the frames captured from when start() is called.
             onRecorderStarted();
             mVideoRecorder.start();
-            if (mRecordingTimeLapse != null) {
+            if (Build.VERSION.SDK_INT >= 21 && mRecordingTimeLapse != null) {
                 // Only now: the encoder drops frames stamped before it started.
                 mRecordingTimeLapse.start();
             }
