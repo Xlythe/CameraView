@@ -200,11 +200,9 @@ internal fun permissionStatusOf(status: Long): PermissionStatus = when (status) 
 }
 
 /**
- * Why the system stopped a session, for AVFoundation's interruption reason [reason]. A reason
- * this library doesn't know, or none, reads as the camera being taken by someone else, which is
- * what every interruption is: the system has it, and gives it back. The one AVFoundation reason
- * left out, sensitive content mitigation, comes only from an analyzer an app attaches to its own
- * session's input, which no app can do to this library's.
+ * Why the system stopped a session, for AVFoundation's interruption reason [reason]. Sensitive
+ * content mitigation, which iOS 26 adds, a reason from a later iOS, and no reason at all are
+ * [InterruptionReason.OTHER]: the system has the camera, and gives it back.
  */
 internal fun interruptionReasonOf(reason: Long?): InterruptionReason = when (reason) {
     AVCaptureSessionInterruptionReasonVideoDeviceNotAvailableInBackground ->
@@ -216,7 +214,7 @@ internal fun interruptionReasonOf(reason: Long?): InterruptionReason = when (rea
     AVCaptureSessionInterruptionReasonVideoDeviceInUseByAnotherClient,
     AVCaptureSessionInterruptionReasonAudioDeviceInUseByAnotherClient ->
         InterruptionReason.IN_USE_BY_ANOTHER_APP
-    else -> InterruptionReason.IN_USE_BY_ANOTHER_APP
+    else -> InterruptionReason.OTHER
 }
 
 /**

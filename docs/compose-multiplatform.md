@@ -195,8 +195,9 @@ camera's formats are its frame sizes, each with every frame rate range AVFoundat
 
 Each open camera runs a capture session of its own, configured, started and stopped on one serial
 queue. The system's interruptions pass through as `Interrupted`, for `BACKGROUND`,
-`IN_USE_BY_ANOTHER_APP`, `MULTITASKING` or `SYSTEM_PRESSURE`, and the camera streams again when
-the system gives it back. After the media services reset, a session that ran starts again once;
+`IN_USE_BY_ANOTHER_APP`, `MULTITASKING` or `SYSTEM_PRESSURE`, or `OTHER` for a reason this library
+doesn't name, such as iOS 26's sensitive content mitigation. The camera streams again when the
+system gives it back. After the media services reset, a session that ran starts again once;
 any other runtime error fails it.
 
 An app needs `NSCameraUsageDescription` in its `Info.plist`, and `NSMicrophoneUsageDescription`
