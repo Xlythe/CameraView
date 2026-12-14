@@ -281,6 +281,7 @@ public class SessionRetirementTest {
                 ShadowConfigurableCameraDevice.getSessions().size());
 
         ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(1));
+        DeviceCloser.awaitConfigurationForTesting();
         ShadowLooper.idleMainLooper();
         assertEquals("built once it gave up", sessions + 1,
                 ShadowConfigurableCameraDevice.getSessions().size());

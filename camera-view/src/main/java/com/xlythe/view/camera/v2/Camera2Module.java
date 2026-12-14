@@ -2048,6 +2048,48 @@ public class Camera2Module extends ICameraModule {
         return true;
     }
 
+    /** One call that asks a device for a session, built in full before it is handed over. */
+    private interface ConfigureRequest {
+        /** Asks for the session; the platform waits here for the HAL to finish its last one. */
+        @AnyThread
+        void run() throws CameraAccessException;
+    }
+
+    /**
+     * Asks a device for a session. A device that has configured a session before asks on the
+     * configuring thread, because the platform first waits for the HAL to drain the session
+     * before, up to its 5 s timeout, and the main thread can't wait that long. A device's first
+     * session has nothing to drain and asks here, as the open always has.
+     *
+     * <p>The outputs and the configuration are built here, so the other thread reads nothing
+     * the main thread owns. A failure comes back here and counts only if the device and the
+     * session it was for are still the ones in use: a close or a lens switch meanwhile wins.</p>
+     */
+    @MainThread
+    private void configure(@NonNull CameraDevice device, @NonNull Session session,
+            @NonNull ConfigureRequest request) throws CameraAccessException {
+        if (device != mSettledDevice) {
+            request.run();
+            return;
+        }
+        DeviceCloser.configure(() -> {
+            try {
+                request.run();
+            } catch (CameraAccessException | RuntimeException failure) {
+                mHandler.post(() -> {
+                    if (!mIsOpen || device != mCameraDevice || session != mRegisteringSession) {
+                        return;
+                    }
+                    if (fallBackFrom(session)) {
+                        Log.w(TAG, "Failed to create capture session", failure);
+                        return;
+                    }
+                    failSession(session, null, "Failed to create capture session", failure);
+                });
+            }
+        });
+    }
+
     /**
      * Asks the device for a session, naming a colour space when one was asked for, and the
      * dynamic range of any output that streams HDR.
@@ -2066,9 +2108,10 @@ public class Camera2Module extends ICameraModule {
         if (device == null) {
             throw new IllegalStateException("Camera has no device to configure");
         }
-        List<Surface> surfaces = session.getSurfaces();
+        List<Surface> surfaces = new ArrayList<>(session.getSurfaces());
         if (session.isHighSpeed() && Build.VERSION.SDK_INT >= 23) {
-            HighSpeedCapture.createSession(device, surfaces, callback, mHandler);
+            configure(device, session,
+                    () -> HighSpeedCapture.createSession(device, surfaces, callback, mHandler));
             return;
         }
         CameraLens lens = activeLens();
@@ -2081,12 +2124,14 @@ public class Camera2Module extends ICameraModule {
             return;
         }
         if (Build.VERSION.SDK_INT < 34 || getColorSpace() == CameraView.ColorSpace.SRGB) {
-            device.createCaptureSession(surfaces, callback, mHandler);
+            configure(device, session,
+                    () -> device.createCaptureSession(surfaces, callback, mHandler));
             return;
         }
         ColorSpace.Named named = namedColorSpace(getColorSpace());
         if (named == null) {
-            device.createCaptureSession(surfaces, callback, mHandler);
+            configure(device, session,
+                    () -> device.createCaptureSession(surfaces, callback, mHandler));
             return;
         }
 
@@ -2097,7 +2142,7 @@ public class Camera2Module extends ICameraModule {
         SessionConfiguration configuration = new SessionConfiguration(
                 SessionConfiguration.SESSION_REGULAR, outputs, mHandler::post, callback);
         configuration.setColorSpace(named);
-        device.createCaptureSession(configuration);
+        configure(device, session, () -> device.createCaptureSession(configuration));
     }
 
     /**
@@ -2127,7 +2172,7 @@ public class Camera2Module extends ICameraModule {
                 configuration.setColorSpace(named);
             }
         }
-        device.createCaptureSession(configuration);
+        configure(device, session, () -> device.createCaptureSession(configuration));
     }
 
     /** Whether any of a session's outputs streams in a 10-bit profile. */
@@ -2160,8 +2205,9 @@ public class Camera2Module extends ICameraModule {
             setProfile(output, session.getDynamicRangeProfile(surface));
             outputs.add(output);
         }
-        device.createCaptureSession(new SessionConfiguration(
-                SessionConfiguration.SESSION_REGULAR, outputs, mHandler::post, callback));
+        SessionConfiguration configuration = new SessionConfiguration(
+                SessionConfiguration.SESSION_REGULAR, outputs, mHandler::post, callback);
+        configure(device, session, () -> device.createCaptureSession(configuration));
     }
 
     /**
