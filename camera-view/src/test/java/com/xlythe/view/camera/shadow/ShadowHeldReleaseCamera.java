@@ -7,11 +7,14 @@ import androidx.annotation.Nullable;
 
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
+import org.robolectric.annotation.RealObject;
 import org.robolectric.shadows.ShadowCamera;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -21,6 +24,10 @@ import java.util.concurrent.TimeUnit;
  * on the main thread is recorded as such and goes through, so the test fails rather than hangs.
  * Every open and finished release is recorded in order, so a test can tell which came first.
  * Pictures are held as {@link ShadowSlowPictureCamera} holds them.
+ *
+ * <p>Only cameras opened since the last {@link #reset()} count. A camera left over from an earlier
+ * test is released again when it is garbage collected, on the finalizer's thread and at any
+ * time, which is no event of this test's.</p>
  *
  * <p>Its state is static, as the camera service's is: call {@link #reset()} before each test.</p>
  */
@@ -39,12 +46,21 @@ public class ShadowHeldReleaseCamera extends ShadowSlowPictureCamera {
     /** Whether any camera has been released on the main thread. */
     private static volatile boolean sReleasedOnMain;
 
+    /** The cameras opened since the last reset, whose releases count. */
+    private static final Set<Camera> sOpened =
+            Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
+
+    /** The camera this shadows. */
+    @RealObject
+    private Camera mRealCamera;
+
     /** Holds no release, and forgets every open and release made. */
     public static void reset() {
         ShadowSlowPictureCamera.reset();
         sHold = null;
         sEvents.clear();
         sReleasedOnMain = false;
+        sOpened.clear();
     }
 
     /** Holds every release off the main thread until {@link #letReleasesGo()}. */
@@ -76,12 +92,18 @@ public class ShadowHeldReleaseCamera extends ShadowSlowPictureCamera {
     @Implementation
     protected static Camera open(int cameraId) {
         sEvents.add("open " + cameraId);
-        return ShadowCamera.open(cameraId);
+        Camera camera = ShadowCamera.open(cameraId);
+        sOpened.add(camera);
+        return camera;
     }
 
     @Implementation
     @Override
     protected void release() {
+        if (!sOpened.contains(mRealCamera)) {
+            super.release();
+            return;
+        }
         boolean onMain = Looper.getMainLooper().isCurrentThread();
         if (onMain) {
             sReleasedOnMain = true;
