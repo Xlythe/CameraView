@@ -87,7 +87,10 @@ public class LegacyVideoSizeTest {
         assertNull(cameraView.getVideoSize(CameraView.Quality.HIGH));
     }
 
-    /** Each quality's size is the size the recorder is then set to. */
+    /**
+     * Each quality's size is the size the recorder is then set to. The 4:3 480p profile hasn't
+     * the 16:9 view's shape, so it is drawn through GL and cut to the view.
+     */
     @Test
     public void eachQualityIsTheSizeItRecordsAt() throws Exception {
         open();
@@ -95,7 +98,7 @@ public class LegacyVideoSizeTest {
         assertEquals(new Size(1920, 1080), recordedAt(CameraView.Quality.MAX));
         assertEquals(new Size(1920, 1080), recordedAt(CameraView.Quality.HIGH));
         assertEquals(new Size(1280, 720), recordedAt(CameraView.Quality.MEDIUM));
-        assertEquals(new Size(640, 480), recordedAt(CameraView.Quality.LOW));
+        assertEquals(new Size(640, 360), recordedAt(CameraView.Quality.LOW));
     }
 
     /** Qualities that give the same size here say so, so a picker shows one of them. */

@@ -254,19 +254,116 @@ public class LegacyFrameEffectTest {
         module.stopRecording();
     }
 
-    /** Without a renderer, the recorder takes the camera's frames itself, unmirrored. */
+    /**
+     * Without a renderer, a back camera whose recording already shows what the preview does
+     * hands the recorder its frames itself: the 16:9 profile through a 9:16 view.
+     */
     @Test
     public void withoutARendererTheRecorderTakesTheCamera() throws Exception {
-        module.setLensFacing(CameraView.LensFacing.FRONT);
         open();
 
+        assertSame(cameraView.getSurfaceTexture(), previewTexture());
         module.startRecording(folder.newFile("direct.mp4"));
 
         assertTrue(module.isRecording());
         assertEquals(MediaRecorder.VideoSource.DEFAULT, videoSource());
         assertTrue("the recorder has the camera", isUnlocked());
-        assertFalse(module.isFrontVideoMirrored());
+        assertEquals(1280, recorderWidth());
+        assertEquals(720, recorderHeight());
         module.stopRecording();
+    }
+
+    /**
+     * A front camera goes through GL with nothing to draw, since the recorder would take its
+     * frames unmirrored: its recording is drawn mirrored, as its preview shows it.
+     */
+    @Test
+    public void aFrontRecordingIsDrawnMirroredWithNothingToDraw() throws Exception {
+        module.setLensFacing(CameraView.LensFacing.FRONT);
+        open();
+
+        assertNotSame("the camera writes into the renderer", cameraView.getSurfaceTexture(),
+                previewTexture());
+        assertNull("a picture stays the camera's own", module.getEffect());
+        module.startRecording(folder.newFile("front.mp4"));
+
+        assertTrue(module.isRecording());
+        assertEquals(MediaRecorder.VideoSource.SURFACE, videoSource());
+        assertFalse("the camera stays this process's", isUnlocked());
+        assertTrue(module.isFrontVideoMirrored());
+        module.stopRecording();
+    }
+
+    /**
+     * A back camera whose recording hasn't the view's shape goes through GL too, and its
+     * recording is cut to the view's shape: the 16:9 profile through a 1080x2340 view keeps
+     * 1280x590 of it, as the view keeps of the preview.
+     */
+    @Test
+    public void aRecordingOfAnotherShapeIsDrawnCutToTheView() throws Exception {
+        cameraView.layout(0, 0, 1080, 2340);
+        open();
+
+        assertNotSame(cameraView.getSurfaceTexture(), previewTexture());
+        module.startRecording(folder.newFile("cut.mp4"));
+
+        assertEquals(MediaRecorder.VideoSource.SURFACE, videoSource());
+        assertEquals(1280, recorderWidth());
+        assertEquals(590, recorderHeight());
+        module.stopRecording();
+    }
+
+    /** Matching turned off moves an open camera's frames back to the view: nothing is cut. */
+    @Test
+    public void turningMatchingOffMovesTheFramesBack() {
+        cameraView.layout(0, 0, 1080, 2340);
+        open();
+        assertNotSame(cameraView.getSurfaceTexture(), previewTexture());
+
+        module.setMatchPreviewAspectRatio(false);
+        ShadowLooper.shadowMainLooper().idle();
+
+        assertSame(cameraView.getSurfaceTexture(), previewTexture());
+    }
+
+    /** With matching off, the camera's whole frame is what is asked for, so it writes it. */
+    @Test
+    public void withMatchingOffTheRecorderTakesTheWholeFrame() throws Exception {
+        cameraView.layout(0, 0, 1080, 2340);
+        module.setMatchPreviewAspectRatio(false);
+        open();
+
+        assertSame(cameraView.getSurfaceTexture(), previewTexture());
+        module.startRecording(folder.newFile("whole.mp4"));
+
+        assertEquals(MediaRecorder.VideoSource.DEFAULT, videoSource());
+        assertEquals(1280, recorderWidth());
+        assertEquals(720, recorderHeight());
+        module.stopRecording();
+    }
+
+    /**
+     * Below API 21 there is no GL path: the recorder takes a front camera's frames itself,
+     * unmirrored, and the module says so.
+     */
+    @Test
+    public void belowApi21AFrontRecordingIsTheCamerasOwn() throws Exception {
+        int sdk = android.os.Build.VERSION.SDK_INT;
+        ReflectionHelpers.setStaticField(android.os.Build.VERSION.class, "SDK_INT", 20);
+        try {
+            module.setLensFacing(CameraView.LensFacing.FRONT);
+            open();
+
+            assertFalse(module.isFrameEffectSupported());
+            assertSame(cameraView.getSurfaceTexture(), previewTexture());
+            module.startRecording(folder.newFile("old.mp4"));
+
+            assertEquals(MediaRecorder.VideoSource.DEFAULT, videoSource());
+            assertFalse(module.isFrontVideoMirrored());
+            module.stopRecording();
+        } finally {
+            ReflectionHelpers.setStaticField(android.os.Build.VERSION.class, "SDK_INT", sdk);
+        }
     }
 
     /**
@@ -526,6 +623,18 @@ public class LegacyFrameEffectTest {
         assertNotNull("a recorder runs", recorder);
         ShadowMediaRecorder shadow = Shadows.shadowOf(recorder);
         return shadow.getVideoSource();
+    }
+
+    /** The width the running recorder was told to write. */
+    private int recorderWidth() {
+        MediaRecorder recorder = ReflectionHelpers.getField(module, "mVideoRecorder");
+        return Shadows.shadowOf(recorder).getVideoWidth();
+    }
+
+    /** The height the running recorder was told to write. */
+    private int recorderHeight() {
+        MediaRecorder recorder = ReflectionHelpers.getField(module, "mVideoRecorder");
+        return Shadows.shadowOf(recorder).getVideoHeight();
     }
 
     private static void addCamera(int id, int facing) {
