@@ -56,6 +56,13 @@ internal fun interface OpenedCamera {
      */
     val preview: CameraPreview?
         get() = null
+
+    /**
+     * Where the camera's frames come from for analysis, or null where the platform has none to
+     * give. The session stops taking them before it closes the camera.
+     */
+    val frames: FrameSource?
+        get() = null
 }
 
 /**
