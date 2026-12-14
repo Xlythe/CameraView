@@ -62,12 +62,7 @@ import java.util.List;
         ShadowCallbackCameraCaptureSession.class,
         ShadowInjectableImageReader.class})
 public class Camera2LensSwitchRecordingTest {
-    /** The name Camera2Module gives the render thread a recording has to itself. */
-    private static final String RECORDING_RENDERER = "CameraViewCamera2Recorder";
-
-    /** How long a stopped render thread is given to finish, since it quits rather than dies. */
-    private static final long THREAD_EXIT_MILLIS = 2_000;
-
+    /** Holds the files the recordings write, and deletes them after each test. */
     @Rule
     public final TemporaryFolder folder = new TemporaryFolder();
 
@@ -79,6 +74,8 @@ public class Camera2LensSwitchRecordingTest {
     private final List<CaptureResult> results = new ArrayList<>();
     /** The file the recording under test writes. */
     private File file;
+    /** The recordings' own render threads this test starts, apart from earlier tests' ones. */
+    private final RecordingRenderers renderers = new RecordingRenderers();
 
     @Before
     public void setUp() {
@@ -101,7 +98,7 @@ public class Camera2LensSwitchRecordingTest {
         cameraView.close();
         FakeCamera2.idleMainLooper();
         cameraView.release();
-        awaitRecordingRendererGone();
+        assertFalse("a recording's renderer outlives the test", renderers.awaitGone());
     }
 
     /** Camera2 says it can carry a recording through a switch, before and during one. */
@@ -131,13 +128,13 @@ public class Camera2LensSwitchRecordingTest {
         VideoSession after = activeVideoSession();
         assertSame("the same recorder writes the same file", recorder, recorderOf(after));
         assertEquals(RecordingPath.RECORDING_RENDERER, after.getRecordingPath());
-        assertTrue("the front camera's frames are drawn", recordingRendererIsRunning());
+        assertTrue("the front camera's frames are drawn", renderers.isRunning());
         assertTrue("the file holds a mirrored stretch", module.isFrontVideoMirrored());
         assertTrue(results.isEmpty());
 
         stop();
         assertOneReport();
-        assertFalse("the renderer goes with the recording", awaitRecordingRendererGone());
+        assertFalse("the renderer goes with the recording", renderers.awaitGone());
     }
 
     /**
@@ -255,7 +252,7 @@ public class Camera2LensSwitchRecordingTest {
 
         assertFalse(cameraView.isRecording());
         assertOneReport();
-        assertFalse("nothing is left drawing", awaitRecordingRendererGone());
+        assertFalse("nothing is left drawing", renderers.awaitGone());
         awaitLens(CameraView.LensFacing.FRONT);
     }
 
@@ -272,7 +269,7 @@ public class Camera2LensSwitchRecordingTest {
 
         assertFalse(cameraView.isRecording());
         assertOneReport();
-        assertFalse(awaitRecordingRendererGone());
+        assertFalse(renderers.awaitGone());
     }
 
     /**
@@ -395,24 +392,6 @@ public class Camera2LensSwitchRecordingTest {
 
     private static FrameRenderThread rendererOf(VideoSession session) {
         return ReflectionHelpers.getField(session, "mRecordingRenderer");
-    }
-
-    private static boolean recordingRendererIsRunning() {
-        for (Thread thread : Thread.getAllStackTraces().keySet()) {
-            if (RECORDING_RENDERER.equals(thread.getName()) && thread.isAlive()) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** @return whether the renderer is still running once it has had time to finish */
-    private static boolean awaitRecordingRendererGone() throws InterruptedException {
-        long deadline = System.currentTimeMillis() + THREAD_EXIT_MILLIS;
-        while (recordingRendererIsRunning() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(20);
-        }
-        return recordingRendererIsRunning();
     }
 
     /** Has the camera publish 120 fps high-speed ranges at 1080p and 720p. */
