@@ -1,0 +1,55 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    id 'org.jetbrains.kotlin.jvm'
+    id 'org.jetbrains.kotlin.plugin.compose'
+    id 'org.jetbrains.compose'
+}
+
+// The library's own target, whichever JDK runs the build.
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+kotlin {
+    compilerOptions {
+        jvmTarget = JvmTarget.JVM_17
+    }
+}
+
+// The screen every app here shows.
+sourceSets.main.kotlin.srcDir('../shared')
+
+dependencies {
+    // A plain JVM app: Gradle picks the library's desktop variant from its module metadata.
+    implementation "com.xlythe:camera-compose:${cameraviewVersion.get()}"
+    implementation compose.desktop.currentOs
+    testImplementation 'org.jetbrains.kotlin:kotlin-test'
+    testImplementation 'org.jetbrains.compose.ui:ui-test:1.10.3'
+}
+
+compose.desktop {
+    application {
+        mainClass = 'com.xlythe.camera.consumer.MainKt'
+    }
+}
+
+// A GStreamer runtime unpacked outside the places apps look, as on a test machine, is named with
+// -Pcameraview.gstreamer.root=<folder>.
+def gstreamerRoot = providers.gradleProperty('cameraview.gstreamer.root')
+tasks.withType(JavaExec).configureEach {
+    if (gstreamerRoot.isPresent()) {
+        systemProperty 'com.xlythe.camera.gstreamer.root', gstreamerRoot.get()
+    }
+}
+tasks.named('test') {
+    useJUnitPlatform()
+    if (gstreamerRoot.isPresent()) {
+        systemProperty 'com.xlythe.camera.gstreamer.root', gstreamerRoot.get()
+    }
+    // Where the test leaves its picture of the screen.
+    systemProperty 'consumer.screenshot', layout.buildDirectory.file('screen.png').get().asFile.path
+    testLogging {
+        showStandardStreams = true
+    }
+}
