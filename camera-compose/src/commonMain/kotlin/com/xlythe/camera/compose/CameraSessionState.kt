@@ -101,4 +101,10 @@ public enum class InterruptionReason {
 
     /** The device is too hot, or short of power, to run the camera. */
     SYSTEM_PRESSURE,
+
+    /**
+     * No [Viewfinder] shows the camera, on a platform that runs a camera only into one on
+     * screen, as Android does. It streams again once a viewfinder shows its session.
+     */
+    NOT_SHOWN,
 }

@@ -12,11 +12,13 @@ import kotlinx.coroutines.flow.StateFlow
 /**
  * A [CameraSession] that lasts as long as this call stays in the composition: the same session
  * through every recomposition, and its camera closed, once, as the call leaves. A [Viewfinder]
- * shows it wherever it's passed, and showing it nowhere for a while leaves the camera open.
+ * shows it wherever it's passed, and showing it nowhere for a while leaves the camera open; where
+ * the platform streams only into a viewfinder on screen, as Android does, the session stays
+ * [CameraSessionState.Interrupted] for [InterruptionReason.NOT_SHOWN] meanwhile.
  */
 @Composable
 public fun rememberCameraSession(): CameraSession {
-    val provider = LocalCameraProvider.current
+    val provider = LocalCameraProvider.current ?: rememberPlatformCameraProvider()
     // Keyed, so that a new platform gets a new session, and the old one's scope, which is the
     // composition's, ends and closes its camera.
     return key(provider) {
@@ -27,11 +29,18 @@ public fun rememberCameraSession(): CameraSession {
 }
 
 /**
- * The platform's cameras, which [rememberCameraSession] opens. Static: it's read once per
- * session, and a test provides a fake.
+ * Cameras that [rememberCameraSession] opens in place of the platform's, which a test provides
+ * as a fake. Static: it's read once per session. Null, the default, for the platform's own.
  */
-internal val LocalCameraProvider: ProvidableCompositionLocal<CameraProvider> =
-    staticCompositionLocalOf { NoCameras }
+internal val LocalCameraProvider: ProvidableCompositionLocal<CameraProvider?> =
+    staticCompositionLocalOf { null }
+
+/**
+ * The cameras of the platform this runs on, for as long as the call stays in the composition:
+ * on Android, camera-view's; [NoCameras] on a platform this library doesn't reach yet.
+ */
+@Composable
+internal expect fun rememberPlatformCameraProvider(): CameraProvider
 
 /**
  * The cameras of a platform this library doesn't reach yet: none, so an open fails as
