@@ -4,6 +4,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
@@ -15,6 +16,7 @@ import android.hardware.Camera;
 import android.media.CamcorderProfile;
 import android.media.MediaRecorder;
 
+import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.CaptureResult;
 import com.xlythe.view.camera.CaptureResultsAccess;
@@ -69,6 +71,8 @@ public class LegacyLensSwitchRecordingTest {
     private final List<CaptureResult> results = new ArrayList<>();
     /** The file the recording under test writes. */
     private File file;
+    /** The camera releases a test holds back, or null where it lets them run. */
+    private List<Runnable> heldReleases;
 
     @Before
     public void setUp() {
@@ -79,6 +83,11 @@ public class LegacyLensSwitchRecordingTest {
 
     @After
     public void tearDown() {
+        // A release left held would keep every later open waiting.
+        if (heldReleases != null) {
+            letGo(heldReleases);
+        }
+        LegacyCameraCloser.setReleaser(Runnable::run);
         cameraView.close();
         idle();
         CameraView.setDefaultBackend(CameraView.Backend.AUTO);
@@ -231,6 +240,121 @@ public class LegacyLensSwitchRecordingTest {
         open();
 
         assertFalse(cameraView.isLensSwitchWhileRecordingSupported());
+    }
+
+    /**
+     * A recording asked for while a switch waits for the camera closed before it is held for the
+     * next camera, with no recorder yet (#696). A second switch in that time waits for it, as one
+     * asked during a recording that can't be carried does: the recording starts on the camera it
+     * was asked of, and the switch follows once it stops.
+     */
+    @Test
+    public void aSwitchWhileARecordingWaitsForTheCameraWaitsForTheRecording() throws Exception {
+        List<Runnable> releases = holdReleases();
+        cameraView.toggleCamera();
+        idle();
+        assertNull("the front camera waits for the back one's release", camera());
+        file = folder.newFile("held.mp4");
+        cameraView.startRecording(file, results::add);
+        idle();
+        assertTrue("held, it counts as recording", cameraView.isRecording());
+
+        cameraView.toggleCamera();
+        idle();
+        letGo(releases);
+
+        assertEquals(CameraView.LensFacing.FRONT, cameraView.getLensFacing());
+        assertNotNull("the recording starts on the front camera", recorder());
+        assertTrue(results.isEmpty());
+        stop();
+        assertOneReport();
+        letGo(releases);
+        assertEquals("the switch follows the recording", CameraView.LensFacing.BACK,
+                cameraView.getLensFacing());
+        assertNotNull(camera());
+    }
+
+    /**
+     * At the backend, a switch while a recording waits for the camera has no recorder to carry
+     * on, so the held recording is cancelled as a close cancels it, and the next camera opens
+     * without one.
+     */
+    @Test
+    public void theBackendCancelsAHeldRecordingOnASwitch() throws Exception {
+        List<Runnable> releases = holdReleases();
+        cameraView.toggleCamera();
+        idle();
+        file = folder.newFile("held.mp4");
+        cameraView.startRecording(file, results::add);
+        idle();
+        assertTrue("held, it counts as recording", module.isRecording());
+
+        module.toggleCamera();
+        idle();
+        CaptureResultsAccess.idleUntil(LegacyLensSwitchRecordingTest::idle,
+                () -> !results.isEmpty());
+
+        assertEquals("one report: " + results, 1, results.size());
+        assertTrue("cancelled, not " + results.get(0),
+                results.get(0) instanceof CaptureResult.Failure
+                        && ((CaptureResult.Failure) results.get(0)).getError()
+                        instanceof CameraError.Cancelled);
+        assertFalse(module.isRecording());
+        letGo(releases);
+        assertNotNull("the back camera opens again", camera());
+        assertNull("without a recording", recorder());
+    }
+
+    /**
+     * A picture asked for while a carried recording waits for the next camera is held, and once
+     * that camera writes into the renderer, it is drawn from the recording, as one asked during
+     * the recording is.
+     */
+    @Test
+    public void aPictureAskedForAsARecordingIsCarriedIsDrawnFromIt() throws Exception {
+        record();
+        MediaRecorder recorder = recorder();
+        List<Runnable> releases = holdReleases();
+        cameraView.toggleCamera();
+        idle();
+        assertNull("the front camera waits for the back one's release", camera());
+        List<CaptureResult> picture = new ArrayList<>();
+
+        cameraView.takePicture(folder.newFile("during.jpg"), picture::add);
+        idle();
+        assertTrue("nothing is reported while the camera reopens: " + picture,
+                picture.isEmpty());
+
+        letGo(releases);
+        assertNotNull("the front camera opened", camera());
+        assertSame("the recording is carried on", recorder, recorder());
+        assertTrue("the picture is drawn from the recording",
+                ReflectionHelpers.<Boolean>getField(module, "mTakingPicture"));
+        assertTrue("and has not failed: " + picture, picture.isEmpty());
+    }
+
+    /** Holds every camera release until {@link #letGo} runs it, as a slow phone takes its time. */
+    private List<Runnable> holdReleases() {
+        heldReleases = new ArrayList<>();
+        LegacyCameraCloser.setReleaser(heldReleases::add);
+        return heldReleases;
+    }
+
+    /** Runs the releases held so far, and what waited for them, until none are left. */
+    private static void letGo(List<Runnable> releases) {
+        while (!releases.isEmpty()) {
+            List<Runnable> now = new ArrayList<>(releases);
+            releases.clear();
+            for (Runnable release : now) {
+                release.run();
+            }
+            idle();
+        }
+    }
+
+    /** The open camera, or null while none is. */
+    private Camera camera() {
+        return ReflectionHelpers.getField(module, "mCamera");
     }
 
     /** Opens a view on the old camera API, and waits for it. */

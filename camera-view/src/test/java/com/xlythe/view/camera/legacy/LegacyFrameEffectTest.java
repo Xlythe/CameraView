@@ -213,13 +213,14 @@ public class LegacyFrameEffectTest {
     }
 
     /**
-     * A recording asked for while a renderer reopens the camera, to move its frames into GL,
+     * A recording asked for while a renderer reopens a lone camera, to move its frames into GL,
      * starts through the renderer once the camera is open again, rather than failing as not open
-     * while the view still says it is (#696).
+     * while the view still says it is (#696). Another camera would have the frames in GL already.
      */
     @Test
     public void aRecordingAskedForAsARendererReopensTheCameraStartsOnceItIsOpen()
             throws Exception {
+        onlyTheBackCamera();
         List<Runnable> held = new ArrayList<>();
         open();
         LegacyCameraCloser.setReleaser(held::add);
