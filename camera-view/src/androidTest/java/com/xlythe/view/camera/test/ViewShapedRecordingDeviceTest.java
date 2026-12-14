@@ -9,6 +9,7 @@ import android.graphics.Bitmap;
 import android.hardware.Camera;
 import android.media.CamcorderProfile;
 import android.media.MediaMetadataRetriever;
+import android.os.Build;
 import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -45,9 +46,10 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * A recording through a 20:9 view, the shape a full-screen view takes on a tall phone, is the
  * view's shape: the middle of the camera's frame, as CameraX's view port cuts it, wherever the
- * recording is drawn. The old camera API feeds the recorder straight from the camera, so there
- * the camera has to write that shape: the recording is the view's shape where the camera lists a
- * size of it to record at, as tall phones' cameras do, and the camera's whole frame elsewhere.
+ * recording is drawn. Below API 21 the old camera API feeds the recorder straight from the camera,
+ * so there the camera has to write that shape: the recording is the view's shape where the camera
+ * lists a size of it to record at, as tall phones' cameras do, and the camera's whole frame
+ * elsewhere.
  *
  * <p>A frame of each recording is kept in the test app's external files, in
  * recording-crop-proof, to show that each backend keeps the same part of the scene.</p>
@@ -233,7 +235,7 @@ public final class ViewShapedRecordingDeviceTest {
                     + ", recording upright " + upright[0] + "x" + upright[1]);
             double viewShape = (double) viewWidth / viewHeight;
             double recordedShape = (double) upright[0] / upright[1];
-            if (mBackend == CameraView.Backend.LEGACY
+            if (mBackend == CameraView.Backend.LEGACY && Build.VERSION.SDK_INT < 21
                     && !legacyCameraRecordsTheShape(viewWidth, viewHeight)) {
                 assertTrue("the old API's recording is the camera's whole frame, which is "
                         + "wider than the view", recordedShape > viewShape * 1.1);
