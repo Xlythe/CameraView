@@ -10,6 +10,7 @@ import static org.mockito.Mockito.spy;
 import android.Manifest;
 import android.content.Context;
 import android.graphics.ImageFormat;
+import android.graphics.Rect;
 import android.hardware.Camera;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCharacteristics;
@@ -38,6 +39,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowCamera;
 import org.robolectric.shadows.ShadowPausedAsyncTask;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -78,6 +80,10 @@ public class HeifCaptureTest {
     private File file;
     /** The encoder outside the tests, put back after each. */
     private HeifPictures.Encoder ownEncoder;
+    /** The region encoder outside the tests, put back after each. */
+    private HeifPictures.RegionEncoder ownRegionEncoder;
+    /** The part of the picture the region encoder was last asked for. */
+    private final AtomicReference<Rect> encodedRegion = new AtomicReference<>();
     /** The quality each encode was asked for, in order. */
     private final List<Integer> qualities = new ArrayList<>();
     /** The tags of the JPEG the encoder was last given, read as it was given. */
@@ -100,6 +106,11 @@ public class HeifCaptureTest {
             encodedJpeg.set(MediaTags.open(jpeg));
             copySampleHeif(heif);
         };
+        ownRegionEncoder = HeifPictures.sRegionEncoder;
+        HeifPictures.sRegionEncoder = (picture, region, quality, heif) -> {
+            encodedRegion.set(region);
+            copySampleHeif(heif);
+        };
         HeifPictures.sSupported = true;
         // The savers run on AsyncTask's pool; run them inline so a capture completes here.
         ShadowPausedAsyncTask.overrideExecutor(Runnable::run);
@@ -109,6 +120,7 @@ public class HeifCaptureTest {
     @After
     public void tearDown() {
         HeifPictures.sEncoder = ownEncoder;
+        HeifPictures.sRegionEncoder = ownRegionEncoder;
         HeifPictures.sSupported = null;
         if (cameraView != null) {
             cameraView.close();
@@ -137,6 +149,32 @@ public class HeifCaptureTest {
         assertIsTheJpegAsAHeif();
         assertEquals("encoded at the picture quality",
                 Collections.singletonList(cameraView.getPictureQuality()), qualities);
+    }
+
+    /**
+     * A square HEIF is encoded from the centre square of the camera's 4:3 JPEG (#517), not
+     * encoded whole and left at 4:3.
+     */
+    @Test
+    public void aSquareHeifIsEncodedFromTheCentreSquare() throws IOException {
+        openCamera2();
+        cameraView.setAspectRatio(CameraView.AspectRatio.RATIO_1_1);
+        cameraView.setPictureFormat(CameraView.PictureFormat.HEIF);
+
+        cameraView.takePicture(file);
+        idle();
+        // A real 403x302 JPEG, since the square is worked out from the picture's own size.
+        byte[] jpeg = readMedia("libavif_paris_xmp_trailing_null.jpg");
+        ShadowInjectableImageReader.offerImage(
+                ShadowInjectableImageReader.latestReader(ImageFormat.JPEG),
+                FakeImage.jpeg(403, 302, jpeg));
+        idle();
+        awaitHandOff();
+
+        assertEquals("the centre square was encoded", new Rect(50, 0, 352, 302),
+                encodedRegion.get());
+        assertTrue("and not the whole picture", qualities.isEmpty());
+        assertEquals(MediaTags.FORMAT_HEIF, MediaTags.open(file).getFormat());
     }
 
     /** On the old camera API, likewise. */
@@ -431,6 +469,20 @@ public class HeifCaptureTest {
             while ((read = in.read(buffer)) > 0) {
                 out.write(buffer, 0, read);
             }
+        }
+    }
+
+    /** The bytes of a picture in the test media. */
+    private static byte[] readMedia(String name) throws IOException {
+        try (InputStream in = HeifCaptureTest.class.getResourceAsStream("/media/" + name)) {
+            assertNotNull(name, in);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) > 0) {
+                out.write(buffer, 0, read);
+            }
+            return out.toByteArray();
         }
     }
 

@@ -48,6 +48,11 @@ public final class MotionAccess {
         return module.getLensCalibration(timestampNs, width, height);
     }
 
+    /** Sets how long a frame's lens calibration waits for what the camera says of the frame. */
+    public static void setFrameDetailsWait(ICameraModule module, long millis) {
+        module.setFrameDetailsWaitForTesting(millis);
+    }
+
     /** Tells the module what the camera said of a frame: when, and the sensor it shows. */
     public static void frameDetails(ICameraModule module, long timestampNs,
             Rect cropRegion) {

@@ -26,7 +26,9 @@ import org.robolectric.annotation.Config;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -54,6 +56,9 @@ public class ApiSurfaceResourceTest {
     private static final int ROUNDS = 10;
 
     private static final long TIMEOUT_SECONDS = 5;
+
+    /** The thread each frame stream reads on, which closes the stream's reader as it ends. */
+    private static final String FRAME_THREAD = "CameraView-FrameAnalysis";
 
     private Context context;
     private CameraView cameraView;
@@ -180,10 +185,11 @@ public class ApiSurfaceResourceTest {
      * are turned off, or when the camera closes under them, shows up as a reader held per round.
      */
     @Test
-    public void turningDetectionsOnAndOffTenTimesHoldsNothing() {
+    public void turningDetectionsOnAndOffTenTimesHoldsNothing() throws InterruptedException {
         cameraView.open();
         idle();
         int readersWhileOpen = ShadowInjectableImageReader.openReaderCount();
+        Set<Thread> streamsBefore = liveThreadsNamed(FRAME_THREAD);
 
         for (int round = 0; round < ROUNDS; round++) {
             cameraView.setDetections(Suggestion.DOCUMENT);
@@ -191,6 +197,10 @@ public class ApiSurfaceResourceTest {
             cameraView.setDetections(0);
             idle();
         }
+        // Each stream closes its reader on its own thread once the camera has let go of it,
+        // which may be after the main looper last ran.
+        assertTrue("detections left their streams running",
+                awaitThreadsEnded(FRAME_THREAD, streamsBefore));
         assertEquals("detections held per round are detections held forever: "
                         + ShadowInjectableImageReader.describeOpenReaders(),
                 readersWhileOpen, ShadowInjectableImageReader.openReaderCount());
@@ -204,6 +214,8 @@ public class ApiSurfaceResourceTest {
         }
         cameraView.setDetections(0);
         idle();
+        assertTrue("a camera reopened under detections left their streams running",
+                awaitThreadsEnded(FRAME_THREAD, streamsBefore));
         assertEquals("a camera reopened under detections holds what it held: "
                         + ShadowInjectableImageReader.describeOpenReaders(),
                 readersWhileOpen, ShadowInjectableImageReader.openReaderCount());
@@ -417,6 +429,41 @@ public class ApiSurfaceResourceTest {
             }
         }
         return count;
+    }
+
+    /** The live threads with this name. */
+    private static Set<Thread> liveThreadsNamed(String name) {
+        Set<Thread> threads = new HashSet<>();
+        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+            if (name.equals(thread.getName()) && thread.isAlive()) {
+                threads.add(thread);
+            }
+        }
+        return threads;
+    }
+
+    /**
+     * Waits for every thread with this name that wasn't among {@code before} to end, running the
+     * main thread meanwhile, as an app's runs. Threads another test left behind are not waited
+     * for, and one of them ending doesn't stand in for one of this test's.
+     */
+    private static boolean awaitThreadsEnded(String name, Set<Thread> before)
+            throws InterruptedException {
+        for (long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS);
+                System.nanoTime() < deadline; ) {
+            idle();
+            Set<Thread> started = liveThreadsNamed(name);
+            started.removeAll(before);
+            if (started.isEmpty()) {
+                // Once more, for what the last of them handed the main thread as it ended.
+                idle();
+                return true;
+            }
+            Thread.sleep(10);
+        }
+        Set<Thread> started = liveThreadsNamed(name);
+        started.removeAll(before);
+        return started.isEmpty();
     }
 
     /**
