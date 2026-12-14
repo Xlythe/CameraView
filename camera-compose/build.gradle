@@ -14,6 +14,11 @@ plugins {
 
 // The Compose API that every platform shares, published apart from camera-view, whose Android-only
 // Compose API stays as it is. Its Android target is built on camera-view.
+
+// camera-view's group, which lint takes as this library's too, so that the hooks camera-view keeps
+// to its library group are this module's to use.
+group = providers.gradleProperty('bintray.groupId').get()
+
 kotlin {
     // A declaration is public only when it says so, so the shared API holds only what was meant
     // to be in it.
@@ -28,6 +33,10 @@ kotlin {
         }
         withHostTestBuilder {}.configure {
             includeAndroidResources = true
+        }
+        // The bridge on a real camera: each of camera-view's backends, on a device or emulator.
+        withDeviceTestBuilder {}.configure {
+            instrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
         }
     }
     // Device and simulator, on Apple silicon: Compose Multiplatform has no x86_64 Apple targets.
@@ -79,6 +88,18 @@ kotlin {
                 implementation 'androidx.test.ext:junit:1.3.0'
                 // The activity the tests compose into.
                 implementation 'androidx.compose.ui:ui-test-manifest:1.10.5'
+                // A camera service that refuses an open as another app's camera would, as
+                // camera-view's own tests stand one in.
+                implementation 'org.mockito:mockito-core:5.24.0'
+            }
+        }
+        androidDeviceTest {
+            dependencies {
+                // The instrumentation runner, ActivityScenario and the JUnit4 runner on a device.
+                implementation 'androidx.test:runner:1.7.0'
+                implementation 'androidx.test:core:1.7.0'
+                implementation 'androidx.test.ext:junit:1.3.0'
+                implementation 'org.jetbrains.kotlin:kotlin-test'
             }
         }
         desktopMain {
@@ -96,6 +117,13 @@ kotlin {
             }
         }
     }
+}
+
+// Compose Multiplatform 1.10.3 gives the device tests' resource copy no destination when the
+// Android target comes from the multiplatform library plugin, and the build refuses the task. This
+// module has no Compose resources, so the copy has nothing to put there.
+tasks.matching { it.name == 'copyAndroidDeviceTestComposeResourcesToAndroidAssets' }.configureEach {
+    outputDirectory.set(layout.buildDirectory.dir('generated/compose/androidDeviceTestAssets'))
 }
 
 tasks.named('desktopTest') {

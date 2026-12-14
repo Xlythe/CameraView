@@ -1,0 +1,101 @@
+package com.xlythe.camera.compose
+
+/**
+ * What an open camera can do in its active combination: the camera, the format it streams and
+ * what else runs beside it. Opening another camera or format gives new capabilities, and so do
+ * a permission changing and the system interrupting the camera.
+ */
+@ConsistentCopyVisibility
+public data class CameraCapabilities internal constructor(
+    /** Taking a picture. */
+    public val photo: Capability<Unit>,
+    /** Recording a video. */
+    public val video: Capability<Unit>,
+    /** Recording sound with a video, which needs a microphone and permission to use it. */
+    public val audio: Capability<Unit>,
+    /**
+     * The zoom ratios the camera takes, on the scale its lenses' ratios are on: 1 is the main
+     * lens, so a camera with an ultra-wide reaches below 1.
+     */
+    public val zoomRatio: Capability<SupportedRange>,
+    /** The exposure compensation the camera takes, in EV: below 0 darkens, above 0 brightens. */
+    public val exposureCompensation: Capability<SupportedRange>,
+)
+
+/**
+ * Whether a camera can do something now, and if it can't, why not. Unsupported means the device
+ * can't; a feature this platform's implementation doesn't have yet is [NotImplemented] instead,
+ * so an app can tell a camera's limits from the library's.
+ */
+public sealed interface Capability<out T> {
+    /** The camera can, within [value]. */
+    @ConsistentCopyVisibility
+    public data class Supported<out T> internal constructor(
+        /** The values it can, such as a range, or [Unit] for a feature with none. */
+        public val value: T,
+    ) : Capability<T>
+
+    /** The device can't, in any combination. */
+    public data object Unsupported : Capability<Nothing>
+
+    /**
+     * The library doesn't do this on this platform yet. The device may well be able to; the
+     * platform's issue in the capability matrix says when it will.
+     */
+    public data object NotImplemented : Capability<Nothing>
+
+    /** The device can, but not now, for [reason]. */
+    @ConsistentCopyVisibility
+    public data class Unavailable internal constructor(
+        /** What stands in the way, which says whether the app can do anything about it. */
+        public val reason: UnavailableReason,
+    ) : Capability<Nothing>
+}
+
+/** Why something the device can do isn't available now. */
+public sealed interface UnavailableReason {
+    /** It needs [permission], which stands at [status]. */
+    @ConsistentCopyVisibility
+    public data class PermissionRequired internal constructor(
+        /** The permission it needs. */
+        public val permission: Permission,
+        /** Where that permission stands, which says whether asking for it can help. */
+        public val status: PermissionStatus,
+    ) : UnavailableReason
+
+    /** The system has interrupted the camera, for [reason], and gives it back when that ends. */
+    @ConsistentCopyVisibility
+    public data class Interrupted internal constructor(
+        /** Why the system took the camera. */
+        public val reason: InterruptionReason,
+    ) : UnavailableReason
+
+    /**
+     * Something else in the active combination rules it out, such as the format or a second
+     * camera. Another combination may allow it.
+     */
+    public data object Combination : UnavailableReason
+}
+
+/** A range of values a setting takes. */
+@ConsistentCopyVisibility
+public data class SupportedRange internal constructor(
+    /** The lowest and highest values, both included. */
+    public val range: ClosedFloatingPointRange<Float>,
+    /** The step between the values taken, or 0 where any value in [range] is. */
+    public val step: Float,
+)
+
+/** What [this] is while [reason] stands: unavailable where the device could do it, else as is. */
+internal fun <T> Capability<T>.unavailableFor(reason: UnavailableReason): Capability<T> =
+    if (this is Capability.Supported) Capability.Unavailable(reason) else this
+
+/** These capabilities while [reason] stands, with everything the device could do unavailable. */
+internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): CameraCapabilities =
+    CameraCapabilities(
+        photo = photo.unavailableFor(reason),
+        video = video.unavailableFor(reason),
+        audio = audio.unavailableFor(reason),
+        zoomRatio = zoomRatio.unavailableFor(reason),
+        exposureCompensation = exposureCompensation.unavailableFor(reason),
+    )
