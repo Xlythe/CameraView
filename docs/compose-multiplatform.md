@@ -260,8 +260,12 @@ The desktop's `CameraProvider`, in `desktopMain` (#612 to #615), runs on the
   prompting; Windows reports its privacy settings for desktop apps, with Group Policy's
   `RESTRICTED`; Linux grants a camera whose device node the user can open. A sandboxed Linux app
   reaches cameras through the camera portal, which is still to come.
-- **Capabilities and failures.** Capture, sound, zoom and exposure are `NotImplemented` (#616 to
-  #618). A camera another app holds is `InUse` as it opens and `Interrupted` while it streams,
+- **Capabilities and failures.** Capture and sound are `NotImplemented` (#616, #617). Controls
+  (#618) are a V4L2 camera's own on Linux, through its device node beside the stream: zoom as
+  UVC's ratio of focal lengths, exposure bias, focus and exposure holds and an LED torch, where
+  the camera has them, reset to the defaults as it opens. V4L2 gives these cameras no point of
+  interest, so tap to focus is unsupported. On macOS and Windows, controls are `NotImplemented`.
+  A camera another app holds is `InUse` as it opens and `Interrupted` while it streams,
   until it's free again; one that's unplugged is `Disconnected`; a refusal is `PermissionDenied`,
   as `RESTRICTED` where the settings read granted.
 
