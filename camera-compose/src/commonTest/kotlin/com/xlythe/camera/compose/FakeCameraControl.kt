@@ -8,7 +8,7 @@ import kotlinx.coroutines.CompletableDeferred
  * order, and that answer when the test says: setters at once unless [holding], and a focus once
  * the test answers it.
  */
-internal class FakeControl : CameraControl {
+internal class FakeCameraControl : CameraControl {
     /** Every call, in the order made, such as "zoom 2.0". */
     val calls = mutableListOf<String>()
 

@@ -47,7 +47,7 @@ class ControlTest {
     fun everySetterReachesTheCameraAndShowsInTheControls() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
-        val control = FakeControl()
+        val control = FakeCameraControl()
         openWith(session, provider, control)
         assertEquals(CameraControls(), session.controls.value)
 
@@ -72,7 +72,7 @@ class ControlTest {
     fun aZoomIsHeldToTheCameraRange() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
-        val control = FakeControl()
+        val control = FakeCameraControl()
         openWith(session, provider, control)
 
         assertEquals(10f, session.setZoomRatio(20f))
@@ -89,7 +89,7 @@ class ControlTest {
     fun aCameraThatZoomsInStepsSaysWhichItTook() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
-        val control = FakeControl().apply { zoomsTo = { 1.98f } }
+        val control = FakeCameraControl().apply { zoomsTo = { 1.98f } }
         openWith(session, provider, control)
 
         assertEquals(1.98f, session.setZoomRatio(2f))
@@ -102,7 +102,7 @@ class ControlTest {
     fun anExposureCompensationKeepsToTheCameraSteps() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
-        val control = FakeControl()
+        val control = FakeCameraControl()
         openWith(session, provider, control)
         val third = 1f / 3
 
@@ -119,7 +119,7 @@ class ControlTest {
     fun eachControlIsRefusedAsItsCapabilitySays() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
-        val control = FakeControl()
+        val control = FakeCameraControl()
         // The controls left out are the platform's NotImplemented.
         openWith(
             session, provider, control,
@@ -166,7 +166,7 @@ class ControlTest {
         val opening = async { session.open(BACK.id) }
         runCurrent()
         assertEquals(ControlFailure.CameraClosed, failureOf { session.setTorchEnabled(true) })
-        provider.opens.single().succeed(capabilities = EVERYTHING, control = FakeControl())
+        provider.opens.single().succeed(capabilities = EVERYTHING, control = FakeCameraControl())
         runCurrent()
         assertIs<CameraSessionState.Open>(opening.getCompleted())
 
@@ -181,7 +181,7 @@ class ControlTest {
     fun controlsWaitOutAnInterruption() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
-        val control = FakeControl()
+        val control = FakeCameraControl()
         val open = openWith(session, provider, control)
 
         open.callback.onInterrupted(InterruptionReason.BACKGROUND)
@@ -201,7 +201,7 @@ class ControlTest {
     fun aFocusUnderWayEndsAsTheCameraClosesOrIsInterrupted() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
-        val open = openWith(session, provider, FakeControl())
+        val open = openWith(session, provider, FakeCameraControl())
 
         val interrupted = async { runCatching { session.focusAt(Offset(0.5f, 0.5f)) } }
         runCurrent()
@@ -228,7 +228,7 @@ class ControlTest {
     fun aSetterUnderWayAsTheCameraClosesFailsAndTheControlsGoBackToTheDefaults() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
-        val control = FakeControl()
+        val control = FakeCameraControl()
         openWith(session, provider, control)
         session.setTorchEnabled(true)
         control.holding = true
@@ -250,7 +250,7 @@ class ControlTest {
     fun settersReachTheCameraOneAtATimeInTheOrderCalled() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
-        val control = FakeControl()
+        val control = FakeCameraControl()
         openWith(session, provider, control)
         control.holding = true
 
@@ -280,7 +280,7 @@ class ControlTest {
         runTest {
             val provider = FakeCameraProvider()
             val session = sessionOn(provider)
-            val control = FakeControl()
+            val control = FakeCameraControl()
             openWith(session, provider, control)
             control.holding = true
 
@@ -303,7 +303,7 @@ class ControlTest {
     fun aNewFocusReplacesOneStillFocusingWithoutWaitingForSetters() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
-        val control = FakeControl()
+        val control = FakeCameraControl()
         openWith(session, provider, control)
         control.holding = true
         launch { session.setZoomRatio(2f) }
@@ -325,7 +325,7 @@ class ControlTest {
     fun aFocusMetersWhereTheCameraCantFocusAndNeedsAPointInTheFrame() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
-        val control = FakeControl().apply { focusAnswersAtOnce = false }
+        val control = FakeCameraControl().apply { focusAnswersAtOnce = false }
         val open = openWith(
             session, provider, control, EVERYTHING.copy(focusPoint = Capability.Unsupported))
 
@@ -348,7 +348,7 @@ class ControlTest {
     fun aHeldLensHoldsTheZoomAtItsRatioUntilLetGo() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
-        val control = FakeControl()
+        val control = FakeCameraControl()
         val open = openWith(session, provider, control)
         session.setZoomRatio(2f)
 
@@ -372,12 +372,12 @@ class ControlTest {
     fun aNewCameraOpensAtTheDefaults() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
-        val back = FakeControl()
+        val back = FakeCameraControl()
         openWith(session, provider, back)
         session.setZoomRatio(2f)
         session.setTorchEnabled(true)
 
-        val front = FakeControl()
+        val front = FakeCameraControl()
         openWith(session, provider, front, camera = FRONT)
         assertEquals(CameraControls(), session.controls.value)
         session.setExposureLocked(true)
@@ -391,7 +391,7 @@ class ControlTest {
     fun aNarrowerRangeHoldsTheControlsToIt() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
-        val open = openWith(session, provider, FakeControl())
+        val open = openWith(session, provider, FakeCameraControl())
         session.setZoomRatio(8f)
         session.setExposureCompensation(2f)
 
@@ -408,7 +408,7 @@ class ControlTest {
     fun aControlTheCameraRefusesLeavesTheControlsAsTheyWere() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
-        val control = FakeControl()
+        val control = FakeCameraControl()
         openWith(session, provider, control)
 
         control.refusal = ControlException(ControlFailure.CameraClosed)
