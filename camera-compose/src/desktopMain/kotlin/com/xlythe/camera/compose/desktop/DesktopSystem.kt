@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose.desktop
 
+import com.sun.jna.Callback
 import com.sun.jna.Function
 import com.sun.jna.Library
 import com.sun.jna.Memory
@@ -12,7 +13,12 @@ import com.xlythe.camera.compose.CameraFacing
 import com.xlythe.camera.compose.Permission
 import com.xlythe.camera.compose.PermissionStatus
 import com.xlythe.camera.compose.media.DesktopOs
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 /**
  * What the OS says outside GStreamer: whether the app may use the camera and microphone, which
@@ -27,6 +33,19 @@ internal interface DesktopSystem {
 
     /** Where [permission] stands now. Cheap enough to read every couple of seconds. */
     fun permission(permission: Permission): PermissionStatus
+
+    /**
+     * Shows the OS's prompt for [permission] and returns once it's answered, where the OS has a
+     * prompt an app can show; elsewhere it returns at once. [permission] reads the answer.
+     */
+    suspend fun request(permission: Permission) {}
+
+    /**
+     * Calls [changed], from any thread, as soon as the OS says a permission may have changed,
+     * until the returned handle is closed. [permission] then reads where each stands. Where the
+     * OS says nothing, it never runs, and reading [permission] again finds the change.
+     */
+    fun watchPermissions(changed: () -> Unit): AutoCloseable = AutoCloseable {}
 
     /** Which way the device with these GStreamer [properties] faces. */
     fun facing(properties: Map<String, String>): CameraFacing
@@ -51,14 +70,66 @@ internal class MacSystem : DesktopSystem {
     override val sandboxed: Boolean = false
 
     override fun permission(permission: Permission): PermissionStatus = withPool {
-        val type = when (permission) {
-            Permission.CAMERA -> AV_MEDIA_TYPE_VIDEO
-            Permission.MICROPHONE -> AV_MEDIA_TYPE_AUDIO
-        }
-        val mediaType = avFoundation.getGlobalVariableAddress(type).getPointer(0)
         val device = objc.objc_getClass("AVCaptureDevice")
             ?: return@withPool PermissionStatus.RESTRICTED
-        authorization(sendLong(device, "authorizationStatusForMediaType:", mediaType))
+        authorization(sendLong(device, "authorizationStatusForMediaType:", mediaType(permission)))
+    }
+
+    /**
+     * Shows macOS's prompt, through AVFoundation's requestAccessForMediaType, while the
+     * permission hasn't been decided. An app bundle without a usage description for it isn't
+     * asked, since macOS ends a process that asks without one; a JVM run from a terminal is
+     * asked on the terminal's behalf.
+     */
+    override suspend fun request(permission: Permission) {
+        if (permission(permission) != PermissionStatus.REQUESTABLE) return
+        if (!mayAsk(permission)) return
+        suspendCancellableCoroutine { continuation ->
+            lateinit var block: ObjcBlock
+            block = ObjcBlock(
+                AccessHandler { _, _ ->
+                    waiting -= block
+                    continuation.resume(Unit)
+                },
+            )
+            // Kept until AVFoundation calls it, from a queue of its own.
+            waiting += block
+            withPool {
+                val device = objc.objc_getClass("AVCaptureDevice")!!
+                send(device, "requestAccessForMediaType:completionHandler:",
+                    mediaType(permission), block.pointer)
+            }
+        }
+    }
+
+    /**
+     * Whether this process may ask for [permission]: an app bundle only with the Info.plist key
+     * that says why it wants it.
+     */
+    private fun mayAsk(permission: Permission): Boolean = withPool {
+        val bundle = send(objc.objc_getClass("NSBundle")!!, "mainBundle") ?: return@withPool true
+        val path = send(bundle, "bundlePath")?.let { send(it, "UTF8String") }
+            ?.getString(0, "UTF-8") ?: return@withPool true
+        if (!path.endsWith(".app")) return@withPool true
+        val key = when (permission) {
+            Permission.CAMERA -> "NSCameraUsageDescription"
+            Permission.MICROPHONE -> "NSMicrophoneUsageDescription"
+        }
+        send(bundle, "objectForInfoDictionaryKey:", nsString(key)) != null
+    }
+
+    /** AVFoundation's media type for [permission]. */
+    private fun mediaType(permission: Permission): Pointer =
+        avFoundation.getGlobalVariableAddress(
+            when (permission) {
+                Permission.CAMERA -> AV_MEDIA_TYPE_VIDEO
+                Permission.MICROPHONE -> AV_MEDIA_TYPE_AUDIO
+            },
+        ).getPointer(0)
+
+    /** The body of requestAccessForMediaType's completion block: the block, then the answer. */
+    private fun interface AccessHandler : Callback {
+        fun invoke(block: Pointer?, granted: Byte)
     }
 
     override fun facing(properties: Map<String, String>): CameraFacing = withPool {
@@ -115,6 +186,9 @@ internal class MacSystem : DesktopSystem {
     companion object {
         /** The Objective-C runtime. */
         private val objc: ObjC by lazy { Native.load("objc", ObjC::class.java) }
+
+        /** The completion blocks AVFoundation hasn't called yet, kept alive until it does. */
+        private val waiting: MutableSet<ObjcBlock> = ConcurrentHashMap.newKeySet()
 
         /** objc_msgSend, called with each selector's own arguments. */
         private val msgSend: Function by lazy { Function.getFunction("objc", "objc_msgSend") }
@@ -379,6 +453,10 @@ internal class WindowsSystem : DesktopSystem {
 internal class LinuxSystem(
     /** The root of the file system, which tests replace. */
     private val root: File = File("/"),
+    /** Connects to the camera portal, which a sandboxed app asks; null where there's none. */
+    portal: () -> CameraAccess? = { CameraPortal.connect() },
+    /** How often, once the portal has said yes, it's asked again whether it still does. */
+    private val portalCheckMillis: Long = PORTAL_CHECK_MILLIS,
     /** The process's environment. */
     private val env: (String) -> String? = System::getenv,
 ) : DesktopSystem {
@@ -387,23 +465,112 @@ internal class LinuxSystem(
     override val sandboxed: Boolean
         get() = File(root, ".flatpak-info").exists() || env("SNAP") != null
 
+    /** The camera portal, connected on first use, and only in a sandbox. */
+    private val cameraPortal: CameraAccess? by lazy { if (sandboxed) portal() else null }
+
+    /**
+     * The portal's answer, or null until it has been asked, or since the user changed it in a way
+     * that would have the portal ask again.
+     */
+    @Volatile
+    private var portalAnswer: PermissionStatus? = null
+
+    /**
+     * The app's id as the portal knows it: the application's name in a Flatpak, and `snap.` and
+     * the snap's name in a Snap; null outside a sandbox.
+     */
+    private val appId: String? by lazy {
+        flatpakName() ?: (env("SNAP_INSTANCE_NAME") ?: env("SNAP_NAME"))?.let { "snap.$it" }
+    }
+
     override fun permission(permission: Permission): PermissionStatus {
         if (permission == Permission.MICROPHONE) return PermissionStatus.GRANTED
         val nodes = File(root, "dev").listFiles { file -> file.name.matches(VIDEO_NODE) }
             .orEmpty()
+        val usable = nodes.any { it.canRead() && it.canWrite() }
+        if (sandboxed) {
+            // A sandbox that shares the devices themselves needs no portal. Otherwise only the
+            // portal's answer says, and it can't be read without asking: unasked is
+            // requestable, and a sandbox with no portal to ask can't reach a camera at all.
+            if (usable) return PermissionStatus.GRANTED
+            portalAnswer?.let { return it }
+            return if (cameraPortal?.available == true) {
+                PermissionStatus.REQUESTABLE
+            } else {
+                PermissionStatus.RESTRICTED
+            }
+        }
         // No node is no camera, not a refusal; nodes the user can't open are a group the
         // administrator hasn't put them in.
-        return if (nodes.isEmpty() || nodes.any { it.canRead() && it.canWrite() }) {
+        return if (nodes.isEmpty() || usable) {
             PermissionStatus.GRANTED
         } else {
             PermissionStatus.DENIED
         }
     }
 
+    override suspend fun request(permission: Permission) {
+        if (permission != Permission.CAMERA) return
+        val portal = cameraPortal?.takeIf { it.available } ?: return
+        portal.accessCamera()?.let { portalAnswer = it }
+    }
+
+    /**
+     * In a sandbox, follows the user's answer for the camera as they change it in their settings,
+     * whatever the session manager does with the PipeWire connections already made. The
+     * permission store says at once, where the sandbox lets the app hear it. Flatpak's doesn't by
+     * default, so once the portal has said yes, it's also asked every [portalCheckMillis] whether
+     * it still does, which it answers without a dialog: where it doesn't, the answer is unknown
+     * again, as a refusal and a reset look the same from there, and asking again tells them apart.
+     */
+    override fun watchPermissions(changed: () -> Unit): AutoCloseable {
+        val portal = cameraPortal?.takeIf { it.available } ?: return AutoCloseable {}
+        val store = appId?.let { app ->
+            portal.watchPermission(app) { status ->
+                portalAnswer = status.takeIf { it != PermissionStatus.REQUESTABLE }
+                changed()
+            }
+        }
+        val checks = ScheduledThreadPoolExecutor(1) {
+            Thread(it, "camera-permission-check").apply { isDaemon = true }
+        }
+        checks.scheduleWithFixedDelay({
+            if (portalAnswer == PermissionStatus.GRANTED && portal.stillAllowed() == false) {
+                portalAnswer = null
+                changed()
+            }
+        }, portalCheckMillis, portalCheckMillis, TimeUnit.MILLISECONDS)
+        return AutoCloseable {
+            checks.shutdownNow()
+            store?.close()
+        }
+    }
+
+    /**
+     * A connection to PipeWire that reaches the cameras the portal has let the app use, which
+     * the caller closes, or null until the portal has.
+     */
+    fun pipeWireRemote(): Int? =
+        if (portalAnswer == PermissionStatus.GRANTED) cameraPortal?.openPipeWireRemote() else null
+
     override fun facing(properties: Map<String, String>): CameraFacing {
         properties["api.libcamera.location"]?.let { return libcameraFacing(it) }
         val sysfs = properties["sysfs.path"] ?: return CameraFacing.EXTERNAL
         return removableFacing(removable(File(root, sysfs.removePrefix("/"))))
+    }
+
+    /** The application's name in `/.flatpak-info`, in a Flatpak. */
+    private fun flatpakName(): String? {
+        val info = File(root, ".flatpak-info").takeIf { it.isFile } ?: return null
+        var section = ""
+        for (line in info.readLines().map(String::trim)) {
+            when {
+                line.startsWith("[") -> section = line
+                section == "[Application]" && line.startsWith("name=") ->
+                    return line.substringAfter('=')
+            }
+        }
+        return null
     }
 
     /** The `removable` attribute of the nearest USB device above [device] in sysfs. */
@@ -420,6 +587,9 @@ internal class LinuxSystem(
     companion object {
         /** A V4L2 device node's name. */
         private val VIDEO_NODE = Regex("video[0-9]+")
+
+        /** How often the portal is asked whether it still says yes, as the provider polls. */
+        private const val PORTAL_CHECK_MILLIS = 2_000L
 
         /** libcamera's location property: front, back or external. */
         fun libcameraFacing(location: String): CameraFacing = when (location) {

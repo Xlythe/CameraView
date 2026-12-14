@@ -214,6 +214,20 @@ What every platform reports about its cameras, in `commonMain` (#601):
   that platform; or `Unavailable`, for a permission, an interruption or the combination.
 - **Session state.** `CameraSessionState` is `Closed`, `Opening`, `Open`, `Interrupted` or
   `Failed`, with a typed `CameraFailure`.
+- **Permissions.** The session never asks for a permission itself: an open without the camera
+  permission fails as `PermissionDenied`, with the `PermissionStatus` that says whether asking can
+  help. `CameraSession.requestPermission(permission)` shows the system's prompt while the status
+  is `REQUESTABLE`, and returns the status once the user has answered; otherwise it returns the
+  status at once, so a refusal isn't asked again. Requests for a permission whose prompt already
+  shows wait for its answer.
+
+  | Platform | The prompt |
+  |---|---|
+  | Android | The permission dialog, through an activity-result launcher registered with the composition's activity; none where the composition has no activity |
+  | iOS | AVFoundation's `requestAccessForMediaType`, which needs `NSCameraUsageDescription` and `NSMicrophoneUsageDescription` |
+  | macOS | AVFoundation's prompt, through the same call; an app bundle needs the same two keys, and isn't asked without them |
+  | Windows | None: desktop apps follow the privacy settings, which only the user changes |
+  | Linux | The camera portal's dialog in a Flatpak or Snap sandbox; none outside one, where access to the device node decides |
 
 Each platform implements the internal `CameraProvider`, which only reports: it lists cameras and
 permissions, and opens a camera with callbacks from any thread. The common `CameraSession` keeps
@@ -323,10 +337,19 @@ The desktop's `CameraProvider`, in `desktopMain` (#612 to #615), runs on the
   ARM build has no SIMD for the CPU's conversion) and copied once into a Skia image that
   Compose draws through the shared transform. A screen that falls behind drops frames rather than
   queueing them: one frame waits and one shows.
-- **Permissions.** macOS reports AVFoundation's authorization for the app, read without
-  prompting; Windows reports its privacy settings for desktop apps, with Group Policy's
-  `RESTRICTED`; Linux grants a camera whose device node the user can open. A sandboxed Linux app
-  reaches cameras through the camera portal, which is still to come.
+- **Permissions.** macOS reports AVFoundation's authorization for the app; Windows reports its
+  privacy settings for desktop apps, with Group Policy's `RESTRICTED`; Linux grants a camera
+  whose device node the user can open. In a Flatpak or Snap sandbox, the camera portal decides:
+  the status is `REQUESTABLE` until the app asks, since the portal can't be read without asking,
+  and `RESTRICTED` where there's no portal to ask. Any answer but yes, a dismissed dialog
+  included, is `DENIED`: the portal keeps it, and asking again shows no dialog until the user
+  changes it in their settings. Once the portal says yes, its PipeWire connection lists the
+  cameras the user let the app use. A sandbox given the device nodes themselves needs no portal.
+  A camera streaming when its permission stops being `GRANTED` stops, and its session fails with
+  `PermissionDenied`. In a sandbox, the permission store says at once where the sandbox lets the
+  app hear it. Flatpak's doesn't by default, so the portal is also asked every couple of seconds,
+  without a dialog, whether it still says yes. Where it doesn't, the status is `REQUESTABLE`,
+  since a refusal and a reset look alike from there, and asking again tells them apart.
 - **Capabilities and failures.** Capture, sound, zoom and exposure are `NotImplemented` (#616 to
   #618). A camera another app holds is `InUse` as it opens and `Interrupted` while it streams,
   until it's free again; one that's unplugged is `Disconnected`; a refusal is `PermissionDenied`,
