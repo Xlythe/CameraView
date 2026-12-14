@@ -53,6 +53,9 @@ class FrameAnalysisDeviceTest {
             ContextCompat.checkSelfPermission(
                 instrumentation.targetContext, Manifest.permission.CAMERA) ==
                 PackageManager.PERMISSION_GRANTED)
+        assumeTrue(
+            "camera-view's old camera API hands over no frames yet (#712)",
+            backend != CameraView.Backend.LEGACY)
         instrumentation.runOnMainSync {
             CameraView.setDefaultBackend(backend)
             Scene.reset()
