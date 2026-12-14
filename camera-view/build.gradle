@@ -1,4 +1,6 @@
 import groovy.xml.XmlSlurper
+import kotlinx.validation.KotlinApiBuildTask
+import kotlinx.validation.KotlinApiCompareTask
 
 plugins {
     id 'com.android.library'
@@ -8,6 +10,7 @@ plugins {
     id 'org.jetbrains.kotlin.plugin.compose' version '2.3.21'
     id 'com.gradleup.nmcp'
     id 'io.github.takahirom.roborazzi' version '1.70.0'
+    id 'org.jetbrains.kotlinx.binary-compatibility-validator' version '0.18.2'
 }
 
 Properties projectProperties = new Properties()
@@ -423,6 +426,61 @@ if (coreOnly) {
             }
         }
     }
+}
+
+// The published library's binary API, checked against api/camera-view.api: apiCheck fails when a
+// public class or member is added, changed or removed without the file changing with it, and
+// apiDump rewrites the file. BCV registers these tasks itself only beside the kotlin-android
+// plugin, which AGP's built-in Kotlin replaces, so they are registered here, over the release
+// build's Java and Kotlin classes both. The core build compiles a subset of the same sources and
+// isn't published, so only the full build has a baseline.
+if (!coreOnly) {
+    apiValidation {
+        // Public so the library's other packages can reach it, but not an app's to call.
+        nonPublicMarkers.add('androidx.annotation.RestrictTo')
+    }
+    dependencies {
+        // BCV adds the reader for Kotlin's metadata, which tells it what is internal, only beside
+        // a Kotlin plugin it knows, and at that plugin's version. This is the version it would
+        // pick: the Kotlin that AGP puts on the root classpath, which compiles this module.
+        add('bcv-rt-jvm-cp', 'org.jetbrains.kotlin:kotlin-metadata-jvm:2.2.10')
+    }
+    def apiBuild = tasks.register('apiBuild', KotlinApiBuildTask) {
+        description = 'Dumps the public API of the release build.'
+        inputClassesDirs.from(
+                { tasks.named('compileReleaseJavaWithJavac').flatMap { it.destinationDirectory } },
+                { tasks.named('compileReleaseKotlin').flatMap { it.destinationDirectory } })
+        outputApiFile.set(layout.buildDirectory.file("api/${project.name}.api"))
+        runtimeClasspath.from(configurations.named('bcv-rt-jvm-cp-resolver'))
+        // BCV leaves out a class marked @RestrictTo but keeps the public classes nested in it,
+        // which are as restricted as it is. So a nested class whose outer class isn't in the dump
+        // is left out too.
+        doLast {
+            File dump = outputApiFile.get().asFile
+            List<String> blocks = dump.getText('UTF-8').split('\n\n').findAll { !it.isBlank() }
+            Set<String> names = blocks.collect { (it =~ /class (\S+)/)[0][1] } as Set
+            Closure<Boolean> reachable
+            reachable = { String name ->
+                int nesting = name.lastIndexOf('$')
+                nesting < 0 || (name.substring(0, nesting) in names
+                        && reachable(name.substring(0, nesting)))
+            }
+            dump.setText(blocks.findAll { reachable((it =~ /class (\S+)/)[0][1]) }
+                    .collect { it + '\n\n' }.join(''), 'UTF-8')
+        }
+    }
+    def apiCheck = tasks.register('apiCheck', KotlinApiCompareTask) {
+        group = 'verification'
+        description = 'Fails if the public API differs from the baseline in api/.'
+        projectApiFile.set(file("api/${project.name}.api"))
+        generatedApiFile.set(apiBuild.flatMap { it.outputApiFile })
+    }
+    tasks.register('apiDump', Copy) {
+        description = 'Writes the public API of the release build to the baseline in api/.'
+        from apiBuild.flatMap { it.outputApiFile }
+        into 'api'
+    }
+    tasks.named('check') { dependsOn apiCheck }
 }
 
 apply from: rootProject.file('gradle/coverage.gradle')
