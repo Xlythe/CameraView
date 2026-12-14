@@ -1,0 +1,267 @@
+package com.xlythe.camera.compose
+
+import kotlin.concurrent.Volatile
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import platform.AVFoundation.AVErrorMediaServicesWereReset
+
+/**
+ * AVFoundation's cameras, behind the shared provider. It lists the cameras AVFoundation discovers,
+ * reads the camera and microphone authorization, and runs each open camera in a capture session
+ * of its own, which it configures, starts, stops and listens to on one serial [queue], as
+ * AVFoundation asks: starting a session blocks until it runs.
+ *
+ * The system interrupts a running session and gives it back by itself, in the background
+ * included, so an interruption is passed on as one and nothing here stops or restarts a session
+ * for it. The one restart is AVFoundation's own advice: a session that ran is started again once
+ * after the media services reset.
+ *
+ * An app asks for camera access itself, with AVCaptureDevice.requestAccess. The system's prompt
+ * takes the app out of the active state and back, and the authorization is read again then, as it
+ * is on every look, so the session sees the answer.
+ */
+internal class IosCameraProvider(
+    /** AVFoundation, or a test's stand-in for it. */
+    private val system: CaptureSystem,
+    /** Where every session is configured, started and stopped, one step at a time. */
+    private val queue: SerialQueue,
+    /** The main thread, where previews are shown. */
+    private val main: SerialQueue,
+) : CameraProvider {
+    /** The cameras as last listed, by identifier, for an open to find its device. */
+    @Volatile
+    private var listed: Map<CameraId, IosCamera> = emptyMap()
+
+    /** Written only from [refreshCameras]. */
+    private val mutableCameras = MutableStateFlow<List<CameraInfo>>(emptyList())
+
+    override val cameras: StateFlow<List<CameraInfo>> = mutableCameras.asStateFlow()
+
+    /** Where each permission stands, as last read. */
+    private val permissions: Map<Permission, MutableStateFlow<PermissionStatus>> =
+        Permission.entries.associateWith { MutableStateFlow(readPermission(it)) }
+
+    /** Follows the system's cameras and the app, from [watch] until [unwatch]. */
+    private var watching: AutoCloseable? = null
+
+    init {
+        refreshCameras()
+    }
+
+    /** Starts following cameras as they come and go, and the app as it becomes active. */
+    fun watch() {
+        if (watching != null) return
+        watching = system.watch(object : SystemListener {
+            override fun onDevicesChanged(gone: String?) = queue.async { refreshCameras(gone) }
+
+            override fun onActive() = refreshPermissions()
+        })
+        // Anything that changed while nothing was following.
+        queue.async { refreshCameras() }
+        refreshPermissions()
+    }
+
+    /** Stops following them. Open cameras stay open until the session closes them. */
+    fun unwatch() {
+        watching?.close()
+        watching = null
+    }
+
+    override fun permissionStatus(permission: Permission): StateFlow<PermissionStatus> {
+        // Read again on every look, which costs nothing, so an open never acts on an old answer.
+        val status = permissions.getValue(permission)
+        status.value = readPermission(permission)
+        return status.asStateFlow()
+    }
+
+    override fun open(
+        camera: CameraInfo,
+        format: CameraFormat?,
+        callback: CameraCallback,
+    ): PendingOpen {
+        val open = Open(callback)
+        queue.async { open.start(camera.id, format) }
+        return open
+    }
+
+    /** Lists the cameras again, leaving out [gone], which the system says has just gone. */
+    private fun refreshCameras(gone: String? = null) {
+        val cameras = camerasOf(system.devices().filter { it.uniqueId != gone })
+        listed = cameras.associateBy { it.info.id }
+        mutableCameras.value = cameras.map { it.info }
+    }
+
+    /** Reads every permission again. */
+    private fun refreshPermissions() {
+        for ((permission, status) in permissions) status.value = readPermission(permission)
+    }
+
+    private fun readPermission(permission: Permission): PermissionStatus =
+        permissionStatusOf(system.authorizationStatus(permission))
+
+    /** Where an [Open] has got to. */
+    private enum class Stage {
+        /** Being configured and started, which happens in one go on the queue. */
+        STARTING,
+
+        /**
+         * Started, but neither running nor interrupted: AVFoundation says why with a runtime
+         * error, or runs it after an interruption, and the open waits for which.
+         */
+        WAITING,
+
+        /** Reported as open. */
+        OPEN,
+
+        /** Failed, given up or closed, with its session released. */
+        ENDED,
+    }
+
+    /**
+     * One open, from the session's request to its release: its pending open, then its open
+     * camera, and the listener for its session's events. Every field but [givenUp] is the
+     * queue's alone.
+     */
+    private inner class Open(
+        /** Where it reports. */
+        private val callback: CameraCallback,
+    ) : PendingOpen, OpenedCamera, SessionEvents {
+        /**
+         * Whether the session has given up on the open or closed the camera, which an open
+         * still under way checks between its slow steps. Set from any thread.
+         */
+        @Volatile
+        private var givenUp = false
+
+        /** Where the open has got to. */
+        private var stage = Stage.STARTING
+
+        /** The capture session, once there's one, until it's released. */
+        private var control: CaptureControl? = null
+
+        /** Whether the last start ran, or was interrupted at once, which a restart depends on. */
+        private var lastStartRan = false
+
+        /** The format the camera opened in, to report once it runs. */
+        private var format: CameraFormat? = null
+
+        /** What it can do there, to report once it runs. */
+        private var capabilities: CameraCapabilities? = null
+
+        /** What it streams to a viewfinder, from once it's configured. Read from any thread. */
+        @Volatile
+        private var frames: IosCameraPreview? = null
+
+        override val preview: CameraPreview?
+            get() = frames
+
+        /** Configures and starts the session for [id] in [requested]. On the queue. */
+        fun start(id: CameraId, requested: CameraFormat?) {
+            if (givenUp) return
+            val camera = listed[id]
+            if (camera == null) {
+                // The session found it in the list a moment ago, so it has just gone.
+                fail(CameraFailure.Disconnected)
+                return
+            }
+            val deviceFormat = if (requested == null) {
+                null
+            } else {
+                deviceFormatFor(camera.device, requested) ?: run {
+                    fail(CameraFailure.UnsupportedFormat)
+                    return
+                }
+            }
+            val control = system.newSession(camera.device.uniqueId, deviceFormat, this)
+            if (control == null) {
+                fail(CameraFailure.Disconnected)
+                return
+            }
+            this.control = control
+            when (val configuration = control.configure()) {
+                is Configuration.Failed -> {
+                    fail(failureOf(configuration.code, ::cameraPermission))
+                    return
+                }
+                is Configuration.Done -> {
+                    val opened = cameraFormatOf(camera.device, configuration.format)
+                    format = opened
+                    capabilities = capabilitiesOf(configuration, camera.mainZoomFactor)
+                    frames = IosCameraPreview(
+                        opened.resolution, camera.info.facing, control::previewLayer, main)
+                }
+            }
+            if (givenUp) return release()
+            control.startRunning()
+            if (givenUp) return release()
+            lastStartRan = control.isRunning || control.isInterrupted
+            if (lastStartRan) report() else stage = Stage.WAITING
+        }
+
+        /** Reports the camera open. */
+        private fun report() {
+            stage = Stage.OPEN
+            callback.onOpened(this, format ?: return, capabilities ?: return)
+        }
+
+        override fun cancel() = giveUp()
+
+        override fun close() = giveUp()
+
+        /** Lets the camera go, as soon as whatever the queue is doing now is done. */
+        private fun giveUp() {
+            givenUp = true
+            queue.async { release() }
+        }
+
+        override fun onInterrupted(reason: Long?) = queue.async {
+            when (stage) {
+                // Interrupted as it started, which is as open as an interrupted camera gets.
+                Stage.WAITING -> {
+                    lastStartRan = true
+                    report()
+                    callback.onInterrupted(interruptionReasonOf(reason))
+                }
+                Stage.OPEN -> callback.onInterrupted(interruptionReasonOf(reason))
+                Stage.STARTING, Stage.ENDED -> Unit
+            }
+        }
+
+        override fun onInterruptionEnded() = queue.async {
+            if (stage == Stage.OPEN) callback.onInterruptionEnded()
+        }
+
+        override fun onRuntimeError(code: Long) = queue.async { runtimeError(code) }
+
+        /** Deals with a runtime error. On the queue. */
+        private fun runtimeError(code: Long) {
+            val control = control
+            if (stage == Stage.ENDED || control == null) return
+            if (code == AVErrorMediaServicesWereReset && stage == Stage.OPEN && lastStartRan) {
+                // AVFoundation's advice: start again once, if the last start ran.
+                control.startRunning()
+                lastStartRan = control.isRunning || control.isInterrupted
+                if (lastStartRan) return
+            }
+            fail(failureOf(code, ::cameraPermission))
+        }
+
+        /** Ends the open with [failure], letting the session go first. */
+        private fun fail(failure: CameraFailure) {
+            if (stage == Stage.ENDED) return
+            release()
+            callback.onFailed(failure)
+        }
+
+        /** Stops and lets go of the session, once. On the queue. */
+        private fun release() {
+            stage = Stage.ENDED
+            control?.release()
+            control = null
+            frames?.release()
+        }
+
+        private fun cameraPermission(): PermissionStatus = readPermission(Permission.CAMERA)
+    }
+}

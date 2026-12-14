@@ -41,6 +41,15 @@ internal fun interface PendingOpen {
      * where it can't stop an open already under way; the session closes that camera at once.
      */
     fun cancel()
+
+    /**
+     * What the camera will stream once open, where the platform can't open it until that is on
+     * screen, as Android's CameraView opens only once its surface exists: the session shows it
+     * from the start of the open. Null where the platform opens without one, which then hands its
+     * preview over with the opened camera.
+     */
+    val preview: CameraPreview?
+        get() = null
 }
 
 /** A camera the platform has opened, which the session releases exactly once. */

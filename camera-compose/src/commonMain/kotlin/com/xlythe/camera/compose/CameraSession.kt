@@ -43,7 +43,8 @@ import kotlin.time.TimeSource
  */
 @Stable
 public class CameraSession internal constructor(
-    private val provider: CameraProvider,
+    /** The cameras the session opens: the platform's, or a test's. */
+    internal val provider: CameraProvider,
     scope: CoroutineScope,
     /** The clock a recording's duration is counted on: the system's, except in tests. */
     private val timeSource: TimeSource = TimeSource.Monotonic,
@@ -67,8 +68,9 @@ public class CameraSession internal constructor(
     private val mutablePreview = MutableStateFlow<CameraPreview?>(null)
 
     /**
-     * What the open camera streams, for a [Viewfinder] to show: set as the camera opens, and
-     * cleared before it closes, so nothing draws a camera that's gone.
+     * What the open camera streams, for a [Viewfinder] to show: set as the camera opens, or as
+     * the open starts where the platform needs it on screen to open at all, and cleared before
+     * the camera closes or the open is given up, so nothing draws a camera that's gone.
      */
     internal val preview: StateFlow<CameraPreview?> = mutablePreview.asStateFlow()
 
@@ -398,9 +400,15 @@ public class CameraSession internal constructor(
                 fail(event.failure)
             }
             Event.CamerasChanged -> {
-                val attempt = current
-                if (attempt != null && provider.cameras.value.none { it.id == attempt.cameraId }) {
+                val attempt = current ?: return
+                val now = provider.cameras.value.firstOrNull { it.id == attempt.cameraId }
+                if (now == null) {
                     fail(CameraFailure.Disconnected)
+                } else if (now != attempt.camera) {
+                    // The platform has learned more of the camera, as Android learns its lenses
+                    // once it has opened it.
+                    attempt.camera = now
+                    if (attempt.opened != null) publish(attempt)
                 }
             }
             is Event.PermissionChanged -> permissionChanged(event.permission)
@@ -526,7 +534,9 @@ public class CameraSession internal constructor(
         attempt.camera = camera
         current = attempt
         mutableState.value = CameraSessionState.Opening(camera)
-        attempt.pending = provider.open(camera, format, attempt)
+        val pending = provider.open(camera, format, attempt)
+        attempt.pending = pending
+        mutablePreview.value = pending.preview
     }
 
     /** Fails an open before the platform is asked for anything. */
@@ -545,6 +555,9 @@ public class CameraSession internal constructor(
         attempt.opened = event.camera
         attempt.format = event.format
         attempt.capabilities = event.capabilities
+        // As the platform lists it now, which may say more than it could before it opened.
+        attempt.camera = provider.cameras.value.firstOrNull { it.id == attempt.cameraId }
+            ?: attempt.camera
         mutablePreview.value = event.camera.preview
         publish(attempt)
         attempt.result.complete(mutableState.value)
@@ -606,9 +619,11 @@ public class CameraSession internal constructor(
         stopCaptures(CaptureFailure.CameraClosed)
         val attempt = current ?: return
         current = null
+        // Before the camera goes, as a preview shown from the start of an open is shown before
+        // the camera has opened.
+        mutablePreview.value = null
         val opened = attempt.opened
         if (opened != null) {
-            mutablePreview.value = null
             opened.close()
         } else {
             attempt.pending?.cancel()
