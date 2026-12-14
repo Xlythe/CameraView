@@ -103,7 +103,9 @@ internal class V4l2CameraControl(
      * nothing held and the torch out.
      */
     fun reset() {
-        controls.query(V4L2_CID_ZOOM_ABSOLUTE)?.let { controls.set(V4L2_CID_ZOOM_ABSOLUTE, it.minimum) }
+        controls.query(V4L2_CID_ZOOM_ABSOLUTE)?.let {
+            controls.set(V4L2_CID_ZOOM_ABSOLUTE, it.minimum)
+        }
         if (controls.query(V4L2_CID_AUTO_EXPOSURE_BIAS) != null) {
             controls.set(V4L2_CID_AUTO_EXPOSURE_BIAS, 0)
         }
@@ -114,7 +116,9 @@ internal class V4l2CameraControl(
             controls.set(V4L2_CID_EXPOSURE_AUTO, controls.automaticExposureMode())
         }
         heldFromMode = null
-        if (controls.torch() != null) controls.set(V4L2_CID_FLASH_LED_MODE, V4L2_FLASH_LED_MODE_NONE)
+        if (controls.torch() != null) {
+            controls.set(V4L2_CID_FLASH_LED_MODE, V4L2_FLASH_LED_MODE_NONE)
+        }
     }
 
     /** Turns automatic exposure off at the exposure time it has reached. */
@@ -144,12 +148,14 @@ internal class V4l2CameraControl(
  * says.
  */
 internal fun CameraCapabilities.withV4l2Controls(controls: V4l2Controls): CameraCapabilities {
-    val zoom = controls.query(V4L2_CID_ZOOM_ABSOLUTE)?.takeIf { it.minimum > 0 && it.maximum > it.minimum }
+    val zoom = controls.query(V4L2_CID_ZOOM_ABSOLUTE)
+        ?.takeIf { it.minimum > 0 && it.maximum > it.minimum }
     val bias = controls.query(V4L2_CID_AUTO_EXPOSURE_BIAS)?.takeIf { it.maximum > it.minimum }
     return copy(
         zoomRatio = zoom?.let {
             Capability.Supported(
-                SupportedRange(1f..it.maximum.toFloat() / it.minimum, it.step.toFloat() / it.minimum))
+                SupportedRange(
+                    1f..it.maximum.toFloat() / it.minimum, it.step.toFloat() / it.minimum))
         } ?: Capability.Unsupported,
         exposureCompensation = bias?.let {
             Capability.Supported(

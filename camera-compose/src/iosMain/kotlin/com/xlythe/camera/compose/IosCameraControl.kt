@@ -131,7 +131,8 @@ internal fun CameraCapabilities.withControlsOf(settings: DeviceSettings): Camera
     return copy(
         zoomRatio = if (zoom.endInclusive > zoom.start) {
             Capability.Supported(
-                SupportedRange((zoom.start / main).toFloat()..(zoom.endInclusive / main).toFloat(), 0f))
+                SupportedRange(
+                    (zoom.start / main).toFloat()..(zoom.endInclusive / main).toFloat(), 0f))
         } else {
             Capability.Unsupported
         },
