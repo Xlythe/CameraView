@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import android.hardware.Sensor;
+import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 
 import org.junit.After;
@@ -21,6 +22,9 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.SensorEventBuilder;
 import org.robolectric.shadows.SensorBuilder;
 import org.robolectric.shadows.ShadowSensorManager;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * What the ambient sensors give a capture: which sensors are listened to, what each reading is
@@ -44,6 +48,7 @@ public class AmbientSensorsTest {
     @After
     public void tearDown() {
         ambient.stop();
+        Unregistrations.setExecutor(null);
     }
 
     @Test
@@ -74,7 +79,7 @@ public class AmbientSensorsTest {
         Sensor light = add(Sensor.TYPE_LIGHT);
         ambient.start();
 
-        assertTrue(sensors.hasListener(ambient, light));
+        assertTrue(sensors.hasListener(ambient.getSubscription(), light));
         report(light, 5f);
         AmbientConditions conditions = ambient.getConditions();
         assertEquals(5, conditions.getIlluminance(), 1e-3);
@@ -87,7 +92,7 @@ public class AmbientSensorsTest {
     public void aDeviceWithoutTheSensorsHasNothingToRecord() {
         ambient.start();
 
-        assertFalse(sensors.hasListener(ambient));
+        assertTrue(sensors.getListeners().isEmpty());
         assertNull(ambient.getConditions());
     }
 
@@ -159,15 +164,61 @@ public class AmbientSensorsTest {
         Sensor light = add(Sensor.TYPE_LIGHT);
         ambient.start();
         report(light, 100f);
+        SensorEventListener listener = ambient.getSubscription();
 
         ambient.stop();
+        Unregistrations.awaitIdleForTesting();
 
-        assertFalse(sensors.hasListener(ambient));
+        assertFalse(sensors.hasListener(listener));
         assertNull(ambient.getConditions());
         // A reading the system had already queued when the listener went is dropped.
         ambient.onSensorChanged(SensorEventBuilder.newBuilder().setSensor(light)
                 .setValues(new float[] {50f}).build());
         assertNull(ambient.getConditions());
+    }
+
+    /**
+     * Letting the sensors go is a call into the system server, so it runs off the thread that
+     * stops them, which closes the camera on the main thread. A reading the sensor service
+     * delivers before it has let go is dropped.
+     */
+    @Test
+    public void stoppingLetsTheSensorsGoOffTheCallersThread() {
+        List<Runnable> unregistrations = new ArrayList<>();
+        Unregistrations.setExecutor(unregistrations::add);
+        Sensor light = add(Sensor.TYPE_LIGHT);
+        ambient.start();
+        SensorEventListener listener = ambient.getSubscription();
+
+        ambient.stop();
+
+        assertTrue("let go on the caller's thread", sensors.hasListener(listener, light));
+        report(light, 50f);
+        assertNull("a reading delivered after the stop", ambient.getConditions());
+        runAll(unregistrations);
+        assertFalse(sensors.hasListener(listener));
+    }
+
+    /**
+     * Started again before the sensor service has let go of the last listener, the sensors are
+     * listened to by a new one, which the old one's unregistration leaves alone.
+     */
+    @Test
+    public void startingAgainBeforeTheLastStopEndsKeepsListening() {
+        List<Runnable> unregistrations = new ArrayList<>();
+        Unregistrations.setExecutor(unregistrations::add);
+        Sensor light = add(Sensor.TYPE_LIGHT);
+        ambient.start();
+        SensorEventListener old = ambient.getSubscription();
+        ambient.stop();
+        ambient.start();
+
+        runAll(unregistrations);
+
+        assertFalse(sensors.hasListener(old));
+        assertTrue(sensors.hasListener(ambient.getSubscription(), light));
+        report(light, 50f);
+        assertEquals(50, ambient.getConditions().getIlluminance(), 1e-3);
     }
 
     @Test
@@ -190,6 +241,13 @@ public class AmbientSensorsTest {
         assertNull(ambient.getConditions());
         ambient.onAccuracyChanged(light, SensorManager.SENSOR_STATUS_UNRELIABLE);
         assertNull(ambient.getConditions());
+    }
+
+    /** Runs the unregistrations held back so far, in the order asked. */
+    private static void runAll(List<Runnable> unregistrations) {
+        while (!unregistrations.isEmpty()) {
+            unregistrations.remove(0).run();
+        }
     }
 
     private Sensor add(int type) {

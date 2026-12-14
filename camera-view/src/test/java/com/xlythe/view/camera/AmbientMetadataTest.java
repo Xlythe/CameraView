@@ -12,6 +12,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.hardware.Camera;
 import android.hardware.Sensor;
+import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.SystemClock;
 
@@ -363,11 +364,13 @@ public class AmbientMetadataTest {
 
         cameraView.open();
         ShadowLooper.idleMainLooper();
-        assertTrue(sensors.hasListener(ambient, light));
+        SensorEventListener listener = ambient.getSubscription();
+        assertTrue(sensors.hasListener(listener, light));
 
         cameraView.close();
         ShadowLooper.idleMainLooper();
-        assertFalse(sensors.hasListener(ambient));
+        Unregistrations.awaitIdleForTesting();
+        assertFalse(sensors.hasListener(listener));
     }
 
     /** The conditions each picture held when it was handed on to the app. */
