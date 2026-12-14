@@ -89,6 +89,12 @@ public class LegacyCameraModule extends ICameraModule {
     private static final double MIN_MATCHED_PIXEL_FRACTION = 0.5;
 
     /**
+     * The heights of the standard video qualities below 4K, tallest first. A recording of the
+     * view's shape keeps more lines than the one below its quality's.
+     */
+    private static final int[] STANDARD_LINES = {1080, 720, 480, 240};
+
+    /**
      * The slowest the preview may run, in frames per second times 1000 as the old API counts
      * them: frames no longer than 1/15 s, which a dim scene may still use to gather light.
      */
@@ -328,8 +334,13 @@ public class LegacyCameraModule extends ICameraModule {
             if (matchesViewShape() && !isUsingFrontFacingCamera()
                     && ("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))) {
                 CamcorderProfile profile = chooseProfile();
+                List<Camera.Size> videoSizes = parameters.getSupportedVideoSizes();
+                Point shaped = videoSizes == null ? null : viewShapedVideoSize(
+                        toPoints(videoSizes), profile.videoFrameWidth, profile.videoFrameHeight);
+                Point recorded = shaped != null ? shaped
+                        : new Point(profile.videoFrameWidth, profile.videoFrameHeight);
                 for (Camera.Size size : parameters.getSupportedPreviewSizes()) {
-                    if (size.width == profile.videoFrameWidth && size.height == profile.videoFrameHeight) {
+                    if (size.width == recorded.x && size.height == recorded.y) {
                         mPreviewSize = size;
                         break;
                     }
@@ -457,16 +468,34 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
+     * The sizes the open camera lists for recording, or null where it lists none and records at
+     * its preview's size.
+     */
+    @MainThread
+    @Nullable
+    private List<Point> ownVideoSizes() {
+        try {
+            List<Camera.Size> listed = mCamera.getParameters().getSupportedVideoSizes();
+            return listed == null ? null : toPoints(listed);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not say what sizes it records at", e);
+            return null;
+        }
+    }
+
+    /**
      * The size to record at for a ratio asked for: the largest of the camera's sizes of that
-     * shape that fits within the profile's, which is what its encoder was set up for. Null where
-     * no ratio was asked for, or none fits, and the profile's size stands.
+     * shape that fits within the profile's, which is what its encoder was set up for. Without a
+     * ratio, the view's shape where that is matched, as {@link #viewShapedVideoSize} picks it.
+     * Null where neither is asked for, or none fits, and the profile's size stands.
      */
     @VisibleForTesting
     @Nullable
     Point shapedVideoSize(@NonNull List<Point> sizes, int profileWidth, int profileHeight) {
         float ratio = outputRatio();
         if (ratio <= 0) {
-            return null;
+            return matchesViewShape()
+                    ? viewShapedVideoSize(sizes, profileWidth, profileHeight) : null;
         }
         int longSide = Math.max(profileWidth, profileHeight);
         int shortSide = Math.min(profileWidth, profileHeight);
@@ -476,6 +505,66 @@ public class LegacyCameraModule extends ICameraModule {
             int sizeShort = Math.min(size.x, size.y);
             if (sizeLong > longSide || sizeShort > shortSide
                     || Math.abs((float) sizeLong / sizeShort - ratio) >= 0.01f) {
+                continue;
+            }
+            if (best == null || area(size) > area(best)) {
+                best = size;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * The size to record at for the view's shape. The camera feeds the recorder itself, so
+     * nothing cuts its frames to the view as the other backends do, and the camera has to write
+     * that shape: the largest size it lists in the shape the camera sees the view in, at the
+     * quality's resolution, and within the camera's largest profile, which its encoder takes. The
+     * quality's resolution is no more lines than its profile and more than the next standard
+     * height down, so a 4K recording never drops to 1080 lines for its shape, nor a 720p one to
+     * 480. Null where the profile's size has that shape already, or the camera lists no such
+     * size, and the profile's size stands.
+     */
+    @VisibleForTesting
+    @MainThread
+    @Nullable
+    Point viewShapedVideoSize(@NonNull List<Point> sizes, int profileWidth, int profileHeight) {
+        int width = getWidth();
+        int height = getHeight();
+        if (width <= 0 || height <= 0 || profileWidth <= 0 || profileHeight <= 0) {
+            return null;
+        }
+        if (getRelativeCameraOrientation(false /* isPreview */) % 180 != 0) {
+            // A quarter turn, so the camera sees the view lying on its side.
+            int upright = width;
+            width = height;
+            height = upright;
+        }
+        float shape = (float) width / height;
+        // Within 0.01, as a ratio asked for is matched.
+        if (Math.abs((float) profileWidth / profileHeight - shape) < 0.01f) {
+            return null;
+        }
+        int lines = Math.min(profileWidth, profileHeight);
+        int longest = Math.max(profileWidth, profileHeight);
+        int fewerLines = 0;
+        for (int standard : STANDARD_LINES) {
+            if (standard < lines) {
+                fewerLines = standard;
+                break;
+            }
+        }
+        int camera = getActiveCamera();
+        if (camera != INVALID_CAMERA_ID
+                && CamcorderProfile.hasProfile(camera, CamcorderProfile.QUALITY_HIGH)) {
+            CamcorderProfile high = CamcorderProfile.get(camera, CamcorderProfile.QUALITY_HIGH);
+            longest = Math.max(longest, Math.max(high.videoFrameWidth, high.videoFrameHeight));
+        }
+        Point best = null;
+        for (Point size : sizes) {
+            int sizeLines = Math.min(size.x, size.y);
+            if (size.y <= 0 || Math.abs((float) size.x / size.y - shape) >= 0.01f
+                    || sizeLines > lines || sizeLines <= fewerLines
+                    || Math.max(size.x, size.y) > longest) {
                 continue;
             }
             if (best == null || area(size) > area(best)) {
@@ -1333,7 +1422,10 @@ public class LegacyCameraModule extends ICameraModule {
         // which its capture rate is worked out from.
         int frameRate = timeLapseSpeed == 1 ? steadyFrameRate() : 0;
         mFpsRangeBeforeRecording = previewFpsRangeOf(mCamera);
-        List<Point> videoSizes = outputRatio() > 0 ? listedVideoSizes() : null;
+        // The view's shape only from sizes the camera lists for recording: one that records its
+        // preview's frames would have its preview moved to another size while it runs.
+        List<Point> videoSizes = outputRatio() > 0 ? listedVideoSizes()
+                : matchesViewShape() ? ownVideoSizes() : null;
         mCamera.unlock();
         mVideoRecorder.setCamera(mCamera);
 
