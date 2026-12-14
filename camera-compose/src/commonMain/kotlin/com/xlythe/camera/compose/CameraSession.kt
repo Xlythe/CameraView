@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 /**
  * Opens one camera at a time and says where it stands, for a [Viewfinder] to show. Get one from
@@ -68,6 +70,10 @@ public class CameraSession internal constructor(
      * cleared before it closes.
      */
     internal val frameSource: StateFlow<FrameSource?> = mutableFrameSource.asStateFlow()
+
+    /** Whether [analyzeFrames] runs, which only one call may at a time. */
+    @OptIn(ExperimentalAtomicApi::class)
+    internal val analyzing = AtomicBoolean(false)
 
     /**
      * The open the session is on, whose callbacks it takes, or null when it's on none. Every

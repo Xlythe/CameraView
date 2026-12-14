@@ -185,6 +185,19 @@ class FrameAnalysisTest {
     }
 
     @Test
+    fun oneAnalysisAtATime() = runTest {
+        val session = sessionOn(FakeCameraProvider())
+        val first = backgroundScope.launch { session.analyzeFrames {} }
+        runCurrent()
+        assertFailsWith<IllegalStateException> { session.analyzeFrames {} }
+        first.cancel()
+        runCurrent()
+        val second = backgroundScope.launch { session.analyzeFrames {} }
+        runCurrent()
+        assertTrue(second.isActive, "once the first stops, another may start")
+    }
+
+    @Test
     fun aGateClosedBetweenCallsReturnsAtOnce() = runTest {
         val seen = mutableListOf<Long>()
         val gate = FrameGate({ seen += it.timestampNanos }, CompletableDeferred())

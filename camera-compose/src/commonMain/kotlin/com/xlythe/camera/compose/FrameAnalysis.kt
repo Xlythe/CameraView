@@ -32,9 +32,26 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
  *
  * Once this returns, by the caller's cancellation or by [analyzer] throwing, which it rethrows,
  * [analyzer] is never called again, and a call that was running has returned.
+ *
+ * @throws IllegalStateException if another call is already analyzing this session's frames:
+ *     a camera streams its frames to one analyzer, which can hand them on to others.
  */
+@OptIn(ExperimentalAtomicApi::class)
 public suspend fun CameraSession.analyzeFrames(
     options: FrameOptions = FrameOptions(),
+    analyzer: (CameraFrame) -> Unit,
+): Nothing {
+    check(analyzing.compareAndSet(false, true)) { "This session's frames are already analyzed" }
+    try {
+        analyzeEachCamera(options, analyzer)
+    } finally {
+        analyzing.store(false)
+    }
+}
+
+/** Analyzes each camera the session opens, until cancelled or [analyzer] fails. */
+private suspend fun CameraSession.analyzeEachCamera(
+    options: FrameOptions,
     analyzer: (CameraFrame) -> Unit,
 ): Nothing {
     val failure = CompletableDeferred<Throwable>()
