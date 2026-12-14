@@ -456,9 +456,64 @@ public final class FrameRenderThread {
         mTextureProvider = provider;
     }
 
-    /** What draws each frame, or null to draw the camera frame and nothing else. */
+    /**
+     * What draws each frame, or null to draw the camera frame and nothing else.
+     *
+     * <p>Set while the thread runs, the renderer is started in the context, and the one it
+     * replaces stopped there, after the frames already queued and before the next. A renderer
+     * makes its shaders and textures as it starts, so one only assigned would draw without them.
+     * </p>
+     */
+    @AnyThread
     public void setFrameRenderer(@Nullable FrameRenderer renderer) {
-        mRenderer = renderer;
+        Handler handler = mHandler;
+        if (handler == null) {
+            mRenderer = renderer;
+            return;
+        }
+        handler.post(() -> swapFrameRenderer(renderer));
+    }
+
+    /**
+     * Runs on the render thread: stops the renderer drawing now, and starts the one given in its
+     * place. One that throws while starting is stopped again, and the camera frame is drawn.
+     */
+    private void swapFrameRenderer(@Nullable FrameRenderer renderer) {
+        FrameRenderer replaced = mRenderer;
+        if (replaced == renderer) {
+            return;
+        }
+        EglCore egl = mEgl;
+        if (egl == null || mProgram == null) {
+            // No context: the next start starts it, and nothing was started to stop.
+            mRenderer = renderer;
+            return;
+        }
+        // Drawn while the renderer it waits on is still up, rather than drawn without it.
+        drawMaskedStillNow();
+        egl.makeCurrent();
+        mRenderer = null;
+        if (replaced != null) {
+            try {
+                replaced.onRendererStopped();
+            } catch (RuntimeException error) {
+                Log.w(TAG, "A frame renderer threw on the way out", error);
+            }
+        }
+        if (renderer == null) {
+            return;
+        }
+        try {
+            renderer.onRendererStarted();
+            mRenderer = renderer;
+        } catch (RuntimeException error) {
+            Log.w(TAG, "A frame renderer threw starting, so the camera frame is drawn", error);
+            try {
+                renderer.onRendererStopped();
+            } catch (RuntimeException stopError) {
+                Log.w(TAG, "A frame renderer threw on the way out", stopError);
+            }
+        }
     }
 
     /** Who says what the camera's optics are, or null to leave a renderer without them. */
