@@ -1,0 +1,300 @@
+package com.xlythe.view.camera.legacy;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+
+import android.Manifest;
+import android.content.Context;
+import android.graphics.SurfaceTexture;
+import android.hardware.Camera;
+import android.media.CamcorderProfile;
+import android.media.MediaRecorder;
+import android.os.Build;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
+import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
+import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowCamcorderProfile;
+import org.robolectric.shadows.ShadowCamera;
+import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowMediaRecorder;
+import org.robolectric.util.ReflectionHelpers;
+
+/**
+ * The shape of a recording on the old camera API when it matches the view's, as it does unless
+ * told otherwise. The camera feeds the recorder itself, so nothing can cut the frames to the view
+ * as the other backends cut theirs: the camera has to write the view's shape, at a size it lists
+ * for recording. A tall phone's camera lists sizes in its full-screen shape, 2336x1080 for a
+ * 1080x2340 view on one, and recording at the profile's 16:9 instead gave a file of another
+ * shape than the preview showed and than the other backends recorded.
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(minSdk = 21, shadows = {
+        ShadowAvailableTextureView.class,
+        ShadowGeotaggingMediaRecorder.class,
+        ShadowListingCamcorderProfile.class})
+public class LegacyViewShapedRecordingTest {
+    /** The back camera's id, its sensor a quarter turn from the portrait display. */
+    private static final int BACK = 0;
+
+    /** The front camera's id, its sensor three quarters of a turn from the display. */
+    private static final int FRONT = 1;
+
+    /** A 20:9 view, the shape a full-screen view takes on a tall phone, held upright. */
+    private static final int TALL_WIDTH = 1080;
+
+    /** The same view's height. */
+    private static final int TALL_HEIGHT = 2400;
+
+    /**
+     * Sizes a tall phone's camera lists for recording: its 20:9 size, at 1080 lines, and 4K, 1080p
+     * and 720p at 16:9.
+     */
+    private static final String TALL_PHONE_VIDEO_SIZES = "3840x2160,2400x1080,1920x1080,1280x720";
+
+    /** The Build.HARDWARE the test started with, put back afterwards. */
+    private String mHardware;
+
+    /** Where the recordings are written. */
+    @Rule
+    public final TemporaryFolder folder = new TemporaryFolder();
+
+    /** The view the module shows its camera in, laid out at the size each test gives it. */
+    private TestCameraView cameraView;
+
+    /** The backend under test. */
+    private LegacyCameraModule module;
+
+    /** Supplies the SurfaceTexture a TextureView never produces without a hardware layer. */
+    private static class TestCameraView extends CameraView {
+        /** What the camera previews into. */
+        private final SurfaceTexture mSurfaceTexture = new SurfaceTexture(0);
+
+        TestCameraView(Context context) {
+            super(context);
+        }
+
+        @Override
+        public SurfaceTexture getSurfaceTexture() {
+            return mSurfaceTexture;
+        }
+
+        void release() {
+            mSurfaceTexture.release();
+        }
+    }
+
+    @Before
+    public void setUp() {
+        mHardware = Build.HARDWARE;
+        ShadowGeotaggingMediaRecorder.forgetEverything();
+        Context context = RuntimeEnvironment.getApplication();
+        Shadows.shadowOf((android.app.Application) context).grantPermissions(
+                Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
+        addCamera(BACK, Camera.CameraInfo.CAMERA_FACING_BACK, 90);
+        addCamera(FRONT, Camera.CameraInfo.CAMERA_FACING_FRONT, 270);
+        addProfiles(BACK);
+        addProfiles(FRONT);
+        cameraView = new TestCameraView(context);
+        cameraView.layout(0, 0, TALL_WIDTH, TALL_HEIGHT);
+        module = new LegacyCameraModule(cameraView);
+    }
+
+    @After
+    public void tearDown() {
+        module.close();
+        ShadowLooper.shadowMainLooper().idle();
+        cameraView.release();
+        ShadowCamera.clearCameraInfo();
+        ReflectionHelpers.setStaticField(Build.class, "HARDWARE", mHardware);
+    }
+
+    /** A recording through a tall view, held upright, is the view's shape on the back camera. */
+    @Test
+    public void aRecordingThroughATallViewIsTheViewsShape() throws Exception {
+        listVideoSizes(BACK, TALL_PHONE_VIDEO_SIZES);
+
+        assertEquals("2400x1080", record());
+    }
+
+    /** And on the front camera, which the display turns the other way. */
+    @Test
+    public void aFrontRecordingIsTheViewsShapeToo() throws Exception {
+        listVideoSizes(FRONT, TALL_PHONE_VIDEO_SIZES);
+        module.setLensFacing(CameraView.LensFacing.FRONT);
+
+        assertEquals("2400x1080", record());
+    }
+
+    /**
+     * The view's shape is the one the camera sees it in: a wide view on an upright phone stands
+     * on its side to the camera, a shape no camera lists, so the recording keeps the profile's.
+     * Compared by its longer side over its shorter, it would have taken the 20:9 size, which is
+     * the view's shape turned the wrong way.
+     */
+    @Test
+    public void theViewIsShapedAsTheCameraSeesIt() throws Exception {
+        listVideoSizes(BACK, TALL_PHONE_VIDEO_SIZES);
+        cameraView.layout(0, 0, TALL_HEIGHT, TALL_WIDTH);
+
+        assertEquals("1920x1080", record());
+    }
+
+    /**
+     * A size of the view's shape with more lines than the quality's is left: 1080 lines is not a
+     * 720p recording.
+     */
+    @Test
+    public void aSizeWithMoreLinesThanTheQualityIsLeft() throws Exception {
+        listVideoSizes(BACK, TALL_PHONE_VIDEO_SIZES);
+        module.setQuality(CameraView.Quality.MEDIUM);
+
+        assertEquals("1280x720", record());
+    }
+
+    /**
+     * A size of the view's shape longer than the camera's largest profile is left, since the
+     * encoder may not take it; the largest that fits is recorded instead, though it has fewer
+     * lines than the profile.
+     */
+    @Test
+    public void aSizePastTheLargestProfileIsLeft() throws Exception {
+        listVideoSizes(BACK, "4800x2160,3840x2160,2400x1080,1920x1080");
+        module.setQuality(CameraView.Quality.MAX);
+
+        assertEquals("2400x1080", record());
+    }
+
+    /**
+     * A camera that lists no sizes of its own for recording records at its preview's: its frames
+     * are what the recorder gets, so it keeps the profile's size rather than having the recorder
+     * move its preview to another.
+     */
+    @Test
+    public void aCameraListingNoVideoSizesKeepsTheProfiles() throws Exception {
+        listVideoSizes(BACK, null);
+
+        assertEquals("1920x1080", record());
+    }
+
+    /** A ratio asked for wins over the view's shape, as it does on every backend. */
+    @Test
+    public void aRatioAskedForWins() throws Exception {
+        listVideoSizes(BACK, TALL_PHONE_VIDEO_SIZES);
+        module.setAspectRatio(CameraView.AspectRatio.RATIO_16_9);
+
+        assertEquals("1920x1080", record());
+    }
+
+    /** Without matching the preview's shape, the profile's size stands. */
+    @Test
+    public void unmatchedTheProfilesSizeStands() throws Exception {
+        listVideoSizes(BACK, TALL_PHONE_VIDEO_SIZES);
+        module.setMatchPreviewAspectRatio(false);
+
+        assertEquals("1920x1080", record());
+    }
+
+    /**
+     * On the emulator, whose back camera crops each size differently, the preview is put at the
+     * size the recording of the view's shape is made at, so it shows the part of the scene the
+     * recording holds.
+     */
+    @Test
+    public void onTheEmulatorThePreviewIsAtTheRecordingsSize() throws Exception {
+        ReflectionHelpers.setStaticField(Build.class, "HARDWARE", "ranchu");
+        listVideoSizes(BACK, TALL_PHONE_VIDEO_SIZES);
+        Camera camera = Camera.open(BACK);
+        Camera.Parameters parameters = camera.getParameters();
+        ShadowCamera.ShadowParameters shadow = Shadow.extract(parameters);
+        // A 4:3 sensor, whose shape the view's preview would otherwise take.
+        shadow.initSupportedPreviewSizes();
+        shadow.addSupportedPreviewSize(1280, 960);
+        shadow.addSupportedPreviewSize(1920, 1080);
+        shadow.addSupportedPreviewSize(2400, 1080);
+        shadow.addSupportedPreviewSize(1280, 720);
+        parameters.set("picture-size-values", "2560x1920,1280x960");
+        camera.setParameters(parameters);
+        camera.release();
+
+        String recorded = record();
+
+        Camera open = ReflectionHelpers.getField(module, "mCamera");
+        Camera.Size preview = open.getParameters().getPreviewSize();
+        assertEquals("2400x1080", recorded);
+        assertEquals(recorded, preview.width + "x" + preview.height);
+    }
+
+    /** Opens the camera, starts a recording, and returns the size the recorder was set to. */
+    @NonNull
+    private String record() throws Exception {
+        module.open();
+        ShadowLooper.shadowMainLooper().idle();
+        module.startRecording(folder.newFile("video.mp4"));
+        ShadowLooper.shadowMainLooper().idle();
+        assertTrue("the recording started", module.isRecording());
+        ShadowMediaRecorder recorder =
+                Shadows.shadowOf(ShadowGeotaggingMediaRecorder.getLastRecorder());
+        String size = recorder.getVideoWidth() + "x" + recorder.getVideoHeight();
+        module.stopRecording();
+        ShadowLooper.shadowMainLooper().idle();
+        return size;
+    }
+
+    private static void addCamera(int id, int facing, int orientation) {
+        Camera.CameraInfo info = new Camera.CameraInfo();
+        info.facing = facing;
+        info.orientation = orientation;
+        // As every camera reports outside the countries that require the sound.
+        info.canDisableShutterSound = true;
+        ShadowCamera.addCameraInfo(id, info);
+    }
+
+    /** A tall phone's recording profiles: 4K at its best, then 1080p, 720p, 480p and QCIF. */
+    private static void addProfiles(int camera) {
+        int[][] profiles = {
+                {CamcorderProfile.QUALITY_HIGH, 3840, 2160},
+                {CamcorderProfile.QUALITY_1080P, 1920, 1080},
+                {CamcorderProfile.QUALITY_720P, 1280, 720},
+                {CamcorderProfile.QUALITY_480P, 720, 480},
+                {CamcorderProfile.QUALITY_LOW, 176, 144},
+        };
+        for (int[] profile : profiles) {
+            ShadowCamcorderProfile.addProfile(camera, profile[0],
+                    ShadowCamcorderProfile.createProfile(30, profile[0],
+                            MediaRecorder.OutputFormat.MPEG_4, MediaRecorder.VideoEncoder.H264,
+                            8_000_000, 30, profile[1], profile[2],
+                            MediaRecorder.AudioEncoder.AAC, 96_000, 44_100, 1));
+        }
+    }
+
+    /**
+     * Lists a camera's sizes for recording, or none for null. Robolectric keeps one set of
+     * parameters for each camera id, so the module's camera opens with them.
+     */
+    private static void listVideoSizes(int id, @Nullable String sizes) {
+        Camera camera = Camera.open(id);
+        Camera.Parameters parameters = camera.getParameters();
+        if (sizes != null) {
+            parameters.set("video-size-values", sizes);
+        }
+        camera.setParameters(parameters);
+        camera.release();
+    }
+}
