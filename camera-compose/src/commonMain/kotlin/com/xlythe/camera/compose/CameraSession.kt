@@ -696,7 +696,7 @@ public class CameraSession internal constructor(
             return
         }
         val opened = attempt?.opened
-        val control = opened?.control
+        val control = opened?.cameraControl
         if (camera == null || control == null) {
             request.refuse(ControlFailure.NotImplemented)
             return

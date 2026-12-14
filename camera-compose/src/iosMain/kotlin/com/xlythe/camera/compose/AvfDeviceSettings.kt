@@ -5,7 +5,6 @@ package com.xlythe.camera.compose
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.alloc
-import kotlinx.cinterop.cValue
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.value
@@ -14,7 +13,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import platform.AVFoundation.AVCaptureDevice
-import platform.AVFoundation.AVCaptureDeviceTypeBuiltInUltraWideCamera
 import platform.AVFoundation.AVCaptureExposureModeAutoExpose
 import platform.AVFoundation.AVCaptureExposureModeContinuousAutoExposure
 import platform.AVFoundation.AVCaptureExposureModeLocked
@@ -23,8 +21,6 @@ import platform.AVFoundation.AVCaptureFocusModeContinuousAutoFocus
 import platform.AVFoundation.AVCaptureFocusModeLocked
 import platform.AVFoundation.AVCaptureTorchModeOff
 import platform.AVFoundation.AVCaptureTorchModeOn
-import platform.AVFoundation.constituentDevices
-import platform.AVFoundation.deviceType
 import platform.AVFoundation.hasTorch
 import platform.AVFoundation.isAdjustingFocus
 import platform.AVFoundation.isExposureModeSupported
@@ -33,7 +29,6 @@ import platform.AVFoundation.isFocusModeSupported
 import platform.AVFoundation.isFocusPointOfInterestSupported
 import platform.AVFoundation.isTorchAvailable
 import platform.AVFoundation.isTorchModeSupported
-import platform.AVFoundation.isVirtualDevice
 import platform.AVFoundation.maxAvailableVideoZoomFactor
 import platform.AVFoundation.maxExposureTargetBias
 import platform.AVFoundation.minAvailableVideoZoomFactor
@@ -46,12 +41,8 @@ import platform.AVFoundation.setFocusPointOfInterest
 import platform.AVFoundation.setTorchMode
 import platform.AVFoundation.setVideoZoomFactor
 import platform.AVFoundation.videoZoomFactor
-import platform.AVFoundation.virtualDeviceSwitchOverVideoZoomFactors
 import platform.CoreGraphics.CGPointMake
 import platform.Foundation.NSError
-import platform.Foundation.NSNumber
-import platform.Foundation.NSOperatingSystemVersion
-import platform.Foundation.NSProcessInfo
 
 /**
  * [device]'s settings, each changed under the device's configuration lock, which AVFoundation
@@ -60,11 +51,14 @@ import platform.Foundation.NSProcessInfo
 internal class AvfDeviceSettings(
     /** The camera the session runs. */
     private val device: AVCaptureDevice,
+    /**
+     * The zoom factor at which its wide-angle lens takes over: 1 for a single lens, and for a
+     * group that starts at an ultra-wide, the wide lens's switch-over factor.
+     */
+    override val mainLensFactor: Double,
 ) : DeviceSettings {
     override val zoomFactors: ClosedFloatingPointRange<Double>
         get() = device.minAvailableVideoZoomFactor..device.maxAvailableVideoZoomFactor
-
-    override val mainLensFactor: Double = mainLensFactorOf(device)
 
     override val exposureBiases: ClosedFloatingPointRange<Float>
         get() = device.minExposureTargetBias..device.maxExposureTargetBias
@@ -200,24 +194,3 @@ private const val FOCUS_POLL_MILLIS = 16L
 
 /** How long an exposure bias takes to reach a frame, at most, on a camera that's streaming. */
 private const val EXPOSURE_FRAME_MILLIS = 1_000L
-
-/**
- * The zoom factor at which [device]'s wide-angle lens takes over: for a group that starts at an
- * ultra-wide, its first switch-over factor, and otherwise 1, the device's own widest.
- */
-private fun mainLensFactorOf(device: AVCaptureDevice): Double {
-    if (!atLeastIos13() || !device.isVirtualDevice()) return 1.0
-    val widest = device.constituentDevices.filterIsInstance<AVCaptureDevice>().firstOrNull()
-    if (widest?.deviceType != AVCaptureDeviceTypeBuiltInUltraWideCamera) return 1.0
-    return (device.virtualDeviceSwitchOverVideoZoomFactors.firstOrNull() as? NSNumber)
-        ?.doubleValue ?: 1.0
-}
-
-/** Whether this runs on iOS 13 or later, where devices group lenses. */
-private fun atLeastIos13(): Boolean =
-    NSProcessInfo.processInfo.isOperatingSystemAtLeastVersion(
-        cValue<NSOperatingSystemVersion> {
-            majorVersion = 13
-            minorVersion = 0
-            patchVersion = 0
-        })

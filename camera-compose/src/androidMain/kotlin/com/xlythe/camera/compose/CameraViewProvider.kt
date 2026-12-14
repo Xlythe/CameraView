@@ -479,7 +479,7 @@ internal class CameraViewProvider(
             microphone = { readPermission(Permission.MICROPHONE) },
         )
 
-        override val control: CameraControl = CameraViewControl(
+        override val cameraControl: CameraControl = CameraViewControl(
             view,
             isCurrent = { current === this },
             capabilitiesMayHaveChanged = { report(this) },

@@ -148,7 +148,7 @@ internal class FakeOpenedCamera(
     /** What it captures, or null for nothing. */
     override val capture: CameraCapture? = null,
     /** Its controls, or null for none. */
-    override val control: CameraControl? = null,
+    override val cameraControl: CameraControl? = null,
 ) : OpenedCamera {
     /** How many times it was closed; exactly once is right. */
     var closes = 0
