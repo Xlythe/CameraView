@@ -2265,6 +2265,13 @@ public abstract class ICameraModule {
      */
     private static final long FRAME_DETAILS_WAIT_MS = 100;
 
+    /**
+     * How long a frame's lens calibration waits for what the camera says of the frame:
+     * {@link #FRAME_DETAILS_WAIT_MS}, unless a test has lengthened it so that a busy machine
+     * never decides how the wait ends.
+     */
+    private volatile long mFrameDetailsWaitMs = FRAME_DETAILS_WAIT_MS;
+
     /** Notes the motion stream that runs now, or that none does, for the backend to ask for. */
     @MainThread
     void setMotionStream(@Nullable MotionStream stream) {
@@ -2335,7 +2342,7 @@ public abstract class ICameraModule {
             return null;
         }
         FrameCalibration.Frame frame;
-        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(FRAME_DETAILS_WAIT_MS);
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(mFrameDetailsWaitMs);
         synchronized (mFrameDetails) {
             while ((frame = frameDetails(timestampNs)) == null
                     // A camera that says nothing of its frames is not waited for, nor one that
@@ -2355,6 +2362,13 @@ public abstract class ICameraModule {
             }
         }
         return frame == null ? null : FrameCalibration.calibrate(lens, frame, width, height);
+    }
+
+    /** Sets how long a frame's lens calibration waits for what the camera says of the frame. */
+    @VisibleForTesting
+    @AnyThread
+    void setFrameDetailsWaitForTesting(long millis) {
+        mFrameDetailsWaitMs = millis;
     }
 
     /** What the camera said of a frame, by its timestamp, or null. Holds mFrameDetails. */

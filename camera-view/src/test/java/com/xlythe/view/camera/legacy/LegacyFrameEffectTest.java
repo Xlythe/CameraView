@@ -21,8 +21,10 @@ import androidx.annotation.Nullable;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.GlFrame;
+import com.xlythe.view.camera.gl.TimeLapse;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowFrameSurfaceTexture;
+import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
 import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
 import com.xlythe.view.camera.shadow.ShadowRecordingEglExt;
 import com.xlythe.view.camera.shadow.ShadowRecordingGles20;
@@ -265,6 +267,80 @@ public class LegacyFrameEffectTest {
         module.stopRecording();
     }
 
+    /**
+     * A time-lapse drawn through the renderer is kept by it: the renderer keeps one frame in every
+     * ten and stamps them a frame apart, once the recorder has started, so the recorder is told no
+     * capture rate and writes every frame it is given.
+     */
+    @Test
+    @Config(shadows = ShadowGeotaggingMediaRecorder.class)
+    public void aTimeLapseThroughTheRendererIsKeptByIt() throws Exception {
+        ShadowGeotaggingMediaRecorder.forgetEverything();
+        module.setTimeLapseSpeed(10);
+        module.setFrameRenderer(renderer);
+        open();
+
+        module.startRecording(folder.newFile("drawn-time-lapse.mp4"));
+
+        assertEquals(MediaRecorder.VideoSource.SURFACE, videoSource());
+        assertNull("the recorder writes every frame it is given",
+                ShadowGeotaggingMediaRecorder.getLastCaptureRate());
+        TimeLapse timeLapse = recordingTimeLapse();
+        assertNotNull("the renderer keeps the time-lapse's frames", timeLapse);
+        assertTrue("its schedule runs once the recorder has started",
+                ReflectionHelpers.<Boolean>getField(timeLapse, "mStarted"));
+        module.stopRecording();
+        assertNull(recordingTimeLapse());
+    }
+
+    /** Without a renderer, the recorder keeps a time-lapse's frames itself, at a capture rate. */
+    @Test
+    @Config(shadows = ShadowGeotaggingMediaRecorder.class)
+    public void withoutARendererTheRecorderKeepsATimeLapse() throws Exception {
+        ShadowGeotaggingMediaRecorder.forgetEverything();
+        module.setTimeLapseSpeed(10);
+        open();
+
+        module.startRecording(folder.newFile("direct-time-lapse.mp4"));
+
+        assertEquals(MediaRecorder.VideoSource.DEFAULT, videoSource());
+        assertEquals(LegacyCameraModule.timeLapseCaptureRate(30, 10),
+                ShadowGeotaggingMediaRecorder.getLastCaptureRate(), 1e-9);
+        assertNull(recordingTimeLapse());
+        module.stopRecording();
+    }
+
+    /**
+     * A time-lapse drawn through the renderer pauses its schedule rather than the recorder, which
+     * would take the time paused off the frames after it on the scale they were taken at.
+     */
+    @Test
+    @Config(sdk = 37, shadows = ShadowGeotaggingMediaRecorder.class)
+    public void aTimeLapseThroughTheRendererPausesItsSchedule() throws Exception {
+        ShadowGeotaggingMediaRecorder.forgetEverything();
+        module.setTimeLapseSpeed(10);
+        module.setFrameRenderer(renderer);
+        open();
+        module.startRecording(folder.newFile("paused-time-lapse.mp4"));
+        ShadowGeotaggingMediaRecorder recorder =
+                Shadow.extract(ShadowGeotaggingMediaRecorder.getLastRecorder());
+        TimeLapse timeLapse = recordingTimeLapse();
+        assertNotNull(timeLapse);
+
+        module.pauseRecording();
+
+        assertTrue(module.isRecordingPaused());
+        assertEquals("the recorder runs on", 0, recorder.getPauseCount());
+        assertTrue(ReflectionHelpers.<Boolean>getField(timeLapse, "mPaused"));
+
+        module.resumeRecording();
+
+        assertFalse(module.isRecordingPaused());
+        assertEquals(0, recorder.getResumeCount());
+        assertFalse(ReflectionHelpers.<Boolean>getField(timeLapse, "mPaused"));
+        module.stopRecording();
+    }
+
     /** A renderer set during a recording moves a lone camera once the recording ends. */
     @Test
     public void aRendererSetDuringARecordingWaitsForItToEnd() throws Exception {
@@ -319,6 +395,12 @@ public class LegacyFrameEffectTest {
     /** Whether the camera was handed to a recorder. */
     private boolean isUnlocked() {
         return !Shadows.shadowOf(camera()).isLocked();
+    }
+
+    /** The time-lapse the renderer keeps the recording's frames by, or null for none. */
+    @Nullable
+    private TimeLapse recordingTimeLapse() {
+        return ReflectionHelpers.getField(module, "mRecordingTimeLapse");
     }
 
     /** The video source the running recorder was given. */

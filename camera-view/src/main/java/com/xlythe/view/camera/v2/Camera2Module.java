@@ -35,6 +35,7 @@ import android.os.Looper;
 import android.os.Parcelable;
 import android.util.DisplayMetrics;
 import android.util.Log;
+import android.util.Pair;
 import android.util.Range;
 import android.util.Rational;
 import android.util.Size;
@@ -264,7 +265,7 @@ public class Camera2Module extends ICameraModule {
         ImageReader probeReader = null;
         try {
             Size stillSize = largestStillSize(
-                    mCameraManager.getCameraCharacteristics(getActiveCamera()));
+                    characteristicsOf(getActiveCamera()));
             if (stillSize == null) {
                 return false;
             }
@@ -329,7 +330,7 @@ public class Camera2Module extends ICameraModule {
         }
         try {
             return maximumResolutionMap(
-                    mCameraManager.getCameraCharacteristics(getActiveCamera()));
+                    characteristicsOf(getActiveCamera()));
         } catch (CameraAccessException | RuntimeException error) {
             if (DEBUG) Log.d(TAG, "Camera cannot report its unbinned sizes", error);
             return null;
@@ -376,7 +377,7 @@ public class Camera2Module extends ICameraModule {
         }
         try {
             CameraCharacteristics characteristics =
-                    mCameraManager.getCameraCharacteristics(getActiveCamera());
+                    characteristicsOf(getActiveCamera());
             return scaleRegion(region,
                     characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE),
                     characteristics.get(
@@ -1123,6 +1124,14 @@ public class Camera2Module extends ICameraModule {
     private CameraDevice mSettledDevice;
 
     /**
+     * The open device and its characteristics, read once as it opened: each read is a binder
+     * call, and a session swap makes several. Kept as a pair, so a thread that sees a new device
+     * never gets the characteristics of the one before.
+     */
+    @Nullable
+    private volatile Pair<CameraDevice, CameraCharacteristics> mOpenedCharacteristics;
+
+    /**
      * The zoom, as a ratio in the camera's own terms. Held to the active camera's range, and
      * written into every session's requests, so it survives a session change, a lens switch and a
      * reopen.
@@ -1294,6 +1303,8 @@ public class Camera2Module extends ICameraModule {
 
                 mBusyRetry.cancel();
                 mCameraDevice = cameraDevice;
+                mOpenedCharacteristics =
+                        Pair.create(cameraDevice, characteristicsOf(cameraDevice));
                 Session reopenedFor = mSessionAfterReopen;
                 mSessionAfterReopen = null;
                 setSession(reopenedFor != null ? reopenedFor : createIdleSession());
@@ -1568,7 +1579,7 @@ public class Camera2Module extends ICameraModule {
             mRegisteringSession = session;
             // A lens picked streams the sizes it lists, which can differ from its camera's.
             CameraLens lens = activeLens();
-            CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(
+            CameraCharacteristics characteristics = characteristicsOf(
                     lens == null ? getActiveCamera() : lens.getPhysicalCameraId());
             StreamConfigurationMap map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             if (map == null) {
@@ -2546,7 +2557,23 @@ public class Camera2Module extends ICameraModule {
                 && !Camera2Quirks.ABORT_CAPTURES_CRASHES.matches(characteristics);
     }
 
-    /** A device's characteristics, or null when they cannot be read. */
+    /**
+     * A camera's characteristics: the open device's as they were read when it opened, any other
+     * camera's from the camera service, which answers each read with a binder call.
+     */
+    @AnyThread
+    @NonNull
+    private CameraCharacteristics characteristicsOf(@NonNull String cameraId)
+            throws CameraAccessException {
+        Pair<CameraDevice, CameraCharacteristics> opened = mOpenedCharacteristics;
+        if (opened != null && opened.second != null && opened.first == mCameraDevice
+                && opened.first.getId().equals(cameraId)) {
+            return opened.second;
+        }
+        return mCameraManager.getCameraCharacteristics(cameraId);
+    }
+
+    /** A device's characteristics read from the camera service, or null when they cannot be. */
     @AnyThread
     @Nullable
     private CameraCharacteristics characteristicsOf(@NonNull CameraDevice device) {
@@ -2866,7 +2893,7 @@ public class Camera2Module extends ICameraModule {
             return true;
         }
         try {
-            Integer facing = mCameraManager.getCameraCharacteristics(getActiveCamera())
+            Integer facing = characteristicsOf(getActiveCamera())
                     .get(CameraCharacteristics.LENS_FACING);
             return facing == null || facing != CameraCharacteristics.LENS_FACING_EXTERNAL;
         } catch (CameraAccessException | RuntimeException e) {
@@ -2921,7 +2948,7 @@ public class Camera2Module extends ICameraModule {
     @Override
     public CameraView.LensFacing getLensFacing() {
         try {
-            Integer facing = mCameraManager.getCameraCharacteristics(getActiveCamera())
+            Integer facing = characteristicsOf(getActiveCamera())
                     .get(CameraCharacteristics.LENS_FACING);
             if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
                 return CameraView.LensFacing.FRONT;
@@ -3446,9 +3473,9 @@ public class Camera2Module extends ICameraModule {
         }
         try {
             CameraCharacteristics logical =
-                    mCameraManager.getCameraCharacteristics(getActiveCamera());
+                    characteristicsOf(getActiveCamera());
             CameraCharacteristics physical =
-                    mCameraManager.getCameraCharacteristics(physicalCameraId);
+                    characteristicsOf(physicalCameraId);
             float stop = ZoomMath.lensStop(defaultFocalLength(physical), sensorWidth(physical),
                     defaultFocalLength(logical), sensorWidth(logical));
             // A lens that publishes no optics sits at 0, which counts too.
@@ -3516,7 +3543,7 @@ public class Camera2Module extends ICameraModule {
             return sessionRange;
         }
         try {
-            return zoomRange(mCameraManager.getCameraCharacteristics(getActiveCamera()));
+            return zoomRange(characteristicsOf(getActiveCamera()));
         } catch (CameraAccessException | RuntimeException e) {
             if (DEBUG) Log.d(TAG, "Camera cannot report its zoom range", e);
             return new Range<>(1f, 1f);
@@ -3571,7 +3598,7 @@ public class Camera2Module extends ICameraModule {
             return;
         }
         CameraCharacteristics characteristics =
-                mCameraManager.getCameraCharacteristics(getActiveCamera());
+                characteristicsOf(getActiveCamera());
         // The ratio means the same whether the camera zooms by ratio or by a centred crop, so
         // that is what a renderer projects with either way.
         mLensGeometry.setZoomRatio(mZoomRatio);
@@ -3636,7 +3663,7 @@ public class Camera2Module extends ICameraModule {
     @Override
     public boolean hasFlash() {
         try {
-            CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(getActiveCamera());
+            CameraCharacteristics characteristics = characteristicsOf(getActiveCamera());
             Boolean hasFlash = (characteristics.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
             if (hasFlash == null) {
                 return false;
@@ -3658,7 +3685,7 @@ public class Camera2Module extends ICameraModule {
             return false;
         }
         try {
-            return mCameraManager.getCameraCharacteristics(getActiveCamera())
+            return characteristicsOf(getActiveCamera())
                     .getAvailableCaptureRequestKeys().contains(CaptureRequest.CONTROL_ENABLE_ZSL);
         } catch (CameraAccessException | RuntimeException e) {
             Log.w(TAG, "Failed to ask whether the camera has zero shutter lag", e);
@@ -4605,7 +4632,7 @@ public class Camera2Module extends ICameraModule {
     private float fieldOfView(boolean horizontal) {
         try {
             CameraCharacteristics characteristics =
-                    mCameraManager.getCameraCharacteristics(getActiveCamera());
+                    characteristicsOf(getActiveCamera());
             float[] focalLengths =
                     characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
             // The first focal length, not the shortest: a zoom ratio of one means the lens the
@@ -4704,7 +4731,7 @@ public class Camera2Module extends ICameraModule {
             return false;
         }
         try {
-            return listsColorSpace(mCameraManager.getCameraCharacteristics(getActiveCamera())
+            return listsColorSpace(characteristicsOf(getActiveCamera())
                             .get(CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES),
                     colorSpace, ImageFormat.JPEG);
         } catch (CameraAccessException | RuntimeException error) {
@@ -4789,7 +4816,7 @@ public class Camera2Module extends ICameraModule {
         }
         try {
             return writesUltraHdr(
-                    mCameraManager.getCameraCharacteristics(getActiveCamera()), getColorSpace());
+                    characteristicsOf(getActiveCamera()), getColorSpace());
         } catch (CameraAccessException | RuntimeException error) {
             if (DEBUG) Log.d(TAG, "Camera cannot report whether it writes Ultra HDR", error);
             return false;
@@ -4936,7 +4963,7 @@ public class Camera2Module extends ICameraModule {
     @Nullable
     CameraCharacteristics getCameraCharacteristics() {
         try {
-            return mCameraManager.getCameraCharacteristics(getActiveCamera());
+            return characteristicsOf(getActiveCamera());
         } catch (CameraAccessException | RuntimeException error) {
             if (DEBUG) Log.d(TAG, "Camera cannot report its characteristics", error);
             return null;
@@ -5148,7 +5175,7 @@ public class Camera2Module extends ICameraModule {
             if (mMotionPhotoRefusals.contains(cameraId)) {
                 return false;
             }
-            Integer level = mCameraManager.getCameraCharacteristics(cameraId)
+            Integer level = characteristicsOf(cameraId)
                     .get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
             return level != null
                     && level != CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY;
@@ -5304,7 +5331,7 @@ public class Camera2Module extends ICameraModule {
     boolean isRecordingSnapshotSupported() {
         try {
             CameraCharacteristics characteristics =
-                    mCameraManager.getCameraCharacteristics(getActiveCamera());
+                    characteristicsOf(getActiveCamera());
             Integer level =
                     characteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
             return level != null
@@ -5352,7 +5379,7 @@ public class Camera2Module extends ICameraModule {
     private Integer faceDetectMode() {
         try {
             CameraCharacteristics characteristics =
-                    mCameraManager.getCameraCharacteristics(getActiveCamera());
+                    characteristicsOf(getActiveCamera());
             int[] modes = characteristics.get(
                     CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES);
             Integer maxFaces =
@@ -5403,7 +5430,7 @@ public class Camera2Module extends ICameraModule {
         }
         try {
             CameraCharacteristics characteristics =
-                    mCameraManager.getCameraCharacteristics(getActiveCamera());
+                    characteristicsOf(getActiveCamera());
             Integer focusRegions =
                     characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
             Integer exposureRegions =
@@ -5430,7 +5457,7 @@ public class Camera2Module extends ICameraModule {
         try {
             MeteringRectangle region = null;
             if (area != null) {
-                Rect activeArray = mCameraManager.getCameraCharacteristics(getActiveCamera())
+                Rect activeArray = characteristicsOf(getActiveCamera())
                         .get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
                 if (activeArray == null) {
                     return;
@@ -5561,7 +5588,7 @@ public class Camera2Module extends ICameraModule {
     @Nullable
     private Rect activeArraySize() {
         try {
-            return mCameraManager.getCameraCharacteristics(getActiveCamera())
+            return characteristicsOf(getActiveCamera())
                     .get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
         } catch (CameraAccessException | RuntimeException error) {
             if (DEBUG) Log.d(TAG, "Camera cannot report its active array", error);
@@ -6071,7 +6098,7 @@ public class Camera2Module extends ICameraModule {
         for (String cameraId : cameraIds) {
             try {
                 if (lensFacing != null) {
-                    Integer facing = mCameraManager.getCameraCharacteristics(cameraId)
+                    Integer facing = characteristicsOf(cameraId)
                             .get(CameraCharacteristics.LENS_FACING);
                     if (facing == null || !facing.equals(lensFacing)) {
                         continue;
@@ -6102,7 +6129,7 @@ public class Camera2Module extends ICameraModule {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN) {
             return 0;
         }
-        Integer deviceType = mCameraManager.getCameraCharacteristics(cameraId)
+        Integer deviceType = characteristicsOf(cameraId)
                 .get(CameraCharacteristics.INFO_DEVICE_TYPE);
         if (deviceType == null) {
             return 1;
@@ -6128,32 +6155,32 @@ public class Camera2Module extends ICameraModule {
     }
 
     private boolean supportsFocus(String cameraId) throws CameraAccessException {
-        CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(cameraId);
+        CameraCharacteristics characteristics = characteristicsOf(cameraId);
         Integer maxRegions = characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
         return maxRegions != null && maxRegions >= 1;
     }
 
     /** Whether this camera's auto-exposure takes a region to meter. */
     private boolean supportsMetering(String cameraId) throws CameraAccessException {
-        CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(cameraId);
+        CameraCharacteristics characteristics = characteristicsOf(cameraId);
         Integer maxRegions = characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE);
         return maxRegions != null && maxRegions >= 1;
     }
 
     private boolean isFrontFacing(String cameraId) throws CameraAccessException {
-        CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(cameraId);
+        CameraCharacteristics characteristics = characteristicsOf(cameraId);
         Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
         return facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT;
     }
 
     private boolean isBackFacing(String cameraId) throws CameraAccessException {
-        CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(cameraId);
+        CameraCharacteristics characteristics = characteristicsOf(cameraId);
         Integer facing = characteristics.get(CameraCharacteristics.LENS_FACING);
         return facing != null && facing == CameraCharacteristics.LENS_FACING_BACK;
     }
 
     private int getSensorOrientation(String cameraId) throws CameraAccessException {
-        CameraCharacteristics characteristics = mCameraManager.getCameraCharacteristics(cameraId);
+        CameraCharacteristics characteristics = characteristicsOf(cameraId);
         Integer orientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
         return orientation == null ? 0 : orientation;
     }
