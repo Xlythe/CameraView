@@ -8,6 +8,7 @@ and what each platform is to support.
 
 - [The Android baseline](#the-android-baseline)
 - [The shared module](#the-shared-module)
+- [Desktop runtime](#desktop-runtime)
 - [The Compose API today](#the-compose-api-today)
 - [Capability matrix](#capability-matrix)
 
@@ -74,9 +75,8 @@ need.
 ### The desktop media runtime
 On macOS, Windows and Linux, the camera captures, converts, encodes and muxes through
 [GStreamer](https://gstreamer.freedesktop.org) 1.x, which the module calls through JNA. GStreamer
-1.24 is the oldest it accepts; 1.28.9 is the release tested on macOS and Windows. The library
-ships no part of GStreamer: a Linux app uses the system's, and a macOS or Windows app bundles
-GStreamer's own build or asks the user to install it.
+1.24 is the oldest it accepts; 1.28.9 is the release tested on macOS and Windows.
+[Desktop runtime](#desktop-runtime) says who provides it.
 
 It looks for the runtime in these places, in order:
 
@@ -122,6 +122,18 @@ A macOS app's `Info.plist` needs `NSCameraUsageDescription` and `NSMicrophoneUsa
 macOS asks for access the first time GStreamer opens the camera or microphone, and it shows the
 app's own description. On JDK 24 and newer, JNA's native calls print a warning, which a later JDK
 turns into an error, unless the app's JVM arguments include `--enable-native-access=ALL-UNNAMED`.
+
+
+Desktop runtime
+---------------
+The library ships no GStreamer binaries and publishes none to Maven. The app provides GStreamer:
+
+- **Linux:** the distribution's GStreamer, or the Flatpak runtime's.
+- **macOS and Windows:** the app bundles GStreamer's own LGPL build and signs what it bundles.
+- **Encoders:** the app chooses the encoder plugins it ships or depends on, and is responsible
+  for the codec patent licensing they need. For example, H.264 on Linux: distributions build
+  OpenH264 themselves, and Cisco's H.264 patent licence covers only the binaries Cisco
+  distributes.
 
 
 The Compose API today
