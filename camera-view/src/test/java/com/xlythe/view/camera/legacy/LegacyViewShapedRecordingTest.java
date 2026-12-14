@@ -145,9 +145,12 @@ public class LegacyViewShapedRecordingTest {
         assertEquals(recorded, said());
     }
 
-    /** Where GL cuts a recording to the view, the size said is the cut. */
+    /**
+     * Where GL cuts a recording to the view, the size said is the camera's, before the cut, as
+     * every backend says it: the cut follows the view, and the size names the quality.
+     */
     @Test
-    public void whereGlCutsARecordingTheSizeSaidIsTheCut() throws Exception {
+    public void whereGlCutsARecordingTheSizeSaidIsTheCamerasBeforeTheCut() throws Exception {
         ReflectionHelpers.setField(module, "mGlUnavailable", false);
         listVideoSizes(BACK, null);
         listPreviewSizes(BACK, 1920, 1080, 2400, 1080, 1280, 720);
@@ -155,7 +158,7 @@ public class LegacyViewShapedRecordingTest {
         String recorded = record();
 
         assertEquals("1920x864", recorded);
-        assertEquals(recorded, said());
+        assertEquals("1920x1080", said());
     }
 
     /** A recording through a tall view, held upright, is the view's shape on the back camera. */
