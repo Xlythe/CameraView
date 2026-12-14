@@ -124,8 +124,9 @@ internal class FakeOpen(
         format: CameraFormat = this.format ?: camera.formats.first(),
         capabilities: CameraCapabilities = FakeCameraProvider.PHONE_CAPABILITIES,
         preview: CameraPreview? = null,
+        capture: CameraCapture? = null,
     ): FakeOpenedCamera =
-        FakeOpenedCamera(preview).also { callback.onOpened(it, format, capabilities) }
+        FakeOpenedCamera(preview, capture).also { callback.onOpened(it, format, capabilities) }
 
     /** Fails the open, or the open camera. */
     fun fail(failure: CameraFailure) = callback.onFailed(failure)
@@ -135,6 +136,8 @@ internal class FakeOpen(
 internal class FakeOpenedCamera(
     /** What it streams, or null for nothing. */
     override val preview: CameraPreview? = null,
+    /** What it captures, or null for nothing. */
+    override val capture: CameraCapture? = null,
 ) : OpenedCamera {
     /** How many times it was closed; exactly once is right. */
     var closes = 0
