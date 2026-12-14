@@ -40,6 +40,7 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.DrawnPictures;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.Face;
+import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.LensGeometry;
 import com.xlythe.view.camera.MeteringAreas;
@@ -318,6 +319,12 @@ public class LegacyCameraModule extends ICameraModule {
 
     /** The surfaces handed out for streaming, each with the holder that feeds it. */
     private final Map<VideoRecorder.SurfaceProvider, LegacySurfaceHolder> mSurfaceProviders = new ArrayMap<>();
+
+    /**
+     * The frame streams fed from the preview callback, each by a {@code LegacyFrameFeed}, held as
+     * Objects so this class loads below API 23. Main thread only.
+     */
+    private final Map<VideoRecorder.SurfaceProvider, Object> mFrameFeeds = new ArrayMap<>();
 
     /**
      * Runs work on the main thread: the wait for a burst's next preview frame, and each retry of a
@@ -3978,15 +3985,24 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
-     * False: this backend paints frames onto a surface rather than handing them over.
+     * False: this backend has no analysis surface to hand out.
      *
-     * <p>An analyzer reads YUV planes from an ImageReader surface. The old Camera API delivers
-     * preview bytes to a callback, which {@link #attachSurface} draws through a Canvas, and a
-     * surface that only accepts pixels cannot be read back.</p>
+     * <p>The old Camera API delivers preview bytes to a callback, which the library's own readers
+     * take as they are. An app's frame stream is fed from the same callback instead, as
+     * {@link #isFrameStreamSupported} says.</p>
      */
     @Override
     public boolean isFrameAnalysisSupported() {
         return false;
+    }
+
+    /**
+     * YUV frames from API 23, where an ImageWriter can write each preview frame into a stream's
+     * reader. The library's own readers keep taking the callback's bytes, which costs no copy.
+     */
+    @Override
+    public boolean isFrameStreamSupported(@NonNull FrameStream.Params params) {
+        return Build.VERSION.SDK_INT >= 23 && params.getImageFormat() == ImageFormat.YUV_420_888;
     }
 
     /**
@@ -3996,6 +4012,16 @@ public class LegacyCameraModule extends ICameraModule {
     @RequiresApi(18)
     @Override
     protected void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+        if (Build.VERSION.SDK_INT >= 23
+                && surfaceProvider instanceof FrameStream.FrameSurfaceProvider) {
+            // A frame stream reads YUV, which a canvas can't paint: its frames are written in.
+            if (!mFrameFeeds.containsKey(surfaceProvider)) {
+                mFrameFeeds.put(surfaceProvider,
+                        new LegacyFrameFeed((FrameStream.FrameSurfaceProvider) surfaceProvider));
+                installPreviewCallback();
+            }
+            return;
+        }
         if (!mSurfaceProviders.containsKey(surfaceProvider)) {
             mSurfaceProviders.put(surfaceProvider, null);
         }
@@ -4008,6 +4034,10 @@ public class LegacyCameraModule extends ICameraModule {
     @RequiresApi(18)
     @Override
     protected void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
+        if (mFrameFeeds.containsKey(surfaceProvider)) {
+            detachSurface(surfaceProvider, () -> {});
+            return;
+        }
         boolean attached = mSurfaceProviders.containsKey(surfaceProvider);
         LegacySurfaceHolder surfaceHolder = mSurfaceProviders.remove(surfaceProvider);
         if (surfaceHolder != null) {
@@ -4017,6 +4047,20 @@ public class LegacyCameraModule extends ICameraModule {
             mStreamCallback = null;
             installPreviewCallback();
         }
+    }
+
+    /** Lets a frame stream close its surface only once its feed has stopped writing there. */
+    @MainThread
+    @Override
+    protected void detachSurface(@NonNull VideoRecorder.SurfaceProvider surfaceProvider,
+            @NonNull Runnable released) {
+        Object feed = mFrameFeeds.remove(surfaceProvider);
+        if (feed == null || Build.VERSION.SDK_INT < 23) {
+            super.detachSurface(surfaceProvider, released);
+            return;
+        }
+        installPreviewCallback();
+        ((LegacyFrameFeed) feed).close(released);
     }
 
     /**
@@ -4134,10 +4178,12 @@ public class LegacyCameraModule extends ICameraModule {
         }
         Camera.PreviewCallback stream = mStreamCallback;
         PreviewFrameListener frames = mPreviewFrameListener;
+        List<Object> feeds = new ArrayList<>(mFrameFeeds.values());
         // A stream takes the clip's place, as it does on every other backend.
         Object motion = Build.VERSION.SDK_INT >= 21 && size != null && stream == null
                 ? getMotionPhotoRecorder() : null;
-        if (stream == null && (frames == null || size == null) && motion == null) {
+        if (stream == null && (frames == null || size == null) && motion == null
+                && (feeds.isEmpty() || size == null)) {
             camera.setPreviewCallback(null);
             return;
         }
@@ -4160,6 +4206,12 @@ public class LegacyCameraModule extends ICameraModule {
             }
             if (stream != null) {
                 stream.onPreviewFrame(data, source);
+            }
+            if (size != null && data != null && Build.VERSION.SDK_INT >= 23) {
+                for (Object feed : feeds) {
+                    ((LegacyFrameFeed) feed).onPreviewFrame(
+                            data, size.width, size.height, rotation, frontFacing);
+                }
             }
         });
     }

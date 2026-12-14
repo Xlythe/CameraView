@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.v2;
 
 import android.Manifest;
+import android.content.pm.PackageManager;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.ColorSpace;
@@ -93,6 +94,7 @@ import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.Nullable;
 import androidx.annotation.RequiresPermission;
+import androidx.core.content.ContextCompat;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.UiThread;
 
@@ -1144,6 +1146,21 @@ public class Camera2Module extends ICameraModule {
     private boolean mIsOpen = false;
 
     /**
+     * Whether a device has opened since the camera was asked to open. One closed while the camera
+     * is still wanted, by a lens switch, a reopen for a session or a recovery from a failure, is
+     * a camera reopening rather than one still coming up. Main thread.
+     */
+    private boolean mHasOpened;
+
+    /**
+     * Starts the recording asked for while the camera reopens, once it is open again, or null.
+     * The view says the camera is open all the while, so a caller has nothing to wait for (#703).
+     * Main thread.
+     */
+    @Nullable
+    private Runnable mHeldRecording;
+
+    /**
      * If true, the preview should be paused.
      */
     private boolean mIsPaused = false;
@@ -1303,11 +1320,17 @@ public class Camera2Module extends ICameraModule {
 
                 mBusyRetry.cancel();
                 mCameraDevice = cameraDevice;
+                mHasOpened = true;
                 mOpenedCharacteristics =
                         Pair.create(cameraDevice, characteristicsOf(cameraDevice));
                 Session reopenedFor = mSessionAfterReopen;
                 mSessionAfterReopen = null;
-                setSession(reopenedFor != null ? reopenedFor : createIdleSession());
+                if (reopenedFor != null) {
+                    setSession(reopenedFor);
+                    takeHeldRecording();
+                } else if (!takeHeldRecording()) {
+                    setSession(createIdleSession());
+                }
             }
 
             @Override
@@ -1378,6 +1401,7 @@ public class Camera2Module extends ICameraModule {
     @MainThread
     private void failToOpen(@NonNull Exception error) {
         mIsOpen = false;
+        failHeldRecording("The camera did not open again");
         mBusyRetry.cancel();
         closeCameraResources();
         letCameraGo();
@@ -1442,6 +1466,7 @@ public class Camera2Module extends ICameraModule {
             closeCameraResources(error);
             if (!retryWhileBusy()) {
                 mIsOpen = false;
+                failHeldRecording("The camera did not open again");
                 letCameraGo();
                 onCameraError(new IllegalStateException(message, error));
             }
@@ -1460,6 +1485,7 @@ public class Camera2Module extends ICameraModule {
             });
         } else if (mIsOpen) {
             mIsOpen = false;
+            failHeldRecording("The camera did not open again");
             letCameraGo();
             onCameraError(new IllegalStateException(message, error));
         }
@@ -2770,6 +2796,7 @@ public class Camera2Module extends ICameraModule {
         }
         closeCameraResources();
         mIsOpen = true;
+        mHasOpened = false;
         mReopenAttempts = 0;
         mBusyRetry.cancel();
         mPendingOpenGeneration = 0;
@@ -2829,6 +2856,8 @@ public class Camera2Module extends ICameraModule {
             effect.stop();
         }
         mIsOpen = false;
+        mHasOpened = false;
+        failHeldRecording("The camera closed before it was open again");
         mReopenAttempts = 0;
         mBusyRetry.cancel();
         mPendingOpenGeneration = 0;
@@ -5047,6 +5076,42 @@ public class Camera2Module extends ICameraModule {
                 && (mRegisteringSession != null || mNextSession != null);
     }
 
+    /**
+     * Whether the camera has closed and is opening again while it is still wanted, as a lens
+     * switch leaves it. A picture asked for meanwhile waits for the session the camera opens
+     * with, and a recording for the camera.
+     */
+    @MainThread
+    private boolean isReopening() {
+        return mIsOpen && mCameraDevice == null && mHasOpened;
+    }
+
+    /**
+     * Starts the recording asked for while the camera reopened, if there was one, now that it is
+     * open again.
+     *
+     * @return whether a recording started, which brings its own session
+     */
+    @MainThread
+    private boolean takeHeldRecording() {
+        Runnable held = mHeldRecording;
+        if (held == null) {
+            return false;
+        }
+        mHeldRecording = null;
+        held.run();
+        return mIsRecording;
+    }
+
+    /** Fails the recording asked for while the camera reopened, for a camera that won't now. */
+    @MainThread
+    private void failHeldRecording(@NonNull String reason) {
+        if (mHeldRecording != null) {
+            mHeldRecording = null;
+            onVideoFailed(new CameraError.Cancelled(reason));
+        }
+    }
+
     /** Takes the picture that was waiting for this session, if there was one. */
     private void capturePendingPicture() {
         File file = mPendingPictureFile;
@@ -5688,7 +5753,7 @@ public class Camera2Module extends ICameraModule {
         // picture on the next line arrives before the session that can honour it exists. It waits
         // rather than failing for a reason the caller cannot see, as it does for any session on
         // its way, such as one rebuilt for a stream coming or going.
-        if (mAwaitingStillSession || isSessionComing()) {
+        if (mAwaitingStillSession || isSessionComing() || isReopening()) {
             awaitSessionThenCapture(file);
             return;
         }
@@ -5713,7 +5778,7 @@ public class Camera2Module extends ICameraModule {
     @Override
     protected void startBurst(@NonNull Burst burst) {
         // A burst waits for the session a new format needs, as takePicture does.
-        if ((mAwaitingStillSession || isSessionComing())
+        if ((mAwaitingStillSession || isSessionComing() || isReopening())
                 && mPendingBurst == null && mPendingPictureFile == null) {
             awaitSessionThenBurst(burst);
             return;
@@ -5745,12 +5810,27 @@ public class Camera2Module extends ICameraModule {
         if (file == null) {
             throw new IllegalArgumentException("Video destination cannot be null");
         }
-        if (mCameraDevice == null || !mIsOpen) {
-            onVideoFailed(notOpenError("The camera is not open to record"));
+        if (mIsRecording || mHeldRecording != null) {
+            Log.w(TAG, "Ignoring duplicate Camera2 recording request");
             return;
         }
-        if (mIsRecording) {
-            Log.w(TAG, "Ignoring duplicate Camera2 recording request");
+        if (isReopening()) {
+            // Made here, under this method's microphone requirement, so the later start needs no
+            // other. Should the permission be gone by the time the camera is open, the recording
+            // fails as one asked for without it does.
+            mHeldRecording = () -> {
+                if (ContextCompat.checkSelfPermission(getContext(),
+                        Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    onVideoFailed(new CameraError.PermissionDenied(
+                            Manifest.permission.RECORD_AUDIO));
+                    return;
+                }
+                startRecording(file);
+            };
+            return;
+        }
+        if (mCameraDevice == null || !mIsOpen) {
+            onVideoFailed(notOpenError("The camera is not open to record"));
             return;
         }
 
@@ -5818,15 +5898,25 @@ public class Camera2Module extends ICameraModule {
 
     @Override
     public void stopRecording() {
+        if (mHeldRecording != null) {
+            mHeldRecording = null;
+            onVideoFailed(new CameraError.Cancelled(
+                    "The recording was stopped before the camera was open again"));
+            return;
+        }
         mIsRecording = false;
         mRecordingPaused = false;
         expectPreviewTransition();
         setSession(createIdleSession());
     }
 
+    /**
+     * Whether a recording runs, or waits for the camera to reopen, as one asked of the other
+     * backends counts from when it is asked for.
+     */
     @Override
     public boolean isRecording() {
-        return mIsRecording;
+        return mIsRecording || mHeldRecording != null;
     }
 
     /**
