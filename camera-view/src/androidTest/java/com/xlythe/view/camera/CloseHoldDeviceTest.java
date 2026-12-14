@@ -10,6 +10,7 @@ import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -32,6 +33,9 @@ import org.junit.rules.TestRule;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
+import java.io.BufferedReader;
+import java.io.FileReader;
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
@@ -63,7 +67,9 @@ public final class CloseHoldDeviceTest {
 
     /**
      * The longest a close may hold the main thread: well under the few hundred milliseconds the
-     * camera service takes to let a camera go.
+     * camera service takes to let a camera go. The time the main thread spent ready to run but
+     * waiting for a CPU is left out: a loaded device adds that to any work, and it says nothing
+     * of what close() waits for.
      */
     private static final long MAX_HOLD_MILLIS = 100;
 
@@ -114,13 +120,18 @@ public final class CloseHoldDeviceTest {
                      ActivityScenario.launch(CameraTestActivity.class)) {
             CameraView camera = cameraOf(scenario);
             long[] holds = new long[ROUNDS];
+            long[] cpuWaits = new long[ROUNDS];
             for (int round = 0; round < ROUNDS; round++) {
                 open(camera, () -> camera.open());
+                int index = round;
                 holds[round] = onMain(() -> {
+                    long waitedBefore = cpuWaitNanos();
                     long start = SystemClock.elapsedRealtimeNanos();
                     camera.close();
-                    return TimeUnit.NANOSECONDS.toMillis(
-                            SystemClock.elapsedRealtimeNanos() - start);
+                    long held = SystemClock.elapsedRealtimeNanos() - start;
+                    long waited = cpuWaitNanos() - waitedBefore;
+                    cpuWaits[index] = TimeUnit.NANOSECONDS.toMillis(waited);
+                    return TimeUnit.NANOSECONDS.toMillis(held - waited);
                 });
             }
             long longest = 0;
@@ -128,7 +139,7 @@ public final class CloseHoldDeviceTest {
                 longest = Math.max(longest, hold);
             }
             Log.i(TAG, backend + " close() held the main thread for " + Arrays.toString(holds)
-                    + " ms");
+                    + " ms, and waited " + Arrays.toString(cpuWaits) + " ms more for a CPU");
             assertTrue(backend + " close() held the main thread for " + Arrays.toString(holds)
                     + " ms", longest < MAX_HOLD_MILLIS);
         }
@@ -236,6 +247,21 @@ public final class CloseHoldDeviceTest {
             }
         } finally {
             manager.unregisterAvailabilityCallback(callback);
+        }
+    }
+
+    /**
+     * How long the calling thread has spent ready to run but waiting for a CPU, from the kernel's
+     * scheduler stats, or 0 where the kernel keeps none, in which case a hold is all of its time.
+     */
+    private static long cpuWaitNanos() {
+        String path = "/proc/self/task/" + Process.myTid() + "/schedstat";
+        try (BufferedReader reader = new BufferedReader(new FileReader(path))) {
+            String line = reader.readLine();
+            String[] fields = line == null ? new String[0] : line.trim().split("\\s+");
+            return fields.length > 1 ? Long.parseLong(fields[1]) : 0;
+        } catch (IOException | NumberFormatException e) {
+            return 0;
         }
     }
 
