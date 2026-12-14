@@ -3190,8 +3190,8 @@ public abstract class ICameraModule {
 
     /**
      * Whether the recording just made from the user-facing lens is written mirrored, as its
-     * preview shows it. False where its frames could not be flipped, which leaves the
-     * confirmation to flip it for display.
+     * preview shows it. False where its frames could not be flipped, and the file plays
+     * unmirrored.
      */
     public boolean isFrontVideoMirrored() {
         return false;
