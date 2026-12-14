@@ -6,6 +6,7 @@ import com.xlythe.camera.compose.FakeCameraProvider.Companion.PHONE_CAPABILITIES
 import com.xlythe.camera.compose.MediaFixtures.JPEG
 import com.xlythe.camera.compose.MediaFixtures.MP4
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -562,6 +563,43 @@ class CaptureTest {
         // The camera records again.
         record(session, capture, file("next.mp4")).stop()
         assertEquals(listOf("next.mp4"), namesIn(folder))
+    }
+
+    @Test
+    fun theCameraIsFreeAsSoonAsACallerHearsARecordingEnded() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val capture = FakeCapture()
+        openWith(session, provider, capture)
+        val stopped = record(session, capture, file("stopped.mp4"))
+        capture.recordings.last().record(MP4)
+
+        // A caller resumed at once, as one on another thread may be, asks straight away.
+        val afterStop = async(Dispatchers.Unconfined) {
+            stopped.stop()
+            session.startRecording(file("cancelled.mp4"))
+        }
+        runCurrent()
+        capture.recordings.last().begin()
+        runCurrent()
+        val cancelled = afterStop.getCompleted()
+        capture.recordings.last().record(MP4)
+
+        val afterCancel = async(Dispatchers.Unconfined) {
+            cancelled.cancel()
+            runCatching { cancelled.await() }
+            session.startRecording(file("last.mp4"))
+        }
+        runCurrent()
+        capture.recordings.last().begin()
+        runCurrent()
+        val last = afterCancel.getCompleted()
+        assertEquals(RecordingState.RECORDING, last.state.value)
+        capture.recordings.last().record(MP4)
+        val ended = async { last.stop() }
+        runCurrent()
+        ended.getCompleted()
+        assertEquals(listOf("last.mp4", "stopped.mp4"), namesIn(folder).sorted())
     }
 
     @Test

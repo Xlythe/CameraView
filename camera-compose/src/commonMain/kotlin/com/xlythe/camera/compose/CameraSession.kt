@@ -246,7 +246,7 @@ public class CameraSession internal constructor(
         val capture = acquire(request)
         val control = RecordingControl(timeSource, io) { pauseCapability() }
         val job = recordings.launch {
-            try {
+            val outcome = try {
                 val media = writing {
                     io.writeFile(destination, capture.videoType) { path ->
                         val platform = guarded(request) { capture.startRecording(path, options) }
@@ -267,14 +267,17 @@ public class CameraSession internal constructor(
                         }
                     }
                 }
-                control.finish(Result.success(media))
+                Result.success(media)
             } catch (e: CaptureException) {
-                control.finish(Result.failure(e))
+                Result.failure(e)
             } catch (e: CancellationException) {
-                control.finish(Result.failure(CaptureException(CaptureFailure.Cancelled, e)))
+                Result.failure(CaptureException(CaptureFailure.Cancelled, e))
             } finally {
+                // Before anyone waiting hears how it ended, so that a capture they ask for as
+                // soon as they do finds the camera free.
                 deliver(Event.CaptureDone(request))
             }
+            control.finish(outcome)
         }
         control.job = job
         try {
