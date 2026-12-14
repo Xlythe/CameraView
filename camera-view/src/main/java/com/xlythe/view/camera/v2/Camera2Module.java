@@ -2024,6 +2024,17 @@ public class Camera2Module extends ICameraModule {
             }
             VideoSession refusedRecording = (VideoSession) session;
             mRegisteringSession = null;
+            // A recording carried through a lens switch is running already, so it is carried
+            // on again rather than started over the file; one that cannot be is ended by the
+            // close, with what it has.
+            if (refusedRecording.isCarried()) {
+                VideoSession.Carried carried = refusedRecording.handOnRecording();
+                closeSession(refusedRecording);
+                setSession(carried != null
+                        ? new VideoSession(this, carried, null /* stream */)
+                        : newPictureSession());
+                return true;
+            }
             refusedRecording.closeForRetry();
             setSession(new VideoSession(this, refusedRecording.getFile(),
                     null /* stream */, null /* high speed */));
@@ -3026,13 +3037,88 @@ public class Camera2Module extends ICameraModule {
         }
     }
 
+    /**
+     * True where a recording can be carried on through a lens switch: GL runs, to turn the next
+     * camera's frames to the file's tag, and there is another camera, which this one is not
+     * streaming beside another view's. During a recording, once it has started and while it is
+     * not stopping, and for an SDR recording at an ordinary rate; asked before one, for the
+     * settings the next one would start with.
+     *
+     * <p>Slow motion is refused because its session has room for nothing between the camera and
+     * the recorder, and front cameras rarely record at its rate. Beside another view's camera,
+     * the other lens may be the one that view has open. An HDR recording would need the next
+     * camera's HLG frames drawn into a 10-bit file, which is not built; it waits for the
+     * recording, as on the other backends.</p>
+     */
+    @MainThread
+    @Override
+    public boolean isLensSwitchWhileRecordingSupported() {
+        if (!mIsOpen || mBesideOthers || !isGlAvailable() || !hasAnotherCamera()) {
+            return false;
+        }
+        if (mIsRecording) {
+            VideoSession holder = recordingSession();
+            return holder != null && holder.canHandOn();
+        }
+        return getSlowMotionFrameRate() == 0 && !recordsHdr();
+    }
+
+    /** Whether there is a camera besides the one in use, which a switch would open. */
+    @AnyThread
+    private boolean hasAnotherCamera() {
+        try {
+            return getAvailableCameraIds().length > 1;
+        } catch (CameraAccessException | RuntimeException e) {
+            Log.w(TAG, "Unable to list the cameras", e);
+            return false;
+        }
+    }
+
+    /**
+     * The session holding the recording in progress, wherever it is on its way to running: one
+     * carried through a lens switch waits for the next camera to open.
+     */
+    @MainThread
+    @Nullable
+    private VideoSession recordingSession() {
+        for (Session session : new Session[] {
+                mActiveSession, mRegisteringSession, mSessionAfterReopen, mNextSession}) {
+            if (session instanceof VideoSession && ((VideoSession) session).holdsRecording()) {
+                return (VideoSession) session;
+            }
+        }
+        return null;
+    }
+
     @RequiresPermission(Manifest.permission.CAMERA)
     private void switchCamera(String cameraId) {
+        // Taken before the camera closes, which would otherwise end the recording. The view asks
+        // for a switch during a recording only where it is carried on, so one that cannot be
+        // after all, as where GL fails to start now, leaves the recording on this camera.
+        VideoSession.Carried carried = null;
+        if (mIsRecording) {
+            VideoSession holder = isLensSwitchWhileRecordingSupported() ? recordingSession() : null;
+            carried = holder == null ? null : holder.handOnRecording();
+            if (carried == null) {
+                Log.w(TAG, "The recording cannot be carried on to another camera; staying");
+                return;
+            }
+            if (mNextSession == holder) {
+                // Handed on, it is never to be built.
+                mNextSession = null;
+                closeSession(holder);
+            }
+        }
         boolean shouldReopen = mIsOpen;
         CameraDevice deviceToClose = mCameraDevice;
         if (deviceToClose == null && mPictureDrain != null) {
             // Still finishing a picture from before, and not to be opened over.
             deviceToClose = mPictureDrain.mDevice;
+        }
+        if (deviceToClose == null && carried != null && mClosingDevice != null) {
+            // A switch already on its way: the camera before may still be writing into the
+            // recorder's surface, which the next camera's frames are drawn into once it lets go.
+            deviceToClose = mClosingDevice;
         }
         boolean mustAwaitDeviceClose = deviceToClose != null;
         mIsOpen = false;
@@ -3043,12 +3129,19 @@ public class Camera2Module extends ICameraModule {
         mGeneration++;
         // The picture keeps the lens it was exposed on, and the new lens opens once it is in.
         closeCameraFinishingPicture(null);
+        if (carried != null) {
+            // Still recording, into the session the next camera opens with.
+            mIsRecording = true;
+        }
         mActiveCamera = cameraId;
         clampZoomToActiveCamera();
         restartSegmentation();
         restartFaceTracking();
         if (shouldReopen) {
             mIsOpen = true;
+            if (carried != null) {
+                mSessionAfterReopen = new VideoSession(this, carried, streamBesideRecording());
+            }
             int nextGeneration = ++mGeneration;
             if (mustAwaitDeviceClose) {
                 mPendingOpenGeneration = nextGeneration;
@@ -5758,8 +5851,9 @@ public class Camera2Module extends ICameraModule {
             return false;
         }
         if (mIsRecording) {
-            return mActiveSession instanceof VideoSession
-                    && ((VideoSession) mActiveSession).drawsTimeLapse();
+            VideoSession session = mActiveSession instanceof VideoSession
+                    ? (VideoSession) mActiveSession : recordingSession();
+            return session != null && session.drawsTimeLapse();
         }
         return getTimeLapseSpeed() > 1 && getSlowMotionFrameRate() == 0 && isGlAvailable();
     }
@@ -5771,8 +5865,11 @@ public class Camera2Module extends ICameraModule {
             return;
         }
         mRecordingPaused = true;
-        if (mActiveSession instanceof VideoSession) {
-            ((VideoSession) mActiveSession).pauseRecording();
+        // The session holding it, which during a lens switch is the one waiting for the next
+        // camera: it shares the recorder.
+        VideoSession holder = recordingSession();
+        if (holder != null) {
+            holder.pauseRecording();
         }
     }
 
@@ -5783,8 +5880,9 @@ public class Camera2Module extends ICameraModule {
             return;
         }
         mRecordingPaused = false;
-        if (mActiveSession instanceof VideoSession) {
-            ((VideoSession) mActiveSession).resumeRecording();
+        VideoSession holder = recordingSession();
+        if (holder != null) {
+            holder.resumeRecording();
         }
     }
 
@@ -6030,8 +6128,17 @@ public class Camera2Module extends ICameraModule {
 
     @Override
     protected int getRelativeCameraOrientation() {
+        return getRelativeCameraOrientation(getDisplayRotation());
+    }
+
+    /**
+     * {@link #getRelativeCameraOrientation()} for the display turned this far, which a recording
+     * carried on to this camera is worked out for: the display as it was when it started.
+     */
+    int getRelativeCameraOrientation(int displayRotation) {
         try {
-            return getRelativeImageOrientation(getDisplayRotation(), getSensorOrientation(getActiveCamera()), isUsingFrontFacingCamera(), false);
+            return getRelativeImageOrientation(displayRotation,
+                    getSensorOrientation(getActiveCamera()), isUsingFrontFacingCamera(), false);
         } catch (CameraAccessException | RuntimeException e) {
             Log.e(TAG, "Failed to query camera", e);
             return 0;

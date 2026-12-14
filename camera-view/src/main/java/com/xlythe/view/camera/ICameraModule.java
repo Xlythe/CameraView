@@ -1703,6 +1703,16 @@ public abstract class ICameraModule {
     public abstract boolean isRecording();
 
     /**
+     * Whether a lens switch during a recording carries it on into the same file. See
+     * {@link CameraView#isLensSwitchWhileRecordingSupported}. A backend that says no is never
+     * asked to switch during a recording: the view waits for the recording to be reported.
+     */
+    @MainThread
+    public boolean isLensSwitchWhileRecordingSupported() {
+        return false;
+    }
+
+    /**
      * The size a recording at a quality would be made at on this camera now. See
      * {@link CameraView#getVideoSize}.
      *

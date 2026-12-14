@@ -1,5 +1,9 @@
 package com.xlythe.camera.compose.media
 
+import com.sun.jna.Library
+import com.sun.jna.Native
+import com.sun.jna.Pointer
+import java.lang.reflect.Proxy
 import kotlin.concurrent.thread
 
 /** Nanoseconds in a second, GStreamer's clock unit. */
@@ -159,3 +163,25 @@ internal fun sourceOf(x: Int, y: Int, width: Int, height: Int, geometry: Capture
     }
 }
 
+/** The GStreamer functions the tests read decoded timestamps with. */
+internal interface GstTestLibrary : Library {
+    fun gst_sample_get_segment(sample: Pointer): Pointer?
+
+    fun gst_segment_to_running_time(segment: Pointer, format: Int, position: Long): Long
+}
+
+/** [runtime]'s test bindings, from the very library it loaded. */
+internal fun testBindings(runtime: MediaRuntime): GstTestLibrary {
+    val library = (Proxy.getInvocationHandler(runtime.gst) as Library.Handler).nativeLibrary
+    return Native.load(library.file?.path ?: library.name, GstTestLibrary::class.java)
+}
+
+/** GST_FORMAT_TIME. */
+internal const val FORMAT_TIME = 3
+
+/** [sample]'s running time: where it plays in the file, edit lists applied. */
+internal fun runningTime(runtime: MediaRuntime, bindings: GstTestLibrary, sample: MediaSample): Long {
+    val segment = bindings.gst_sample_get_segment(sample.checkOpen())
+        ?: throw IllegalStateException("A sample with no segment")
+    return bindings.gst_segment_to_running_time(segment, FORMAT_TIME, runtime.ptsOf(sample))
+}

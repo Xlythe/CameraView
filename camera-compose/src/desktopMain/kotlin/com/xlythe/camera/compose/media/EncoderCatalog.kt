@@ -177,6 +177,20 @@ internal class EncoderCatalog(
         /** What a recording's sound needs besides its encoder. */
         val AUDIO_ELEMENTS: List<String> = listOf("audioconvert", "audioresample", "aacparse")
 
+        /**
+         * The samples [encoder] puts before the sound it's given, which decoders play as the
+         * file's first sound: AAC's one-frame overlap, and AudioToolbox's further priming. mp4mux
+         * writes no edit list to skip them, so a recording starts its sound this much earlier.
+         * Media Foundation's encoder drops its own priming, and VisualOn's adds more. Each encoder
+         * a test machine has is measured against this by decoding what it encodes.
+         */
+        fun aacPrimingSamples(encoder: String): Int = when (encoder) {
+            "atenc" -> 2112
+            "mfaacenc" -> 0
+            "voaacenc" -> 1600
+            else -> 1024
+        }
+
         /** The OS's microphone sources, in the order they're picked. */
         fun microphoneSources(os: DesktopOs): List<String> = when (os) {
             DesktopOs.MACOS -> listOf("osxaudiosrc")

@@ -1224,6 +1224,14 @@ public class CameraView extends FrameLayout {
     private CameraView mInsetSource;
 
     /**
+     * The lens asked for during a recording that cannot switch lens and carry on, which the view
+     * switches to once the recording is reported; null when none is waiting. Closing the camera
+     * drops it.
+     */
+    @Nullable
+    private LensFacing mAfterRecordingLens;
+
+    /**
      * Whether the next frame the preview shows from the camera as it is now configured is the first
      * since the camera opened or changed lens, and so is reported through
      * {@link OnCameraStateChangedListener#onPreviewStarted}.
@@ -1997,6 +2005,7 @@ public class CameraView extends FrameLayout {
             return;
         }
 
+        mAfterRecordingLens = null;
         setStatus(Status.CLOSING);
         try {
             onClose();
@@ -2489,7 +2498,7 @@ public class CameraView extends FrameLayout {
             if (getOnVideoCapturedListener() != null) {
                 getOnVideoCapturedListener().onVideoConfirmation();
             }
-            mCameraModule.onVideoReported();
+            videoReported();
         } else {
             deliverVideo(file);
         }
@@ -2507,7 +2516,7 @@ public class CameraView extends FrameLayout {
             getOnVideoCapturedListener().onVideoCaptured(file);
         }
         succeed(request, Collections.singletonList(Uri.fromFile(file)), file);
-        CaptureResults.afterReported(mCameraModule::onVideoReported);
+        CaptureResults.afterReported(this::videoReported);
     }
 
     /** Whether a capture was written by {@link #takePicture()} or {@link #startRecording()}. */
@@ -2534,7 +2543,7 @@ public class CameraView extends FrameLayout {
                 succeed(request, uris, null);
             }
             if (isVideo) {
-                CaptureResults.afterReported(mCameraModule::onVideoReported);
+                CaptureResults.afterReported(this::videoReported);
                 OnVideoCapturedListener listener = getOnVideoCapturedListener();
                 if (listener == null) {
                     return;
@@ -2616,7 +2625,7 @@ public class CameraView extends FrameLayout {
             if (getOnVideoCapturedListener() != null) {
                 getOnVideoCapturedListener().onFailure();
             }
-            mCameraModule.onVideoReported();
+            videoReported();
         });
     }
 
@@ -3841,6 +3850,49 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isRecording() {
         return mCameraModule.isRecording();
+    }
+
+    /**
+     * Whether {@link #toggleCamera()} or {@link #setLensFacing} during a recording switches lens
+     * and carries the recording on into the same file, for an app that shows its flip button while
+     * recording. Asked before a recording, it says whether one started now could. Ask again after
+     * changing the quality, HDR, a time-lapse, slow motion, a lens or a photo mode, which each
+     * decide it.
+     *
+     * <p>Where it is false, a switch asked for during a recording waits for the recording to be
+     * reported, and then happens; the recording is never cut short for it. Closing the camera
+     * drops a switch that is waiting.</p>
+     */
+    @MainThread
+    public boolean isLensSwitchWhileRecordingSupported() {
+        return isOpen() && mCameraModule.isLensSwitchWhileRecordingSupported();
+    }
+
+    /**
+     * Tells the backend that the recording has been reported, and makes the lens switch that
+     * waited for it.
+     */
+    @MainThread
+    private void videoReported() {
+        mCameraModule.onVideoReported();
+        if (mAfterRecordingLens != null) {
+            // A backend can report a recording from inside its stop, before it counts as
+            // stopped, so the switch waits for the stop to return.
+            mHandler.post(this::switchAfterRecording);
+        }
+    }
+
+    /**
+     * Makes the lens switch asked for during a recording, once that recording has stopped. One
+     * still waiting for another recording, or for the camera to open, stays.
+     */
+    @MainThread
+    private void switchAfterRecording() {
+        LensFacing next = mAfterRecordingLens;
+        if (next != null && !isRecording() && isOpen()) {
+            mAfterRecordingLens = null;
+            setLensFacing(next);
+        }
     }
 
     /**
@@ -6218,7 +6270,8 @@ public class CameraView extends FrameLayout {
 
     /**
      * Toggles the active camera to the next available camera. Typically, this toggles between
-     * the front and back facing cameras.
+     * the front and back facing cameras. During a recording, see
+     * {@link #isLensSwitchWhileRecordingSupported()}.
      */
     @MainThread
     public void toggleCamera() {
@@ -6228,11 +6281,30 @@ public class CameraView extends FrameLayout {
         cancelZoomAnimation();
         releaseLongPressLock();
         mRequestedLensFacing = null;
+        if (isRecording() && !isLensSwitchWhileRecordingSupported()) {
+            LensFacing from = mAfterRecordingLens == null ? getLensFacing() : mAfterRecordingLens;
+            mAfterRecordingLens = from == LensFacing.BACK ? LensFacing.FRONT : LensFacing.BACK;
+            return;
+        }
         // A subject seen through one lens is not in the other's frames, and the frames are sized
         // for the old lens, so both go; the next tap starts them again.
         mSubjectTracking.release();
         forgetSuggestions();
+        LensFacing before = getLensFacing();
         mCameraModule.toggleCamera();
+        waitIfNotCarried(before, before == LensFacing.BACK ? LensFacing.FRONT : LensFacing.BACK);
+    }
+
+    /**
+     * Has a lens switch the backend could not carry the recording through after all, as where GL
+     * fails as the switch starts it, wait for the recording like one refused up front. The
+     * backend leaves the recording on the lens it was on.
+     */
+    @MainThread
+    private void waitIfNotCarried(@NonNull LensFacing before, @NonNull LensFacing asked) {
+        if (isRecording() && getLensFacing() == before && !isLensSwitchWhileRecordingSupported()) {
+            mAfterRecordingLens = asked;
+        }
     }
 
     /**
@@ -6248,6 +6320,12 @@ public class CameraView extends FrameLayout {
             return;
         }
         mRequestedLensFacing = lensFacing;
+        if (isRecording() && (!isLensSwitchWhileRecordingSupported()
+                || lensFacing == LensFacing.EXTERNAL)) {
+            mAfterRecordingLens = lensFacing;
+            return;
+        }
+        mAfterRecordingLens = null;
         if (getLensFacing().equals(lensFacing)) {
             return;
         }
@@ -6255,7 +6333,9 @@ public class CameraView extends FrameLayout {
         cancelZoomAnimation();
         releaseLongPressLock();
         mSubjectTracking.release();
+        LensFacing before = getLensFacing();
         mCameraModule.setLensFacing(lensFacing);
+        waitIfNotCarried(before, lensFacing);
     }
 
     /**
