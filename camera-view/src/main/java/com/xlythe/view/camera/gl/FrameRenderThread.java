@@ -171,8 +171,11 @@ public final class FrameRenderThread {
         private final Size mFrameSize;
         /** How the frame is fitted to the surface. */
         private final GlMath.ScaleType mScaleType;
-        /** Turns the camera texture's matrix into the one this output samples with. */
-        private final TextureTransform mTransform;
+        /**
+         * Turns the camera texture's matrix into the one this output samples with. Replaced when
+         * a recording is carried on to another camera; read and written on the render thread.
+         */
+        private TextureTransform mTransform;
         /**
          * Whether this surface feeds an encoder, which takes its presentation times on the
          * monotonic clock (see {@link GlMath#isOnRealtimeClock}) and loses a frame it is too
@@ -183,14 +186,22 @@ public final class FrameRenderThread {
          * Whether the camera's timestamps are on the clock that counts sleep, and have to be
          * moved before an encoder sees them, or compared with that clock by a time-lapse. Null
          * until the first frame decides it, and then kept, because two frames that disagreed
-         * would go backwards in time.
+         * would go backwards in time. A recording carried on to another camera decides it again
+         * from that camera's first frame, since two cameras may stamp on different clocks.
          */
         @Nullable private Boolean mRealtimeClock;
         /**
          * How this output's frames are shown, for one that has to stay as it was when it began -
-         * a recording is tagged once - or null to follow {@link #setShownOrientation}.
+         * a recording is tagged once - or null to follow {@link #setShownOrientation}. A recording
+         * carried on to another camera takes that camera's. Render thread.
          */
-        @Nullable private final Shown mShown;
+        @Nullable private Shown mShown;
+        /**
+         * The last presentation time an encoder output was given, or {@link Long#MIN_VALUE}
+         * before its first frame. An encoder takes its frames in time order, so one stamped
+         * before this is dropped. Render thread.
+         */
+        private long mLastPresentationNanos = Long.MIN_VALUE;
         /**
          * Whether this output is an HLG window, shown the HLG frames as they are drawn rather
          * than tone-mapped. False for an SDR output, and once EGL has refused the HLG window.
@@ -1078,6 +1089,36 @@ public final class FrameRenderThread {
     }
 
     /**
+     * Draws an encoder output added with {@link #addEncoderOutput} from another camera's frames,
+     * for a recording carried on through a lens switch. The output keeps its surface, its size
+     * and its time-lapse, so the encoder never sees the switch except as a gap; only how each
+     * frame is drawn into it changes.
+     *
+     * <p>The new camera's first frame decides again which clock its timestamps are on, and a
+     * frame stamped before the last one the encoder was given is dropped.</p>
+     *
+     * @param key the key the output was added under
+     * @param transform turns the new camera's texture matrix into the one the output samples
+     *     with, which turns its frames into the file's orientation
+     * @param rotationDegrees how far the new camera's buffer is turned clockwise to be shown
+     * @param mirrored whether the new camera's frame is then shown mirrored left to right
+     */
+    @AnyThread
+    public void carryEncoderOutput(@NonNull Object key, @NonNull TextureTransform transform,
+            @GlMath.Rotation int rotationDegrees, boolean mirrored) {
+        post(() -> {
+            Output output = mOutputs.get(key);
+            if (output == null || !output.mEncoder) {
+                Log.w(TAG, "No recording to carry on to another camera");
+                return;
+            }
+            output.mTransform = transform;
+            output.mShown = new Shown(rotationDegrees, mirrored);
+            output.mRealtimeClock = null;
+        });
+    }
+
+    /**
      * Adds a surface to draw the frames of one input into, keeping the frames a time-lapse keeps
      * and stamping them when they play.
      *
@@ -1587,6 +1628,14 @@ public final class FrameRenderThread {
         long presentationNanos = presentationTime(output, timestampNanos);
         if (presentationNanos == TimeLapse.SKIP) {
             return;
+        }
+        if (output.mEncoder) {
+            if (presentationNanos < output.mLastPresentationNanos) {
+                // A muxer refuses a frame stamped before the last, and a camera taken on through
+                // a lens switch could stamp one: the recording would end there.
+                return;
+            }
+            output.mLastPresentationNanos = presentationNanos;
         }
         try {
             boolean created = false;

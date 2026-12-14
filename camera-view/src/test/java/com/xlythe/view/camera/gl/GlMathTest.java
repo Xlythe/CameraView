@@ -322,6 +322,82 @@ public final class GlMathTest {
                 GlMath.recordingMatrix(reported, 90, false), 0f);
     }
 
+    /**
+     * A recording carried on to another camera keeps the tag it started with, so that camera's
+     * frames are turned to it: every point is shown where that camera's own recording would have
+     * shown it, mirrored at the front as its preview is - for every tag, every way the next
+     * camera's sensor can be mounted, and every display rotation the tag was worked out at.
+     */
+    @Test
+    public void aCarriedRecordingShowsTheNextCameraAsItsOwnRecordingWould() {
+        int[] angles = {0, 90, 180, 270};
+        for (int fileTag : angles) {
+            for (boolean front : new boolean[] {false, true}) {
+                for (int sensor : angles) {
+                    for (int display : angles) {
+                        int cameraTag = ICameraModule.getRelativeImageOrientation(
+                                display, sensor, front, false);
+                        float[] drawn = GlMath.carriedRecordingMatrix(
+                                surfaceTextureMatrix(cameraRequest(sensor, front)),
+                                fileTag, cameraTag, front);
+                        for (float[] shown : SHOWN_POINTS) {
+                            float[] expected = unturn(front ? mirror(shown) : shown, cameraTag);
+                            float[] actual = readThrough(drawn, unturn(shown, fileTag));
+                            String where = "tag " + fileTag + (front ? " front" : " back")
+                                    + " sensor " + sensor + " display " + display + " at "
+                                    + shown[0] + "," + shown[1];
+                            assertEquals(where, expected[0], actual[0], CROP_TOLERANCE);
+                            assertEquals(where, expected[1], actual[1], CROP_TOLERANCE);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Carried on to a camera that would have tagged it the same, a recording is drawn as one. */
+    @Test
+    public void aRecordingCarriedAtItsOwnTagIsDrawnAsItWasStarted() {
+        int[] angles = {0, 90, 180, 270};
+        for (boolean front : new boolean[] {false, true}) {
+            for (int sensor : angles) {
+                float[] reported = surfaceTextureMatrix(cameraRequest(sensor, front));
+                for (int tag : angles) {
+                    assertArrayEquals((front ? "front" : "back") + " sensor " + sensor
+                                    + " tag " + tag,
+                            GlMath.recordingMatrix(reported, tag, front),
+                            GlMath.carriedRecordingMatrix(reported, tag, tag, front), 1e-6f);
+                }
+            }
+        }
+    }
+
+    /**
+     * The next camera's frame is cut to the file's shape as the file shows it: nothing where the
+     * shapes match, and the middle of it where the camera writes another shape or the turn
+     * between the two tags stands it on end.
+     */
+    @Test
+    public void aCarriedRecordingKeepsTheMiddleOfAFrameOfAnotherShape() {
+        Size wide = new Size(1920, 1080);
+        assertTrue("the same shape at a tag half a turn away",
+                GlMath.isIdentity(GlMath.carriedCrop(wide, wide, 90, 270)));
+        assertTrue("the same shape at a smaller size",
+                GlMath.isIdentity(GlMath.carriedCrop(wide, new Size(1280, 720), 90, 90)));
+        assertArrayEquals("a 4:3 frame loses its top and bottom",
+                GlMath.centerCrop(1f, 0.75f),
+                GlMath.carriedCrop(wide, new Size(1440, 1080), 90, 270), 1e-6f);
+        assertArrayEquals("a frame stood on end by a quarter turn keeps its middle band",
+                GlMath.centerCrop(1f, (9f / 16f) / (16f / 9f)),
+                GlMath.carriedCrop(wide, wide, 90, 180), 1e-6f);
+        assertArrayEquals("counted the other way round, the same",
+                GlMath.centerCrop(1f, (9f / 16f) / (16f / 9f)),
+                GlMath.carriedCrop(wide, wide, 180, 90), 1e-6f);
+        assertArrayEquals("a file taller than the frame loses the frame's sides",
+                GlMath.centerCrop((9f / 16f) / (16f / 9f), 1f),
+                GlMath.carriedCrop(new Size(1080, 1920), wide, 0, 0), 1e-6f);
+    }
+
     /** A frame a moment old on a phone that has slept for fifteen minutes since it booted. */
     @Test
     public void aTimestampIsOnWhicheverClockItIsNearer() {

@@ -154,6 +154,52 @@ public final class GlMath {
     }
 
     /**
+     * The matrix to draw a recording with once its frames come from a camera other than the one
+     * it started on, through a lens switch. The file keeps the turn it was tagged with, so the
+     * new camera's frame is turned into the file's orientation, mirrored as that camera's preview
+     * shows it, and the file then shows it as the preview does. On the camera the recording
+     * started on, this is {@link #recordingMatrix}.
+     *
+     * @param fileRotation the turn the file is tagged with
+     * @param cameraRotation how far this camera's buffer is turned clockwise to be shown, for the
+     *     display as it was when the recording started, which the file's tag was worked out for
+     * @param mirrored whether this camera's frame is then shown mirrored left to right
+     */
+    @NonNull
+    public static float[] carriedRecordingMatrix(@NonNull float[] surfaceTextureMatrix,
+            @Rotation int fileRotation, @Rotation int cameraRotation, boolean mirrored) {
+        // From the file's frame to the picture as shown, then back to this camera's buffer.
+        float[] fileToBuffer = multiply(invertAffine(asShown(cameraRotation, mirrored)),
+                asShown(fileRotation, false));
+        return multiply(withoutCameraTransform(surfaceTextureMatrix), fileToBuffer);
+    }
+
+    /**
+     * The matrix that keeps the middle of a camera's buffer that has a recording's shape, for
+     * {@link #carriedRecordingMatrix}: applied before it, to the file's own sides. The buffer is
+     * measured as it lies in the file, so a camera turned a quarter turn from the file's has its
+     * sides swapped.
+     *
+     * @param recorded the size the recorder writes
+     * @param buffer the size the camera writes its frames at
+     * @param fileRotation the turn the file is tagged with
+     * @param cameraRotation how far the camera's buffer is turned clockwise to be shown
+     */
+    @RequiresApi(21)
+    @NonNull
+    public static float[] carriedCrop(@NonNull Size recorded, @NonNull Size buffer,
+            @Rotation int fileRotation, @Rotation int cameraRotation) {
+        boolean quarterTurned = ((cameraRotation - fileRotation) / 90) % 2 != 0;
+        float bufferWidth = quarterTurned ? buffer.getHeight() : buffer.getWidth();
+        float bufferHeight = quarterTurned ? buffer.getWidth() : buffer.getHeight();
+        float recordedShape = (float) recorded.getWidth() / recorded.getHeight();
+        float bufferShape = bufferWidth / bufferHeight;
+        return recordedShape > bufferShape
+                ? centerCrop(1f, bufferShape / recordedShape)
+                : centerCrop(recordedShape / bufferShape, 1f);
+    }
+
+    /**
      * The matrix that reads the centred part of a frame into the whole of an output, keeping a
      * fraction of its width and of its height. Applied before the matrix that reads the camera
      * texture, so the fractions are of the output's own sides, however the frame is turned.
