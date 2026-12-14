@@ -1,0 +1,51 @@
+package com.xlythe.camera.compose.desktop
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import com.xlythe.camera.compose.CameraProvider
+import com.xlythe.camera.compose.NoCameras
+import com.xlythe.camera.compose.media.DesktopOs
+import com.xlythe.camera.compose.media.MediaRuntime
+import com.xlythe.camera.compose.media.MediaRuntimeException
+
+/**
+ * The desktop's cameras for as long as the call stays in the composition: the device monitor
+ * runs while it does, and every camera it opened is closed as it leaves.
+ */
+@Composable
+internal fun rememberDesktopCameraProvider(): CameraProvider {
+    val provider = remember { DesktopCameras.create() }
+    DisposableEffect(provider) {
+        onDispose { (provider as? AutoCloseable)?.close() }
+    }
+    return provider
+}
+
+/** Builds the desktop's camera provider on the GStreamer runtime this machine has. */
+internal object DesktopCameras {
+    /**
+     * A provider over the process's GStreamer runtime, or [NoCameras] where there's none, so an
+     * app without the runtime lists no cameras rather than crashing; the runtime's lookup says
+     * where it looked and what to install ([MediaRuntime.get]).
+     */
+    fun create(): CameraProvider {
+        val runtime = try {
+            MediaRuntime.get()
+        } catch (e: MediaRuntimeException) {
+            return NoCameras
+        }
+        val system = DesktopSystem.of(runtime.platform.os)
+        val devices = try {
+            GstDeviceSource(
+                runtime,
+                // macOS's provider lists devices only when asked.
+                polling = runtime.platform.os == DesktopOs.MACOS,
+                facingOf = system::facing,
+            )
+        } catch (e: IllegalStateException) {
+            return NoCameras
+        }
+        return DesktopCameraProvider(system, devices, GstStreamFactory(runtime, devices))
+    }
+}
