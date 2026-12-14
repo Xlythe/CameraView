@@ -107,6 +107,19 @@ internal class FakeControl(
         releases++
         isRunning = false
     }
+
+    /** The settings the provider took for the shared controls, once it has. */
+    var settings: FakeDeviceSettings? = null
+        private set
+
+    override fun settings(mainLensFactor: Double): DeviceSettings {
+        val done = configuration as? Configuration.Done
+        return FakeDeviceSettings(
+            zoomFactors = done?.zoomFactors ?: 1.0..1.0,
+            mainLensFactor = mainLensFactor,
+            exposureBiases = done?.exposureBiases ?: 0f..0f,
+        ).also { settings = it }
+    }
 }
 
 /** A queue a test runs by hand, to choose what happens before what. */

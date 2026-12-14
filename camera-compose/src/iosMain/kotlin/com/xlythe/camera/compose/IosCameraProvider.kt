@@ -147,6 +147,14 @@ internal class IosCameraProvider(
         /** What it can do there, to report once it runs. */
         private var capabilities: CameraCapabilities? = null
 
+        /**
+         * The camera's controls, from once the session is configured. Set on the queue, before
+         * the open is reported, and read by the shared session.
+         */
+        @Volatile
+        override var cameraControl: CameraControl? = null
+            private set
+
         /** Configures and starts the session for [id] in [requested]. On the queue. */
         fun start(id: CameraId, requested: CameraFormat?) {
             if (givenUp) return
@@ -177,7 +185,10 @@ internal class IosCameraProvider(
                 }
                 is Configuration.Done -> {
                     format = cameraFormatOf(camera.device, configuration.format)
-                    capabilities = capabilitiesOf(configuration, camera.mainZoomFactor)
+                    val settings = control.settings(camera.mainZoomFactor)
+                    cameraControl = IosCameraControl(settings)
+                    capabilities =
+                        capabilitiesOf(configuration, camera.mainZoomFactor).withControlsOf(settings)
                 }
             }
             if (givenUp) return release()

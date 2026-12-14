@@ -125,6 +125,19 @@ internal class LinuxV4l2Controls private constructor(
     }
 }
 
+/**
+ * The V4L2 controls of the camera [record] lists, where it's a Linux device node: v4l2src's own
+ * listing, or PipeWire's of a node that wraps one. Null elsewhere, and where the node won't open.
+ */
+internal fun v4l2ControlsOf(record: DeviceRecord): V4l2Controls? {
+    val path = when (SourceApi.of(record)) {
+        SourceApi.V4L2 -> record.properties["device.path"]
+        SourceApi.PIPEWIRE -> record.properties["api.v4l2.path"]
+        else -> null
+    } ?: return null
+    return LinuxV4l2Controls.open(path)
+}
+
 /** A V4L2 request number, as linux/ioctl.h's _IOC builds it on x86-64 and arm64. */
 internal fun ioc(direction: Int, number: Int, size: Int): Long =
     (direction.toLong() shl 30) or (size.toLong() shl 16) or ('V'.code.toLong() shl 8) or

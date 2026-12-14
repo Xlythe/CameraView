@@ -204,6 +204,9 @@ private class AvfCaptureControl(
     /** Listens to [session] until [release]. */
     private val observers = observeSession(session, events)
 
+    override fun settings(mainLensFactor: Double): DeviceSettings =
+        AvfDeviceSettings(device, mainLensFactor)
+
     override fun configure(): Configuration = memScoped {
         val error = alloc<ObjCObjectVar<NSError?>>()
         val input = AVCaptureDeviceInput.deviceInputWithDevice(device, error.ptr)
