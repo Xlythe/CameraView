@@ -1,6 +1,5 @@
 package com.xlythe.view.camera;
 
-import android.os.Build;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
@@ -21,7 +20,7 @@ final class MlKitFrames {
     @WorkerThread
     @NonNull
     static InputImage inputImage(@NonNull FrameStream.Frame frame) {
-        if (frame.hasImage() && Build.VERSION.SDK_INT >= 19) {
+        if (frame.hasImage()) {
             return InputImage.fromMediaImage(frame.getImage(), frame.getRotationDegrees());
         }
         return InputImage.fromByteArray(UprightFrames.toNv21(frame, 0), frame.getWidth(),

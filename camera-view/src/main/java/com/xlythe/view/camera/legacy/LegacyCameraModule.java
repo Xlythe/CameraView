@@ -4040,7 +4040,8 @@ public class LegacyCameraModule extends ICameraModule {
         }
         boolean attached = mSurfaceProviders.containsKey(surfaceProvider);
         LegacySurfaceHolder surfaceHolder = mSurfaceProviders.remove(surfaceProvider);
-        if (surfaceHolder != null) {
+        // Painted streams start from API 18, so there is nothing to close below it.
+        if (surfaceHolder != null && Build.VERSION.SDK_INT >= 18) {
             surfaceHolder.close();
         }
         if (attached) {
