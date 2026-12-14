@@ -71,6 +71,13 @@ internal fun interface OpenedCamera {
      */
     val capture: CameraCapture?
         get() = null
+
+    /**
+     * The camera's controls, or null where the platform's implementation doesn't set them yet,
+     * so every control fails as [ControlFailure.NotImplemented].
+     */
+    val control: CameraControl?
+        get() = null
 }
 
 /**

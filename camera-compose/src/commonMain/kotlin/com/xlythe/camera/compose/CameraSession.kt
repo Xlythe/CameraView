@@ -1,9 +1,12 @@
 package com.xlythe.camera.compose
 
 import androidx.compose.runtime.Stable
+import androidx.compose.ui.geometry.Offset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -18,12 +21,17 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import kotlin.time.TimeSource
 
 /**
  * Opens one camera at a time and says where it stands, for a [Viewfinder] to show, and takes its
- * pictures and recordings. Get one from [rememberCameraSession], which holds it for as long as it
- * stays in the composition and closes its camera, once, as it leaves.
+ * pictures and recordings, and sets its controls: zoom, focus, exposure, the torch and its lens.
+ * Get one from [rememberCameraSession], which holds it for as long as it stays in the composition
+ * and closes its camera, once, as it leaves.
  *
  * ```
  * val session = rememberCameraSession()
@@ -96,6 +104,29 @@ public class CameraSession internal constructor(
 
     /** The recording that has started and not yet ended. The loop's alone. */
     private var recording: CaptureRequest? = null
+
+    /** Written by the loop only. */
+    private val mutableControls = MutableStateFlow(CameraControls())
+
+    /**
+     * What the open camera's controls are set to: each camera opens at the defaults
+     * [CameraControls] lists, and each changes as a setter here returns. With no camera open,
+     * the defaults.
+     */
+    public val controls: StateFlow<CameraControls> = mutableControls.asStateFlow()
+
+    /**
+     * Takes the setters one at a time, in the order they're called, so the camera ends on the
+     * last value asked for and [controls] says the same. [focusAt] isn't one: a new point
+     * replaces one still focusing rather than waiting for it.
+     */
+    private val settings = Mutex()
+
+    /**
+     * The controls being set on the camera, which its closing or being interrupted stops where
+     * they may be stopped. The loop's alone.
+     */
+    private val controlling = mutableSetOf<ControlRequest>()
 
     init {
         scope.launch {
@@ -289,6 +320,187 @@ public class CameraSession internal constructor(
         return Recording(control)
     }
 
+    /**
+     * Zooms to [ratio], held to the range [CameraCapabilities.zoomRatio] gives, and returns the
+     * ratio the camera zoomed to, which is the nearest it has where it zooms in steps of its own.
+     * On a camera with several lenses, it switches between them as the ratio crosses from one
+     * [CameraInfo.lenses] ratio to the next, so the whole range is one zoom.
+     *
+     * @throws IllegalArgumentException where [ratio] isn't a number above 0.
+     * @throws ControlException where the camera can't zoom, as [CameraCapabilities.zoomRatio]
+     *  says, which is so while a lens is held; or where it closes or is interrupted first.
+     */
+    public suspend fun setZoomRatio(ratio: Float): Float {
+        require(ratio > 0f && ratio.isFinite()) { "A zoom ratio is a number above 0: $ratio" }
+        return setting({ it.zoomRatio.controlFailure() }) { platform, capabilities, _ ->
+            val range = (capabilities.zoomRatio as Capability.Supported).value
+            val applied = platform.setZoomRatio(range.fit(ratio))
+            Applied(applied) { it.copy(zoomRatio = applied) }
+        }
+    }
+
+    /**
+     * Shifts the camera's automatic exposure by [ev] stops, rounded to the nearest step and held
+     * to the range [CameraCapabilities.exposureCompensation] gives, and returns the shift the
+     * camera took. 0 is the exposure the camera would choose by itself. It applies within a frame
+     * or two, during a recording too, and still shifts an exposure [setExposureLocked] holds.
+     *
+     * @throws IllegalArgumentException where [ev] isn't a number.
+     * @throws ControlException where the camera can't, as
+     *  [CameraCapabilities.exposureCompensation] says, or where it closes or is interrupted first.
+     */
+    public suspend fun setExposureCompensation(ev: Float): Float {
+        require(ev.isFinite()) { "An exposure compensation is a number: $ev" }
+        return setting({ it.exposureCompensation.controlFailure() }) { platform, capabilities, _ ->
+            val range = (capabilities.exposureCompensation as Capability.Supported).value
+            val applied = range.fit(ev)
+            platform.setExposureCompensation(applied)
+            Applied(applied) { it.copy(exposureCompensation = applied) }
+        }
+    }
+
+    /**
+     * Focuses on [framePoint] and sets the exposure for it, as a tap on a camera app's viewfinder
+     * does, and returns whether the camera reported that it focused there. [ViewfinderScope.toFrame]
+     * turns a tap into the point. The camera focuses where [CameraCapabilities.focusPoint]
+     * allows, and meters where [CameraCapabilities.meteringPoint] does; a fixed-focus camera that
+     * meters returns false at once. The camera stays on the point until the next one; a focus
+     * [setFocusLocked] holds moves to it and is held there.
+     *
+     * A second call replaces one still focusing, which then returns false, as the camera itself
+     * replaces the point.
+     *
+     * @throws IllegalArgumentException where [framePoint] is outside the frame, beyond 0 to 1.
+     * @throws ControlException where the camera can neither focus nor meter at a point, as
+     *  [CameraCapabilities.focusPoint] says, or where it closes or is interrupted first.
+     */
+    public suspend fun focusAt(framePoint: Offset): Boolean {
+        require(framePoint.x in 0f..1f && framePoint.y in 0f..1f) {
+            "A frame point lies within 0 to 1: $framePoint"
+        }
+        val needs = { capabilities: CameraCapabilities ->
+            if (capabilities.focusPoint is Capability.Supported ||
+                capabilities.meteringPoint is Capability.Supported) {
+                null
+            } else {
+                capabilities.focusPoint.controlFailure()
+            }
+        }
+        return control(needs, cancellable = true) { platform, _, _ ->
+            Applied(platform.focusAt(framePoint), null)
+        }
+    }
+
+    /**
+     * Lights the camera's flash as a torch, or puts it out, as [CameraCapabilities.torch] allows.
+     * It can be lit during a recording. Lighting it may change the exposure, as the camera meters
+     * the scene it lights.
+     *
+     * @throws ControlException where the camera has no torch, or closes or is interrupted first.
+     */
+    public suspend fun setTorchEnabled(enabled: Boolean) {
+        setting({ it.torch.controlFailure() }) { platform, _, _ ->
+            platform.setTorchEnabled(enabled)
+            Applied(Unit) { it.copy(torchEnabled = enabled) }
+        }
+    }
+
+    /**
+     * Holds the focus where it has settled, so the camera stops refocusing as the scene moves,
+     * or lets it follow the scene again. [focusAt] still moves a held focus to a new point.
+     *
+     * @throws ControlException where the camera can't hold its focus, as
+     *  [CameraCapabilities.focusLock] says, or where it closes or is interrupted first.
+     */
+    public suspend fun setFocusLocked(locked: Boolean) {
+        setting({ it.focusLock.controlFailure() }) { platform, _, _ ->
+            platform.setFocusLocked(locked)
+            Applied(Unit) { it.copy(focusLocked = locked) }
+        }
+    }
+
+    /**
+     * Holds the automatic exposure where it has settled, so it stays put as the scene brightens
+     * or darkens, or lets it follow the scene again. [setExposureCompensation] still shifts it.
+     *
+     * @throws ControlException where the camera can't hold its exposure, as
+     *  [CameraCapabilities.exposureLock] says, or where it closes or is interrupted first.
+     */
+    public suspend fun setExposureLocked(locked: Boolean) {
+        setting({ it.exposureLock.controlFailure() }) { platform, _, _ ->
+            platform.setExposureLocked(locked)
+            Applied(Unit) { it.copy(exposureLocked = locked) }
+        }
+    }
+
+    /**
+     * Holds the camera to [lens], one of its [CameraInfo.lenses], at that lens's zoom ratio, or
+     * with null lets it switch lenses as it zooms again, from the ratio it's at. While a lens is
+     * held, [CameraCapabilities.zoomRatio] is [Capability.Unavailable]. Holding a lens may
+     * reconfigure the camera, so its preview can pause for a moment.
+     *
+     * @throws IllegalArgumentException where [lens] isn't one of the open camera's lenses.
+     * @throws ControlException where the camera can't hold one lens, as
+     *  [CameraCapabilities.lensSelection] says, or where it closes or is interrupted first.
+     */
+    public suspend fun setLens(lens: CameraLens?) {
+        setting({ it.lensSelection.controlFailure() }) { platform, _, camera ->
+            require(lens == null || lens in camera.lenses) {
+                "$lens isn't one of the open camera's lenses, ${camera.lenses}"
+            }
+            platform.setLens(lens)
+            Applied(Unit) { it.copy(lens = lens, zoomRatio = lens?.zoomRatio ?: it.zoomRatio) }
+        }
+    }
+
+    /**
+     * Runs a setter, after the ones called before it, as [control] runs a control. Once it has
+     * reached the camera it's let finish, even where its caller is cancelled meanwhile, so
+     * [controls] says what the camera was set to.
+     */
+    private suspend fun <T> setting(
+        needs: (CameraCapabilities) -> ControlFailure?,
+        block: suspend (CameraControl, CameraCapabilities, CameraInfo) -> Applied<T>,
+    ): T = settings.withLock { control(needs, cancellable = false, block) }
+
+    /**
+     * Sets a control on the open camera, once the loop finds [needs] met: [block] runs with the
+     * camera's controls, what it can do and the camera itself, and what it returns is written to
+     * [controls] before this returns. Where [cancellable], [block] is stopped as the camera
+     * closes or is interrupted, and cancelled with its caller.
+     *
+     * @throws ControlException where the control may not be set, where it's stopped, or where
+     *  the camera closed before what it set could be written.
+     */
+    private suspend fun <T> control(
+        needs: (CameraCapabilities) -> ControlFailure?,
+        cancellable: Boolean,
+        block: suspend (CameraControl, CameraCapabilities, CameraInfo) -> Applied<T>,
+    ): T {
+        val request = ControlRequest(needs)
+        deliver(Event.Control(request))
+        var reported = false
+        try {
+            val granted = request.answer.await()
+            val run: suspend () -> Applied<T> = {
+                block(granted.control, granted.capabilities, granted.camera).also {
+                    // As soon as the camera has it, before a cancelled caller is told it was.
+                    deliver(Event.ControlDone(request, it.update))
+                    reported = true
+                }
+            }
+            val applied = if (cancellable) {
+                stoppable(request.stopped, ::ControlException, run)
+            } else {
+                withContext(NonCancellable) { run() }
+            }
+            request.written.await()
+            return applied.value
+        } finally {
+            if (!reported) deliver(Event.ControlDone(request, null))
+        }
+    }
+
     /** Whether the open camera can pause a recording now. */
     private fun pauseCapability(): Capability<Unit> = when (val now = state.value) {
         is CameraSessionState.Open -> now.capabilities.pause
@@ -318,22 +530,32 @@ public class CameraSession internal constructor(
      * interrupted, which fails it with the reason. Cancelling the caller cancels it as usual.
      */
     private suspend fun <T> guarded(request: CaptureRequest, block: suspend () -> T): T =
-        coroutineScope {
-            val work = async { block() }
-            val stopper = launch {
-                val failure = request.stopped.await()
-                work.cancel(CancellationException("The capture was stopped: $failure"))
-            }
-            try {
-                work.await()
-            } catch (e: CancellationException) {
-                // Thrown on as it is when the caller was cancelled; otherwise the loop stopped it.
-                ensureActive()
-                throw CaptureException(request.stopped.await(), e)
-            } finally {
-                stopper.cancel()
-            }
+        stoppable(request.stopped, ::CaptureException, block)
+
+    /**
+     * Runs [block] until [stopped] completes, which fails it with [failed] of the reason.
+     * Cancelling the caller cancels it as usual.
+     */
+    private suspend fun <T, F> stoppable(
+        stopped: Deferred<F>,
+        failed: (F, Throwable) -> Exception,
+        block: suspend () -> T,
+    ): T = coroutineScope {
+        val work = async { block() }
+        val stopper = launch {
+            val failure = stopped.await()
+            work.cancel(CancellationException("Stopped: $failure"))
         }
+        try {
+            work.await()
+        } catch (e: CancellationException) {
+            // Thrown on as it is when the caller was cancelled; otherwise the loop stopped it.
+            ensureActive()
+            throw failed(stopped.await(), e)
+        } finally {
+            stopper.cancel()
+        }
+    }
 
     /** Runs [block], turning a [MediaException] from writing into a [CaptureException]. */
     private inline fun <T> writing(block: () -> T): T =
@@ -357,6 +579,8 @@ public class CameraSession internal constructor(
             is Event.Opened -> event.camera.close()
             is Event.Open -> event.attempt.result.complete(CameraSessionState.Closed)
             is Event.Capture -> event.request.refuse(CaptureFailure.CameraClosed)
+            is Event.Control -> event.request.refuse(ControlFailure.CameraClosed)
+            is Event.ControlDone -> event.request.written.complete(Unit)
             else -> Unit
         }
     }
@@ -378,6 +602,7 @@ public class CameraSession internal constructor(
                 if (attempt === current && attempt.opened != null) {
                     attempt.capabilities = event.capabilities
                     publish(attempt)
+                    fitControls(event.capabilities)
                 }
             }
             is Event.Interrupted -> {
@@ -387,6 +612,8 @@ public class CameraSession internal constructor(
                     if (attempt.opened != null) publish(attempt)
                     stopCaptures(
                         CaptureFailure.Unavailable(UnavailableReason.Interrupted(event.reason)))
+                    stopControls(
+                        ControlFailure.Unavailable(UnavailableReason.Interrupted(event.reason)))
                 }
             }
             is Event.InterruptionEnded -> {
@@ -428,7 +655,76 @@ public class CameraSession internal constructor(
                 if (request === recording) recording = null
                 next()
             }
+            is Event.Control -> grant(event.request)
+            is Event.ControlDone -> {
+                val request = event.request
+                controlling.remove(request)
+                val update = event.update
+                if (update == null) {
+                    request.written.complete(Unit)
+                } else if (request.camera === current?.opened) {
+                    mutableControls.value = update(mutableControls.value)
+                    request.written.complete(Unit)
+                } else {
+                    // A camera closed meanwhile took what it was set to with it.
+                    request.written.completeExceptionally(
+                        ControlException(ControlFailure.CameraClosed))
+                }
+            }
         }
+    }
+
+    /** Lets [request] set its control on the open camera, or refuses it, saying why. */
+    private fun grant(request: ControlRequest) {
+        val attempt = current
+        val camera = attempt?.camera
+        val capabilities = when (val now = mutableState.value) {
+            is CameraSessionState.Open -> now.capabilities
+            is CameraSessionState.Interrupted -> {
+                request.refuse(
+                    ControlFailure.Unavailable(UnavailableReason.Interrupted(now.reason)))
+                return
+            }
+            else -> {
+                request.refuse(ControlFailure.CameraClosed)
+                return
+            }
+        }
+        val failure = request.needs(capabilities)
+        if (failure != null) {
+            request.refuse(failure)
+            return
+        }
+        val opened = attempt?.opened
+        val control = opened?.control
+        if (camera == null || control == null) {
+            request.refuse(ControlFailure.NotImplemented)
+            return
+        }
+        request.camera = opened
+        controlling += request
+        request.answer.complete(Granted(control, capabilities, camera))
+    }
+
+    /** Stops every control being set on the camera, for [failure], as it closes or is interrupted. */
+    private fun stopControls(failure: ControlFailure) {
+        for (request in controlling) request.stopped.complete(failure)
+        controlling.clear()
+    }
+
+    /**
+     * Keeps the controls within what the camera can do now, as the platform does: a zoom or an
+     * exposure compensation outside a new range is held to it.
+     */
+    private fun fitControls(capabilities: CameraCapabilities) {
+        val now = mutableControls.value
+        val zoom = (capabilities.zoomRatio as? Capability.Supported)?.value
+        val exposure = (capabilities.exposureCompensation as? Capability.Supported)?.value
+        mutableControls.value = now.copy(
+            zoomRatio = zoom?.range?.let { now.zoomRatio.coerceIn(it) } ?: now.zoomRatio,
+            exposureCompensation = exposure?.fit(now.exposureCompensation)
+                ?: now.exposureCompensation,
+        )
     }
 
     /**
@@ -557,6 +853,8 @@ public class CameraSession internal constructor(
         attempt.opened = event.camera
         attempt.format = event.format
         attempt.capabilities = event.capabilities
+        // Every camera opens at its defaults.
+        mutableControls.value = CameraControls()
         // As the platform lists it now, which may say more than it could before it opened.
         attempt.camera = provider.cameras.value.firstOrNull { it.id == attempt.cameraId }
             ?: attempt.camera
@@ -619,8 +917,10 @@ public class CameraSession internal constructor(
     private fun end() {
         // First, so a recording is asked to end before its camera closes under it.
         stopCaptures(CaptureFailure.CameraClosed)
+        stopControls(ControlFailure.CameraClosed)
         val attempt = current ?: return
         current = null
+        mutableControls.value = CameraControls()
         // Before the camera goes, as a preview shown from the start of an open is shown before
         // the camera has opened.
         mutablePreview.value = null
@@ -735,7 +1035,64 @@ public class CameraSession internal constructor(
 
         /** [request] is over, or its caller gave it up. */
         class CaptureDone(val request: CaptureRequest) : Event
+
+        /** The app asks to set a control, as [request]. */
+        class Control(val request: ControlRequest) : Event
+
+        /**
+         * [request] is over: set, with [update] to make to [controls], or failed or given up,
+         * with none.
+         */
+        class ControlDone(
+            val request: ControlRequest,
+            val update: ((CameraControls) -> CameraControls)?,
+        ) : Event
     }
+
+    /**
+     * One control asked of the session, which the loop lets go ahead where the camera can and
+     * stops as the camera closes or is interrupted. Its deferreds may be completed from any
+     * thread.
+     */
+    private class ControlRequest(
+        /** Why the camera can't take it, as its capabilities stand, or null where it can. */
+        val needs: (CameraCapabilities) -> ControlFailure?,
+    ) {
+        /** The camera's controls once it may go ahead, or why it may not. */
+        val answer = CompletableDeferred<Granted>()
+
+        /** Why the loop stopped it, once it has. */
+        val stopped = CompletableDeferred<ControlFailure>()
+
+        /** Completed once the loop has written what came of it to [controls]. */
+        val written = CompletableDeferred<Unit>()
+
+        /** The camera it was let go ahead on. The loop's alone. */
+        var camera: OpenedCamera? = null
+
+        /** Answers that it may not go ahead, for [failure]. */
+        fun refuse(failure: ControlFailure) {
+            answer.completeExceptionally(ControlException(failure))
+        }
+    }
+
+    /** What a [ControlRequest] that may go ahead goes ahead with. */
+    private class Granted(
+        /** The camera's controls. */
+        val control: CameraControl,
+        /** What the camera can do as it was let go ahead. */
+        val capabilities: CameraCapabilities,
+        /** The camera. */
+        val camera: CameraInfo,
+    )
+
+    /** What a control came to: [value] for its caller, and [update] to make to [controls]. */
+    private class Applied<out T>(
+        /** What the caller is told. */
+        val value: T,
+        /** The change to [controls], or null where it changes none. */
+        val update: ((CameraControls) -> CameraControls)?,
+    )
 
     /**
      * One capture asked of the session, which the loop lets run in turn and stops as the camera
@@ -778,4 +1135,13 @@ public class CameraSession internal constructor(
         /** A video, from [startRecording]. */
         RECORDING,
     }
+}
+
+/**
+ * [value] as this range takes it: held to the range, and where it has a step, rounded to the
+ * nearest step from 0.
+ */
+internal fun SupportedRange.fit(value: Float): Float {
+    val stepped = if (step > 0f) (value / step).roundToInt() * step else value
+    return stepped.coerceIn(range)
 }

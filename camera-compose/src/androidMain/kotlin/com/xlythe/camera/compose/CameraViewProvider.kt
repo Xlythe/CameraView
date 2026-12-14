@@ -161,8 +161,24 @@ internal class CameraViewProvider(
         current?.let { closeView() }
         current = open
         open.facing = facing
+        resetControls()
         view.lensFacing = facing
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) resume(open)
+    }
+
+    /**
+     * Puts the view's controls back to the defaults [CameraControls] lists, which every camera
+     * opens at, since camera-view keeps them from one camera to the next. Set before the camera
+     * opens, which camera-view keeps for when it does.
+     */
+    @MainThread
+    private fun resetControls() {
+        view.lens = null
+        view.setZoomRatio(1f)
+        view.exposureCompensation = 0
+        view.isTorchEnabled = false
+        view.isFocusLocked = false
+        view.isExposureLocked = false
     }
 
     /** Opens the view for [open], or answers why it can't. */
@@ -263,8 +279,8 @@ internal class CameraViewProvider(
 
     /**
      * What the open camera can do, as camera-view says. Every backend takes pictures, bursts and
-     * recordings; a picture beside a recording, a pause and the flash are the camera's. Zoom and
-     * exposure are what the device offers, to be set once the shared controls exist.
+     * recordings; a picture beside a recording, a pause, the flash and every control are the
+     * camera's. A held lens rules out zooming, which camera-view says by not zooming while one is.
      */
     @MainThread
     private fun capabilities(): CameraCapabilities {
@@ -281,10 +297,10 @@ internal class CameraViewProvider(
             pause = supportedIf(view.isRecordingPauseSupported),
             burst = Capability.Supported(Unit),
             flash = supportedIf(view.hasFlash()),
-            zoomRatio = if (maxZoom > minZoom) {
-                Capability.Supported(SupportedRange(minZoom..maxZoom, 0f))
-            } else {
-                Capability.Unsupported
+            zoomRatio = when {
+                view.lens != null -> Capability.Unavailable(UnavailableReason.Combination)
+                maxZoom > minZoom -> Capability.Supported(SupportedRange(minZoom..maxZoom, 0f))
+                else -> Capability.Unsupported
             },
             exposureCompensation = if (view.isExposureCompensationSupported && step > 0f) {
                 Capability.Supported(
@@ -294,6 +310,13 @@ internal class CameraViewProvider(
             } else {
                 Capability.Unsupported
             },
+            focusPoint = supportedIf(view.isFocusSupported),
+            // Every way to meter but the whole frame is a way to meter at a point.
+            meteringPoint = supportedIf(view.supportedMetering.size > 1),
+            focusLock = supportedIf(view.isFocusSupported),
+            exposureLock = supportedIf(view.isExposureLockSupported),
+            torch = supportedIf(view.hasFlash()),
+            lensSelection = supportedIf(view.lenses.size > 1),
         )
     }
 
@@ -454,6 +477,12 @@ internal class CameraViewProvider(
             view,
             isCurrent = { current === this },
             microphone = { readPermission(Permission.MICROPHONE) },
+        )
+
+        override val control: CameraControl = CameraViewControl(
+            view,
+            isCurrent = { current === this },
+            capabilitiesMayHaveChanged = { report(this) },
         )
 
         override fun cancel() = close(this)

@@ -1,0 +1,320 @@
+package com.xlythe.camera.compose
+
+import android.Manifest
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
+import android.view.View
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.AndroidComposeUiTest
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.runAndroidComposeUiTest
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.xlythe.view.camera.CameraView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowCameraCharacteristics
+import org.robolectric.shadows.ShadowLooper
+import java.util.concurrent.TimeUnit
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/**
+ * Controls on Android, through camera-view's own setters on its Camera2 backend: what an open
+ * camera says it can set, each setter reaching the view, a camera opening at the defaults
+ * whatever the last one was set to, and a focus answered as camera-view answers it.
+ */
+@OptIn(ExperimentalTestApi::class)
+@RunWith(AndroidJUnit4::class)
+// At API 34, as the module's other host tests are.
+@Config(sdk = [34], shadows = [ShadowSurfaceTextureView::class])
+class CameraViewControlTest {
+    private val app = RuntimeEnvironment.getApplication()
+
+    @Before
+    fun setUp() {
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.CAMERA)
+        CameraView.setDefaultBackend(CameraView.Backend.CAMERA2)
+    }
+
+    @After
+    fun tearDown() {
+        CameraView.setDefaultBackend(CameraView.Backend.AUTO)
+    }
+
+    /**
+     * The back camera zooms to 4x, compensates two stops either way in sixths, focuses and
+     * meters at a point and holds both; it has no flash and one lens. The front camera does no
+     * more than focus and meter.
+     */
+    @Test
+    fun anOpenCameraSaysWhichControlsItHas() = runAndroidComposeUiTest<ComponentActivity> {
+        FakeCameras.addBackAndFront(app)
+        val harness = compose()
+
+        val back = harness.openAndWait("BACK").capabilities
+        assertEquals(
+            Capability.Supported(SupportedRange(1f..FakeCameras.BACK_MAX_ZOOM, 0f)),
+            back.zoomRatio)
+        assertEquals(Capability.Supported(SupportedRange(-2f..2f, 1f / 6)), back.exposureCompensation)
+        for (supported in listOf(
+            back.focusPoint, back.meteringPoint, back.focusLock, back.exposureLock)) {
+            assertEquals(Capability.Supported(Unit), supported)
+        }
+        assertEquals(Capability.Unsupported, back.torch, "it has no flash")
+        assertEquals(Capability.Unsupported, back.lensSelection, "it has one lens")
+
+        val front = harness.openAndWait("FRONT").capabilities
+        assertEquals(Capability.Unsupported, front.zoomRatio)
+        assertEquals(Capability.Unsupported, front.exposureCompensation)
+        assertEquals(Capability.Supported(Unit), front.focusPoint)
+    }
+
+    @Test
+    fun eachSetterReachesTheCamera() = runAndroidComposeUiTest<ComponentActivity> {
+        addBackWithAFlash()
+        val harness = compose()
+        harness.openAndWait("BACK")
+        val view = assertNotNull(harness.view())
+
+        assertEquals(2f, harness.ask { setZoomRatio(2f) })
+        assertEquals(1f, harness.ask { setExposureCompensation(1f) })
+        harness.ask { setTorchEnabled(true) }
+        harness.ask { setFocusLocked(true) }
+        harness.ask { setExposureLocked(true) }
+
+        assertEquals(2f, view.zoomRatio)
+        assertEquals(6, view.exposureCompensation, "a stop is six of the camera's sixths")
+        assertTrue(view.isTorchEnabled)
+        assertTrue(view.isFocusLocked)
+        assertTrue(view.isExposureLocked)
+        assertEquals(
+            CameraControls(
+                zoomRatio = 2f, exposureCompensation = 1f, torchEnabled = true,
+                focusLocked = true, exposureLocked = true),
+            harness.session.controls.value)
+        assertEquals(
+            ControlFailure.Unsupported,
+            assertIs<ControlException>(harness.attempt { setLens(null) }).failure,
+            "a camera with one lens has none to hold")
+    }
+
+    /** camera-view keeps its settings from one camera to the next; the session's cameras don't. */
+    @Test
+    fun aCameraOpensAtTheDefaultsWhateverTheLastWasSetTo() =
+        runAndroidComposeUiTest<ComponentActivity> {
+            FakeCameras.addBackAndFront(app)
+            val harness = compose()
+            harness.openAndWait("BACK")
+            harness.ask { setZoomRatio(3f) }
+            harness.ask { setExposureCompensation(-1f) }
+            harness.ask { setExposureLocked(true) }
+            harness.ask { setFocusLocked(true) }
+
+            harness.openAndWait("FRONT")
+            val view = assertNotNull(harness.view())
+            assertEquals(CameraControls(), harness.session.controls.value)
+            assertEquals(0, view.exposureCompensation)
+            assertFalse(view.isExposureLocked)
+            assertFalse(view.isFocusLocked)
+
+            harness.openAndWait("BACK")
+            assertEquals(1f, view.zoomRatio)
+            assertEquals(0, view.exposureCompensation)
+            assertFalse(view.isExposureLocked)
+        }
+
+    /**
+     * A focus the camera takes is answered as camera-view answers it: here, where the camera
+     * never reports converging, false once camera-view stops waiting. A second replaces a first
+     * still waiting, which is answered false at once.
+     */
+    @Test
+    fun aFocusIsAnsweredAsCameraViewAnswersIt() = runAndroidComposeUiTest<ComponentActivity> {
+        FakeCameras.addBackAndFront(app)
+        val harness = compose()
+        harness.openAndWait("BACK")
+
+        val first = harness.launch { focusAt(Offset(0.25f, 0.25f)) }
+        idleFor(100)
+        assertEquals(null, first.result, "the camera took it, and is focusing")
+        val second = harness.launch { focusAt(Offset(0.75f, 0.75f)) }
+        idleFor(100)
+        assertEquals(false, first.result?.getOrThrow(), "the second replaced it")
+        assertEquals(null, second.result)
+        idleFor(CAMERA_VIEW_FOCUS_TIMEOUT_MILLIS)
+        assertEquals(false, second.result?.getOrThrow())
+    }
+
+    /** The back camera, with a flash. */
+    private fun addBackWithAFlash() {
+        FakeCameras.add(
+            app, FakeCameras.BACK_ID,
+            FakeCameras.characteristics(CameraMetadata.LENS_FACING_BACK, 90).also {
+                val shadow = Shadow.extract<ShadowCameraCharacteristics>(it)
+                shadow.set(CameraCharacteristics.FLASH_INFO_AVAILABLE, true)
+                shadow.set(
+                    CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM,
+                    FakeCameras.BACK_MAX_ZOOM)
+                shadow.set(
+                    CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE, FakeCameras.EXPOSURE_RANGE)
+                shadow.set(
+                    CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP, FakeCameras.EXPOSURE_STEP)
+            })
+    }
+
+    /** Something asked of the session, and how it came out once it has. */
+    private class Asked<T> {
+        /** What the session answered, or why it didn't, once it has. */
+        @Volatile
+        var result: Result<T>? = null
+    }
+
+    /** A session in a viewfinder, and what a test asks of it. */
+    private class Harness(
+        /** The test composing it. */
+        private val test: AndroidComposeUiTest<ComponentActivity>,
+    ) {
+        /** The session, once composed. */
+        lateinit var session: CameraSession
+
+        /** The composition's scope, to ask the session in. */
+        lateinit var scope: CoroutineScope
+
+        /** The lifecycle the session runs in, resumed. */
+        val lifecycle = object : LifecycleOwner {
+            /** Where the lifecycle stands. */
+            val registry = LifecycleRegistry(this).apply { currentState = Lifecycle.State.RESUMED }
+
+            override val lifecycle: Lifecycle
+                get() = registry
+        }
+
+        /** The camera-view the viewfinder shows. */
+        fun view(): BridgedCameraView? = test.cameraView()
+
+        /** Opens the camera camera-view names [facing] and waits until it streams. */
+        fun openAndWait(facing: String): CameraSessionState.Open {
+            var result: CameraSessionState? = null
+            scope.launch { result = session.open(CameraId(facing)) }
+            test.await("$facing opens") { result is CameraSessionState.Open }
+            return assertIs<CameraSessionState.Open>(result)
+        }
+
+        /** Asks [block] of the session, without waiting for its answer. */
+        fun <T> launch(block: suspend CameraSession.() -> T): Asked<T> {
+            val asked = Asked<T>()
+            scope.launch { asked.result = runCatching { session.block() } }
+            return asked
+        }
+
+        /** Asks [block] of the session and waits for its answer, which it returns. */
+        fun <T> ask(block: suspend CameraSession.() -> T): T {
+            val asked = launch(block)
+            test.await("the session answers") { asked.result != null }
+            return asked.result!!.getOrThrow()
+        }
+
+        /** Asks [block] of the session and returns what it threw. */
+        fun attempt(block: suspend CameraSession.() -> Unit): Throwable {
+            val asked = launch(block)
+            test.await("the session answers") { asked.result != null }
+            return assertNotNull(asked.result!!.exceptionOrNull())
+        }
+    }
+
+    /** Composes a session and a viewfinder over it. */
+    private fun AndroidComposeUiTest<ComponentActivity>.compose(): Harness {
+        val harness = Harness(this)
+        setContent {
+            CompositionLocalProvider(LocalLifecycleOwner provides harness.lifecycle) {
+                Content(harness)
+            }
+        }
+        waitForIdle()
+        return harness
+    }
+
+    @Composable
+    private fun Content(harness: Harness) {
+        val session = rememberCameraSession()
+        val scope = rememberCoroutineScope()
+        SideEffect {
+            harness.session = session
+            harness.scope = scope
+        }
+        val side = with(LocalDensity.current) { VIEW_PIXELS.toDp() }
+        Viewfinder(session, Modifier.requiredSize(side, side))
+    }
+
+    private companion object {
+        /** The viewfinder's side, in pixels. */
+        const val VIEW_PIXELS = 320
+
+        /** How long camera-view waits for a focus to converge before answering false. */
+        const val CAMERA_VIEW_FOCUS_TIMEOUT_MILLIS = 3_100L
+    }
+}
+
+/** Lets the main looper run, and its clock advance, until [condition] holds. */
+@OptIn(ExperimentalTestApi::class)
+private fun AndroidComposeUiTest<*>.await(description: String, condition: () -> Boolean) {
+    val deadline = System.currentTimeMillis() + 10_000
+    while (!condition()) {
+        check(System.currentTimeMillis() < deadline) { "Timed out waiting until $description" }
+        waitForIdle()
+        ShadowLooper.idleMainLooper(FRAME_MILLIS, TimeUnit.MILLISECONDS)
+        Thread.sleep(2)
+    }
+    waitForIdle()
+}
+
+/** Lets [millis] of the main looper's time pass. */
+@OptIn(ExperimentalTestApi::class)
+private fun AndroidComposeUiTest<*>.idleFor(millis: Long) {
+    var left = millis
+    while (left > 0) {
+        waitForIdle()
+        ShadowLooper.idleMainLooper(FRAME_MILLIS, TimeUnit.MILLISECONDS)
+        left -= FRAME_MILLIS
+    }
+    waitForIdle()
+}
+
+/** The camera-view behind the viewfinder, while one shows it. */
+@OptIn(ExperimentalTestApi::class)
+private fun AndroidComposeUiTest<*>.cameraView(): BridgedCameraView? =
+    assertNotNull(activity).window.decorView.findCameraView()
+
+/** This view, or the first of its descendants, that's a bridged camera-view. */
+private fun View.findCameraView(): BridgedCameraView? = when (this) {
+    is BridgedCameraView -> this
+    is ViewGroup -> (0 until childCount).firstNotNullOfOrNull { getChildAt(it).findCameraView() }
+    else -> null
+}
+
+/** A frame's worth of the main looper's time. */
+private const val FRAME_MILLIS = 16L
