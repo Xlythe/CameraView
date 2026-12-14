@@ -426,6 +426,25 @@ recorder takes the camera's whole frame, so its videos aren't cropped as its pic
 gallery captures are. A burst never fires the flash, so `FlashMode.ON` in a burst, or in a picture
 during a recording, is `Unsupported`.
 
+On iOS (#609, #610), pictures come from the session's `AVCapturePhotoOutput`, cut to what the
+viewfinder shows and shrunk to the quality's lines with ImageIO, keeping their EXIF. Recordings come
+from the session's video and audio data outputs, locked to the viewfinder's orientation, into
+`AVAssetWriter`, which crops and scales them. They're QuickTime files, as AVFoundation keeps a
+location only there. `Library` is Photos, adding only. Automatic flash on a camera without one takes
+the picture without it.
+
+On the desktop (#616, #617), captures take the frames the preview's GStreamer stream already
+decodes, so a camera is never opened twice. The camera's pipeline runs on the system clock, as the
+microphone's does, so sound and frames share one time base. Pictures are JPEG with their pixels
+turned and mirrored as the preview shows them; recordings are H.264 or HEVC from the OS encoder, and
+AAC, in MP4. Both are cut to what the viewfinder shows and shrunk to the quality's lines before
+they're turned. `Library` is the Pictures and Videos folders. No desktop camera API drives a flash,
+so `flash` is `Unsupported`.
+
+`CaptureContract`, in `commonTest`, holds all three to the same checks through the real session:
+Android on camera-view's old-API backend under Robolectric as the reference, iOS on synthetic frames
+and sound through AVAssetWriter, and the desktop on GStreamer's test patterns and a test tone.
+
 
 Capability matrix
 -----------------
