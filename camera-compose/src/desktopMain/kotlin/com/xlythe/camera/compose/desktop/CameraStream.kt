@@ -1,0 +1,355 @@
+package com.xlythe.camera.compose.desktop
+
+import com.sun.jna.Pointer
+import com.sun.jna.ptr.PointerByReference
+import com.xlythe.camera.compose.media.AppSink
+import com.xlythe.camera.compose.media.GstConstants
+import com.xlythe.camera.compose.media.GstDeviceConstants
+import com.xlythe.camera.compose.media.MediaPipeline
+import com.xlythe.camera.compose.media.MediaRuntime
+import com.xlythe.camera.compose.media.devices
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/** An error a camera pipeline reported: GStreamer's GError, with the element's details. */
+internal data class StreamError(
+    /** The error's domain, such as `gst-resource-error-quark`. */
+    val domain: String,
+    /** The code within [domain], such as GST_RESOURCE_ERROR_BUSY. */
+    val code: Int,
+    /** GStreamer's message. */
+    val message: String,
+    /** The element's details, which carry the OS's own error where it gave one. */
+    val debug: String?,
+) {
+    companion object {
+        /** GStreamer's resource errors: a device that can't be opened, read or found. */
+        const val RESOURCE = "gst-resource-error-quark"
+
+        /** GStreamer's stream errors: data that can't be negotiated, decoded or converted. */
+        const val STREAM = "gst-stream-error-quark"
+
+        /** GST_RESOURCE_ERROR_FAILED: the source's catch-all. */
+        const val RESOURCE_FAILED = 1
+
+        /** GST_RESOURCE_ERROR_NOT_FOUND. */
+        const val RESOURCE_NOT_FOUND = 3
+
+        /** GST_RESOURCE_ERROR_BUSY. */
+        const val RESOURCE_BUSY = 4
+
+        /** GST_RESOURCE_ERROR_OPEN_READ. */
+        const val RESOURCE_OPEN_READ = 5
+
+        /** GST_RESOURCE_ERROR_OPEN_READ_WRITE. */
+        const val RESOURCE_OPEN_READ_WRITE = 7
+
+        /** GST_RESOURCE_ERROR_READ. */
+        const val RESOURCE_READ = 9
+
+        /** GST_RESOURCE_ERROR_SETTINGS. */
+        const val RESOURCE_SETTINGS = 13
+
+        /** GST_RESOURCE_ERROR_NOT_AUTHORIZED. */
+        const val RESOURCE_NOT_AUTHORIZED = 15
+    }
+}
+
+/** What a running camera stream reports after it has started. Called on the stream's threads. */
+internal interface StreamEvents {
+    /** The stream stopped with [error]. */
+    fun onFailed(error: StreamError)
+
+    /** The source ended its stream, as a camera does when it goes away. */
+    fun onEnded()
+}
+
+/** A camera stream that has started; closing it stops it and releases everything it holds. */
+internal fun interface CameraStream : AutoCloseable {
+    override fun close()
+}
+
+/** How a stream's start went. */
+internal sealed interface StreamStart {
+    /** Frames are flowing, [width] by [height]. */
+    data class Streaming(
+        /** The stream, which the caller closes. */
+        val stream: CameraStream,
+        /** The frames' width. */
+        val width: Int,
+        /** The frames' height. */
+        val height: Int,
+    ) : StreamStart
+
+    /** It didn't start, for [error]; everything it made is released. */
+    data class Failed(
+        /** Why. */
+        val error: StreamError,
+    ) : StreamStart
+
+    /** The caller gave up while it started; everything it made is released. */
+    data object Cancelled : StreamStart
+}
+
+/** Starts camera streams. The default is GStreamer's; tests stand in their own. */
+internal fun interface StreamFactory {
+    /**
+     * Starts streaming [source] as [choice] into [preview], and blocks until the first frame
+     * arrives, the stream fails, or [cancelled] says the caller has given up. [events] hears what
+     * happens after it has started.
+     */
+    fun start(
+        source: DeviceRecord,
+        choice: StreamChoice,
+        preview: DesktopPreview,
+        events: StreamEvents,
+        cancelled: () -> Boolean,
+    ): StreamStart
+}
+
+/**
+ * Camera streams through GStreamer: the device's own source element, held to the chosen caps,
+ * then a one-frame queue that drops the oldest, decoding where the camera sends JPEG, conversion
+ * to BGRA, and an appsink that keeps only the newest frame. The camera's thread never waits on
+ * conversion or on the screen, and memory stays bounded however slow either is: one frame in the
+ * queue, one converting, one in the sink, one being copied, and the preview's two.
+ */
+internal class GstStreamFactory(
+    /** The runtime the pipelines run on. */
+    private val runtime: MediaRuntime,
+    /** Where each device's source element comes from. */
+    private val devices: DeviceSource,
+    /** How long a stream may take to deliver its first frame. */
+    private val startTimeoutMillis: Long = START_TIMEOUT_MILLIS,
+) : StreamFactory {
+    override fun start(
+        source: DeviceRecord,
+        choice: StreamChoice,
+        preview: DesktopPreview,
+        events: StreamEvents,
+        cancelled: () -> Boolean,
+    ): StreamStart {
+        val pipeline = try {
+            runtime.pipeline(description(choice))
+        } catch (e: IllegalArgumentException) {
+            return StreamStart.Failed(
+                StreamError(StreamError.STREAM, 0, e.message.orEmpty(), null))
+        }
+        val element = devices.createSource(source)
+        if (element == null) {
+            pipeline.close()
+            return StreamStart.Failed(
+                StreamError(StreamError.RESOURCE, StreamError.RESOURCE_NOT_FOUND,
+                    "The device has gone", null))
+        }
+        val gst = runtime.devices.gst
+        val bin = pipeline.checkOpen()
+        if (!gst.gst_bin_add(bin, element) || !gst.gst_element_link(element, pipeline.element(WANT))) {
+            pipeline.close()
+            return StreamStart.Failed(
+                StreamError(StreamError.STREAM, 0, "Can't link ${source.displayName}", null))
+        }
+        pipeline.set(WANT, "caps", choice.caps)
+        return Running(pipeline, preview, events).start(startTimeoutMillis, cancelled)
+    }
+
+    /** One stream's pipeline and its two threads: one takes frames, one reads the bus. */
+    private inner class Running(
+        /** The pipeline, which [close] releases. */
+        private val pipeline: MediaPipeline,
+        /** Where frames go. */
+        private val preview: DesktopPreview,
+        /** Who hears of failures once it has started. */
+        private val events: StreamEvents,
+    ) : CameraStream {
+        /** The frames' appsink. */
+        private val sink: AppSink = pipeline.appSink(FRAMES)
+
+        /** Counts down when the first frame has arrived, or the stream failed first. */
+        private val firstFrame = CountDownLatch(1)
+
+        /** The first frame's size. */
+        private val size = AtomicReference<Pair<Int, Int>?>()
+
+        /** A failure before the first frame. */
+        private val earlyFailure = AtomicReference<StreamError?>()
+
+        /** Whether the caller has the stream, so failures go to [events]. */
+        @Volatile
+        private var started = false
+
+        /** Whether the threads are to stop. */
+        @Volatile
+        private var stopping = false
+
+        /** Takes frames. */
+        private val pump = Thread(::pumpFrames, "camera-frames").apply { isDaemon = true }
+
+        /** Reads the bus. */
+        private val watcher = Thread(::watchBus, "camera-bus").apply { isDaemon = true }
+
+        /** The caps string last read and the size it gave, so each frame isn't parsed again. */
+        private var lastCaps: Pair<String, Pair<Int, Int>>? = null
+
+        fun start(timeoutMillis: Long, cancelled: () -> Boolean): StreamStart {
+            pump.start()
+            watcher.start()
+            // A refusal here is explained by the error the bus carries.
+            pipeline.play()
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+            while (!firstFrame.await(POLL_MILLIS, TimeUnit.MILLISECONDS)) {
+                if (cancelled()) {
+                    close()
+                    return StreamStart.Cancelled
+                }
+                if (System.nanoTime() > deadline) {
+                    close()
+                    return StreamStart.Failed(
+                        StreamError(StreamError.RESOURCE, StreamError.RESOURCE_READ,
+                            "No frame came within $timeoutMillis ms", null))
+                }
+            }
+            earlyFailure.get()?.let {
+                close()
+                return StreamStart.Failed(it)
+            }
+            if (cancelled()) {
+                close()
+                return StreamStart.Cancelled
+            }
+            val (width, height) = size.get()!!
+            started = true
+            // A failure between the first frame and now is told now.
+            earlyFailure.get()?.let { events.onFailed(it) }
+            return StreamStart.Streaming(this, width, height)
+        }
+
+        override fun close() {
+            stopping = true
+            if (Thread.currentThread() !== pump) pump.join()
+            if (Thread.currentThread() !== watcher) watcher.join()
+            pipeline.close()
+        }
+
+        private fun pumpFrames() {
+            while (!stopping) {
+                val sample = sink.pull(PULL_TIMEOUT_NANOS) ?: continue
+                try {
+                    val (width, height) = sizeOf(sample.caps) ?: continue
+                    val began = System.nanoTime()
+                    val frame = sample.read { data, length ->
+                        val stride = (length / height).toInt()
+                        check(stride >= width * PreviewFrame.BYTES_PER_PIXEL) {
+                            "A ${width}x$height frame of $length bytes"
+                        }
+                        PreviewFrame.copyOf(Pointer.nativeValue(data), stride, width, height)
+                    }
+                    preview.frames.stats.copied(System.nanoTime() - began)
+                    preview.sized(width, height)
+                    preview.frames.offer(frame)
+                    if (size.compareAndSet(null, width to height)) firstFrame.countDown()
+                } finally {
+                    sample.close()
+                }
+            }
+        }
+
+        /** The size a BGRA frame's [caps] give, or null for caps of another kind. */
+        private fun sizeOf(caps: String): Pair<Int, Int>? {
+            lastCaps?.let { (text, size) -> if (text == caps) return size }
+            val structure = CapsParser.parse(caps).firstOrNull() ?: return null
+            val width = (structure.fields["width"] as? CapsValue.Scalar)?.text?.toIntOrNull()
+            val height = (structure.fields["height"] as? CapsValue.Scalar)?.text?.toIntOrNull()
+            val format = (structure.fields["format"] as? CapsValue.Scalar)?.text
+            if (width == null || height == null || format != "BGRA") return null
+            return (width to height).also { lastCaps = caps to it }
+        }
+
+        private fun watchBus() {
+            val gst = runtime.gst
+            val bus = gst.gst_element_get_bus(pipeline.checkOpen()) ?: return
+            try {
+                while (!stopping) {
+                    val message = gst.gst_bus_timed_pop_filtered(
+                        bus, PULL_TIMEOUT_NANOS, GstConstants.MESSAGE_EOS or GstConstants.MESSAGE_ERROR)
+                        ?: continue
+                    try {
+                        if (message.getInt(GstConstants.MESSAGE_TYPE_OFFSET) == GstConstants.MESSAGE_EOS) {
+                            ended()
+                        } else {
+                            failed(parseError(message))
+                        }
+                    } finally {
+                        gst.gst_mini_object_unref(message)
+                    }
+                }
+            } finally {
+                gst.gst_object_unref(bus)
+            }
+        }
+
+        private fun failed(error: StreamError) {
+            if (started) {
+                events.onFailed(error)
+                stopping = true
+            } else if (earlyFailure.compareAndSet(null, error)) {
+                firstFrame.countDown()
+            }
+        }
+
+        private fun ended() {
+            if (started) {
+                events.onEnded()
+                stopping = true
+            } else if (earlyFailure.compareAndSet(
+                    null,
+                    StreamError(StreamError.RESOURCE, StreamError.RESOURCE_READ,
+                        "The source ended its stream", null))) {
+                firstFrame.countDown()
+            }
+        }
+
+        /** The error an error message carries. */
+        private fun parseError(message: Pointer): StreamError {
+            val error = PointerByReference()
+            val debug = PointerByReference()
+            runtime.gst.gst_message_parse_error(message, error, debug)
+            val details = runtime.takeString(debug.value)
+            val gError = error.value ?: return StreamError("", 0, "", details)
+            val domain = runtime.devices.glib.g_quark_to_string(
+                gError.getInt(GstDeviceConstants.ERROR_DOMAIN_OFFSET)).orEmpty()
+            val code = gError.getInt(GstDeviceConstants.ERROR_CODE_OFFSET)
+            return StreamError(domain, code, runtime.takeError(gError), details)
+        }
+    }
+
+    companion object {
+        /** The capsfilter the source links to. */
+        private const val WANT = "want"
+
+        /** The appsink frames come out of. */
+        private const val FRAMES = "frames"
+
+        /** How long a frame pull or bus read waits before checking whether to stop. */
+        private const val PULL_TIMEOUT_NANOS = 100_000_000L
+
+        /** How often a start checks whether its caller has given up. */
+        private const val POLL_MILLIS = 50L
+
+        /**
+         * How long a camera has to deliver its first frame: long enough for a USB camera's
+         * exposure to settle and for macOS's first-use prompt.
+         */
+        const val START_TIMEOUT_MILLIS = 10_000L
+
+        /** The pipeline after the source element, for [choice]. */
+        fun description(choice: StreamChoice): String = buildString {
+            append("capsfilter name=$WANT ! ")
+            append("queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! ")
+            if (choice.option.media == DeviceFormats.JPEG) append("jpegdec ! ")
+            append("videoconvert ! video/x-raw,format=BGRA ! ")
+            append("appsink name=$FRAMES max-buffers=1 drop=true sync=false enable-last-sample=false")
+        }
+    }
+}

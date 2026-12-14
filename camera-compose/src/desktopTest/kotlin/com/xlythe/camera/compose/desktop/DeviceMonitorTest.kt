@@ -1,0 +1,201 @@
+package com.xlythe.camera.compose.desktop
+
+import com.sun.jna.Library
+import com.sun.jna.Memory
+import com.sun.jna.Native
+import com.sun.jna.Pointer
+import com.xlythe.camera.compose.CameraFacing
+import com.xlythe.camera.compose.CameraId
+import com.xlythe.camera.compose.media.DesktopOs
+import com.xlythe.camera.compose.media.MediaRuntime
+import com.xlythe.camera.compose.media.devices
+import java.util.concurrent.TimeUnit
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.test.fail
+
+/**
+ * GStreamer's real device monitor on this machine. The build machines have no camera, so it
+ * lists none there; a machine that names how many it expects with
+ * -Pcameraview.desktop.expectedCameras=N is held to it. Devices are only listed, never opened.
+ * Hot-plug is simulated with devices of a test type posted as a provider posts them.
+ */
+class DeviceMonitorTest {
+    /** The runtime. */
+    private val runtime = MediaRuntime.get()
+
+    /** This machine's OS. */
+    private val os = runtime.platform.os
+
+    @Test
+    fun theMonitorListsThisMachinesCamerasAndStopsCleanly() {
+        val system = DesktopSystem.of(os)
+        for (polling in listOf(false, true)) {
+            val started = System.nanoTime()
+            val source = GstDeviceSource(runtime, polling, system::facing)
+            val listedIn = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+            val records = source.records.value
+            val cameras = CameraSelection.select(os, system.sandboxed, records)
+            println("$os monitor (${if (polling) "asked" else "watched"}, $listedIn ms): " +
+                "${records.size} video sources, ${cameras.size} cameras " +
+                records.map { "${it.displayName} ${SourceApi.of(it)}" })
+            System.getProperty(EXPECTED_CAMERAS)?.toInt()?.let {
+                assertEquals(it, cameras.size, "cameras: ${cameras.map { c -> c.info }}")
+            }
+            assertTrue(records.all { it.deviceClass.split('/').containsAll(listOf("Video", "Source")) })
+            source.refresh()
+            source.close()
+            assertTrue(source.records.value.isEmpty(), "a closed monitor lists nothing")
+        }
+    }
+
+    @Test
+    fun devicesThatComeAndGoAreListedAndDropped() {
+        val source = GstDeviceSource(runtime, polling = false, facingOf = { CameraFacing.EXTERNAL })
+        val fakes = FakeDevices(runtime)
+        val before = source.records.value.size
+        val bus = runtime.devices.gst.gst_device_monitor_get_bus(source.monitor)!!
+        try {
+            val webcam = fakes.device(
+                "Test Webcam",
+                "video/x-raw, format=(string)YUY2, width=(int)640, height=(int)480, framerate=(fraction)30/1",
+                "props, device.api=(string)v4l2, device.path=(string)/dev/video-test, " +
+                    "device.serial=(string)test-serial")
+
+            fakes.post(bus, webcam, added = true)
+            awaitTrue { source.records.value.size == before + 1 }
+            val record = source.records.value.last()
+            assertEquals("Test Webcam", record.displayName)
+            assertEquals("Video/Source", record.deviceClass)
+            assertEquals("v4l2", record.properties["device.api"])
+            assertTrue(record.caps.startsWith("video/x-raw"), record.caps)
+            val camera = CameraSelection.select(DesktopOs.LINUX, false, listOf(record)).single()
+            assertEquals(CameraId("v4l2:test-serial"), camera.info.id)
+            assertNull(source.createSource(record), "a test device makes no element")
+
+            fakes.post(bus, webcam, added = true)
+            Thread.sleep(200)
+            assertEquals(before + 1, source.records.value.size, "a device listed twice is one device")
+
+            fakes.post(bus, webcam, added = false)
+            awaitTrue { source.records.value.size == before }
+            assertNull(source.createSource(record), "a device that's gone makes no element")
+            fakes.unref(webcam)
+        } finally {
+            runtime.gst.gst_object_unref(bus)
+            source.close()
+        }
+    }
+
+    /** Devices of a GstDevice subclass registered for the test, which a provider would make. */
+    private class FakeDevices(private val runtime: MediaRuntime) {
+        /** GStreamer's functions the test needs. */
+        private interface Gst : Library {
+            fun gst_device_get_type(): Long
+            fun gst_caps_from_string(caps: String): Pointer?
+            fun gst_structure_new_from_string(structure: String): Pointer?
+            fun gst_structure_free(structure: Pointer)
+            fun gst_message_new_device_added(source: Pointer?, device: Pointer): Pointer
+            fun gst_message_new_device_removed(source: Pointer?, device: Pointer): Pointer
+            fun gst_bus_post(bus: Pointer, message: Pointer): Boolean
+        }
+
+        /** GObject's functions the test needs. */
+        private interface GObject : Library {
+            fun g_type_query(type: Long, query: Pointer)
+            fun g_type_from_name(name: String): Long
+            fun g_type_register_static_simple(
+                parent: Long,
+                name: String,
+                classSize: Int,
+                classInit: Pointer?,
+                instanceSize: Int,
+                instanceInit: Pointer?,
+                flags: Int,
+            ): Long
+
+            /** Variadic, as declared, so the properties go where a variadic call puts them. */
+            fun g_object_new(type: Long, vararg properties: Any?): Pointer?
+        }
+
+        /** The library files. */
+        private val files = MediaRuntime.libraryFiles(runtime.platform, runtime.location)!!
+
+        private val gst = Native.load(files.gstreamer, Gst::class.java, MediaRuntime.LIBRARY_OPTIONS)
+
+        /** GObject's library, named as GLib's is. */
+        private val gobjectFile = files.glib.replace("glib-2.0", "gobject-2.0")
+
+        private val gobject = Native.load(gobjectFile, GObject::class.java, MediaRuntime.LIBRARY_OPTIONS)
+
+        /** The test's device type. */
+        private val type: Long = synchronized(FakeDevices::class.java) {
+            gobject.g_type_from_name(TYPE_NAME).takeIf { it != 0L } ?: run {
+                val parent = gst.gst_device_get_type()
+                val query = Memory(QUERY_SIZE).apply { clear() }
+                gobject.g_type_query(parent, query)
+                gobject.g_type_register_static_simple(
+                    parent, TYPE_NAME, query.getInt(CLASS_SIZE_OFFSET), null,
+                    query.getInt(INSTANCE_SIZE_OFFSET), null, 0)
+            }
+        }
+
+        /** A new device, as a provider makes one. */
+        fun device(name: String, caps: String, properties: String): Pointer {
+            val capsHandle = gst.gst_caps_from_string(caps)!!
+            val structure = gst.gst_structure_new_from_string(properties)!!
+            try {
+                return gobject.g_object_new(
+                    type, "display-name", name, "device-class", "Video/Source",
+                    "caps", capsHandle, "properties", structure, null)!!
+            } finally {
+                runtime.gst.gst_mini_object_unref(capsHandle)
+                gst.gst_structure_free(structure)
+            }
+        }
+
+        /** Posts [device]'s arrival or departure on [bus], as a provider does. */
+        fun post(bus: Pointer, device: Pointer, added: Boolean) {
+            val message = if (added) {
+                gst.gst_message_new_device_added(null, device)
+            } else {
+                gst.gst_message_new_device_removed(null, device)
+            }
+            assertTrue(gst.gst_bus_post(bus, message))
+        }
+
+        /** Releases the test's own reference to [device]. */
+        fun unref(device: Pointer) {
+            runtime.gst.gst_object_unref(device)
+        }
+
+        companion object {
+            /** The test type's name. */
+            const val TYPE_NAME = "CameraViewTestDevice"
+
+            /** GTypeQuery's size: a GType, a name and two sizes. */
+            const val QUERY_SIZE = 24L
+
+            /** GTypeQuery's class_size. */
+            const val CLASS_SIZE_OFFSET = 16L
+
+            /** GTypeQuery's instance_size. */
+            const val INSTANCE_SIZE_OFFSET = 20L
+        }
+    }
+
+    private companion object {
+        /** How many cameras the machine is known to have, where it says. */
+        const val EXPECTED_CAMERAS = "cameraview.desktop.expectedCameras"
+
+        fun awaitTrue(condition: () -> Boolean) {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (!condition()) {
+                if (System.nanoTime() > deadline) fail("Timed out")
+                Thread.sleep(10)
+            }
+        }
+    }
+}

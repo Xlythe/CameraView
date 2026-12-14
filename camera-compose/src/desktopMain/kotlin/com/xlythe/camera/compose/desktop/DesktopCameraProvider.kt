@@ -1,0 +1,354 @@
+package com.xlythe.camera.compose.desktop
+
+import com.xlythe.camera.compose.CameraCallback
+import com.xlythe.camera.compose.CameraCapabilities
+import com.xlythe.camera.compose.CameraFailure
+import com.xlythe.camera.compose.CameraFormat
+import com.xlythe.camera.compose.CameraInfo
+import com.xlythe.camera.compose.CameraPreview
+import com.xlythe.camera.compose.CameraProvider
+import com.xlythe.camera.compose.Capability
+import com.xlythe.camera.compose.InterruptionReason
+import com.xlythe.camera.compose.OpenedCamera
+import com.xlythe.camera.compose.PendingOpen
+import com.xlythe.camera.compose.Permission
+import com.xlythe.camera.compose.PermissionStatus
+import com.xlythe.camera.compose.mirrorsPreview
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+
+/**
+ * The desktop's cameras, through GStreamer: [devices] lists them as the OS's device monitor sees
+ * them, [streams] runs each open camera's pipeline into a [DesktopPreview], and [system] says
+ * where the permissions stand and which way each camera faces.
+ *
+ * Opens, closes and everything a running stream reports go through one thread, in order, so an
+ * open after a close finds the camera released, and a late report finds its open already gone.
+ */
+internal class DesktopCameraProvider(
+    /** What the OS says outside GStreamer. */
+    private val system: DesktopSystem,
+    /** The video sources the OS lists. */
+    private val devices: DeviceSource,
+    /** Starts each open camera's stream. */
+    private val streams: StreamFactory,
+    /** How often the permissions are read again, since no OS says when they change. */
+    private val permissionPollMillis: Long = PERMISSION_POLL_MILLIS,
+    /** How long an interrupted camera waits before trying to stream again. */
+    private val retryMillis: Long = RETRY_MILLIS,
+) : CameraProvider, AutoCloseable {
+    /** Follows the devices and the permissions. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** The one thread that opens, closes and hears from streams. */
+    private val worker = ScheduledThreadPoolExecutor(1) {
+        Thread(it, "camera-provider").apply { isDaemon = true }
+    }.apply {
+        // A retry still waiting when the provider closes has nothing left to retry.
+        executeExistingDelayedTasksAfterShutdownPolicy = false
+    }
+
+    /** The cameras as [devices] lists them now, with how to open each. */
+    @Volatile
+    private var selection: List<DesktopCamera> = select(devices.records.value)
+
+    /** Written as [devices] changes. */
+    private val mutableCameras = MutableStateFlow(selection.map { it.info })
+
+    override val cameras: StateFlow<List<CameraInfo>> = mutableCameras.asStateFlow()
+
+    /** Whether [close] has run. Guarded by this provider. */
+    private var closed = false
+
+    /** The opens that have a stream or are starting one. [worker]'s. */
+    private val live = mutableSetOf<Open>()
+
+    /** Where each permission stands, as last read. */
+    private val permissions: Map<Permission, MutableStateFlow<PermissionStatus>> =
+        Permission.entries.associateWith { MutableStateFlow(system.permission(it)) }
+
+    init {
+        scope.launch {
+            devices.records.collect { records ->
+                selection = select(records)
+                mutableCameras.value = selection.map { it.info }
+            }
+        }
+        scope.launch {
+            while (isActive) {
+                delay(permissionPollMillis)
+                refreshPermissions()
+            }
+        }
+    }
+
+    override fun permissionStatus(permission: Permission): StateFlow<PermissionStatus> {
+        val status = permissions.getValue(permission)
+        status.value = system.permission(permission)
+        return status.asStateFlow()
+    }
+
+    override fun open(camera: CameraInfo, format: CameraFormat?, callback: CameraCallback): PendingOpen {
+        val open = Open(camera, format, callback)
+        if (!post { start(open) }) callback.onFailed(CameraFailure.NotFound)
+        return open
+    }
+
+    /** Stops every camera and stops following the devices and permissions, for good. */
+    override fun close() {
+        synchronized(this) {
+            if (closed) return
+            closed = true
+        }
+        scope.cancel()
+        worker.submit {
+            for (open in live.toList()) {
+                open.done = true
+                open.stop()
+            }
+        }.get()
+        worker.shutdown()
+        worker.awaitTermination(STOP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        devices.close()
+    }
+
+    /** Runs [action] on [worker], unless the provider has closed; says whether it will. */
+    private fun post(action: () -> Unit): Boolean = try {
+        worker.execute(action)
+        true
+    } catch (e: RejectedExecutionException) {
+        false
+    }
+
+    /** Opens [open]'s camera, or says why it can't. On [worker]. */
+    private fun start(open: Open) {
+        if (open.done) return
+        live += open
+        refreshPermissions()
+        val permission = permissions.getValue(Permission.CAMERA).value
+        if (permission != PermissionStatus.GRANTED) {
+            open.fail(CameraFailure.PermissionDenied(permission))
+            return
+        }
+        // Where the provider only lists devices when asked, this also renews the index it opens by.
+        devices.refresh()
+        val camera = select(devices.records.value).firstOrNull { it.info.id == open.camera.id }
+        if (camera == null) {
+            open.fail(CameraFailure.NotFound)
+            return
+        }
+        val format = open.format ?: camera.formats.default()
+        val choice = format?.let { camera.formats.streamCaps(it) }
+        if (format == null || choice == null) {
+            open.fail(CameraFailure.UnsupportedFormat)
+            return
+        }
+        val preview = DesktopPreview(mirrorsPreview(camera.info.facing))
+        open.desktopPreview = preview
+        open.choice = choice
+        open.sources = camera.sources
+        when (val started = stream(open)) {
+            null -> if (!open.done) {
+                open.reported = true
+                open.callback.onOpened(open, format, capabilities())
+            }
+            else -> open.fail(started)
+        }
+    }
+
+    /**
+     * Starts [open]'s stream through the first of its sources that streams, and returns null,
+     * or the failure that stopped it. A source that can't stream the camera for a reason of its
+     * own, rather than the camera's, hands over to the next, as Media Foundation to kernel
+     * streaming on Windows. On [worker].
+     */
+    private fun stream(open: Open): CameraFailure? {
+        val preview = open.desktopPreview ?: return CameraFailure.NotFound
+        val choice = open.choice ?: return CameraFailure.UnsupportedFormat
+        var failure: CameraFailure = CameraFailure.NotFound
+        for ((index, source) in open.sources.withIndex()) {
+            val events = Events(open)
+            when (val started = streams.start(source, choice, preview, events) { open.done }) {
+                is StreamStart.Streaming -> {
+                    open.stream = started.stream
+                    open.events = events
+                    return null
+                }
+                StreamStart.Cancelled -> return null
+                is StreamStart.Failed -> {
+                    failure = StreamFailures.of(
+                        started.error, permissions.getValue(Permission.CAMERA).value)
+                    val last = index == open.sources.lastIndex
+                    if (last || !StreamFailures.isTheSources(started.error, failure)) return failure
+                }
+            }
+        }
+        return failure
+    }
+
+    /** What a desktop camera can do: capture is #616's and #617's, controls #618's. */
+    private fun capabilities(): CameraCapabilities = CameraCapabilities(
+        photo = Capability.NotImplemented,
+        video = Capability.NotImplemented,
+        audio = Capability.NotImplemented,
+        zoomRatio = Capability.NotImplemented,
+        exposureCompensation = Capability.NotImplemented,
+    )
+
+    /** Takes what a running stream reports, on [worker]. */
+    private fun streamFailed(open: Open, events: Events, error: StreamError?) {
+        if (open.done || open.events !== events) return
+        open.stream?.close()
+        open.stream = null
+        open.events = null
+        val failure = when {
+            error == null -> CameraFailure.Disconnected
+            else -> StreamFailures.of(error, permissions.getValue(Permission.CAMERA).value)
+        }
+        val listed = selection.any { it.info.id == open.camera.id }
+        if (failure == CameraFailure.InUse && listed && open.reported) {
+            // Taken by another app; it streams again once that app lets go.
+            if (open.interruption == null) {
+                open.interruption = InterruptionReason.IN_USE_BY_ANOTHER_APP
+                open.callback.onInterrupted(InterruptionReason.IN_USE_BY_ANOTHER_APP)
+            }
+            retry(open)
+        } else {
+            open.fail(if (!listed) CameraFailure.Disconnected else failure)
+        }
+    }
+
+    /** Tries [open]'s stream again in a while, until it streams or the open is given up. */
+    private fun retry(open: Open) {
+        val again = Runnable {
+            if (open.done) return@Runnable
+            when (val failure = stream(open)) {
+                null -> if (!open.done && open.interruption != null) {
+                    open.interruption = null
+                    open.callback.onInterruptionEnded()
+                }
+                CameraFailure.InUse -> retry(open)
+                else -> open.fail(failure)
+            }
+        }
+        try {
+            worker.schedule(again, retryMillis, TimeUnit.MILLISECONDS)
+        } catch (e: RejectedExecutionException) {
+            // The provider has closed, and stopped the camera with it.
+        }
+    }
+
+    /** Reads every permission again. */
+    private fun refreshPermissions() {
+        for ((permission, status) in permissions) status.value = system.permission(permission)
+    }
+
+    /** The cameras [records] describe. */
+    private fun select(records: List<DeviceRecord>): List<DesktopCamera> =
+        CameraSelection.select(system.os, system.sandboxed, records)
+
+    /** What a running stream reports for [open], handed to [worker]. */
+    private inner class Events(
+        /** The open it reports for. */
+        private val open: Open,
+    ) : StreamEvents {
+        override fun onFailed(error: StreamError) {
+            post { streamFailed(open, this, error) }
+        }
+
+        override fun onEnded() {
+            post { streamFailed(open, this, null) }
+        }
+    }
+
+    /**
+     * One open the session asked for, and once its camera streams, the camera the session
+     * closes. Its fields are [worker]'s, except [done], which any thread may set.
+     */
+    private inner class Open(
+        /** The camera asked for. */
+        val camera: CameraInfo,
+        /** The format asked for, or null for the camera's default. */
+        val format: CameraFormat?,
+        /** Where what happens is told. */
+        val callback: CameraCallback,
+    ) : PendingOpen, OpenedCamera {
+        /** Whether the open is over: given up, closed or failed. */
+        @Volatile
+        var done = false
+
+        /** Whether the session has been told it opened. */
+        var reported = false
+
+        /** What it streams, once its format is known. Written on [worker], read anywhere. */
+        @Volatile
+        var desktopPreview: DesktopPreview? = null
+
+        /** The caps its source is asked for. */
+        var choice: StreamChoice? = null
+
+        /** The device records to stream it through, best first. */
+        var sources: List<DeviceRecord> = emptyList()
+
+        /** The running stream. */
+        var stream: CameraStream? = null
+
+        /** Who hears from [stream], so a report from a stream since replaced is ignored. */
+        var events: Events? = null
+
+        /** Why it's stopped, while it is. */
+        var interruption: InterruptionReason? = null
+
+        override val preview: CameraPreview?
+            get() = desktopPreview
+
+        override fun cancel() = release()
+
+        override fun close() = release()
+
+        /** Ends the open with [failure]. On [worker]. */
+        fun fail(failure: CameraFailure) {
+            if (done) return
+            done = true
+            stop()
+            callback.onFailed(failure)
+        }
+
+        /** Lets the camera go, from any thread. */
+        private fun release() {
+            done = true
+            post { stop() }
+        }
+
+        /** Stops the stream and the preview. On [worker]. */
+        fun stop() {
+            live -= this
+            stream?.close()
+            stream = null
+            events = null
+            desktopPreview?.close()
+        }
+    }
+
+    private companion object {
+        /** How often the permissions are read again. */
+        const val PERMISSION_POLL_MILLIS = 2_000L
+
+        /** How long an interrupted camera waits before trying again. */
+        const val RETRY_MILLIS = 2_000L
+
+        /** How long [close] waits for the worker to finish. */
+        const val STOP_TIMEOUT_SECONDS = 15L
+    }
+}

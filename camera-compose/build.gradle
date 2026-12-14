@@ -102,4 +102,9 @@ tasks.named('desktopTest') {
     if (gstreamerRoot.isPresent()) {
         systemProperty 'com.xlythe.camera.gstreamer.root', gstreamerRoot.get()
     }
+    // The desktop camera tests' options, such as -Pcameraview.desktop.expectedCameras=0 on a
+    // machine known to have no camera, or the opt-in window benchmark.
+    project.properties.findAll { it.key.startsWith('cameraview.desktop.') }.each {
+        systemProperty it.key, it.value.toString()
+    }
 }
