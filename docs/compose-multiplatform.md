@@ -227,12 +227,11 @@ camera-view; captures (#604) take the same rule, so they show what the preview d
 and 48 turns, the Android host tests hold camera-view to those numbers, and every target holds
 the shared math to them.
 
-`rememberCameraSession()` opens the platform's own cameras: camera-view's on Android, and on the
-desktop the ones GStreamer's device monitor lists. A desktop without a camera, or without the
-[desktop runtime](#desktop-runtime), lists none, so opening one fails with `NotFound`; nothing
-stands in for a camera. iOS's provider hasn't landed yet (#607), so it lists none too. Each
-session has a provider of its own, which follows the system's cameras while the call stays in the
-composition.
+`rememberCameraSession()` opens the platform's own cameras: camera-view's on Android,
+AVFoundation's on iOS, and on the desktop the ones GStreamer's device monitor lists. A desktop
+without a camera, or without the [desktop runtime](#desktop-runtime), lists none, so opening one
+fails with `NotFound`; nothing stands in for a camera. Each session has a provider of its own,
+which follows the system's cameras while the call stays in the composition.
 
 ### On Android
 
