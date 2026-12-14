@@ -25,6 +25,13 @@ internal interface CameraProvider {
      * It never throws; a platform error is a [CameraCallback.onFailed].
      */
     fun open(camera: CameraInfo, format: CameraFormat?, callback: CameraCallback): PendingOpen
+
+    /**
+     * The system's shared photo and video library, for [MediaDestination.Library], or null where
+     * this platform's implementation doesn't reach it yet.
+     */
+    val library: MediaLibrary?
+        get() = null
 }
 
 /** An open that hasn't reported yet. */
@@ -46,6 +53,14 @@ internal fun interface OpenedCamera {
      * there, so a viewfinder stays empty. The session stops showing it before it closes the camera.
      */
     val preview: CameraPreview?
+        get() = null
+
+    /**
+     * What the camera captures, or null where the platform's implementation doesn't capture
+     * yet, so every capture fails as [CaptureFailure.NotImplemented]. Closing the camera ends a
+     * recording under way as [PlatformRecording.stop] does, keeping what it recorded.
+     */
+    val capture: CameraCapture?
         get() = null
 }
 

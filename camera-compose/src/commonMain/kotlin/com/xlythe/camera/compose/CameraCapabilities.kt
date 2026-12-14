@@ -20,6 +20,14 @@ public data class CameraCapabilities internal constructor(
     public val zoomRatio: Capability<SupportedRange>,
     /** The exposure compensation the camera takes, in EV: below 0 darkens, above 0 brightens. */
     public val exposureCompensation: Capability<SupportedRange>,
+    /** Taking a picture while a recording runs, without stopping it. */
+    public val snapshot: Capability<Unit> = Capability.NotImplemented,
+    /** Pausing a recording and resuming it into the same file. */
+    public val pause: Capability<Unit> = Capability.NotImplemented,
+    /** Taking pictures in quick succession, as [CameraSession.takeBurst] does. */
+    public val burst: Capability<Unit> = Capability.NotImplemented,
+    /** Firing a flash for a picture, which [FlashMode.ON] and [FlashMode.AUTO] ask for. */
+    public val flash: Capability<Unit> = Capability.NotImplemented,
 )
 
 /**
@@ -98,4 +106,8 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         audio = audio.unavailableFor(reason),
         zoomRatio = zoomRatio.unavailableFor(reason),
         exposureCompensation = exposureCompensation.unavailableFor(reason),
+        snapshot = snapshot.unavailableFor(reason),
+        pause = pause.unavailableFor(reason),
+        burst = burst.unavailableFor(reason),
+        flash = flash.unavailableFor(reason),
     )

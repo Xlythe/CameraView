@@ -100,27 +100,40 @@ internal class MediaIo(
         orientation: MediaOrientation,
         onProgress: (MediaProgress) -> Unit = {},
         produce: suspend (path: String) -> Unit,
+    ): Media = writeFile(destination, mimeType, onProgress) { path ->
+        produce(path)
+        orientation
+    }
+
+    /**
+     * [writeFile], for a producer that learns how its media turns upright only once it has
+     * written it, as a camera does: [produce] returns that.
+     */
+    suspend fun writeFile(
+        destination: MediaDestination,
+        mimeType: MimeType,
+        onProgress: (MediaProgress) -> Unit = {},
+        produce: suspend (path: String) -> MediaOrientation,
     ): Media = mappingErrors {
         when (destination) {
             is MediaDestination.File -> {
                 val target = destination.path.toPath()
                 val part = partFileFor(target)
-                deletingOnFailure(part) {
-                    produce(part.toString())
-                    moveIntoPlace(part, target)
+                val orientation = deletingOnFailure(part) {
+                    produce(part.toString()).also { moveIntoPlace(part, target) }
                 }
                 Media(MediaSource.File(destination.path), mimeType, orientation, release = null)
             }
             MediaDestination.Temporary -> {
                 val file = temporaryFile(mimeType)
-                deletingOnFailure(file) { produce(file.toString()) }
+                val orientation = deletingOnFailure(file) { produce(file.toString()) }
                 temporaryMedia(file, mimeType, orientation)
             }
             MediaDestination.Library -> {
                 val library = requireLibrary()
                 val file = temporaryFile(mimeType)
                 try {
-                    produce(file.toString())
+                    val orientation = produce(file.toString())
                     addToLibrary(library, file, mimeType, orientation)
                 } finally {
                     delete(file)
@@ -129,13 +142,40 @@ internal class MediaIo(
             MediaDestination.Memory, is MediaDestination.Stream -> {
                 val file = temporaryFile(mimeType)
                 try {
-                    produce(file.toString())
+                    val orientation = produce(file.toString())
                     copy(MediaSource.File(file.toString()), destination, mimeType, orientation, onProgress)
                 } finally {
                     delete(file)
                 }
             }
         }
+    }
+
+    /** How large the file at [path] is now, in bytes, or null where there's none. */
+    suspend fun sizeOf(path: String): Long? =
+        withContext(io) { runCatching { fileSystem.metadataOrNull(path.toPath())?.size }.getOrNull() }
+
+    /**
+     * A new, empty folder in the temporary folder, for files a platform writes before they're
+     * moved where they go.
+     */
+    suspend fun temporaryFolder(): String = mappingErrors {
+        val folder = temporaryDirectory / "camera-${randomName()}"
+        withContext(io) { fileSystem.createDirectory(folder, mustCreate = true) }
+        folder.toString()
+    }
+
+    /**
+     * Deletes the folder at [path] and everything in it. Not suspending, so it still runs in a
+     * coroutine that's been cancelled, and best effort, as it runs only to clean up.
+     */
+    fun deleteFolder(path: String) {
+        runCatching { fileSystem.deleteRecursively(path.toPath(), mustExist = false) }
+    }
+
+    /** Deletes the file at [path], if it's there, as cleanup does. */
+    fun deleteFile(path: String) {
+        delete(path.toPath())
     }
 
     /** Hands the bytes of [source] to [consume], in order. */
