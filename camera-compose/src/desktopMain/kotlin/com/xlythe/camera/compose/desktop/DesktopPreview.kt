@@ -1,0 +1,220 @@
+package com.xlythe.camera.compose.desktop
+
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import com.xlythe.camera.compose.Affine
+import com.xlythe.camera.compose.CameraPreview
+import com.xlythe.camera.compose.PreviewGeometry
+import com.xlythe.camera.compose.PreviewTransform
+import com.xlythe.camera.compose.Resolution
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.Data
+import org.jetbrains.skia.Image
+import org.jetbrains.skia.ImageInfo
+import org.jetbrains.skia.Matrix33
+import org.jetbrains.skia.Pixmap
+import org.jetbrains.skia.Rect
+import org.jetbrains.skia.SamplingMode
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * One camera frame, ready to draw: its pixels in a Skia image of their own, BGRA, opaque. Skia
+ * counts the image's references, so a frame closed here stays whole for as long as a recorded
+ * drawing still uses it, and its memory goes once nothing does.
+ */
+internal class PreviewFrame(
+    /** The pixels. */
+    val image: Image,
+) : AutoCloseable {
+    override fun close() {
+        image.close()
+    }
+
+    companion object {
+        /**
+         * Copies a BGRA frame of [width] by [height] at [address], whose rows are [stride] bytes
+         * apart, into a frame of its own: the one copy between the camera pipeline and the screen.
+         */
+        fun copyOf(address: Long, stride: Int, width: Int, height: Int): PreviewFrame {
+            val info = ImageInfo(width, height, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
+            val rowBytes = width * BYTES_PER_PIXEL
+            val pixels = Data.makeUninitialized(rowBytes * height)
+            try {
+                val source = Pixmap.make(info, address, stride)
+                try {
+                    check(source.readPixels(info, pixels.writableData(), rowBytes)) {
+                        "Skia couldn't copy a ${width}x$height frame"
+                    }
+                } finally {
+                    source.close()
+                }
+                return PreviewFrame(Image.makeRaster(info, pixels, rowBytes))
+            } finally {
+                // The image holds its own reference to the pixels.
+                pixels.close()
+            }
+        }
+
+        /** BGRA's bytes per pixel. */
+        const val BYTES_PER_PIXEL = 4
+    }
+}
+
+/**
+ * How a preview has run, for tests and measurements: counters any thread may read while frames
+ * flow.
+ */
+internal class PreviewStats {
+    /** Frames that came out of the pipeline into the JVM. */
+    val received = AtomicLong()
+
+    /** Frames replaced by a newer one before they were drawn. */
+    val dropped = AtomicLong()
+
+    /** Frames drawn for the first time. */
+    val drawn = AtomicLong()
+
+    /** Nanoseconds spent copying frames out of the pipeline, all told. */
+    val copyNanos = AtomicLong()
+
+    /** The longest single copy, in nanoseconds. */
+    val copyMaxNanos = AtomicLong()
+
+    /** Nanoseconds spent in the preview's draw calls, all told. */
+    val drawNanos = AtomicLong()
+
+    /** Draw calls. */
+    val draws = AtomicLong()
+
+    /** Adds one copy that took [nanos]. */
+    fun copied(nanos: Long) {
+        copyNanos.addAndGet(nanos)
+        copyMaxNanos.accumulateAndGet(nanos, ::maxOf)
+    }
+}
+
+/**
+ * The newest frame and the one on screen: a camera thread offers frames, and the preview's draw
+ * takes the newest. A frame that's replaced before it's drawn is dropped there and then, so a
+ * slow screen never queues frames: at most one waits, and one is shown.
+ */
+internal class FrameQueue(
+    /** Where the counts go. */
+    val stats: PreviewStats = PreviewStats(),
+) {
+    /** The newest frame not drawn yet. */
+    private val ready = AtomicReference<PreviewFrame?>()
+
+    /** The frame on screen. Guarded by this queue. */
+    private var shown: PreviewFrame? = null
+
+    /** Whether [close] has run, after which offered frames are released at once. */
+    @Volatile
+    private var closed = false
+
+    /** Bumped for each frame offered, which a draw reads so it runs again for the next one. */
+    val version = mutableIntStateOf(0)
+
+    /** Offers [frame], from any thread; the queue owns it from now on. */
+    fun offer(frame: PreviewFrame) {
+        if (closed) {
+            frame.close()
+            return
+        }
+        stats.received.incrementAndGet()
+        ready.getAndSet(frame)?.let {
+            it.close()
+            stats.dropped.incrementAndGet()
+        }
+        if (closed) ready.getAndSet(null)?.close()
+        version.intValue++
+    }
+
+    /** The frame to draw: the newest offered, or the one already on screen. */
+    fun current(): PreviewFrame? = synchronized(this) {
+        ready.getAndSet(null)?.let { newest ->
+            shown?.close()
+            shown = newest
+            stats.drawn.incrementAndGet()
+        }
+        shown
+    }
+
+    /** Releases every frame it holds, and any offered from now on. */
+    fun close() = synchronized(this) {
+        closed = true
+        ready.getAndSet(null)?.close()
+        shown?.close()
+        shown = null
+    }
+}
+
+/**
+ * What a desktop camera streams to a viewfinder: its frames, drawn as images through the
+ * viewfinder's transform. The frames arrive upright, since a desktop camera turns with nothing,
+ * so they turn by 0; a front camera's are mirrored as everywhere else.
+ */
+internal class DesktopPreview(
+    /** Whether the frames show mirrored. */
+    private val mirrored: Boolean,
+    /** The frames. */
+    val frames: FrameQueue = FrameQueue(),
+) : CameraPreview {
+    /** Written as the stream learns its size. */
+    private val mutableGeometry = MutableStateFlow<PreviewGeometry?>(null)
+
+    override val geometry: StateFlow<PreviewGeometry?> = mutableGeometry.asStateFlow()
+
+    /** Says the frames are now [width] by [height], from any thread. */
+    fun sized(width: Int, height: Int) {
+        val now = mutableGeometry.value
+        if (now?.buffer?.width != width || now.buffer.height != height) {
+            mutableGeometry.value = PreviewGeometry(Resolution(width, height), 0, mirrored)
+        }
+    }
+
+    /** Stops showing frames, for good. */
+    fun close() {
+        frames.close()
+    }
+
+    @Composable
+    override fun Content(transform: PreviewTransform?, modifier: Modifier) {
+        Spacer(
+            modifier.drawBehind {
+                // Read, so that each new frame draws again.
+                frames.version.intValue
+                val placement = transform ?: return@drawBehind
+                val started = System.nanoTime()
+                val frame = frames.current() ?: return@drawBehind
+                val image = frame.image
+                drawIntoCanvas { canvas ->
+                    val skia = canvas.nativeCanvas
+                    val saved = skia.save()
+                    skia.concat(placement.bufferToView.toSkia())
+                    val bounds = Rect.makeWH(image.width.toFloat(), image.height.toFloat())
+                    skia.drawImageRect(image, bounds, bounds, SamplingMode.LINEAR, null, true)
+                    skia.restoreToCount(saved)
+                }
+                frames.stats.drawNanos.addAndGet(System.nanoTime() - started)
+                frames.stats.draws.incrementAndGet()
+            },
+        )
+    }
+}
+
+/** As Skia's matrix: x' = a·x + c·y + tx and y' = b·x + d·y + ty, row by row. */
+internal fun Affine.toSkia(): Matrix33 = Matrix33(
+    a.toFloat(), c.toFloat(), tx.toFloat(),
+    b.toFloat(), d.toFloat(), ty.toFloat(),
+    0f, 0f, 1f)

@@ -872,7 +872,7 @@ public class FrameRenderThreadTest {
         thread.addOutput("preview", newSurface(), PORTRAIT, PORTRAIT,
                 GlMath.ScaleType.FILL_CENTER, copying(MIRROR));
         SurfaceTexture recordingInput = thread.addInput("video", uhd);
-        thread.addTimeLapseOutput("recording", "video", newSurface(), LANDSCAPE,
+        thread.addStreamOutput("recording", "video", newSurface(), LANDSCAPE,
                 copying(CAMERA_FLIP), timeLapse);
         long now = System.nanoTime();
         ShadowFrameSurfaceTexture.setFrameTimestamp(now);
