@@ -5,6 +5,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
 import android.content.Context;
+import android.graphics.Point;
 import android.graphics.SurfaceTexture;
 import android.hardware.Camera;
 import android.media.CamcorderProfile;
@@ -18,6 +19,9 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
 import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import org.junit.After;
 import org.junit.Before;
@@ -262,6 +266,54 @@ public class LegacyViewShapedRecordingTest {
         assertEquals(recorded, preview.width + "x" + preview.height);
     }
 
+    /**
+     * Drawn through GL, a recording is cut from the preview's frames, so the preview is made large
+     * enough to hold it rather than have it scaled up: here the recording's own size, whose frames
+     * show the same field of view as the middle of the 4:3 size chosen for the view.
+     */
+    @Test
+    public void drawnThroughGlThePreviewHoldsTheRecording() throws Exception {
+        listVideoSizes(BACK, TALL_PHONE_VIDEO_SIZES);
+        listPreviewSizes(BACK, 1920, 1440, 2400, 1080, 1920, 1080, 1280, 720);
+        module.setFrameRenderer(frame -> false);
+
+        assertEquals("2400x1080", record());
+        assertEquals("2400x1080", previewSize());
+    }
+
+    /** With nothing drawn, the preview keeps the size chosen for the view. */
+    @Test
+    public void withNothingDrawnThePreviewKeepsItsSize() throws Exception {
+        listVideoSizes(BACK, TALL_PHONE_VIDEO_SIZES);
+        listPreviewSizes(BACK, 1920, 1440, 2400, 1080, 1920, 1080, 1280, 720);
+
+        assertEquals("2400x1080", record());
+        assertEquals("1920x1440", previewSize());
+    }
+
+    /**
+     * The preview a recording drawn through GL is cut from: the size chosen where its middle
+     * holds the recording, else the smallest of its shape or the recording's that does, else the
+     * one whose middle is largest.
+     */
+    @Test
+    public void thePreviewForADrawnRecordingIsTheSmallestThatHoldsIt() {
+        List<Point> phone = sizes("2560x1440,2400x1080,2336x1080,1920x1440,1920x1080,1440x1080,"
+                + "1280x720,960x720,640x480");
+        assertEquals("a 16:9 recording is held by a 4:3 preview's middle", new Point(1920, 1440),
+                LegacyCameraModule.previewForRecording(phone, new Point(1920, 1440),
+                        new Point(1920, 1080)));
+        assertEquals("a tall phone's is not, but by its own size", new Point(2336, 1080),
+                LegacyCameraModule.previewForRecording(phone, new Point(1920, 1440),
+                        new Point(2336, 1080)));
+        assertEquals("no size holds 4K, so the largest middle", new Point(2560, 1440),
+                LegacyCameraModule.previewForRecording(phone, new Point(1920, 1440),
+                        new Point(3840, 2160)));
+        assertEquals("a size of neither shape is left", new Point(1920, 1440),
+                LegacyCameraModule.previewForRecording(sizes("1920x1440,2400x1080"),
+                        new Point(1920, 1440), new Point(2336, 1080)));
+    }
+
     /** Opens the camera, starts a recording, and returns the size the recorder was set to. */
     @NonNull
     private String record() throws Exception {
@@ -326,6 +378,25 @@ public class LegacyViewShapedRecordingTest {
         parameters.set("picture-size-values", "2560x1920,1280x960");
         camera.setParameters(parameters);
         camera.release();
+    }
+
+    /** The size the open camera streams its preview at. */
+    @NonNull
+    private String previewSize() {
+        Camera open = ReflectionHelpers.getField(module, "mCamera");
+        Camera.Size preview = open.getParameters().getPreviewSize();
+        return preview.width + "x" + preview.height;
+    }
+
+    /** Sizes written as a camera lists them. */
+    @NonNull
+    private static List<Point> sizes(@NonNull String sizes) {
+        List<Point> points = new ArrayList<>();
+        for (String size : sizes.split(",")) {
+            String[] sides = size.split("x");
+            points.add(new Point(Integer.parseInt(sides[0]), Integer.parseInt(sides[1])));
+        }
+        return points;
     }
 
     /**
