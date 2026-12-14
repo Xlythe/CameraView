@@ -407,6 +407,7 @@ public class LegacyCameraModule extends ICameraModule {
 
             routePreview();
             mCamera.startPreview();
+            holdCarriedFrameRate();
             mHandler.removeCallbacks(mSettleRunnable);
             mHandler.postDelayed(mSettleRunnable, SETTLE_MILLIS);
             onZoomRatioApplied(zoomRatio);
@@ -1806,6 +1807,20 @@ public class LegacyCameraModule extends ICameraModule {
                             isUsingFrontFacingCamera(), false),
                     isUsingFrontFacingCamera());
         }
+    }
+
+    /**
+     * Holds a camera that a lens switch carried a recording on to at the steady frame rate a
+     * recording starts at, as the camera it started on was held, and keeps this camera's own
+     * range to put back when the recording ends.
+     */
+    @MainThread
+    private void holdCarriedFrameRate() {
+        if (!isRecording() || mRecordedSize == null) {
+            return;
+        }
+        mFpsRangeBeforeRecording = previewFpsRangeOf(mCamera);
+        holdFrameRate(getTimeLapseSpeed() == 1 ? steadyFrameRate() : 0);
     }
 
     /** Ends a recording that a lens switch carried on to a camera that would not open. */

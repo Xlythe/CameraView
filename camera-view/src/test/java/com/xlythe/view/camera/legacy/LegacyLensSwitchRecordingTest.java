@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.legacy;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -117,6 +118,34 @@ public class LegacyLensSwitchRecordingTest {
 
         stop();
         assertOneReport();
+    }
+
+    /**
+     * The camera a recording is carried on to is held at the steady rate a recording starts at,
+     * as the camera it started on was, and gets its own preview range back when the recording
+     * ends. The ranges are a Galaxy S25 Ultra's.
+     */
+    @Test
+    public void theNextCameraHoldsTheRecordingsFrameRate() throws Exception {
+        listS25FrameRates(ReflectionHelpers.getField(module, "mCamera"));
+        Camera front = Camera.open(1);
+        try {
+            listS25FrameRates(front);
+        } finally {
+            front.release();
+        }
+        record();
+        assertArrayEquals(new int[] {30000, 30000}, previewFpsRange());
+
+        cameraView.toggleCamera();
+        idle();
+
+        assertEquals(CameraView.LensFacing.FRONT, cameraView.getLensFacing());
+        assertArrayEquals("the front camera holds the recording's rate",
+                new int[] {30000, 30000}, previewFpsRange());
+        stop();
+        assertArrayEquals("the front camera's own range", new int[] {15000, 30000},
+                previewFpsRange());
     }
 
     /** A front recording is carried on to the back camera the same way. */
@@ -250,6 +279,23 @@ public class LegacyLensSwitchRecordingTest {
 
     private MediaRecorder recorder() {
         return ReflectionHelpers.getField(module, "mVideoRecorder");
+    }
+
+    /** Has a camera list a Galaxy S25 Ultra's frame rate ranges, at its preview range. */
+    private static void listS25FrameRates(Camera camera) {
+        Camera.Parameters parameters = camera.getParameters();
+        parameters.set("preview-fps-range-values",
+                "(15000,15000),(24000,24000),(15000,30000),(30000,30000)");
+        parameters.set("preview-fps-range", "15000,30000");
+        camera.setParameters(parameters);
+    }
+
+    /** The open camera's preview frame rate range. */
+    private int[] previewFpsRange() {
+        Camera camera = ReflectionHelpers.getField(module, "mCamera");
+        int[] range = new int[2];
+        camera.getParameters().getPreviewFpsRange(range);
+        return range;
     }
 
     private static FrameRenderThread rendererOf(LegacyEffect effect) {
