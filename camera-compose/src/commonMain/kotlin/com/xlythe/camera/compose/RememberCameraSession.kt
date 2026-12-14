@@ -21,7 +21,8 @@ public fun rememberCameraSession(): CameraSession {
     // composition's, ends and closes its camera.
     return key(provider) {
         val scope = rememberCoroutineScope()
-        remember(scope) { CameraSession(provider, scope) }
+        val prompt = rememberPermissionPrompt(provider)
+        remember(scope, prompt) { CameraSession(provider, scope, prompt) }
     }
 }
 

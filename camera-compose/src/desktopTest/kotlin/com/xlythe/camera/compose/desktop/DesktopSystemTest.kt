@@ -4,12 +4,14 @@ import com.xlythe.camera.compose.CameraFacing
 import com.xlythe.camera.compose.Permission
 import com.xlythe.camera.compose.PermissionStatus
 import com.xlythe.camera.compose.media.DesktopPlatform
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** What each OS says of the camera permission and of which way a camera faces. */
@@ -111,6 +113,93 @@ class DesktopSystemTest {
         assertTrue(LinuxSystem(root) { null }.sandboxed)
     }
 
+    /** A camera portal that answers [answer], where [available]. */
+    private class FakeAccess(
+        override val available: Boolean,
+        private val answer: PermissionStatus?,
+    ) : CameraAccess {
+        /** How many times the app has asked. */
+        var asked = 0
+
+        /** How many PipeWire connections the app has taken. */
+        var remotes = 0
+
+        override suspend fun accessCamera(): PermissionStatus? {
+            asked++
+            return answer
+        }
+
+        override fun openPipeWireRemote(): Int {
+            remotes++
+            return PIPEWIRE_FD
+        }
+    }
+
+    /** A Flatpak's file system, with no device nodes shared. */
+    private fun sandbox(): File = tempDir().also {
+        File(it, ".flatpak-info").writeText("[Application]\nname=com.example.Camera\n")
+    }
+
+    @Test
+    fun aSandboxAsksThePortalOnlyWhenTheAppDoes() {
+        val access = FakeAccess(available = true, answer = PermissionStatus.GRANTED)
+        val linux = LinuxSystem(sandbox(), portal = { access }) { null }
+
+        assertEquals(PermissionStatus.REQUESTABLE, linux.permission(Permission.CAMERA))
+        assertNull(linux.pipeWireRemote())
+        // The portal has no microphone; a sandbox reaches it through its audio socket.
+        runBlocking { linux.request(Permission.MICROPHONE) }
+        assertEquals(0, access.asked)
+        assertEquals(0, access.remotes)
+
+        runBlocking { linux.request(Permission.CAMERA) }
+        assertEquals(1, access.asked)
+        assertEquals(PermissionStatus.GRANTED, linux.permission(Permission.CAMERA))
+        assertEquals(PIPEWIRE_FD, linux.pipeWireRemote())
+    }
+
+    @Test
+    fun aSandboxSaysWhatThePortalAnswered() {
+        for (answer in listOf(PermissionStatus.DENIED, PermissionStatus.REQUESTABLE)) {
+            val access = FakeAccess(available = true, answer = answer)
+            val linux = LinuxSystem(sandbox(), portal = { access }) { null }
+            runBlocking { linux.request(Permission.CAMERA) }
+            assertEquals(answer, linux.permission(Permission.CAMERA))
+            assertNull(linux.pipeWireRemote(), "no PipeWire without the portal's yes")
+        }
+        // A portal that couldn't be asked leaves the status as it was.
+        val silent = LinuxSystem(sandbox(), portal = { FakeAccess(true, null) }) { null }
+        runBlocking { silent.request(Permission.CAMERA) }
+        assertEquals(PermissionStatus.REQUESTABLE, silent.permission(Permission.CAMERA))
+    }
+
+    @Test
+    fun aSandboxWithNoPortalCantReachACameraUnlessItSharesTheDevices() {
+        val missing = FakeAccess(available = false, answer = PermissionStatus.GRANTED)
+        val root = sandbox()
+        val linux = LinuxSystem(root, portal = { missing }) { null }
+        assertEquals(PermissionStatus.RESTRICTED, linux.permission(Permission.CAMERA))
+        runBlocking { linux.request(Permission.CAMERA) }
+        assertEquals(0, missing.asked)
+        assertEquals(
+            PermissionStatus.RESTRICTED,
+            LinuxSystem(sandbox(), portal = { null }) { null }.permission(Permission.CAMERA))
+
+        // A sandbox given the device nodes themselves, as with --device=all, needs no portal.
+        File(root, "dev").mkdirs()
+        File(root, "dev/video0").writeText("")
+        assertEquals(PermissionStatus.GRANTED, linux.permission(Permission.CAMERA))
+    }
+
+    @Test
+    fun anAppOutsideASandboxNeverReachesThePortal() {
+        var connected = false
+        val linux = LinuxSystem(tempDir(), portal = { connected = true; null }) { null }
+        assertEquals(PermissionStatus.GRANTED, linux.permission(Permission.CAMERA))
+        runBlocking { linux.request(Permission.CAMERA) }
+        assertFalse(connected)
+    }
+
     @Test
     fun thisMachinesPermissionReadsWithoutAsking() {
         // Reads the real setting: TCC on macOS, the registry on Windows, device nodes on Linux.
@@ -124,4 +213,9 @@ class DesktopSystemTest {
     }
 
     private fun tempDir(): File = Files.createTempDirectory("desktop-system").toFile().also { made += it }
+
+    private companion object {
+        /** The file descriptor the fake portal hands out, which nothing reads. */
+        const val PIPEWIRE_FD = 42
+    }
 }

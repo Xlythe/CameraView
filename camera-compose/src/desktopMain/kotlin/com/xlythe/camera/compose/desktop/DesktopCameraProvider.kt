@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -103,6 +104,17 @@ internal class DesktopCameraProvider(
         val open = Open(camera, format, callback)
         if (!post { start(open) }) callback.onFailed(CameraFailure.NotFound)
         return open
+    }
+
+    /**
+     * Shows the OS's prompt for [permission], where it has one an app can show, and once it's
+     * answered, reads the permissions again and lists the devices the answer opened up, as the
+     * portal's cameras in a Linux sandbox.
+     */
+    suspend fun request(permission: Permission) {
+        system.request(permission)
+        refreshPermissions()
+        withContext(Dispatchers.IO) { devices.refresh() }
     }
 
     /** Stops every camera and stops following the devices and permissions, for good. */

@@ -1,0 +1,479 @@
+package com.xlythe.camera.compose.desktop
+
+import com.sun.jna.Callback
+import com.sun.jna.CallbackReference
+import com.sun.jna.Library
+import com.sun.jna.Memory
+import com.sun.jna.Native
+import com.sun.jna.Pointer
+import com.sun.jna.ptr.PointerByReference
+import com.xlythe.camera.compose.Permission
+import com.xlythe.camera.compose.PermissionStatus
+import com.xlythe.camera.compose.media.DBusBindings
+import com.xlythe.camera.compose.media.DesktopOs
+import com.xlythe.camera.compose.media.DesktopPlatform
+import com.xlythe.camera.compose.media.LibC
+import com.xlythe.camera.compose.media.MediaRuntime
+import com.xlythe.camera.compose.media.devices
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/**
+ * The Linux camera portal client against a portal of the test's own, on a private D-Bus daemon
+ * with no services to start, so neither the desktop's real portal nor its permission store is
+ * ever asked. The fake hands out a real connection to the machine's PipeWire where it runs, so
+ * the sandbox's whole path, from the request to PipeWire's device provider, runs for real.
+ */
+class CameraPortalTest {
+    @Test
+    fun aSandboxedAppAsksThePortalAndReachesPipeWireThroughIt() {
+        val bus = PrivateBus.start() ?: return
+        bus.use {
+            FakePortal(bus.address).use { portal ->
+                val client = assertNotNull(CameraPortal.connect(bus.address))
+                client.use {
+                    assertEquals(3, client.version)
+
+                    portal.response = 0
+                    assertEquals(PermissionStatus.GRANTED, runBlocking { client.accessCamera() })
+                    portal.response = 2
+                    assertEquals(PermissionStatus.DENIED, runBlocking { client.accessCamera() })
+                    portal.response = 1
+                    assertEquals(PermissionStatus.REQUESTABLE, runBlocking { client.accessCamera() })
+                    assertEquals(3, portal.asked)
+
+                    val fd = assertNotNull(client.openPipeWireRemote())
+                    assertTrue(fd >= 0)
+                    LibC.INSTANCE.close(fd)
+                    Unit
+                }
+            }
+        }
+    }
+
+    @Test
+    fun cancellingTheRequestClosesThePortalsDialog() {
+        val bus = PrivateBus.start() ?: return
+        bus.use {
+            FakePortal(bus.address).use { portal ->
+                portal.response = null
+                CameraPortal.connect(bus.address)!!.use { client ->
+                    runBlocking {
+                        // Elsewhere, since this thread blocks waiting for the dialog.
+                        val request = async(Dispatchers.Default) { client.accessCamera() }
+                        assertTrue(portal.shown.await(5, TimeUnit.SECONDS))
+                        request.cancel()
+                    }
+                    assertTrue(portal.closed.await(5, TimeUnit.SECONDS), "the dialog is closed")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun theSandboxAsksOnlyWhenTheAppDoesAndThenListsPipeWiresCameras() {
+        val bus = PrivateBus.start() ?: return
+        val runtime = MediaRuntime.get()
+        val root = Files.createTempDirectory("sandbox").toFile()
+        File(root, ".flatpak-info").writeText("[Application]\nname=com.example.Camera\n")
+        bus.use {
+            FakePortal(bus.address).use { portal ->
+                portal.response = 0
+                val system = LinuxSystem(root, portal = { CameraPortal.connect(bus.address) })
+                val monitor = GstDeviceSource(runtime, polling = false, system::facing)
+                var connected: ProviderWatch? = null
+                val devices = PortalDeviceSource(monitor) {
+                    system.pipeWireRemote()
+                        ?.let { ProviderWatch.pipeWire(runtime, it, DBusBindings.get()) }
+                        ?.also { connected = it }
+                        ?.let { GstDeviceSource(runtime, polling = false, system::facing, watch = it) }
+                }
+                val provider = DesktopCameraProvider(
+                    system, devices, GstStreamFactory(runtime, devices))
+                provider.use {
+                    assertEquals(
+                        PermissionStatus.REQUESTABLE,
+                        provider.permissionStatus(Permission.CAMERA).value)
+                    assertEquals(0, portal.asked, "nothing asks until the app does")
+
+                    runBlocking { withTimeout(10_000) { provider.request(Permission.CAMERA) } }
+
+                    assertEquals(1, portal.asked)
+                    assertEquals(
+                        PermissionStatus.GRANTED, provider.permissionStatus(Permission.CAMERA).value)
+                    val hasPlugin = runtime.devices.gst
+                        .gst_device_provider_factory_find("pipewiredeviceprovider")
+                        ?.also(runtime.gst::gst_object_unref) != null
+                    println("PipeWire through the portal: plugin $hasPlugin, PipeWire running " +
+                        "${portal.pipeWireRunning}, provider ${connected != null}, " +
+                        "cameras ${provider.cameras.value.size}")
+                    if (hasPlugin) assertNotNull(connected, "PipeWire's provider is connected")
+                    if (hasPlugin && portal.pipeWireRunning) {
+                        // Expected to be none on a machine with no camera, through PipeWire too.
+                        System.getProperty("cameraview.desktop.expectedCameras")?.toInt()?.let {
+                            assertEquals(it, provider.cameras.value.size)
+                        }
+                    }
+                }
+            }
+        }
+        root.deleteRecursively()
+    }
+
+    /** A D-Bus daemon of the test's own, which starts no services, and is stopped by [close]. */
+    private class PrivateBus private constructor(
+        /** The daemon. */
+        private val process: Process,
+        /** The folder its socket and configuration are in. */
+        private val folder: File,
+        /** Its address. */
+        val address: String,
+    ) : AutoCloseable {
+        override fun close() {
+            process.destroy()
+            process.waitFor(5, TimeUnit.SECONDS)
+            folder.deleteRecursively()
+        }
+
+        companion object {
+            /** A daemon, or null where this isn't Linux or there's no dbus-daemon to run. */
+            fun start(): PrivateBus? {
+                if (DesktopPlatform.current()?.os != DesktopOs.LINUX) return null
+                val daemon = listOf("/usr/bin/dbus-daemon", "/bin/dbus-daemon")
+                    .map(::File).firstOrNull { it.canExecute() }
+                if (daemon == null) {
+                    println("No dbus-daemon, so the portal isn't tested here")
+                    return null
+                }
+                val folder = Files.createTempDirectory("cameraview-bus").toFile()
+                val config = File(folder, "bus.conf")
+                config.writeText(
+                    """
+                    <!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+                     "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+                    <busconfig>
+                      <type>session</type>
+                      <listen>unix:path=${File(folder, "bus").path}</listen>
+                      <auth>EXTERNAL</auth>
+                      <policy context="default">
+                        <allow send_destination="*" eavesdrop="true"/>
+                        <allow eavesdrop="true"/>
+                        <allow own="*"/>
+                      </policy>
+                    </busconfig>
+                    """.trimIndent(),
+                )
+                val process = ProcessBuilder(
+                    daemon.path, "--config-file=${config.path}", "--nofork", "--print-address")
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+                val address = process.inputStream.bufferedReader().readLine()
+                return PrivateBus(process, folder, address.trim())
+            }
+        }
+    }
+
+    /**
+     * The portal's camera interface, on its own connection and thread: AccessCamera answers with
+     * [response] by the Response signal, as the portal does once its dialog is answered, or
+     * never where that's null; Close on a request counts down [closed]; OpenPipeWireRemote hands
+     * out a connection to the machine's PipeWire, or one end of a socket pair where it isn't
+     * running.
+     */
+    private class FakePortal(address: String) : AutoCloseable {
+        /** The functions of libgio a service needs. */
+        private val server: GioServer =
+            Native.load("libgio-2.0.so.0", GioServer::class.java, MediaRuntime.LIBRARY_OPTIONS)
+
+        /** GDBus and GLib. */
+        private val dbus = DBusBindings.get()
+
+        /** The response the next AccessCamera gets, or null for none. */
+        @Volatile
+        var response: Int? = 0
+
+        /** How many times the app has asked. */
+        @Volatile
+        var asked = 0
+
+        /** Counted down when a dialog shows. */
+        val shown = CountDownLatch(1)
+
+        /** Counted down when the app closes a dialog. */
+        val closed = CountDownLatch(1)
+
+        /** Whether the machine runs PipeWire, whose connections the fake hands out. */
+        val pipeWireRunning: Boolean
+            get() = pipeWireSocket()?.exists() == true
+
+        /** The service's main context, which its calls are dispatched in. */
+        private val context = dbus.glib.g_main_context_new()
+
+        /** Whether [close] has begun. */
+        @Volatile
+        private var stopping = false
+
+        /** The interfaces, kept for as long as their objects are registered. */
+        private val nodeInfo: Pointer
+
+        /** The connection, once made. */
+        @Volatile
+        private var connection: Pointer? = null
+
+        /** Takes every method call. */
+        private val onCall = GioServer.MethodCall { _, sender, path, _, method, parameters, invocation, _ ->
+            when (method) {
+                "AccessCamera" -> accessCamera(sender!!, parameters!!, invocation!!)
+                "OpenPipeWireRemote" -> openPipeWireRemote(invocation!!)
+                "Close" -> {
+                    server.g_dbus_method_invocation_return_value(invocation!!, null)
+                    closed.countDown()
+                }
+                else -> server.g_dbus_method_invocation_return_dbus_error(
+                    invocation!!, "org.freedesktop.DBus.Error.UnknownMethod", "$path $method")
+            }
+        }
+
+        /** Answers every property read. */
+        private val onProperty = GioServer.GetProperty { _, _, _, _, property, _, _ ->
+            when (property) {
+                "version" -> dbus.variant("uint32 3")
+                else -> dbus.variant("false")
+            }
+        }
+
+        /** The vtable both interfaces are registered with: method call, get, set, padding. */
+        private val vtable = Memory(Native.POINTER_SIZE * 11L).apply {
+            clear()
+            setPointer(0, CallbackReference.getFunctionPointer(onCall))
+            setPointer(Native.POINTER_SIZE.toLong(), CallbackReference.getFunctionPointer(onProperty))
+        }
+
+        /** Runs the service. */
+        private val thread: Thread
+
+        init {
+            val error = PointerByReference()
+            nodeInfo = server.g_dbus_node_info_new_for_xml(INTROSPECTION, error)
+                ?: error("Bad introspection: ${dbus.takeError(error)}")
+            val ready = CountDownLatch(1)
+            thread = Thread({
+                dbus.glib.g_main_context_push_thread_default(context)
+                val connection = dbus.gio.g_dbus_connection_new_for_address_sync(
+                    address, 1 or 8, null, null, error)!!
+                this.connection = connection
+                val camera = server.g_dbus_node_info_lookup_interface(nodeInfo, CameraPortal.CAMERA)!!
+                server.g_dbus_connection_register_object(
+                    connection, CameraPortal.PATH, camera, vtable, null, null, error)
+                val owned = dbus.gio.g_dbus_connection_call_sync(
+                    connection, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus", "RequestName",
+                    dbus.variant("('${CameraPortal.PORTAL}', uint32 4)"), null, 0, 5_000, null, error)
+                owned?.let(dbus.glib::g_variant_unref)
+                ready.countDown()
+                while (!stopping) dbus.glib.g_main_context_iteration(context, true)
+                dbus.gobject.g_object_unref(connection)
+                dbus.glib.g_main_context_pop_thread_default(context)
+            }, "fake-portal").apply {
+                isDaemon = true
+                start()
+            }
+            check(ready.await(5, TimeUnit.SECONDS)) { "the fake portal didn't start" }
+        }
+
+        /** Answers AccessCamera with a request whose Response follows, if [response] says. */
+        private fun accessCamera(sender: String, parameters: Pointer, invocation: Pointer) {
+            asked++
+            val printed = server.g_variant_print(parameters, false)
+            val token = Regex("'handle_token': <'([^']+)'>").find(printed.getString(0))!!
+                .groupValues[1]
+            server.g_free(printed)
+            val handle = "${CameraPortal.PATH}/request/" +
+                "${sender.removePrefix(":").replace('.', '_')}/$token"
+            val error = PointerByReference()
+            val request = server.g_dbus_node_info_lookup_interface(nodeInfo, CameraPortal.REQUEST)!!
+            server.g_dbus_connection_register_object(
+                connection!!, handle, request, vtable, null, null, error)
+            server.g_dbus_method_invocation_return_value(
+                invocation, dbus.variant("(objectpath '$handle',)"))
+            shown.countDown()
+            val code = response ?: return
+            server.g_dbus_connection_emit_signal(
+                connection!!, sender, handle, CameraPortal.REQUEST, "Response",
+                dbus.variant("(uint32 $code, @a{sv} {})"), error)
+        }
+
+        /** Hands out a connection to PipeWire, or a socket pair's end where it isn't running. */
+        private fun openPipeWireRemote(invocation: Pointer) {
+            val socket = pipeWireSocket()?.takeIf { it.exists() }
+            val fd = if (socket != null) {
+                connectTo(socket)
+            } else {
+                IntArray(2).also { Sockets.INSTANCE.socketpair(AF_UNIX, SOCK_STREAM, 0, it) }[0]
+            }
+            val list = server.g_unix_fd_list_new_from_array(intArrayOf(fd), 1)
+            server.g_dbus_method_invocation_return_value_with_unix_fd_list(
+                invocation, dbus.variant("(handle 0,)"), list)
+            dbus.gobject.g_object_unref(list)
+        }
+
+        override fun close() {
+            stopping = true
+            dbus.glib.g_main_context_wakeup(context)
+            thread.join(5_000)
+        }
+
+        companion object {
+            /** PipeWire's socket, where it runs for this user. */
+            fun pipeWireSocket(): File? = System.getenv("XDG_RUNTIME_DIR")
+                ?.let { File(it, "pipewire-0") }
+
+            /** A new connection to the Unix socket at [path]. */
+            fun connectTo(path: File): Int {
+                val fd = Sockets.INSTANCE.socket(AF_UNIX, SOCK_STREAM, 0)
+                val bytes = path.path.toByteArray()
+                val address = Memory(SOCKADDR_UN_SIZE).apply {
+                    clear()
+                    setShort(0, AF_UNIX.toShort())
+                    write(2, bytes, 0, bytes.size)
+                }
+                check(Sockets.INSTANCE.connect(fd, address, SOCKADDR_UN_SIZE.toInt()) == 0) {
+                    "couldn't connect to $path"
+                }
+                return fd
+            }
+
+            /** AF_UNIX. */
+            private const val AF_UNIX = 1
+
+            /** SOCK_STREAM. */
+            private const val SOCK_STREAM = 1
+
+            /** The size of a sockaddr_un. */
+            private const val SOCKADDR_UN_SIZE = 110L
+
+            /** The portal's interfaces, as far as the client uses them. */
+            private val INTROSPECTION = """
+                <node>
+                  <interface name="${CameraPortal.CAMERA}">
+                    <method name="AccessCamera">
+                      <arg type="a{sv}" name="options" direction="in"/>
+                      <arg type="o" name="handle" direction="out"/>
+                    </method>
+                    <method name="OpenPipeWireRemote">
+                      <arg type="a{sv}" name="options" direction="in"/>
+                      <arg type="h" name="fd" direction="out"/>
+                    </method>
+                    <property name="IsCameraPresent" type="b" access="read"/>
+                    <property name="version" type="u" access="read"/>
+                  </interface>
+                  <interface name="${CameraPortal.REQUEST}">
+                    <method name="Close"/>
+                    <signal name="Response">
+                      <arg type="u" name="response"/>
+                      <arg type="a{sv}" name="results"/>
+                    </signal>
+                  </interface>
+                </node>
+            """.trimIndent()
+        }
+    }
+
+    /** The functions of libgio a D-Bus service calls, which the library itself never does. */
+    private interface GioServer : Library {
+        fun g_dbus_node_info_new_for_xml(xml: String, error: PointerByReference): Pointer?
+
+        fun g_dbus_node_info_lookup_interface(info: Pointer, name: String): Pointer?
+
+        fun g_dbus_connection_register_object(
+            connection: Pointer,
+            path: String,
+            info: Pointer,
+            vtable: Pointer,
+            userData: Pointer?,
+            freeUserData: Pointer?,
+            error: PointerByReference,
+        ): Int
+
+        fun g_dbus_method_invocation_return_value(invocation: Pointer, value: Pointer?)
+
+        fun g_dbus_method_invocation_return_value_with_unix_fd_list(
+            invocation: Pointer,
+            value: Pointer?,
+            fdList: Pointer?,
+        )
+
+        fun g_dbus_method_invocation_return_dbus_error(
+            invocation: Pointer,
+            name: String,
+            message: String,
+        )
+
+        fun g_dbus_connection_emit_signal(
+            connection: Pointer,
+            destination: String?,
+            path: String,
+            interfaceName: String,
+            signal: String,
+            parameters: Pointer?,
+            error: PointerByReference,
+        ): Boolean
+
+        fun g_unix_fd_list_new_from_array(fds: IntArray, count: Int): Pointer
+
+        fun g_variant_print(value: Pointer, typeAnnotate: Boolean): Pointer
+
+        fun g_free(memory: Pointer?)
+
+        /** A method call on a registered object. */
+        fun interface MethodCall : Callback {
+            fun invoke(
+                connection: Pointer?,
+                sender: String?,
+                path: String?,
+                interfaceName: String?,
+                method: String?,
+                parameters: Pointer?,
+                invocation: Pointer?,
+                userData: Pointer?,
+            )
+        }
+
+        /** A property read on a registered object. */
+        fun interface GetProperty : Callback {
+            fun invoke(
+                connection: Pointer?,
+                sender: String?,
+                path: String?,
+                interfaceName: String?,
+                property: String?,
+                error: Pointer?,
+                userData: Pointer?,
+            ): Pointer?
+        }
+    }
+
+    /** The C library's socket functions. */
+    private interface Sockets : Library {
+        fun socket(domain: Int, type: Int, protocol: Int): Int
+
+        fun connect(fd: Int, address: Pointer, length: Int): Int
+
+        fun socketpair(domain: Int, type: Int, protocol: Int, fds: IntArray): Int
+
+        companion object {
+            /** Linux's C library. */
+            val INSTANCE: Sockets by lazy { Native.load("c", Sockets::class.java) }
+        }
+    }
+}

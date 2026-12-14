@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose.desktop
 
+import com.sun.jna.Callback
 import com.sun.jna.Function
 import com.sun.jna.Library
 import com.sun.jna.Memory
@@ -12,7 +13,10 @@ import com.xlythe.camera.compose.CameraFacing
 import com.xlythe.camera.compose.Permission
 import com.xlythe.camera.compose.PermissionStatus
 import com.xlythe.camera.compose.media.DesktopOs
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.resume
 
 /**
  * What the OS says outside GStreamer: whether the app may use the camera and microphone, which
@@ -27,6 +31,12 @@ internal interface DesktopSystem {
 
     /** Where [permission] stands now. Cheap enough to read every couple of seconds. */
     fun permission(permission: Permission): PermissionStatus
+
+    /**
+     * Shows the OS's prompt for [permission] and returns once it's answered, where the OS has a
+     * prompt an app can show; elsewhere it returns at once. [permission] reads the answer.
+     */
+    suspend fun request(permission: Permission) {}
 
     /** Which way the device with these GStreamer [properties] faces. */
     fun facing(properties: Map<String, String>): CameraFacing
@@ -51,14 +61,66 @@ internal class MacSystem : DesktopSystem {
     override val sandboxed: Boolean = false
 
     override fun permission(permission: Permission): PermissionStatus = withPool {
-        val type = when (permission) {
-            Permission.CAMERA -> AV_MEDIA_TYPE_VIDEO
-            Permission.MICROPHONE -> AV_MEDIA_TYPE_AUDIO
-        }
-        val mediaType = avFoundation.getGlobalVariableAddress(type).getPointer(0)
         val device = objc.objc_getClass("AVCaptureDevice")
             ?: return@withPool PermissionStatus.RESTRICTED
-        authorization(sendLong(device, "authorizationStatusForMediaType:", mediaType))
+        authorization(sendLong(device, "authorizationStatusForMediaType:", mediaType(permission)))
+    }
+
+    /**
+     * Shows macOS's prompt, through AVFoundation's requestAccessForMediaType, while the
+     * permission hasn't been decided. An app bundle without a usage description for it isn't
+     * asked, since macOS ends a process that asks without one; a JVM run from a terminal is
+     * asked on the terminal's behalf.
+     */
+    override suspend fun request(permission: Permission) {
+        if (permission(permission) != PermissionStatus.REQUESTABLE) return
+        if (!mayAsk(permission)) return
+        suspendCancellableCoroutine { continuation ->
+            lateinit var block: ObjcBlock
+            block = ObjcBlock(
+                AccessHandler { _, _ ->
+                    waiting -= block
+                    continuation.resume(Unit)
+                },
+            )
+            // Kept until AVFoundation calls it, from a queue of its own.
+            waiting += block
+            withPool {
+                val device = objc.objc_getClass("AVCaptureDevice")!!
+                send(device, "requestAccessForMediaType:completionHandler:",
+                    mediaType(permission), block.pointer)
+            }
+        }
+    }
+
+    /**
+     * Whether this process may ask for [permission]: an app bundle only with the Info.plist key
+     * that says why it wants it.
+     */
+    private fun mayAsk(permission: Permission): Boolean = withPool {
+        val bundle = send(objc.objc_getClass("NSBundle")!!, "mainBundle") ?: return@withPool true
+        val path = send(bundle, "bundlePath")?.let { send(it, "UTF8String") }
+            ?.getString(0, "UTF-8") ?: return@withPool true
+        if (!path.endsWith(".app")) return@withPool true
+        val key = when (permission) {
+            Permission.CAMERA -> "NSCameraUsageDescription"
+            Permission.MICROPHONE -> "NSMicrophoneUsageDescription"
+        }
+        send(bundle, "objectForInfoDictionaryKey:", nsString(key)) != null
+    }
+
+    /** AVFoundation's media type for [permission]. */
+    private fun mediaType(permission: Permission): Pointer =
+        avFoundation.getGlobalVariableAddress(
+            when (permission) {
+                Permission.CAMERA -> AV_MEDIA_TYPE_VIDEO
+                Permission.MICROPHONE -> AV_MEDIA_TYPE_AUDIO
+            },
+        ).getPointer(0)
+
+    /** The body of requestAccessForMediaType's completion block: the block, then the answer. */
+    private fun interface AccessHandler : Callback {
+        fun invoke(block: Pointer?, granted: Byte)
     }
 
     override fun facing(properties: Map<String, String>): CameraFacing = withPool {
@@ -115,6 +177,9 @@ internal class MacSystem : DesktopSystem {
     companion object {
         /** The Objective-C runtime. */
         private val objc: ObjC by lazy { Native.load("objc", ObjC::class.java) }
+
+        /** The completion blocks AVFoundation hasn't called yet, kept alive until it does. */
+        private val waiting: MutableSet<ObjcBlock> = ConcurrentHashMap.newKeySet()
 
         /** objc_msgSend, called with each selector's own arguments. */
         private val msgSend: Function by lazy { Function.getFunction("objc", "objc_msgSend") }
@@ -379,6 +444,8 @@ internal class WindowsSystem : DesktopSystem {
 internal class LinuxSystem(
     /** The root of the file system, which tests replace. */
     private val root: File = File("/"),
+    /** Connects to the camera portal, which a sandboxed app asks; null where there's none. */
+    portal: () -> CameraAccess? = { CameraPortal.connect() },
     /** The process's environment. */
     private val env: (String) -> String? = System::getenv,
 ) : DesktopSystem {
@@ -387,18 +454,51 @@ internal class LinuxSystem(
     override val sandboxed: Boolean
         get() = File(root, ".flatpak-info").exists() || env("SNAP") != null
 
+    /** The camera portal, connected on first use, and only in a sandbox. */
+    private val cameraPortal: CameraAccess? by lazy { if (sandboxed) portal() else null }
+
+    /** The portal's answer in this process, or null until it has been asked. */
+    @Volatile
+    private var portalAnswer: PermissionStatus? = null
+
     override fun permission(permission: Permission): PermissionStatus {
         if (permission == Permission.MICROPHONE) return PermissionStatus.GRANTED
         val nodes = File(root, "dev").listFiles { file -> file.name.matches(VIDEO_NODE) }
             .orEmpty()
+        val usable = nodes.any { it.canRead() && it.canWrite() }
+        if (sandboxed) {
+            // A sandbox that shares the devices themselves needs no portal. Otherwise only the
+            // portal's answer says, and it can't be read without asking: unasked is
+            // requestable, and a sandbox with no portal to ask can't reach a camera at all.
+            if (usable) return PermissionStatus.GRANTED
+            portalAnswer?.let { return it }
+            return if (cameraPortal?.available == true) {
+                PermissionStatus.REQUESTABLE
+            } else {
+                PermissionStatus.RESTRICTED
+            }
+        }
         // No node is no camera, not a refusal; nodes the user can't open are a group the
         // administrator hasn't put them in.
-        return if (nodes.isEmpty() || nodes.any { it.canRead() && it.canWrite() }) {
+        return if (nodes.isEmpty() || usable) {
             PermissionStatus.GRANTED
         } else {
             PermissionStatus.DENIED
         }
     }
+
+    override suspend fun request(permission: Permission) {
+        if (permission != Permission.CAMERA) return
+        val portal = cameraPortal?.takeIf { it.available } ?: return
+        portal.accessCamera()?.let { portalAnswer = it }
+    }
+
+    /**
+     * A connection to PipeWire that reaches the cameras the portal has let the app use, which
+     * the caller closes, or null until the portal has.
+     */
+    fun pipeWireRemote(): Int? =
+        if (portalAnswer == PermissionStatus.GRANTED) cameraPortal?.openPipeWireRemote() else null
 
     override fun facing(properties: Map<String, String>): CameraFacing {
         properties["api.libcamera.location"]?.let { return libcameraFacing(it) }

@@ -3,7 +3,9 @@ package com.xlythe.camera.compose.desktop
 import com.sun.jna.Pointer
 import com.sun.jna.ptr.PointerByReference
 import com.xlythe.camera.compose.CameraFacing
+import com.xlythe.camera.compose.media.DBusBindings
 import com.xlythe.camera.compose.media.GstDeviceConstants
+import com.xlythe.camera.compose.media.LibC
 import com.xlythe.camera.compose.media.MediaRuntime
 import com.xlythe.camera.compose.media.devices
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,30 +31,144 @@ internal interface DeviceSource : AutoCloseable {
 }
 
 /**
- * GStreamer's device monitor, for video sources. Where every provider can watch for devices, as
- * on Windows and Linux, the monitor runs and its bus says when one comes or goes. macOS's
- * provider only lists devices when asked, so there the list is taken again every [pollMillis]
- * and before each open, which also keeps the device index it opens by current.
+ * Where a [GstDeviceSource] learns of devices: GStreamer's device monitor over every provider,
+ * or one device provider of its own. Both list devices and post on a bus as they come and go.
  */
-internal class GstDeviceSource(
+internal interface DeviceWatch {
+    /** Starts posting on the bus; false where it can't, so the devices are only listed. */
+    fun start(): Boolean
+
+    /** Stops posting. */
+    fun stop()
+
+    /** A GList of new references to the devices there are now, which the caller frees. */
+    fun devices(): Pointer?
+
+    /** A new reference to the bus it posts on, or null where it has none. */
+    fun bus(): Pointer?
+
+    /** Releases it, once stopped. */
+    fun release()
+}
+
+/** GStreamer's device monitor over every provider, for video sources. */
+internal class MonitorWatch(
     /** The runtime the monitor runs on. */
-    private val runtime: MediaRuntime,
-    /** Whether the providers are asked rather than watched, as where none can be watched. */
-    polling: Boolean,
-    /** Which way a device faces, worked out from what the OS says of it. */
-    private val facingOf: (properties: Map<String, String>) -> CameraFacing,
-    /** How often a polling monitor lists the devices again. */
-    private val pollMillis: Long = POLL_MILLIS,
-) : DeviceSource {
+    runtime: MediaRuntime,
+) : DeviceWatch {
     /** The device functions. */
     private val gst = runtime.devices.gst
 
     /** The core functions. */
     private val core = runtime.gst
 
-    /** The monitor. Tests post device messages on its bus. */
-    internal val monitor: Pointer = gst.gst_device_monitor_new()
+    /** The monitor. */
+    private val monitor: Pointer = gst.gst_device_monitor_new()
         ?: throw IllegalStateException("GStreamer couldn't make a device monitor")
+
+    init {
+        gst.gst_device_monitor_add_filter(monitor, GstDeviceSource.VIDEO_SOURCE, null)
+    }
+
+    override fun start(): Boolean = gst.gst_device_monitor_start(monitor)
+
+    override fun stop() = gst.gst_device_monitor_stop(monitor)
+
+    override fun devices(): Pointer? = gst.gst_device_monitor_get_devices(monitor)
+
+    override fun bus(): Pointer? = gst.gst_device_monitor_get_bus(monitor)
+
+    override fun release() = core.gst_object_unref(monitor)
+}
+
+/**
+ * One device provider of its own, apart from the one the device monitor shares: PipeWire's,
+ * connected through the file descriptor the camera portal gave, which reaches only the cameras
+ * the user let the app use.
+ */
+internal class ProviderWatch private constructor(
+    /** The runtime the provider runs on. */
+    runtime: MediaRuntime,
+    /** The provider, which this owns. */
+    private val provider: Pointer,
+    /** The connection the provider was given, which this closes. */
+    private val fd: Int,
+) : DeviceWatch {
+    /** The device functions. */
+    private val gst = runtime.devices.gst
+
+    /** The core functions. */
+    private val core = runtime.gst
+
+    override fun start(): Boolean = gst.gst_device_provider_start(provider)
+
+    override fun stop() = gst.gst_device_provider_stop(provider)
+
+    override fun devices(): Pointer? = gst.gst_device_provider_get_devices(provider)
+
+    override fun bus(): Pointer? = gst.gst_device_provider_get_bus(provider)
+
+    override fun release() {
+        core.gst_object_unref(provider)
+        LibC.INSTANCE.close(fd)
+    }
+
+    companion object {
+        /**
+         * PipeWire's provider over [fd], a connection to PipeWire that it takes, or null where
+         * the runtime has no PipeWire plugin; [fd] is closed then too.
+         */
+        fun pipeWire(runtime: MediaRuntime, fd: Int, dbus: DBusBindings): ProviderWatch? {
+            val gst = runtime.devices.gst
+            val factory = gst.gst_device_provider_factory_find(PIPEWIRE_PROVIDER)
+            val loaded = factory?.let { gst.gst_plugin_feature_load(it) }
+            factory?.let(runtime.gst::gst_object_unref)
+            if (loaded == null) {
+                LibC.INSTANCE.close(fd)
+                return null
+            }
+            val type = gst.gst_device_provider_factory_get_device_provider_type(loaded)
+            runtime.gst.gst_object_unref(loaded)
+            // A new provider rather than the factory's shared one, which the device monitor may
+            // already have started without the portal's connection.
+            val provider = dbus.gobject.g_object_new_with_properties(type, 0, null, null)
+                ?.let(gst::gst_object_ref_sink)
+            if (provider == null) {
+                LibC.INSTANCE.close(fd)
+                return null
+            }
+            gst.gst_util_set_object_arg(provider, "fd", fd.toString())
+            return ProviderWatch(runtime, provider, fd)
+        }
+
+        /** PipeWire's device provider. */
+        private const val PIPEWIRE_PROVIDER = "pipewiredeviceprovider"
+    }
+}
+
+/**
+ * The video sources a [DeviceWatch] knows of. Where it can watch for devices, as GStreamer's
+ * providers do on Windows and Linux, it runs and its bus says when one comes or goes. macOS's
+ * provider only lists devices when asked, so there the list is taken again every [pollMillis]
+ * and before each open, which also keeps the device index it opens by current.
+ */
+internal class GstDeviceSource(
+    /** The runtime the devices are found on. */
+    private val runtime: MediaRuntime,
+    /** Whether the providers are asked rather than watched, as where none can be watched. */
+    polling: Boolean,
+    /** Which way a device faces, worked out from what the OS says of it. */
+    private val facingOf: (properties: Map<String, String>) -> CameraFacing,
+    /** How often a polling source lists the devices again. */
+    private val pollMillis: Long = POLL_MILLIS,
+    /** Where the devices come from. Tests post device messages on its bus. */
+    internal val watch: DeviceWatch = MonitorWatch(runtime),
+) : DeviceSource {
+    /** The device functions. */
+    private val gst = runtime.devices.gst
+
+    /** The core functions. */
+    private val core = runtime.gst
 
     /**
      * Whether the monitor runs and its bus says when devices come and go. A monitor that won't
@@ -82,8 +198,7 @@ internal class GstDeviceSource(
     private val follower: Thread
 
     init {
-        gst.gst_device_monitor_add_filter(monitor, VIDEO_SOURCE, null)
-        watching = !polling && gst.gst_device_monitor_start(monitor)
+        watching = !polling && watch.start()
         refresh()
         follower = Thread(if (watching) ::watch else ::poll, "camera-devices").apply {
             isDaemon = true
@@ -97,7 +212,7 @@ internal class GstDeviceSource(
     }
 
     override fun refresh() {
-        val list = gst.gst_device_monitor_get_devices(monitor)
+        val list = watch.devices()
         val found = mutableListOf<Pointer>()
         var node = list
         while (node != null) {
@@ -139,17 +254,17 @@ internal class GstDeviceSource(
             closing = true
         }
         if (Thread.currentThread() !== follower) follower.join()
-        if (watching) gst.gst_device_monitor_stop(monitor)
+        if (watching) watch.stop()
         synchronized(this) {
             for (key in listed.keys.toList()) forget(key)
             publish()
         }
-        core.gst_object_unref(monitor)
+        watch.release()
     }
 
     /** Reads the monitor's bus until [close]. */
     private fun watch() {
-        val bus = gst.gst_device_monitor_get_bus(monitor) ?: return
+        val bus = watch.bus() ?: return
         try {
             while (!closing) {
                 val message = core.gst_bus_timed_pop_filtered(
