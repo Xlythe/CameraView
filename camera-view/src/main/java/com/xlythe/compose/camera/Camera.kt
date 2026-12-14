@@ -2035,8 +2035,10 @@ fun Camera(
  * @param imageConfirmationEnabled Requires images to be confirmed via {@link CameraController#confirmPicture()} before saved. A preview of the image will be displayed.
  * @param videoConfirmationEnabled Requires videos to be confirmed via {@link CameraController#confirmVideo()} before saved. A preview of the video will be displayed.
  * @param matchPreviewAspectRatioEnabled Attempts to match image and video outputs to the preview aspect ratio,
- *  cutting each to the part of the camera's frame the view shows. On the old camera API below API 21
- *  a recording keeps the size the camera writes, because the camera feeds the recorder directly.
+ *  cutting each to the part of the camera's frame the view shows. On the old camera API from API 21
+ *  a recording the camera would make in another shape is drawn through GL and cut to the view's.
+ *  Below API 21 the camera feeds the recorder directly, so a recording takes the view's shape only
+ *  where the camera records a size of that shape at the quality's resolution.
  * @param zoomRatio The zoom in the camera's own terms, where 1 is the main lens, from
  *  [CameraState.minZoomRatio] to [CameraState.maxZoomRatio]. Null leaves the zoom to the camera,
  *  which is what [pinchToZoom] drives. A ratio reaches the camera when it changes, so an

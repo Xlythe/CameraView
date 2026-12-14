@@ -26,6 +26,8 @@ import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.GlMath;
+import com.xlythe.view.camera.gl.HdrEglSurface;
+import com.xlythe.view.camera.gl.TimeLapse;
 
 import java.io.File;
 import java.io.IOException;
@@ -155,17 +157,20 @@ final class LegacyEffect {
      * @param previewHeight the camera's buffer height
      * @param orientation the turn the file is tagged with
      * @param mirrored whether the preview shows the frame mirrored
+     * @param timeLapse which frames a time-lapse keeps and when each plays, or null to keep every
+     *     frame as it was taken
      */
     @MainThread
     void record(@NonNull Surface encoder, @NonNull Size recorded, int previewWidth,
-            int previewHeight, @GlMath.Rotation int orientation, boolean mirrored) {
+            int previewHeight, @GlMath.Rotation int orientation, boolean mirrored,
+            @Nullable TimeLapse timeLapse) {
         float[] crop = crop(recorded.getWidth(), recorded.getHeight(), previewWidth,
                 previewHeight);
         mRenderer.addEncoderOutput(mRecordingKey, encoder, recorded,
                 (surfaceTextureMatrix, into) -> System.arraycopy(GlMath.multiply(
                         GlMath.recordingMatrix(surfaceTextureMatrix, orientation, mirrored),
                         crop), 0, into, 0, into.length),
-                orientation, mirrored);
+                orientation, mirrored, HdrEglSurface.NONE, timeLapse);
         mRecording = true;
     }
 

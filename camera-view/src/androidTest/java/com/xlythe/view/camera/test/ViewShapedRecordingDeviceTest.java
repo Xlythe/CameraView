@@ -6,6 +6,8 @@ import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
 import android.graphics.Bitmap;
+import android.hardware.Camera;
+import android.media.CamcorderProfile;
 import android.media.MediaMetadataRetriever;
 import android.os.Build;
 import android.os.SystemClock;
@@ -15,6 +17,7 @@ import android.view.Gravity;
 import android.widget.FrameLayout;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.rule.GrantPermissionRule;
@@ -35,15 +38,18 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * A recording through a 20:9 view, the shape a full-screen view takes on a tall phone and one no
- * camera writes, is the view's shape: the middle of the camera's frame, as CameraX's view port
- * cuts it, wherever the recording is drawn. Below API 21 the old camera API feeds the recorder
- * straight from the camera, so there the recording stays the camera's whole frame.
+ * A recording through a 20:9 view, the shape a full-screen view takes on a tall phone, is the
+ * view's shape: the middle of the camera's frame, as CameraX's view port cuts it, wherever the
+ * recording is drawn. Below API 21 the old camera API feeds the recorder straight from the camera,
+ * so there the camera has to write that shape: the recording is the view's shape where the camera
+ * lists a size of it to record at, as tall phones' cameras do, and the camera's whole frame
+ * elsewhere.
  *
  * <p>A frame of each recording is kept in the test app's external files, in
  * recording-crop-proof, to show that each backend keeps the same part of the scene.</p>
@@ -75,6 +81,18 @@ public final class ViewShapedRecordingDeviceTest {
     /** The backend under test. */
     private final CameraView.Backend mBackend;
 
+    /**
+     * The sizes the old API's back camera lists for recording, read before a view opens it; null
+     * for the other backends, or where the camera lists none.
+     */
+    @Nullable private List<Camera.Size> mLegacyVideoSizes;
+
+    /** The old API's back camera's id, or -1 where there is none. */
+    private int mLegacyCamera = -1;
+
+    /** That camera's sensor orientation. */
+    private int mLegacySensorOrientation;
+
     public ViewShapedRecordingDeviceTest(@NonNull CameraView.Backend backend) {
         mBackend = backend;
     }
@@ -90,6 +108,86 @@ public final class ViewShapedRecordingDeviceTest {
         DeviceState.assumeATestableCamera();
         DeviceState.assumeTheBackendCanRecord(mBackend);
         CameraView.setDefaultBackend(mBackend);
+        if (mBackend == CameraView.Backend.LEGACY) {
+            readTheLegacyCamerasSizes();
+        }
+    }
+
+    /** Reads what the old API's back camera lists for recording, while no view holds it. */
+    private void readTheLegacyCamerasSizes() {
+        for (int id = 0; id < Camera.getNumberOfCameras(); id++) {
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            Camera.getCameraInfo(id, info);
+            if (info.facing != Camera.CameraInfo.CAMERA_FACING_BACK) {
+                continue;
+            }
+            Camera camera = Camera.open(id);
+            try {
+                mLegacyVideoSizes = camera.getParameters().getSupportedVideoSizes();
+            } finally {
+                camera.release();
+            }
+            mLegacyCamera = id;
+            mLegacySensorOrientation = info.orientation;
+            return;
+        }
+    }
+
+    /**
+     * Whether the old API's back camera records the upright view's shape, by the rule the library
+     * documents for a HIGH recording: the profile it records at has that shape, or the camera
+     * lists a size of it to record at, in the shape the camera sees the view in, at that
+     * profile's resolution (no more lines than it, more than the next of 1080, 720, 480 and 240
+     * lines down) and within the camera's largest profile.
+     */
+    private boolean legacyCameraRecordsTheShape(int viewWidth, int viewHeight) {
+        if (mLegacyCamera < 0) {
+            return false;
+        }
+        float shape = mLegacySensorOrientation % 180 != 0
+                ? (float) viewHeight / viewWidth : (float) viewWidth / viewHeight;
+        CamcorderProfile profile = null;
+        for (int quality : new int[] {CamcorderProfile.QUALITY_1080P,
+                CamcorderProfile.QUALITY_720P, CamcorderProfile.QUALITY_480P}) {
+            if (CamcorderProfile.hasProfile(mLegacyCamera, quality)) {
+                profile = CamcorderProfile.get(mLegacyCamera, quality);
+                break;
+            }
+        }
+        if (profile == null) {
+            profile = CamcorderProfile.get(mLegacyCamera, CamcorderProfile.QUALITY_LOW);
+        }
+        if (Math.abs((float) profile.videoFrameWidth / profile.videoFrameHeight - shape) < 0.01f) {
+            return true;
+        }
+        if (mLegacyVideoSizes == null) {
+            return false;
+        }
+        int lines = Math.min(profile.videoFrameWidth, profile.videoFrameHeight);
+        int longest = Math.max(profile.videoFrameWidth, profile.videoFrameHeight);
+        int fewerLines = 0;
+        for (int standard : new int[] {1080, 720, 480, 240}) {
+            if (standard < lines) {
+                fewerLines = standard;
+                break;
+            }
+        }
+        if (CamcorderProfile.hasProfile(mLegacyCamera, CamcorderProfile.QUALITY_HIGH)) {
+            CamcorderProfile high = CamcorderProfile.get(mLegacyCamera,
+                    CamcorderProfile.QUALITY_HIGH);
+            longest = Math.max(longest, Math.max(high.videoFrameWidth, high.videoFrameHeight));
+        }
+        for (Camera.Size size : mLegacyVideoSizes) {
+            int sizeLines = Math.min(size.width, size.height);
+            if (Math.abs((float) size.width / size.height - shape) < 0.01f
+                    && sizeLines <= lines && sizeLines > fewerLines
+                    && Math.max(size.width, size.height) <= longest) {
+                Log.i(TAG, "LEGACY: the camera lists " + size.width + "x" + size.height
+                        + " in the view's shape");
+                return true;
+            }
+        }
+        return false;
     }
 
     @After
@@ -137,7 +235,8 @@ public final class ViewShapedRecordingDeviceTest {
                     + ", recording upright " + upright[0] + "x" + upright[1]);
             double viewShape = (double) viewWidth / viewHeight;
             double recordedShape = (double) upright[0] / upright[1];
-            if (mBackend == CameraView.Backend.LEGACY && Build.VERSION.SDK_INT < 21) {
+            if (mBackend == CameraView.Backend.LEGACY && Build.VERSION.SDK_INT < 21
+                    && !legacyCameraRecordsTheShape(viewWidth, viewHeight)) {
                 assertTrue("the old API's recording is the camera's whole frame, which is "
                         + "wider than the view", recordedShape > viewShape * 1.1);
                 assertTrue("held upright, it is portrait", upright[1] > upright[0]);

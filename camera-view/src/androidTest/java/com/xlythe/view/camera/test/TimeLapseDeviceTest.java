@@ -187,7 +187,8 @@ public final class TimeLapseDeviceTest {
      */
     @Test
     public void aTimeLapseThroughARendererPlaysFasterToo() throws Exception {
-        Assume.assumeTrue("the old API draws no frames", backend != CameraView.Backend.LEGACY);
+        Assume.assumeTrue("the old API draws no frames before API 21",
+                backend != CameraView.Backend.LEGACY || Build.VERSION.SDK_INT >= 21);
         Plan plan = new Plan();
         plan.renderer = frame -> false;
         Recording recording = record(plan);
