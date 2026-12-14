@@ -284,6 +284,63 @@ public class FrameRenderThreadTest {
                 2, ShadowRecordingGles20.draws().size());
     }
 
+    /**
+     * A renderer swapped in while running is started on the render thread before its first frame,
+     * and the one it replaces is stopped; set back, the first is started again.
+     */
+    @Test
+    public void aRendererSwappedWhileRunningIsStartedAndTheOneBeforeStopped() {
+        RecordingRenderer first = new RecordingRenderer();
+        RecordingRenderer second = new RecordingRenderer();
+        FrameRenderThread thread = started(first);
+        thread.addOutput("preview", newSurface(), PORTRAIT, PORTRAIT,
+                GlMath.ScaleType.FILL_CENTER, copying(MIRROR));
+
+        thread.setFrameRenderer(second);
+        ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+
+        assertEquals("what the first made is given back", 1, first.stopped.get());
+        assertEquals("started before it drew", 1, second.startedAtFirstFrame);
+        assertEquals(first.startedOn, second.startedOn);
+        assertEquals(1, second.frames().size());
+
+        thread.setFrameRenderer(first);
+        thread.setFrameRenderer(first);
+        ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+
+        assertEquals(1, second.stopped.get());
+        assertEquals("started once more, and not again for the same renderer",
+                2, first.started.get());
+        assertEquals(1, first.frames().size());
+
+        thread.stop();
+        assertEquals(2, first.stopped.get());
+        assertEquals(1, second.stopped.get());
+    }
+
+    /** A renderer that throws as it is swapped in is stopped, and the camera frame is drawn. */
+    @Test
+    public void aRendererThatThrowsWhileSwappedInLeavesTheCameraFrame() {
+        RecordingRenderer first = new RecordingRenderer();
+        RecordingRenderer broken = new RecordingRenderer();
+        broken.failOnStart = true;
+        FrameRenderThread thread = started(first);
+        thread.addOutput("preview", newSurface(), PORTRAIT, PORTRAIT,
+                GlMath.ScaleType.FILL_CENTER, copying(MIRROR));
+
+        thread.setFrameRenderer(broken);
+        ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+
+        assertEquals(1, first.stopped.get());
+        assertEquals("what it did manage to make is given back", 1, broken.stopped.get());
+        assertTrue(broken.frames().isEmpty());
+        assertEquals("the camera frame, drawn by the library",
+                1, ShadowRecordingGles20.draws().size());
+
+        thread.stop();
+        assertEquals("not stopped twice", 1, broken.stopped.get());
+    }
+
     /** An output added under a key already in use replaces it; one removed is drawn no more. */
     @Test
     public void outputsAreReplacedAndRemovedByKey() {
@@ -1188,6 +1245,9 @@ public class FrameRenderThreadTest {
         /** Throws while starting, standing in for a renderer whose own setup fails. */
         volatile boolean failOnStart;
 
+        /** How many times it had been started as it was handed its first frame, or -1 before. */
+        volatile int startedAtFirstFrame = -1;
+
         @Override
         public void onRendererStarted() {
             started.incrementAndGet();
@@ -1200,6 +1260,9 @@ public class FrameRenderThreadTest {
         @Override
         public boolean onDrawFrame(@NonNull GlFrame frame) {
             synchronized (mFrames) {
+                if (mAttemptedWidths.isEmpty()) {
+                    startedAtFirstFrame = started.get();
+                }
                 mAttemptedWidths.add(frame.getWidth());
                 if (frame.getWidth() == failForWidth) {
                     throw new IllegalStateException("This output has gone");

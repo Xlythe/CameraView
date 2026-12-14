@@ -1,0 +1,138 @@
+package com.xlythe.camera.compose
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * A platform whose cameras, permissions and callbacks a test sets and fires by hand, so each
+ * test decides exactly when the "platform" answers, and from which thread.
+ */
+internal class FakeCameraProvider(
+    cameras: List<CameraInfo> = listOf(BACK, FRONT),
+    camera: PermissionStatus = PermissionStatus.GRANTED,
+    microphone: PermissionStatus = PermissionStatus.GRANTED,
+) : CameraProvider {
+    /** The system's cameras, for a test to plug in and unplug. */
+    val cameraList = MutableStateFlow(cameras)
+
+    /** Where each permission stands, for a test to grant and revoke. */
+    val permissions = mapOf(
+        Permission.CAMERA to MutableStateFlow(camera),
+        Permission.MICROPHONE to MutableStateFlow(microphone),
+    )
+
+    /** Every open asked for, in order. */
+    val opens = mutableListOf<FakeOpen>()
+
+    override val cameras: StateFlow<List<CameraInfo>> = cameraList
+
+    override fun permissionStatus(permission: Permission): StateFlow<PermissionStatus> =
+        permissions.getValue(permission)
+
+    override fun open(
+        camera: CameraInfo,
+        format: CameraFormat?,
+        callback: CameraCallback,
+    ): PendingOpen = FakeOpen(camera, format, callback).also { opens += it }
+
+    /** Unplugs [camera]. */
+    fun unplug(camera: CameraInfo) {
+        cameraList.value -= camera
+    }
+
+    /** Plugs [camera] back in. */
+    fun plugIn(camera: CameraInfo) {
+        cameraList.value += camera
+    }
+
+    companion object {
+        /** A phone's back camera: an ultra-wide, a main lens and a 3x telephoto. */
+        val BACK = CameraInfo(
+            id = CameraId("0"),
+            facing = CameraFacing.BACK,
+            name = null,
+            lenses = listOf(CameraLens(0.5f), CameraLens(1f), CameraLens(3f)),
+            formats = listOf(
+                CameraFormat(Resolution(4032, 3024), listOf(15f..30f, 30f..30f)),
+                CameraFormat(Resolution(3840, 2160), listOf(30f..30f, 60f..60f)),
+            ),
+        )
+
+        /** A phone's front camera, with one lens. */
+        val FRONT = CameraInfo(
+            id = CameraId("1"),
+            facing = CameraFacing.FRONT,
+            name = null,
+            lenses = listOf(CameraLens(1f)),
+            formats = listOf(CameraFormat(Resolution(1920, 1080), listOf(15f..30f))),
+        )
+
+        /** A USB webcam: one lens that can't zoom, and two formats. */
+        val WEBCAM = CameraInfo(
+            id = CameraId("usb-046d:0825"),
+            facing = CameraFacing.EXTERNAL,
+            name = "USB webcam",
+            lenses = listOf(CameraLens(1f)),
+            formats = listOf(
+                CameraFormat(Resolution(1280, 720), listOf(30f..30f)),
+                CameraFormat(Resolution(640, 480), listOf(30f..30f)),
+            ),
+        )
+
+        /** Everything a phone's back camera can do. */
+        val PHONE_CAPABILITIES = CameraCapabilities(
+            photo = Capability.Supported(Unit),
+            video = Capability.Supported(Unit),
+            audio = Capability.Supported(Unit),
+            zoomRatio = Capability.Supported(SupportedRange(0.5f..10f, 0f)),
+            exposureCompensation = Capability.Supported(SupportedRange(-2f..2f, 1f / 3)),
+        )
+
+        /** A webcam's: no zoom or exposure compensation, and no microphone. */
+        val WEBCAM_CAPABILITIES = CameraCapabilities(
+            photo = Capability.Supported(Unit),
+            video = Capability.Supported(Unit),
+            audio = Capability.Unsupported,
+            zoomRatio = Capability.Unsupported,
+            exposureCompensation = Capability.Unsupported,
+        )
+    }
+}
+
+/** One open the session asked the fake for, which a test answers. */
+internal class FakeOpen(
+    /** The camera asked for. */
+    val camera: CameraInfo,
+    /** The format asked for, or null for the platform's choice. */
+    val format: CameraFormat?,
+    /** Where the test's answers go. */
+    val callback: CameraCallback,
+) : PendingOpen {
+    /** How many times the session gave up on this open. */
+    var cancels = 0
+        private set
+
+    override fun cancel() {
+        cancels++
+    }
+
+    /** Opens the camera, handing the session a camera that counts its closes. */
+    fun succeed(
+        format: CameraFormat = this.format ?: camera.formats.first(),
+        capabilities: CameraCapabilities = FakeCameraProvider.PHONE_CAPABILITIES,
+    ): FakeOpenedCamera = FakeOpenedCamera().also { callback.onOpened(it, format, capabilities) }
+
+    /** Fails the open, or the open camera. */
+    fun fail(failure: CameraFailure) = callback.onFailed(failure)
+}
+
+/** A camera the fake opened, which counts how often the session closes it. */
+internal class FakeOpenedCamera : OpenedCamera {
+    /** How many times it was closed; exactly once is right. */
+    var closes = 0
+        private set
+
+    override fun close() {
+        closes++
+    }
+}
