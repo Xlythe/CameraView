@@ -38,6 +38,7 @@ public abstract interface class com/xlythe/compose/camera/CameraController {
 	public fun getState ()Lcom/xlythe/compose/camera/CameraState;
 	public fun getVideoSize (Lcom/xlythe/compose/camera/Quality;)Landroid/util/Size;
 	public fun hasCamera (Lcom/xlythe/compose/camera/LensFacing;)Z
+	public fun isLensSwitchWhileRecordingSupported ()Z
 	public fun pauseRecording ()V
 	public fun recordVideo (Ljava/io/File;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun recordVideo$default (Lcom/xlythe/compose/camera/CameraController;Ljava/io/File;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -99,6 +100,7 @@ public final class com/xlythe/compose/camera/CameraController$DefaultImpls {
 	public static fun getState (Lcom/xlythe/compose/camera/CameraController;)Lcom/xlythe/compose/camera/CameraState;
 	public static fun getVideoSize (Lcom/xlythe/compose/camera/CameraController;Lcom/xlythe/compose/camera/Quality;)Landroid/util/Size;
 	public static fun hasCamera (Lcom/xlythe/compose/camera/CameraController;Lcom/xlythe/compose/camera/LensFacing;)Z
+	public static fun isLensSwitchWhileRecordingSupported (Lcom/xlythe/compose/camera/CameraController;)Z
 	public static fun pauseRecording (Lcom/xlythe/compose/camera/CameraController;)V
 	public static fun recordVideo (Lcom/xlythe/compose/camera/CameraController;Ljava/io/File;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun recordVideo$default (Lcom/xlythe/compose/camera/CameraController;Ljava/io/File;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -1135,6 +1137,7 @@ public class com/xlythe/view/camera/CameraView : android/widget/FrameLayout {
 	public fun isImageConfirmationEnabled ()Z
 	public fun isImageConfirmationPending ()Z
 	public fun isInAr ()Z
+	public fun isLensSwitchWhileRecordingSupported ()Z
 	public fun isLevelEnabled ()Z
 	public fun isLocationTaggingEnabled ()Z
 	public fun isLowLightBoostEnabled ()Z
@@ -1840,6 +1843,7 @@ public abstract class com/xlythe/view/camera/ICameraModule {
 	public fun isFrameEffectSupported ()Z
 	public fun isFrontVideoMirrored ()Z
 	public fun isHdrPreviewSupported ()Z
+	public fun isLensSwitchWhileRecordingSupported ()Z
 	public fun isLowLightBoostEnabled ()Z
 	public fun isLowLightBoostSupported ()Z
 	public fun isManualFocusSupported ()Z
