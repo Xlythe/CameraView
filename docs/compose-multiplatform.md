@@ -13,6 +13,7 @@ and what each platform is to support.
 - [The viewfinder](#the-viewfinder)
 - [Desktop cameras](#desktop-cameras)
 - [The Compose API today](#the-compose-api-today)
+- [Media in and out](#media-in-and-out)
 - [Capability matrix](#capability-matrix)
 
 
@@ -189,9 +190,23 @@ camera-view; captures (#604) take the same rule, so they show what the preview d
 and 48 turns, the Android host tests hold camera-view to those numbers, and every target holds
 the shared math to them.
 
-A platform whose provider hasn't landed yet (#605, #607) lists no cameras, so opening one fails
-with `NotFound`. The desktop provider below becomes the desktop's default once the platform hook
-from #605 lands; until then it's built but not reached.
+A platform whose provider hasn't landed yet (#607) lists no cameras, so opening one fails with
+`NotFound`. The desktop provider below is built but not yet what `rememberCameraSession()` opens:
+#685 makes it the desktop's default.
+
+### On Android
+
+The cameras are camera-view's own (#605). One `CameraView`, with whichever backend the app chose
+through `CameraView.setDefaultBackend`, lists a camera for each way a camera faces (`BACK`,
+`FRONT`, `EXTERNAL`), opens it, and streams its frames through that backend's own surface and
+matrix. The viewfinder moves them from camera-view's centre crop to its own placement, so the
+default placement shows exactly what camera-view shows. A camera lists its format and lenses once
+it has opened, since camera-view picks its stream itself.
+
+Android runs a camera only into a surface on screen, so an open waits for a `Viewfinder`, and a
+session whose viewfinder leaves is `Interrupted(NOT_SHOWN)` until one shows it again. While the
+app is stopped it's `Interrupted(BACKGROUND)`, with the camera free for other apps. The module's
+manifest declares the camera permission.
 
 
 Desktop cameras
@@ -280,6 +295,33 @@ Android-only overload beside the shared one.
 | Editing | `Bitmap`, `Canvas` and `BitmapRegionDecoder`; `MediaMetadataRetriever` for a video's frames |
 | Streaming | `MediaCodec` and `AudioRecord`, into `VideoStream`'s input streams |
 | Permissions | Runtime permissions, per API level |
+
+
+Media in and out
+----------------
+How pictures and videos are written and read, in `commonMain` (#602):
+
+- **Destinations.** `MediaDestination` is `File(path)`, `Memory`, `Temporary`, `Stream(sink)` or
+  `Library`. The app owns what's written, except a `Temporary` file, which the library deletes when
+  the `Media` it returns is closed. A file is written beside its path and moved into place, so the
+  path never holds a partial file.
+- **Sources.** `MediaSource` is `File(path)`, `Memory(bytes)`, `Stream(chunks)` or
+  `Library(reference)`. A `LibraryReference` is the platform's own name for an item: a content URI,
+  a Photos local identifier, or a path.
+- **What it is.** `Media` carries its `MimeType` and its `MediaOrientation`: EXIF's eight
+  orientations, each a clockwise rotation and a mirror.
+- **Seeking.** A stream can't be sought. A muxer, which seeks back through its file, writes a
+  temporary file that's streamed afterwards; a reader that seeks gets a stream copied to a
+  temporary file first.
+- **Failures.** A failed or cancelled write deletes the files it made and adds nothing to the
+  library. Errors come out as a `MediaException`, whose `MediaFailure` is `StorageFull`,
+  `AccessDenied`, `NotFound`, `NotImplemented` or `IoError`. Progress is `MediaProgress`, in bytes.
+
+The internal `MediaIo` does all of this the same way on every platform, with Okio for files. Each
+platform adds its encoders and a `MediaLibrary`: MediaStore on Android (#606) and Photos on iOS
+(#609). On macOS, Windows and Linux the library is the user's Pictures and Videos folders, through
+the common `FolderLibrary`, given the folders and item names by the desktop target. Until a
+platform has its library, a write to `Library` fails with `NotImplemented`.
 
 
 Capability matrix

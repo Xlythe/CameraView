@@ -18,7 +18,7 @@ import androidx.annotation.Nullable;
  * <p>Its process is the one in front, which the camera service ranks above the test's own behind
  * it, so a camera the test asks for in the meantime is turned away as busy.</p>
  */
-public final class CameraHolderActivity extends Activity {
+public class CameraHolderActivity extends Activity {
     /** The longest to hold the camera if never told to let it go, in milliseconds. */
     static final String EXTRA_MAX_HOLD_MILLIS = "max_hold_millis";
     /** The {@link ResultReceiver} told when the camera is held and when it is let go. */
