@@ -351,8 +351,8 @@ public class PhotoModeTest {
     }
 
     /**
-     * The old camera API draws no frames, so it has no live blur, but it takes every mode through
-     * the library's processing of its pictures: background blur too, where the app has ML Kit.
+     * The old camera API takes every mode through the library's processing of its pictures:
+     * background blur too, where the app has ML Kit.
      */
     @Test
     public void theOldCameraApiTakesTheLibrarysModes() {
@@ -363,7 +363,7 @@ public class PhotoModeTest {
         CameraView.setDefaultBackend(CameraView.Backend.LEGACY);
         try {
             CameraView legacy = new CameraView(context);
-            assertFalse(legacy.isFrameEffectSupported());
+            assertTrue("it draws frames from API 21", legacy.isFrameEffectSupported());
             for (int mode = CameraView.PhotoMode.NONE; mode <= CameraView.PhotoMode.AUTO;
                     mode++) {
                 assertTrue("mode " + mode, legacy.isPhotoModeSupported(mode));
