@@ -1,0 +1,216 @@
+package com.xlythe.camera.compose
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Matrix
+import android.os.Looper
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.ViewGroup
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.viewinterop.AndroidView
+import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CameraView
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * The CameraView behind a session: its backend streams the preview and lays it out as it always
+ * does, and this reports how the frames lie and moves them to where the viewfinder places them.
+ *
+ * Its backend's transform places the frames as camera-view does, centred and cropped to fill the
+ * view. The viewfinder's placement differs from that by a mapping from view to view, which is
+ * applied after the backend's: the frames land where the viewfinder says, through whatever the
+ * backend does to get them upright. With the viewfinder's default placement that mapping is the
+ * identity, and the backend's transform is shown untouched.
+ *
+ * It takes no input and draws nothing of its own: gestures, keys and focus belong to the app's
+ * own composables over the viewfinder.
+ */
+internal class BridgedCameraView(context: Context) : CameraView(context) {
+    /** What the view tells its provider, on the main thread. */
+    interface Events {
+        /** The camera opened and is streaming. */
+        fun onOpened()
+
+        /** The camera closed, whether asked to or because the view's surface went. */
+        fun onClosed()
+
+        /** The camera failed, and camera-view has stopped trying. */
+        fun onFailed(error: CameraError)
+
+        /** The backend has laid the preview out again, so its geometry may have changed. */
+        fun onPreviewChanged()
+
+        /** A camera was plugged in or out while one was open. */
+        fun onCamerasChanged()
+    }
+
+    /** Where what the view does is told, once its provider is listening. */
+    var events: Events? = null
+
+    /** False until this class's own fields are set, since CameraView's constructor runs first. */
+    private var constructed = false
+
+    /** Written on the main thread only. */
+    private val mutableGeometry = MutableStateFlow<PreviewGeometry?>(null)
+
+    /** How the frames lie, as the backend last laid them out; null before it has. */
+    val geometry: StateFlow<PreviewGeometry?> = mutableGeometry.asStateFlow()
+
+    /** The transform the backend last asked for, which places the frames camera-view's way. */
+    private val asked = Matrix()
+
+    /** Whether the backend has asked for a transform since the view was made. */
+    private var hasAsked = false
+
+    /** Where the viewfinder places the frames, or null until it knows. */
+    private var placement: PreviewTransform? = null
+
+    init {
+        // What shows beside frames the viewfinder fits inside it is the app's.
+        setBackgroundColor(Color.TRANSPARENT)
+        isFocusable = false
+        isPinchToZoomEnabled = false
+        isFocusReticleEnabled = false
+        for (gesture in Gesture.entries) setGestureEnabled(gesture, false)
+        // The frames are reported whole, and the viewfinder decides how much of them shows; a
+        // stream cut to the view's shape would leave nothing for it to decide.
+        setMatchPreviewAspectRatio(false)
+        setOnCameraStateChangedListener(object : OnCameraStateChangedListener {
+            override fun onCameraOpened() {
+                events?.onOpened()
+            }
+
+            override fun onCameraClosed() {
+                events?.onClosed()
+            }
+
+            override fun onCamerasChanged() {
+                events?.onCamerasChanged()
+            }
+        })
+        constructed = true
+    }
+
+    override fun onCameraFailed(error: CameraError) {
+        events?.onFailed(error)
+    }
+
+    override fun setTransform(matrix: Matrix) {
+        if (!constructed || Looper.myLooper() != Looper.getMainLooper()) {
+            // CameraView posts it to the main thread, where it comes back here.
+            super.setTransform(matrix)
+            return
+        }
+        asked.set(matrix)
+        hasAsked = true
+        mutableGeometry.value = previewBufferSize?.let { buffer ->
+            PreviewGeometry(Resolution(buffer.x, buffer.y), previewTurn, isUsingFrontFacingCamera)
+        }
+        show()
+        events?.onPreviewChanged()
+    }
+
+    /** Places the frames where [transform] says, once it's for the frames the view streams. */
+    fun place(transform: PreviewTransform?) {
+        placement = transform
+        show()
+    }
+
+    /**
+     * Shows the frames through the backend's transform, then from camera-view's placement to the
+     * viewfinder's. Until the viewfinder has placed the frames as they lie now, at the view's
+     * size, they show camera-view's way, which is the viewfinder's default.
+     */
+    private fun show() {
+        if (!hasAsked) return
+        val shown = Matrix(asked)
+        var covered = true
+        val geometry = mutableGeometry.value
+        val placement = placement
+        if (geometry != null && placement != null && placement.geometry == geometry &&
+            placement.viewSize.width == width.toFloat() &&
+            placement.viewSize.height == height.toFloat()) {
+            val own = previewTransform(
+                geometry, placement.viewSize, ContentScale.Crop, Alignment.Center,
+                LayoutDirection.Ltr)
+            val ownToBuffer = own?.viewToBuffer
+            if (ownToBuffer != null) {
+                shown.postConcat(ownToBuffer.then(placement.bufferToView).toAndroidMatrix())
+                val frame = placement.shown
+                covered = frame.left <= EDGE && frame.top <= EDGE &&
+                    frame.right >= width - EDGE && frame.bottom >= height - EDGE
+            }
+        }
+        super.setTransform(shown)
+        // Opaque, which draws faster, unless the frames leave part of the view for what's behind.
+        val texture = asTextureView()
+        if (texture.isOpaque != covered) texture.isOpaque = covered
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean = false
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean = false
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean = false
+
+    private companion object {
+        /** How far inside the view, in pixels, an edge of the frames still counts as covering it. */
+        const val EDGE = 0.5f
+
+        /** As Android's [Matrix]. */
+        fun Affine.toAndroidMatrix(): Matrix = Matrix().apply {
+            setValues(
+                floatArrayOf(
+                    a.toFloat(), c.toFloat(), tx.toFloat(),
+                    b.toFloat(), d.toFloat(), ty.toFloat(),
+                    0f, 0f, 1f))
+        }
+    }
+}
+
+/**
+ * What a [BridgedCameraView] streams, shown in the viewfinder by the view itself. A view has one
+ * place on screen, so where several viewfinders show the camera, the first to come shows it and
+ * the others stay empty until it leaves.
+ */
+internal class ViewPreview(
+    /** The view that streams it. */
+    private val view: BridgedCameraView,
+) : CameraPreview {
+    override val geometry: StateFlow<PreviewGeometry?>
+        get() = view.geometry
+
+    /** The viewfinders showing this, in the order they came. */
+    private val hosts = mutableStateListOf<Any>()
+
+    @Composable
+    override fun Content(transform: PreviewTransform?, modifier: Modifier) {
+        val host = remember { Any() }
+        DisposableEffect(host) {
+            hosts += host
+            onDispose { hosts -= host }
+        }
+        if (hosts.firstOrNull() === host) {
+            AndroidView(
+                factory = {
+                    // Out of the viewfinder that showed it before, if one did.
+                    (view.parent as? ViewGroup)?.removeView(view)
+                    view
+                },
+                modifier = modifier,
+                onRelease = { (it.parent as? ViewGroup)?.removeView(it) },
+                update = { it.place(transform) },
+            )
+        }
+    }
+}
