@@ -119,14 +119,17 @@ public final class DetectionsStopDeviceTest {
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
             CameraView camera = open(scenario);
-            onMain(() -> camera.setDetections(0));
             long[] without = new long[ROUNDS];
             long[] with = new long[ROUNDS];
-            // Taken in turn, so a device slowing as it warms slows both alike.
+            // Taken in turn, so a device slowing as it warms slows both alike. Each close comes
+            // once detections have looked at a few frames, so the camera has settled either way;
+            // for the one without them, they are turned off just before.
             for (int round = 0; round < ROUNDS; round++) {
                 if (round > 0) {
                     reopen(camera);
                 }
+                startDetections(camera);
+                onMain(() -> camera.setDetections(0));
                 without[round] = holdOf(camera::close);
                 reopen(camera);
                 startDetections(camera);
