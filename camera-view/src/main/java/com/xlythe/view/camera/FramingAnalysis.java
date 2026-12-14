@@ -252,24 +252,37 @@ final class FramingAnalysis {
         return true;
     }
 
-    /** Stops looking at frames, and lets the readers go. Findings in flight are dropped. */
+    /**
+     * Stops looking at frames, and lets the readers go. Findings in flight are dropped. Returns
+     * at once: a frame stream's readers go on the release thread once the frame being read, if
+     * any, is done.
+     */
     @MainThread
     void stop() {
         if (!mRunning) {
             return;
         }
         mRunning = false;
-        FrameStream stream = mFrameStream;
-        mFrameStream = null;
-        if (stream != null) {
-            stream.close();
-        }
         HandlerThread thread = mFrameThread;
         mFrameThread = null;
         if (thread != null) {
             mModule.setPreviewFrameListener(null);
             thread.quit();
         }
+        FrameStream stream = mFrameStream;
+        mFrameStream = null;
+        if (stream != null) {
+            // Not close(), which waits for the stream's thread: that thread gives the camera's
+            // surface back through the main thread as it ends, so a wait here only runs out.
+            stream.closeThenRelease(this::closeReaders);
+        } else {
+            closeReaders();
+        }
+    }
+
+    /** Lets the code and text readers go. */
+    @AnyThread
+    private void closeReaders() {
         if (mCodes != null) {
             mCodes.close();
         }

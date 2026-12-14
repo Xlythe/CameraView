@@ -107,4 +107,7 @@ public enum class InterruptionReason {
      * screen, as Android does. It streams again once a viewfinder shows its session.
      */
     NOT_SHOWN,
+
+    /** The system stopped the camera for a reason this library doesn't name. */
+    OTHER,
 }
