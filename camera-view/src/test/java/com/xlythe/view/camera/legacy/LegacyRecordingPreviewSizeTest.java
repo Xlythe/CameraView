@@ -277,7 +277,10 @@ public class LegacyRecordingPreviewSizeTest {
         module.open();
         List<String> sizes = new ArrayList<>();
         module.setPreviewFrameListener(
-                (nv21, width, height, rotation, frontFacing) -> sizes.add(width + "x" + height));
+                (nv21, width, height, rotation, frontFacing, release) -> {
+                    sizes.add(width + "x" + height);
+                    release.run();
+                });
         module.startRecording(folder.newFile("video.mp4"));
         module.stopRecording();
         module.onVideoReported();

@@ -161,6 +161,11 @@ internal class IosCameraProvider(
         @Volatile
         private var frames: IosCameraPreview? = null
 
+        /**
+         * Its frames, from once it's configured. AVFoundation opens a camera without a viewfinder,
+         * so they come with the opened camera. The session also asks as the open starts, before
+         * the queue has usually configured anything, and finds nothing or the same frames early.
+         */
         override val preview: CameraPreview?
             get() = frames
 

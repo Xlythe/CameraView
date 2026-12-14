@@ -72,6 +72,7 @@ import com.xlythe.view.camera.gl.ColorLut;
 import com.xlythe.view.camera.gl.FaceMask;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.LogCurve;
+import com.xlythe.view.camera.gl.RecordingInset;
 import com.xlythe.view.camera.gl.SegmentationMask;
 import com.xlythe.view.camera.legacy.LegacyCameraModule;
 import com.xlythe.view.camera.pano.PanoramaFrame;
@@ -297,6 +298,12 @@ public class CameraView extends FrameLayout {
      * enough that nobody waits for it.
      */
     private static final long ZOOM_ANIMATION_MILLIS = 300;
+
+    /**
+     * How often a recording inset reads the other preview, in milliseconds: 15 times a second,
+     * since each read holds the main thread.
+     */
+    private static final long RECORDING_INSET_READ_MILLIS = 67;
 
     /**
      * How long framing analysis waits as a recording starts: the encoders and the camera's new
@@ -872,7 +879,9 @@ public class CameraView extends FrameLayout {
             mCameraModule.dispatchPreviewFrameShown();
             // Every way the preview is drawn, the camera's own frames, a renderer's, and the HDR
             // and Ultra HDR paths, ends in this view, and only the current view has this listener.
-            if (mAwaitingPreview && isOpen()) {
+            // A camera being replaced can stream on into it after the new one is configured, and
+            // its frames are not the new one's.
+            if (mAwaitingPreview && isOpen() && mCameraModule.isPreviewStreaming()) {
                 mAwaitingPreview = false;
                 if (mOnCameraStateChangedListener != null) {
                     mOnCameraStateChangedListener.onPreviewStarted();
@@ -1204,10 +1213,28 @@ public class CameraView extends FrameLayout {
      */
     @Nullable
     private CameraError mOpenError;
+    /**
+     * Draws the other view's preview into this one's frames while a recording inset is set, in
+     * the frame renderer's place; null while none is.
+     */
+    @Nullable
+    private RecordingInset mInset;
+    /** The view whose preview {@link #mInset} draws, or null while no inset is set. */
+    @Nullable
+    private CameraView mInsetSource;
 
     /**
-     * Whether the next frame the preview shows is the first since the camera opened or changed
-     * lens, and so is reported through {@link OnCameraStateChangedListener#onPreviewStarted}.
+     * The lens asked for during a recording that cannot switch lens and carry on, which the view
+     * switches to once the recording is reported; null when none is waiting. Closing the camera
+     * drops it.
+     */
+    @Nullable
+    private LensFacing mAfterRecordingLens;
+
+    /**
+     * Whether the next frame the preview shows from the camera as it is now configured is the first
+     * since the camera opened or changed lens, and so is reported through
+     * {@link OnCameraStateChangedListener#onPreviewStarted}.
      */
     private boolean mAwaitingPreview;
 
@@ -1947,6 +1974,7 @@ public class CameraView extends FrameLayout {
                 return;
             }
             setStatus(Status.OPEN);
+            resumeRecordingInset();
             if (mSubjectTrackingListener != null) {
                 mSubjectTracking.prepare();
             }
@@ -1977,6 +2005,7 @@ public class CameraView extends FrameLayout {
             return;
         }
 
+        mAfterRecordingLens = null;
         setStatus(Status.CLOSING);
         try {
             onClose();
@@ -2496,7 +2525,7 @@ public class CameraView extends FrameLayout {
             if (getOnVideoCapturedListener() != null) {
                 getOnVideoCapturedListener().onVideoConfirmation();
             }
-            mCameraModule.onVideoReported();
+            videoReported();
         } else {
             deliverVideo(file);
         }
@@ -2514,7 +2543,7 @@ public class CameraView extends FrameLayout {
             getOnVideoCapturedListener().onVideoCaptured(file);
         }
         succeed(request, Collections.singletonList(Uri.fromFile(file)), file);
-        CaptureResults.afterReported(mCameraModule::onVideoReported);
+        CaptureResults.afterReported(this::videoReported);
     }
 
     /** Whether a capture was written by {@link #takePicture()} or {@link #startRecording()}. */
@@ -2541,7 +2570,7 @@ public class CameraView extends FrameLayout {
                 succeed(request, uris, null);
             }
             if (isVideo) {
-                CaptureResults.afterReported(mCameraModule::onVideoReported);
+                CaptureResults.afterReported(this::videoReported);
                 OnVideoCapturedListener listener = getOnVideoCapturedListener();
                 if (listener == null) {
                     return;
@@ -2623,7 +2652,7 @@ public class CameraView extends FrameLayout {
             if (getOnVideoCapturedListener() != null) {
                 getOnVideoCapturedListener().onFailure();
             }
-            mCameraModule.onVideoReported();
+            videoReported();
         });
     }
 
@@ -2879,6 +2908,8 @@ public class CameraView extends FrameLayout {
         if (postedToMainThread("onClose", () -> onClose())) {
             return;
         }
+        // Kept for when the camera opens again, which starts reading the other preview again.
+        pauseRecordingInset();
         mShutterKeys.cancel();
         // A camera being closed is no reason to lose the half of a room already swept.
         stopPanorama();
@@ -3861,6 +3892,49 @@ public class CameraView extends FrameLayout {
     @MainThread
     public boolean isRecording() {
         return mCameraModule.isRecording();
+    }
+
+    /**
+     * Whether {@link #toggleCamera()} or {@link #setLensFacing} during a recording switches lens
+     * and carries the recording on into the same file, for an app that shows its flip button while
+     * recording. Asked before a recording, it says whether one started now could. Ask again after
+     * changing the quality, HDR, a time-lapse, slow motion, a lens or a photo mode, which each
+     * decide it.
+     *
+     * <p>Where it is false, a switch asked for during a recording waits for the recording to be
+     * reported, and then happens; the recording is never cut short for it. Closing the camera
+     * drops a switch that is waiting.</p>
+     */
+    @MainThread
+    public boolean isLensSwitchWhileRecordingSupported() {
+        return isOpen() && mCameraModule.isLensSwitchWhileRecordingSupported();
+    }
+
+    /**
+     * Tells the backend that the recording has been reported, and makes the lens switch that
+     * waited for it.
+     */
+    @MainThread
+    private void videoReported() {
+        mCameraModule.onVideoReported();
+        if (mAfterRecordingLens != null) {
+            // A backend can report a recording from inside its stop, before it counts as
+            // stopped, so the switch waits for the stop to return.
+            mHandler.post(this::switchAfterRecording);
+        }
+    }
+
+    /**
+     * Makes the lens switch asked for during a recording, once that recording has stopped. One
+     * still waiting for another recording, or for the camera to open, stays.
+     */
+    @MainThread
+    private void switchAfterRecording() {
+        LensFacing next = mAfterRecordingLens;
+        if (next != null && !isRecording() && isOpen()) {
+            mAfterRecordingLens = null;
+            setLensFacing(next);
+        }
     }
 
     /**
@@ -5185,7 +5259,7 @@ public class CameraView extends FrameLayout {
             Log.w(TAG, "Frames cannot be analyzed while a face mask is shown");
             return false;
         }
-        if (Build.VERSION.SDK_INT < 19 || !mCameraModule.isFrameAnalysisSupported()) {
+        if (Build.VERSION.SDK_INT < 19 || !mCameraModule.isFrameStreamSupported(params)) {
             Log.w(TAG, "The " + getBackend() + " backend cannot analyze frames");
             return false;
         }
@@ -5656,9 +5730,10 @@ public class CameraView extends FrameLayout {
                     });
             mPanoramaFrames.start();
         } else if (!mCameraModule.setPreviewFrameListener(
-                (nv21, width, height, rotationDegrees, frontFacing) -> session.offerFrame(
-                        PanoramaFrame.fromNv21(nv21, width, height, rotationDegrees,
-                                frontFacing, SystemClock.elapsedRealtimeNanos())))) {
+                (nv21, width, height, rotationDegrees, frontFacing, release) ->
+                        session.offerFrame(PanoramaFrame.fromNv21(nv21, width, height,
+                                rotationDegrees, frontFacing, SystemClock.elapsedRealtimeNanos()),
+                                release))) {
             session.cancel();
             Log.w(TAG, "The " + getBackend() + " backend cannot deliver frames to a sweep");
             updateDetections();
@@ -5815,6 +5890,9 @@ public class CameraView extends FrameLayout {
      *
      * <p>The renderer is called on a GL thread of its own. See {@link FrameRenderer}.</p>
      *
+     * <p>A {@link #setRecordingInset recording inset} draws in the renderer's place, so setting
+     * a renderer takes the inset off.</p>
+     *
      * @param renderer what draws each frame, or null for the camera's own frames
      * @see #startFrameAnalysis for reading frames rather than drawing them
      */
@@ -5823,14 +5901,21 @@ public class CameraView extends FrameLayout {
         if (postedToMainThread("setFrameRenderer", () -> setFrameRenderer(renderer))) {
             return;
         }
+        if (mInset != null && renderer != mInset) {
+            dropRecordingInset();
+        }
         mCameraModule.setFrameRenderer(renderer);
     }
 
-    /** @see #setFrameRenderer */
+    /**
+     * The renderer {@link #setFrameRenderer} set, or a face mask shown. Null while a recording
+     * inset draws, which is the library's own.
+     */
     @MainThread
     @Nullable
     public FrameRenderer getFrameRenderer() {
-        return mCameraModule.getFrameRenderer();
+        FrameRenderer renderer = mCameraModule.getFrameRenderer();
+        return renderer != null && renderer == mInset ? null : renderer;
     }
 
     /**
@@ -6228,7 +6313,8 @@ public class CameraView extends FrameLayout {
 
     /**
      * Toggles the active camera to the next available camera. Typically, this toggles between
-     * the front and back facing cameras.
+     * the front and back facing cameras. During a recording, see
+     * {@link #isLensSwitchWhileRecordingSupported()}.
      */
     @MainThread
     public void toggleCamera() {
@@ -6238,11 +6324,30 @@ public class CameraView extends FrameLayout {
         cancelZoomAnimation();
         releaseLongPressLock();
         mRequestedLensFacing = null;
+        if (isRecording() && !isLensSwitchWhileRecordingSupported()) {
+            LensFacing from = mAfterRecordingLens == null ? getLensFacing() : mAfterRecordingLens;
+            mAfterRecordingLens = from == LensFacing.BACK ? LensFacing.FRONT : LensFacing.BACK;
+            return;
+        }
         // A subject seen through one lens is not in the other's frames, and the frames are sized
         // for the old lens, so both go; the next tap starts them again.
         mSubjectTracking.release();
         forgetSuggestions();
+        LensFacing before = getLensFacing();
         mCameraModule.toggleCamera();
+        waitIfNotCarried(before, before == LensFacing.BACK ? LensFacing.FRONT : LensFacing.BACK);
+    }
+
+    /**
+     * Has a lens switch the backend could not carry the recording through after all, as where GL
+     * fails as the switch starts it, wait for the recording like one refused up front. The
+     * backend leaves the recording on the lens it was on.
+     */
+    @MainThread
+    private void waitIfNotCarried(@NonNull LensFacing before, @NonNull LensFacing asked) {
+        if (isRecording() && getLensFacing() == before && !isLensSwitchWhileRecordingSupported()) {
+            mAfterRecordingLens = asked;
+        }
     }
 
     /**
@@ -6258,6 +6363,12 @@ public class CameraView extends FrameLayout {
             return;
         }
         mRequestedLensFacing = lensFacing;
+        if (isRecording() && (!isLensSwitchWhileRecordingSupported()
+                || lensFacing == LensFacing.EXTERNAL)) {
+            mAfterRecordingLens = lensFacing;
+            return;
+        }
+        mAfterRecordingLens = null;
         if (getLensFacing().equals(lensFacing)) {
             return;
         }
@@ -6265,7 +6376,9 @@ public class CameraView extends FrameLayout {
         cancelZoomAnimation();
         releaseLongPressLock();
         mSubjectTracking.release();
+        LensFacing before = getLensFacing();
         mCameraModule.setLensFacing(lensFacing);
+        waitIfNotCarried(before, lensFacing);
     }
 
     /**
@@ -6332,6 +6445,132 @@ public class CameraView extends FrameLayout {
     public boolean canStreamWith(@NonNull LensFacing other) {
         return mCameraModule.canStreamWith(other);
     }
+
+    /**
+     * Whether {@link #setRecordingInset} can draw the other view's camera into this one's
+     * recordings now. Both cameras must be open, with the device able to preview the other
+     * camera while this one records, and this view must draw its frames,
+     * which {@link #isFrameEffectSupported()} says, with no {@link #setFrameRenderer renderer},
+     * face mask or camera texture provider of the app's in the way. A view can't inset itself,
+     * nor a view that insets this one.
+     */
+    @MainThread
+    public boolean isRecordingInsetSupported(@NonNull CameraView other) {
+        FrameRenderer renderer = mCameraModule.getFrameRenderer();
+        return other != this && other.mInsetSource != this && isOpen() && other.isOpen()
+                && isFrameEffectSupported()
+                && (renderer == null || renderer == mInset)
+                && getCameraTextureProvider() == null
+                && mCameraModule.canPreviewBesideRecording(other.getLensFacing());
+    }
+
+    /**
+     * Draws the other view's preview into a part of this view's frames, so that a recording
+     * here holds both cameras picture in picture, with this view's sound, as phone camera apps'
+     * dual video modes do. The preview here shows the inset as the recording will; pictures
+     * are of this camera alone. The other view keeps its own preview, which the inset copies as
+     * it is shown, mirrored or not, at up to 15 frames a second.
+     *
+     * <p>Set it before recording; it stays through the cameras closing and opening again, and
+     * hides while the other camera is closed. {@link #setFrameRenderer} takes it off.</p>
+     *
+     * @param other the view to draw into this one, or null with null bounds to take the inset off
+     * @param bounds where to draw it, as fractions of the upright frame from its top left: each
+     *     edge from 0 to 1, with a width and a height
+     * @throws IllegalArgumentException if only one of the two is null, or the bounds are outside
+     *     the frame or empty
+     * @throws IllegalStateException during a recording, or where
+     *     {@link #isRecordingInsetSupported} says no
+     */
+    @MainThread
+    public void setRecordingInset(@Nullable CameraView other, @Nullable RectF bounds) {
+        if ((other == null) != (bounds == null)) {
+            throw new IllegalArgumentException(
+                    "Give both the other view and the bounds, or neither");
+        }
+        if (bounds != null && !(bounds.left >= 0 && bounds.top >= 0 && bounds.right <= 1
+                && bounds.bottom <= 1 && bounds.width() > 0 && bounds.height() > 0)) {
+            throw new IllegalArgumentException("The bounds must be inside 0 to 1, and not empty");
+        }
+        if (isRecording()) {
+            throw new IllegalStateException("A recording inset can't change during a recording");
+        }
+        if (other == null) {
+            RecordingInset inset = mInset;
+            if (inset != null) {
+                dropRecordingInset();
+                if (mCameraModule.getFrameRenderer() == inset) {
+                    mCameraModule.setFrameRenderer(null);
+                }
+            }
+            return;
+        }
+        if (!isRecordingInsetSupported(other)) {
+            throw new IllegalStateException("These cameras can't be recorded together now");
+        }
+        dropRecordingInset();
+        mInsetSource = other;
+        mInset = new RecordingInset(bounds);
+        mCameraModule.setFrameRenderer(mInset);
+        resumeRecordingInset();
+    }
+
+    /** The inset drawn now, for tests; null while none is. */
+    @VisibleForTesting
+    @Nullable
+    RecordingInset getRecordingInset() {
+        return mInset;
+    }
+
+    /** Forgets the inset, and stops reading the other preview for it. */
+    @MainThread
+    private void dropRecordingInset() {
+        pauseRecordingInset();
+        mInset = null;
+        mInsetSource = null;
+    }
+
+    /** Stops reading the other preview, and hides the inset until it is read again. */
+    @MainThread
+    private void pauseRecordingInset() {
+        mHandler.removeCallbacks(mReadRecordingInset);
+        RecordingInset inset = mInset;
+        if (inset != null) {
+            inset.offer(null);
+        }
+    }
+
+    /** Starts reading the other preview for the inset, if one is set. */
+    @MainThread
+    private void resumeRecordingInset() {
+        mHandler.removeCallbacks(mReadRecordingInset);
+        if (mInset != null) {
+            mHandler.post(mReadRecordingInset);
+        }
+    }
+
+    /**
+     * Reads the other preview into the inset every {@link #RECORDING_INSET_READ_MILLIS}, from
+     * when this camera is ready until it closes, hiding the inset while either camera is not
+     * open: the other closed, or this one rebuilding its session as the other comes and goes.
+     */
+    private final Runnable mReadRecordingInset = new Runnable() {
+        @MainThread
+        @Override
+        public void run() {
+            CameraView source = mInsetSource;
+            RecordingInset inset = mInset;
+            if (source == null || inset == null) {
+                return;
+            }
+            if (isOpen() && source.isOpen()) {
+                inset.read(source.mCameraView);
+            } else {
+                inset.offer(null);
+            }
+            mHandler.postDelayed(this, RECORDING_INSET_READ_MILLIS);
+        }
+    };
 
     /**
      * Focuses the camera on the given area. Limited from -1000 to 1000.
