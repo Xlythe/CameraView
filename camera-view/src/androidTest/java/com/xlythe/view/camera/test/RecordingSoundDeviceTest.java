@@ -50,6 +50,11 @@ import java.util.function.Predicate;
  * {@code -e recordingCycles 20} makes the run long enough to show the stuck close, which comes
  * about once in four through CameraX's processor on the API 37 emulator.</p>
  *
+ * <p>Each backend records once as it is and once through a caller's renderer that draws the
+ * camera frame. On CAMERA_X, one effect on the preview and the recording made CameraX copy the
+ * renderer's output into the encoder through that same processor, and a recording through it
+ * kept the microphone the same way (#635).</p>
+ *
  * <p>On LEGACY, a MediaRecorder stopped but not released keeps the microphone and its buffers,
  * and the recordings after it come out nearly silent or fail (#528). Its microphone is held by
  * the media server rather than this process, so the audio session count doesn't see it; the
@@ -96,10 +101,15 @@ public final class RecordingSoundDeviceTest {
     /** How long a written recording is given to let the microphone go. */
     private static final long RELEASE_MILLIS = 5_000;
 
-    @Parameterized.Parameters(name = "{0}")
-    public static Collection<CameraView.Backend> backends() {
-        return Arrays.asList(CameraView.Backend.CAMERA2, CameraView.Backend.CAMERA_X,
-                CameraView.Backend.LEGACY);
+    @Parameterized.Parameters(name = "{0}, renderer {1}")
+    public static Collection<Object[]> backends() {
+        List<Object[]> cases = new ArrayList<>();
+        for (CameraView.Backend backend : Arrays.asList(CameraView.Backend.CAMERA2,
+                CameraView.Backend.CAMERA_X, CameraView.Backend.LEGACY)) {
+            cases.add(new Object[] {backend, false});
+            cases.add(new Object[] {backend, true});
+        }
+        return cases;
     }
 
     @Rule
@@ -113,8 +123,12 @@ public final class RecordingSoundDeviceTest {
     /** The backend under test. */
     private final CameraView.Backend backend;
 
-    public RecordingSoundDeviceTest(@NonNull CameraView.Backend backend) {
+    /** Whether the frames go through a caller's renderer, which draws the camera frame. */
+    private final boolean drawn;
+
+    public RecordingSoundDeviceTest(@NonNull CameraView.Backend backend, boolean drawn) {
         this.backend = backend;
+        this.drawn = drawn;
     }
 
     @Before
@@ -142,6 +156,12 @@ public final class RecordingSoundDeviceTest {
                 camera.setVideoConfirmationEnabled(false);
                 // Cropped to the view, as CameraX's own processor was asked to crop it.
                 camera.setAspectRatio(CameraView.AspectRatio.VIEW);
+                if (drawn) {
+                    camera.setFrameRenderer(frame -> {
+                        frame.drawCameraFrame();
+                        return true;
+                    });
+                }
                 if (!camera.isOpen()) {
                     camera.open();
                 }
@@ -155,8 +175,8 @@ public final class RecordingSoundDeviceTest {
             List<String> keptMicrophone = new ArrayList<>();
             List<String> offTime = new ArrayList<>();
             for (int cycle = 1; cycle <= cycles; cycle++) {
-                String what = String.format(Locale.US, "%s recording %d of %d", backend, cycle,
-                        cycles);
+                String what = String.format(Locale.US, "%s recording %d of %d%s", backend,
+                        cycle, cycles, drawn ? " through a renderer" : "");
                 assertTrue("the camera did not open for " + what,
                         waitFor(scenario, activity -> activity.getCameraView().isOpen()
                                 && !activity.getCameraView().isRecording()));

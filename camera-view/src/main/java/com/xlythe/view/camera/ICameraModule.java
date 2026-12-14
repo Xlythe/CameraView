@@ -2652,6 +2652,16 @@ public abstract class ICameraModule {
         return false;
     }
 
+    /**
+     * Whether a second view on the other lens can preview beside this one while this one
+     * records, which is all a recording inset asks of the other camera. Where both can record,
+     * one can; a backend that can preview two cameras but record only one says so here.
+     */
+    @MainThread
+    public boolean canPreviewBesideRecording(@NonNull CameraView.LensFacing other) {
+        return canStreamWith(other);
+    }
+
     public abstract boolean isUsingFrontFacingCamera();
 
     /**

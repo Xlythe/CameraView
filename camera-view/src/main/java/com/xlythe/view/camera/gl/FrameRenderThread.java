@@ -929,7 +929,7 @@ public final class FrameRenderThread {
             GLES20.glClearColor(0f, 0f, 0f, 1f);
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
             int[] viewport = GlMath.viewport(still.mScaleType, still.mSize, still.mSize);
-            FrameRenderer renderer = mRenderer;
+            FrameRenderer renderer = mRenderer instanceof RecordingInset ? null : mRenderer;
             // Only the still input's own frame can be an HLG still. A still drawn from the next
             // frame of the camera's input, as in AR, is drawn as that frame is.
             int hlgStill = Build.VERSION.SDK_INT >= 34 && textureName == mStillTextureName
@@ -1133,8 +1133,8 @@ public final class FrameRenderThread {
     }
 
     /**
-     * Adds a surface to draw the frames of one input into, keeping the frames a time-lapse keeps
-     * and stamping them when they play.
+     * Adds a surface to draw the frames of one input into: every frame, or the frames a
+     * time-lapse keeps, stamped when they play.
      *
      * <p>The stamps stay on the clock the camera took the frames on, because the surface is a
      * stage in somebody else's pipeline that decides for itself which clock that is.</p>
@@ -1142,10 +1142,12 @@ public final class FrameRenderThread {
      * @param key identifies this output for {@link #removeOutput}; the caller's own object
      * @param inputKey the key the input was added under with {@link #addInput}
      * @param size the output's size, which the transform fills
+     * @param timeLapse which frames to keep and when they play, or null to keep every frame as it
+     *     was taken
      */
-    public void addTimeLapseOutput(@NonNull Object key, @NonNull Object inputKey,
+    public void addStreamOutput(@NonNull Object key, @NonNull Object inputKey,
             @NonNull Surface surface, @NonNull Size size, @NonNull TextureTransform transform,
-            @NonNull TimeLapse timeLapse) {
+            @Nullable TimeLapse timeLapse) {
         putOutput(key, new Output(surface, size, size, GlMath.ScaleType.FILL_CENTER, transform,
                 false, null, false, inputKey, timeLapse));
     }
@@ -1158,7 +1160,7 @@ public final class FrameRenderThread {
      * that wants somewhere to write. Asked again under the same key, the input is kept and only
      * resized, since the camera may still be writing into the surface it was given.</p>
      *
-     * @param key identifies this input for {@link #addTimeLapseOutput} and {@link #removeInput}
+     * @param key identifies this input for {@link #addStreamOutput} and {@link #removeInput}
      * @param size the size the camera will write at
      * @return the texture to give the camera, or null if the thread is not running or will not
      *     make one
