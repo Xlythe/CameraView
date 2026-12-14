@@ -20,6 +20,7 @@ import android.hardware.camera2.params.StreamConfigurationMap;
 import android.util.Range;
 import android.util.Size;
 
+import com.xlythe.view.camera.CameraStateRecorder;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.CaptureResult;
 import com.xlythe.view.camera.CaptureResultsAccess;
@@ -137,6 +138,32 @@ public class Camera2LensSwitchRecordingTest {
         stop();
         assertOneReport();
         assertFalse("the renderer goes with the recording", awaitRecordingRendererGone());
+    }
+
+    /**
+     * A carried switch tells the front lens's first frame once, as a switch without a recording
+     * does, and the session the recording's end leaves on that lens tells nothing more.
+     */
+    @Test
+    public void aCarriedSwitchTellsTheNextPreviewOnce() throws Exception {
+        CameraStateRecorder states = new CameraStateRecorder();
+        cameraView.setOnCameraStateChangedListener(states);
+        CameraStateRecorder.showFrame(cameraView);
+        record();
+        CameraStateRecorder.showFrame(cameraView);
+        assertEquals("the back lens, told once", 1, states.previewStarts());
+
+        cameraView.toggleCamera();
+        awaitCarriedOnto(CameraView.LensFacing.FRONT);
+        assertEquals("the front lens has shown nothing yet", 1, states.previewStarts());
+        CameraStateRecorder.showFrame(cameraView);
+        CameraStateRecorder.showFrame(cameraView);
+        assertEquals("the front lens, told once", 2, states.previewStarts());
+
+        stop();
+        CameraStateRecorder.showFrame(cameraView);
+        assertEquals("the same lens after the recording", 2, states.previewStarts());
+        assertOneReport();
     }
 
     /** A front recording keeps its renderer through a toggle to the back camera. */
