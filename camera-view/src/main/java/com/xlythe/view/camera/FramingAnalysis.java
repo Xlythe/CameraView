@@ -364,20 +364,27 @@ final class FramingAnalysis {
         Handler handler = new Handler(thread.getLooper());
         AtomicBoolean busy = new AtomicBoolean();
         boolean started = mModule.setPreviewFrameListener(
-                (nv21, width, height, rotationDegrees, frontFacing) -> {
+                (nv21, width, height, rotationDegrees, frontFacing, release) -> {
                     long start = SystemClock.uptimeMillis();
                     if (busy.get() || !mPacer.shouldAnalyze(start)) {
+                        release.run();
                         return;
                     }
                     busy.set(true);
-                    handler.post(() -> {
+                    boolean posted = handler.post(() -> {
                         try {
                             onPreviewFrame(nv21, width, height, rotationDegrees, frontFacing,
                                     start);
                         } finally {
                             busy.set(false);
+                            release.run();
                         }
                     });
+                    if (!posted) {
+                        // The thread has quit: analysis stopped.
+                        busy.set(false);
+                        release.run();
+                    }
                 });
         if (!started) {
             thread.quit();
@@ -387,7 +394,7 @@ final class FramingAnalysis {
         return true;
     }
 
-    /** Looks at a preview callback's frame, which the callback lets this keep. */
+    /** Looks at a preview callback's frame, which the callback lets this read until it returns. */
     @WorkerThread
     private void onPreviewFrame(@NonNull byte[] nv21, int width, int height,
             int rotationDegrees, boolean frontFacing, long start) {

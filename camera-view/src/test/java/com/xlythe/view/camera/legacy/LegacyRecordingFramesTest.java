@@ -208,7 +208,8 @@ public class LegacyRecordingFramesTest {
             ShadowLooper.shadowMainLooper().idle();
             assertTrue(view.isOpen());
             LegacyCameraModule viewModule = ReflectionHelpers.getField(view, "mCameraModule");
-            viewModule.setPreviewFrameListener((nv21, width, height, rotation, front) -> {});
+            viewModule.setPreviewFrameListener(
+                    (nv21, width, height, rotation, front, release) -> release.run());
             List<Boolean> framesAtResult = new ArrayList<>();
             CaptureResultRecorder recorder = new CaptureResultRecorder();
             CameraView.OnCaptureResultListener listener = result -> {
@@ -234,7 +235,8 @@ public class LegacyRecordingFramesTest {
     /** Opens the camera, reads its preview frames, and starts recording. */
     private void recordWhileReadingFrames() throws Exception {
         module.open();
-        module.setPreviewFrameListener((nv21, width, height, rotation, frontFacing) -> {});
+        module.setPreviewFrameListener(
+                (nv21, width, height, rotation, frontFacing, release) -> release.run());
         assertNotNull(previewCallback(module));
         module.startRecording(folder.newFile("frames.mp4"));
         assertTrue(module.isRecording());

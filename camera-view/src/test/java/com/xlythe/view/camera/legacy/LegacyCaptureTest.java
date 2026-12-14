@@ -874,7 +874,10 @@ public class LegacyCaptureTest {
         module.open();
         idle();
         module.setPreviewFrameListener(
-                (nv21, width, height, rotationDegrees, frontFacing) -> frames.incrementAndGet());
+                (nv21, width, height, rotationDegrees, frontFacing, release) -> {
+                    frames.incrementAndGet();
+                    release.run();
+                });
         ShadowRecordingCamera camera = Shadow.extract(ReflectionHelpers.getField(module, "mCamera"));
         byte[] frame = new byte[1280 * 720 * 3 / 2];
         camera.deliverPreviewFrame(frame);

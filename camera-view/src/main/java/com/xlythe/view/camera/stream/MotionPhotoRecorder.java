@@ -295,13 +295,15 @@ public final class MotionPhotoRecorder {
      * copied on the encoder's own thread, and dropped if the one before it has not been taken
      * yet.
      *
-     * @param nv21 the frame, read after this returns, so one the caller no longer writes into
+     * @param nv21 the frame, read after this returns, until {@code release} runs
      * @param rotationDegrees how the frame is turned clockwise to be shown as the still is
      * @param mirrored whether to mirror it as it is shown, as a front camera's still is
+     * @param release run once, on any thread, when the frame is no longer read: once it is
+     *     copied into the encoder, or dropped
      */
     @AnyThread
     public void queueFrame(@NonNull byte[] nv21, int width, int height, int rotationDegrees,
-            boolean mirrored) {
+            boolean mirrored, @NonNull Runnable release) {
         int step = byteFrameStep(width, height, maxSizeFor(INPUT_BYTES));
         int encodedWidth = (width / step) & ~1;
         int encodedHeight = (height / step) & ~1;
@@ -315,10 +317,11 @@ public final class MotionPhotoRecorder {
                 Log.w(TAG, "Unable to encode motion photo frames of " + width + "x" + height,
                         error);
             }
+            release.run();
             return;
         }
         encoder.queue(nv21, width, height, step, mClock.monotonicNanos() / 1000, mirrored,
-                rotationDegrees);
+                rotationDegrees, release);
     }
 
     /**
@@ -1089,32 +1092,56 @@ public final class MotionPhotoRecorder {
             return mCodecSurface;
         }
 
-        /** Hands a byte frame to the feeder, replacing one still waiting. */
+        /**
+         * Hands a byte frame to the feeder, replacing one still waiting. {@code release} runs
+         * once the frame is copied in or dropped.
+         */
         void queue(@NonNull byte[] nv21, int width, int height, int step,
-                long presentationTimeUs, boolean mirrored, int rotationDegrees) {
+                long presentationTimeUs, boolean mirrored, int rotationDegrees,
+                @NonNull Runnable release) {
             ExecutorService feeder = mFeeder;
             if (feeder == null || !mDraining || nv21.length < width * height * 3 / 2
                     || width / step < mWidth || height / step < mHeight) {
+                release.run();
                 return;
             }
             boolean flipRows = mirrored && mirrorFlipsRows(rotationDegrees);
             boolean flipColumns = mirrored && !flipRows;
             ByteFrame frame = new ByteFrame(nv21, width, height, step, presentationTimeUs,
-                    flipRows, flipColumns);
-            if (mWaiting.getAndSet(frame) == null) {
-                try {
-                    feeder.execute(this::feed);
-                } catch (RuntimeException shutDown) {
-                    mWaiting.set(null);
+                    flipRows, flipColumns, release);
+            ByteFrame replaced = mWaiting.getAndSet(frame);
+            if (replaced != null) {
+                replaced.release.run();
+                return;
+            }
+            try {
+                feeder.execute(this::feed);
+            } catch (RuntimeException shutDown) {
+                ByteFrame dropped = mWaiting.getAndSet(null);
+                if (dropped != null) {
+                    dropped.release.run();
                 }
             }
         }
 
-        /** Copies the waiting byte frame into the codec, or drops it if the codec has no room. */
+        /** Takes the waiting byte frame, copies it in, and lets go of it. */
         @WorkerThread
         private void feed() {
             ByteFrame frame = mWaiting.getAndSet(null);
-            if (frame == null || !mDraining) {
+            if (frame == null) {
+                return;
+            }
+            try {
+                feed(frame);
+            } finally {
+                frame.release.run();
+            }
+        }
+
+        /** Copies a byte frame into the codec, or drops it if the codec has no room. */
+        @WorkerThread
+        private void feed(@NonNull ByteFrame frame) {
+            if (!mDraining) {
                 return;
             }
             try {
@@ -1164,6 +1191,11 @@ public final class MotionPhotoRecorder {
             mDraining = false;
             if (mFeeder != null) {
                 mFeeder.shutdownNow();
+            }
+            // A frame the feeder never got to is not copied now.
+            ByteFrame waiting = mWaiting.getAndSet(null);
+            if (waiting != null) {
+                waiting.release.run();
             }
             try {
                 mDrainThread.join(500);
@@ -1237,9 +1269,11 @@ public final class MotionPhotoRecorder {
         final boolean flipRows;
         /** Whether each row is copied back to front. */
         final boolean flipColumns;
+        /** Run once the frame is no longer read. */
+        final Runnable release;
 
         ByteFrame(@NonNull byte[] nv21, int width, int height, int step, long presentationTimeUs,
-                boolean flipRows, boolean flipColumns) {
+                boolean flipRows, boolean flipColumns, @NonNull Runnable release) {
             this.nv21 = nv21;
             this.width = width;
             this.height = height;
@@ -1247,6 +1281,7 @@ public final class MotionPhotoRecorder {
             this.presentationTimeUs = presentationTimeUs;
             this.flipRows = flipRows;
             this.flipColumns = flipColumns;
+            this.release = release;
         }
     }
 }
