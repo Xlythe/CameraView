@@ -12,14 +12,15 @@ import kotlin.test.assertTrue
 class IosCameraControlTest {
     @Test
     fun aGroupThatStartsAtAnUltraWideZoomsFromBelowOne() {
-        val capabilities = NONE.withControlsOf(FakeSettings(zoomFactors = 1.0..20.0, mainLensFactor = 2.0))
+        val capabilities =
+            NONE.withControlsOf(FakeDeviceSettings(zoomFactors = 1.0..20.0, mainLensFactor = 2.0))
 
         assertEquals(Capability.Supported(SupportedRange(0.5f..10f, 0f)), capabilities.zoomRatio)
     }
 
     @Test
     fun aZoomRatioIsTheMainLensFactorTimesOver() = runTest {
-        val settings = FakeSettings(zoomFactors = 1.0..20.0, mainLensFactor = 2.0)
+        val settings = FakeDeviceSettings(zoomFactors = 1.0..20.0, mainLensFactor = 2.0)
         val control = IosCameraControl(settings)
 
         assertEquals(1f, control.setZoomRatio(1f))
@@ -31,7 +32,7 @@ class IosCameraControlTest {
 
     @Test
     fun aZoomSaysWhatTheCameraTook() = runTest {
-        val settings = FakeSettings(zoomFactors = 1.0..10.0).apply { zoomsTo = { 2.5 } }
+        val settings = FakeDeviceSettings(zoomFactors = 1.0..10.0).apply { zoomsTo = { 2.5 } }
 
         assertEquals(2.5f, IosCameraControl(settings).setZoomRatio(2.4f))
     }
@@ -39,7 +40,7 @@ class IosCameraControlTest {
     @Test
     fun aCameraThatDoesntZoomOrShiftItsExposureSaysSo() {
         val capabilities = NONE.withControlsOf(
-            FakeSettings(zoomFactors = 1.0..1.0, exposureBiases = 0f..0f))
+            FakeDeviceSettings(zoomFactors = 1.0..1.0, exposureBiases = 0f..0f))
 
         assertEquals(Capability.Unsupported, capabilities.zoomRatio)
         assertEquals(Capability.Unsupported, capabilities.exposureCompensation)
@@ -48,7 +49,7 @@ class IosCameraControlTest {
     @Test
     fun theCapabilitiesAreWhatTheCameraSays() {
         val capabilities = NONE.withControlsOf(
-            FakeSettings(
+            FakeDeviceSettings(
                 exposureBiases = -8f..8f, focusPointSupported = false,
                 exposurePointSupported = true, focusLockSupported = true,
                 exposureLockSupported = false, hasTorch = true))
@@ -64,7 +65,7 @@ class IosCameraControlTest {
 
     @Test
     fun anExposureIsHeldToTheBiasesTheCameraTakes() = runTest {
-        val settings = FakeSettings(exposureBiases = -2f..2f)
+        val settings = FakeDeviceSettings(exposureBiases = -2f..2f)
         val control = IosCameraControl(settings)
 
         control.setExposureCompensation(-1.5f)
@@ -75,7 +76,7 @@ class IosCameraControlTest {
 
     @Test
     fun aFocusPointIsThePointOfInterestAsItIs() = runTest {
-        val settings = FakeSettings()
+        val settings = FakeDeviceSettings()
 
         assertTrue(IosCameraControl(settings).focusAt(Offset(0.25f, 0.75f)))
 
@@ -84,7 +85,7 @@ class IosCameraControlTest {
 
     @Test
     fun aHeldFocusOrExposureIsAdjustedOnceAtANewPoint() = runTest {
-        val settings = FakeSettings()
+        val settings = FakeDeviceSettings()
         val control = IosCameraControl(settings)
 
         control.setFocusLocked(true)
@@ -102,7 +103,7 @@ class IosCameraControlTest {
 
     @Test
     fun aCameraThatOnlyMetersAnswersFalse() = runTest {
-        val settings = FakeSettings(focusPointSupported = false)
+        val settings = FakeDeviceSettings(focusPointSupported = false)
 
         assertFalse(IosCameraControl(settings).focusAt(Offset(0.5f, 0.5f)))
 
@@ -111,7 +112,7 @@ class IosCameraControlTest {
 
     @Test
     fun theTorchAndLocksReachTheCamera() = runTest {
-        val settings = FakeSettings()
+        val settings = FakeDeviceSettings()
         val control = IosCameraControl(settings)
 
         control.setTorchEnabled(true)
@@ -124,7 +125,7 @@ class IosCameraControlTest {
     @Test
     fun aLensOfAGroupIsntHeldYet() = runTest {
         val failure = assertFailsWith<ControlException> {
-            IosCameraControl(FakeSettings()).setLens(null)
+            IosCameraControl(FakeDeviceSettings()).setLens(null)
         }
 
         assertEquals(ControlFailure.NotImplemented, failure.failure)
@@ -148,60 +149,6 @@ class IosCameraControlTest {
     fun aFocusThatKeepsScanningIsntFound() = runTest {
         assertFalse(focusSettles(scanning = { true }))
         assertEquals(FOCUS_SETTLE_MILLIS, currentTime)
-    }
-
-    /** A camera's settings in memory, recording what each call asked for. */
-    private class FakeSettings(
-        override val zoomFactors: ClosedFloatingPointRange<Double> = 1.0..10.0,
-        override val mainLensFactor: Double = 1.0,
-        override val exposureBiases: ClosedFloatingPointRange<Float> = -8f..8f,
-        override val focusPointSupported: Boolean = true,
-        override val exposurePointSupported: Boolean = true,
-        override val focusLockSupported: Boolean = true,
-        override val exposureLockSupported: Boolean = true,
-        override val hasTorch: Boolean = true,
-    ) : DeviceSettings {
-        /** What was asked, in order. */
-        val calls = mutableListOf<String>()
-
-        /** What the camera makes of a zoom factor. */
-        var zoomsTo: (Double) -> Double = { it }
-
-        override fun setZoomFactor(factor: Double): Double {
-            calls += "zoom $factor"
-            return zoomsTo(factor)
-        }
-
-        override suspend fun setExposureBias(ev: Float) {
-            calls += "bias $ev"
-        }
-
-        override suspend fun focusAt(
-            x: Double,
-            y: Double,
-            focus: Boolean,
-            meter: Boolean,
-            holdFocus: Boolean,
-            holdExposure: Boolean,
-        ): Boolean {
-            calls += listOfNotNull(
-                "focus $x,$y", "focus".takeIf { focus }, "meter".takeIf { meter },
-                "holdFocus".takeIf { holdFocus }, "holdExposure".takeIf { holdExposure },
-            ).joinToString(" ")
-            return true
-        }
-
-        override fun setTorch(on: Boolean) {
-            calls += "torch $on"
-        }
-
-        override fun setFocusLocked(locked: Boolean) {
-            calls += "focusLock $locked"
-        }
-
-        override fun setExposureLocked(locked: Boolean) {
-            calls += "exposureLock $locked"
-        }
     }
 
     private companion object {
