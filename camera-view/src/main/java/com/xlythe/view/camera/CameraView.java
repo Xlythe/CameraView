@@ -3713,6 +3713,21 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * Records a video into {@code file} as {@link #startRecording(File, OnCaptureResultListener)}
+     * does, without requiring the microphone's permission of its caller.
+     *
+     * <p>For camera-compose's Android bridge, which records sound only where
+     * {@link #recordsSound()} says and checks the permission itself before those, so its library
+     * declares no microphone permission for apps that never record sound.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    protected final void startRecordingForLibrary(
+            @NonNull File file, @NonNull OnCaptureResultListener listener) {
+        requestRecording(file, listener);
+    }
+
+    /**
      * Records a video into {@code file}, reported to {@code listener} if there is one, once any
      * capture delay has counted down. The microphone is the caller's to check, as it is for
      * {@link #recordTo}.

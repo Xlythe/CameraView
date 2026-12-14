@@ -21,6 +21,7 @@ import com.xlythe.view.camera.CameraView
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
 
 /**
  * The CameraView behind a session: its backend streams the preview and lays it out as it always
@@ -123,6 +124,14 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
 
     override fun onRecordingStarted() {
         recordingStarted?.invoke()
+    }
+
+    /**
+     * Records into [file], telling [listener] how it ended. Sound needs the microphone's
+     * permission, which the caller checks: without sound, as [soundWanted] says, it needs none.
+     */
+    fun record(file: File, listener: CameraView.OnCaptureResultListener) {
+        startRecordingForLibrary(file, listener)
     }
 
     override fun setTransform(matrix: Matrix) {

@@ -1,8 +1,10 @@
 package com.xlythe.camera.compose
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
+import androidx.core.content.ContextCompat
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
@@ -144,18 +146,32 @@ internal class CameraViewCapture(
             view.soundWanted = options.audio
             val recording = Recording(File(path))
             view.recordingStarted = recording::started
-            try {
-                view.startRecording(recording.file, recording)
-            } catch (e: SecurityException) {
-                // The microphone, which the system can take away at any moment.
-                throw CaptureException(microphoneRefused(), e)
-            }
+            record(recording, options.audio)
             recording
         }
         // camera-view returns before the camera is set up to record; the recording starts once
         // its recorder takes frames.
         recording.awaitStart()
         return recording
+    }
+
+    /**
+     * Starts camera-view's [recording], which with [audio] needs the microphone's permission.
+     *
+     * @throws CaptureException where it records sound without the permission.
+     */
+    private fun record(recording: Recording, audio: Boolean) {
+        if (audio && ContextCompat.checkSelfPermission(view.context, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            throw CaptureException(microphoneRefused())
+        }
+        try {
+            view.record(recording.file, recording)
+        } catch (e: SecurityException) {
+            // The microphone, which the system can take away at any moment.
+            throw CaptureException(microphoneRefused(), e)
+        }
     }
 
     /**
