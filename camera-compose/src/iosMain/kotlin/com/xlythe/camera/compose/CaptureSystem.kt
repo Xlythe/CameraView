@@ -72,6 +72,20 @@ internal interface CaptureControl {
      */
     fun previewLayer(mirrored: Boolean, turnsWithDevice: Boolean): PreviewLayer
 
+    /** What takes the session's pictures, once it's configured; null where it takes none. */
+    val photos: PhotoOutput?
+        get() = null
+
+    /** Whether the device has a microphone a recording can take sound from. */
+    val hasMicrophone: Boolean
+        get() = false
+
+    /**
+     * Adds what a recording takes the camera's frames from, and the microphone's sound where
+     * [audio] says, to the session until they're closed. Null where the session takes none.
+     */
+    fun recordingOutputs(audio: Boolean): RecordingOutputs? = null
+
     /** Stops the session, stops listening to it and lets go of the camera. */
     fun release()
 }

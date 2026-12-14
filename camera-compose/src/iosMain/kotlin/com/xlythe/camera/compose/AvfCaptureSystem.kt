@@ -205,6 +205,22 @@ private class AvfCaptureControl(
     /** Listens to [session] until [release]. */
     private val observers = observeSession(session, events)
 
+    /** The photo output, once configured with the session's taking it. */
+    private var photoOutput: AvfPhotoOutput? = null
+
+    override val photos: PhotoOutput?
+        get() = photoOutput
+
+    override val hasMicrophone: Boolean
+        get() = AVCaptureDevice.defaultDeviceWithMediaType(AVMediaTypeAudio) != null
+
+    override fun recordingOutputs(audio: Boolean): RecordingOutputs? {
+        val outputs = AvfRecordingOutputs(session, audio)
+        if (outputs.isAdded) return outputs
+        outputs.close()
+        return null
+    }
+
     override fun configure(): Configuration = memScoped {
         val error = alloc<ObjCObjectVar<NSError?>>()
         val input = AVCaptureDeviceInput.deviceInputWithDevice(device, error.ptr)
@@ -224,6 +240,8 @@ private class AvfCaptureControl(
         } finally {
             session.commitConfiguration()
         }
+        // Its own configuration, after the camera's format, which it would otherwise reset.
+        photoOutput = AvfPhotoOutput(session).takeIf { it.isAdded }
         val active = device.activeFormat
         Configuration.Done(
             format = describe(device.formats.indexOf(active), active),
@@ -245,6 +263,8 @@ private class AvfCaptureControl(
 
     override fun release() {
         observers.close()
+        photoOutput?.release()
+        photoOutput = null
         if (session.isRunning()) session.stopRunning()
         session.beginConfiguration()
         session.inputs.filterIsInstance<AVCaptureInput>().forEach { session.removeInput(it) }

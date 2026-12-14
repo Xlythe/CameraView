@@ -15,6 +15,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import platform.Foundation.NSLock
 import kotlin.coroutines.resume
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /** The capture session's clock, which every buffer's timestamp is on. */
@@ -60,6 +61,11 @@ internal class MovieRequest(
      * it.
      */
     val crop: Rect? = null,
+    /**
+     * The most pixels the video's shorter side may have, as the shared quality's lines say, or
+     * null for the camera's own size. A smaller video stays as it is.
+     */
+    val lines: Int? = null,
     /** Whether buffers come live: see [MovieFormat.realTime]. */
     val realTime: Boolean = true,
     /** How long to wait for the camera's first frame before giving up, in milliseconds. */
@@ -430,8 +436,14 @@ internal class IosRecording internal constructor(
     private fun open(first: MediaBuffer): MovieWriter? {
         val path = path ?: return null
         crop = request.crop?.let { pixelRect(it, first.width, first.height, even = true) }
-        val width = crop?.width ?: first.width
-        val height = crop?.height ?: first.height
+        val cropped = crop?.width ?: first.width
+        val croppedHeight = crop?.height ?: first.height
+        // The encoder shrinks the frames to the quality's size, in even pixels as 4:2:0 needs.
+        val shorter = minOf(cropped, croppedHeight)
+        val lines = request.lines
+        val scale = if (lines != null && shorter > lines) lines.toDouble() / shorter else 1.0
+        val width = if (scale == 1.0) cropped else evenAtLeast2(cropped * scale)
+        val height = if (scale == 1.0) croppedHeight else evenAtLeast2(croppedHeight * scale)
         val format = MovieFormat(
             width = width,
             height = height,
@@ -584,3 +596,6 @@ internal class IosRecording internal constructor(
         }
     }
 }
+
+/** [size] rounded to an even number of pixels, and at least 2. */
+private fun evenAtLeast2(size: Double): Int = maxOf(2, (size / 2).roundToInt() * 2)

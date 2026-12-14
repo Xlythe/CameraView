@@ -107,18 +107,32 @@ class IosSessionTest {
             session.open(CameraId("triple")))
     }
 
-    /** Sound stays unbuilt on iOS without the microphone too, until #610 records it. */
+    /** Sound needs the microphone's permission, which the session says is missing. */
     @Test
-    fun soundStaysNotImplementedWithoutTheMicrophone() = runTest {
+    fun soundNeedsTheMicrophonesPermission() = runTest {
         system.authorization[Permission.MICROPHONE] = AVAuthorizationStatusDenied
         val session = session()
         val result = async { session.open(CameraId("triple")) }
         settle()
 
-        // Sound isn't built on iOS yet, which the permission doesn't hide.
-        assertEquals(
-            Capability.NotImplemented,
-            assertIs<CameraSessionState.Open>(result.await()).capabilities.audio)
+        val audio = assertIs<CameraSessionState.Open>(result.await()).capabilities.audio
+        val reason = assertIs<UnavailableReason.PermissionRequired>(
+            assertIs<Capability.Unavailable>(audio).reason)
+        assertEquals(Permission.MICROPHONE, reason.permission)
+        assertEquals(PermissionStatus.DENIED, reason.status)
+    }
+
+    /** A device without a microphone records no sound. */
+    @Test
+    fun aDeviceWithoutAMicrophoneRecordsNoSound() = runTest {
+        system.hasMicrophone = false
+        val session = session()
+        val result = async { session.open(CameraId("triple")) }
+        settle()
+
+        val capabilities = assertIs<CameraSessionState.Open>(result.await()).capabilities
+        assertEquals(Capability.Unsupported, capabilities.audio)
+        assertEquals(Capability.Supported(Unit), capabilities.video)
     }
 
     /**

@@ -3,17 +3,29 @@
 package com.xlythe.camera.compose
 
 import androidx.compose.ui.geometry.Rect
-import kotlin.math.abs
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.convert
 import kotlinx.cinterop.reinterpret
 import platform.CoreFoundation.CFRelease
 import platform.CoreFoundation.CFRetain
 import platform.CoreFoundation.CFStringRef
+import platform.CoreGraphics.CGBitmapContextCreate
+import platform.CoreGraphics.CGBitmapContextCreateImage
+import platform.CoreGraphics.CGColorSpaceCreateDeviceRGB
+import platform.CoreGraphics.CGColorSpaceRelease
+import platform.CoreGraphics.CGContextDrawImage
+import platform.CoreGraphics.CGContextRelease
+import platform.CoreGraphics.CGContextSetInterpolationQuality
+import platform.CoreGraphics.CGImageAlphaInfo
 import platform.CoreGraphics.CGImageCreateWithImageInRect
 import platform.CoreGraphics.CGImageGetHeight
 import platform.CoreGraphics.CGImageGetWidth
+import platform.CoreGraphics.CGImageRef
 import platform.CoreGraphics.CGImageRelease
+import platform.CoreGraphics.CGImageRetain
 import platform.CoreGraphics.CGRectMake
+import platform.CoreGraphics.kCGBitmapByteOrder32Little
+import platform.CoreGraphics.kCGInterpolationHigh
 import platform.Foundation.CFBridgingRelease
 import platform.Foundation.CFBridgingRetain
 import platform.Foundation.NSData
@@ -47,6 +59,8 @@ import platform.ImageIO.kCGImagePropertyGPSTimeStamp
 import platform.ImageIO.kCGImagePropertyGPSTrack
 import platform.ImageIO.kCGImagePropertyGPSTrackRef
 import platform.ImageIO.kCGImagePropertyOrientation
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** Where a picture or video was taken, as the app gives it. */
 internal class CaptureLocation(
@@ -150,7 +164,15 @@ internal fun withMetadata(file: NSData, metadata: Map<Any?, Any?>): NSData? {
  * ImageIO, with its metadata, its orientation included. [file] itself where [frame] is the whole
  * picture, and null where ImageIO can't read or write it.
  */
-internal fun croppedPicture(file: NSData, frame: Rect): NSData? {
+internal fun croppedPicture(file: NSData, frame: Rect): NSData? = reshapedPicture(file, frame, null)
+
+/**
+ * [file], a picture's file, cut to [frame] where there's one, as [croppedPicture] cuts it, then
+ * shrunk until its shorter side is [lines] pixels where it's longer: encoded again in its own
+ * format with its metadata. [file] itself where neither changes it, and null where ImageIO
+ * can't read or write it.
+ */
+internal fun reshapedPicture(file: NSData, frame: Rect?, lines: Int?): NSData? {
     val data = CFBridgingRetain(file) ?: return null
     val out = NSMutableData()
     val outRef = CFBridgingRetain(out)
@@ -161,28 +183,51 @@ internal fun croppedPicture(file: NSData, frame: Rect): NSData? {
             try {
                 val width = CGImageGetWidth(image).toInt()
                 val height = CGImageGetHeight(image).toInt()
-                val rect = pixelRect(frame, width, height, even = false) ?: return file
-                val cut = CGImageCreateWithImageInRect(
-                    image,
-                    CGRectMake(
-                        rect.x.toDouble(), rect.y.toDouble(),
-                        rect.width.toDouble(), rect.height.toDouble()),
-                ) ?: return null
+                val rect = frame?.let { pixelRect(it, width, height, even = false) }
+                    ?: PixelRect(0, 0, width, height)
+                val shorter = minOf(rect.width, rect.height)
+                val scale = if (lines != null && shorter > lines) lines.toDouble() / shorter else 1.0
+                if (rect.width == width && rect.height == height && scale == 1.0) return file
+                val cut = if (rect.width == width && rect.height == height) {
+                    CGImageRetain(image)
+                } else {
+                    CGImageCreateWithImageInRect(
+                        image,
+                        CGRectMake(
+                            rect.x.toDouble(), rect.y.toDouble(),
+                            rect.width.toDouble(), rect.height.toDouble()),
+                    )
+                } ?: return null
+                val shaped = if (scale == 1.0) {
+                    cut
+                } else {
+                    try {
+                        scaled(
+                            cut,
+                            maxOf(1, (rect.width * scale).roundToInt()),
+                            maxOf(1, (rect.height * scale).roundToInt()),
+                        ) ?: return null
+                    } finally {
+                        CGImageRelease(cut)
+                    }
+                }
                 try {
                     val type = CGImageSourceGetType(source) ?: return null
                     val destination =
                         CGImageDestinationCreateWithData(outRef?.reinterpret(), type, 1u, null)
                             ?: return null
-                    val properties = CFBridgingRetain(croppedProperties(source, rect))
+                    val size = PixelRect(
+                        0, 0, CGImageGetWidth(shaped).toInt(), CGImageGetHeight(shaped).toInt())
+                    val properties = CFBridgingRetain(croppedProperties(source, size))
                     try {
-                        CGImageDestinationAddImage(destination, cut, properties?.reinterpret())
+                        CGImageDestinationAddImage(destination, shaped, properties?.reinterpret())
                         return if (CGImageDestinationFinalize(destination)) out else null
                     } finally {
                         properties?.let { CFRelease(it) }
                         CFRelease(destination)
                     }
                 } finally {
-                    CGImageRelease(cut)
+                    CGImageRelease(shaped)
                 }
             } finally {
                 CGImageRelease(image)
@@ -193,6 +238,27 @@ internal fun croppedPicture(file: NSData, frame: Rect): NSData? {
     } finally {
         CFRelease(data)
         outRef?.let { CFRelease(it) }
+    }
+}
+
+/** [image] drawn at [width] x [height], which the caller releases; null where it can't be. */
+private fun scaled(image: CGImageRef, width: Int, height: Int): CGImageRef? {
+    val space = CGColorSpaceCreateDeviceRGB()
+    try {
+        val context = CGBitmapContextCreate(
+            null, width.convert(), height.convert(), 8u, (width * 4).convert(), space,
+            CGImageAlphaInfo.kCGImageAlphaPremultipliedFirst.value or kCGBitmapByteOrder32Little,
+        ) ?: return null
+        try {
+            CGContextSetInterpolationQuality(context, kCGInterpolationHigh)
+            CGContextDrawImage(
+                context, CGRectMake(0.0, 0.0, width.toDouble(), height.toDouble()), image)
+            return CGBitmapContextCreateImage(context)
+        } finally {
+            CGContextRelease(context)
+        }
+    } finally {
+        CGColorSpaceRelease(space)
     }
 }
 

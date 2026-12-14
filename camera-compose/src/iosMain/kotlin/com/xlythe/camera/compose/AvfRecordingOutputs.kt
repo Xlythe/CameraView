@@ -75,7 +75,7 @@ internal class AvfRecordingOutputs(
     private val session: AVCaptureSession,
     /** Whether to add the microphone to the session. */
     withMicrophone: Boolean,
-) : AutoCloseable {
+) : RecordingOutputs {
     /** The camera's frames. */
     private val video = AVCaptureVideoDataOutput()
 
@@ -119,8 +119,7 @@ internal class AvfRecordingOutputs(
         session.commitConfiguration()
     }
 
-    /** The microphone's sound as AAC is to record it, or null without a microphone. */
-    val audioFormat: AudioTrackFormat?
+    override val audioFormat: AudioTrackFormat?
         get() = audio?.let {
             val session = AVAudioSession.sharedInstance()
             AudioTrackFormat(
@@ -128,11 +127,7 @@ internal class AvfRecordingOutputs(
                 session.inputNumberOfChannels.toInt().coerceIn(1, 2))
         }
 
-    /**
-     * Turns and mirrors the frames as the preview shows them, for the length of a recording, so
-     * its file plays upright with no orientation of its own.
-     */
-    fun lock(orientation: CaptureOrientation) {
+    override fun lock(orientation: CaptureOrientation) {
         val connection = video.connectionWithMediaType(AVMediaTypeVideo) ?: return
         if (connection.isVideoOrientationSupported()) {
             connection.videoOrientation = orientation.videoOrientation
@@ -143,8 +138,7 @@ internal class AvfRecordingOutputs(
         }
     }
 
-    /** Sends buffers to [sink] from now, or nowhere where it's null. */
-    fun send(sink: SampleSink?) {
+    override fun send(sink: SampleSink?) {
         lock.lock()
         this.sink = sink
         lock.unlock()

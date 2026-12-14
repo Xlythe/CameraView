@@ -30,6 +30,8 @@ import platform.AVFoundation.AVVideoCompressionPropertiesKey
 import platform.AVFoundation.AVVideoExpectedSourceFrameRateKey
 import platform.AVFoundation.AVVideoHeightKey
 import platform.AVFoundation.AVVideoMaxKeyFrameIntervalKey
+import platform.AVFoundation.AVVideoScalingModeKey
+import platform.AVFoundation.AVVideoScalingModeResize
 import platform.AVFoundation.AVVideoWidthKey
 import platform.CoreAudioTypes.kAudioFormatMPEG4AAC
 import platform.CoreMedia.CMTimeMake
@@ -214,6 +216,8 @@ internal class AvfMovieWriter private constructor(
                 },
                 AVVideoWidthKey to NSNumber(int = format.width),
                 AVVideoHeightKey to NSNumber(int = format.height),
+                // Frames larger than the file's, for a smaller quality, are shrunk to it whole.
+                AVVideoScalingModeKey to AVVideoScalingModeResize,
                 AVVideoCompressionPropertiesKey to mapOf<Any?, Any?>(
                     AVVideoAverageBitRateKey to NSNumber(int = format.bitRate),
                     AVVideoExpectedSourceFrameRateKey to NSNumber(double = format.frameRate),

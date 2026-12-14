@@ -28,6 +28,17 @@ internal class IosCameraProvider(
     private val queue: SerialQueue,
     /** The main thread, where previews are shown. */
     private val main: SerialQueue,
+    /** Photos, where pictures and videos go for [MediaDestination.Library]. */
+    override val library: MediaLibrary? = PhotosLibrary(),
+    /**
+     * Makes an open camera's pictures and recordings from its session and what its viewfinder
+     * shows: AVFoundation's outputs, or a test's stand-ins.
+     */
+    private val newCapture: (CaptureControl, () -> CaptureView) -> IosCameraCapture =
+        { control, view ->
+            IosCameraCapture(
+                control.photos, control::recordingOutputs, view, control.hasMicrophone)
+        },
 ) : CameraProvider {
     /** The cameras as last listed, by identifier, for an open to find its device. */
     @Volatile
@@ -156,6 +167,13 @@ internal class IosCameraProvider(
         override val preview: CameraPreview?
             get() = frames
 
+        /** Its pictures and recordings, from once it's configured. Read from any thread. */
+        @Volatile
+        private var captures: IosCameraCapture? = null
+
+        override val capture: CameraCapture?
+            get() = captures
+
         /** Configures and starts the session for [id] in [requested]. On the queue. */
         fun start(id: CameraId, requested: CameraFormat?) {
             if (givenUp) return
@@ -188,8 +206,10 @@ internal class IosCameraProvider(
                     val opened = cameraFormatOf(camera.device, configuration.format)
                     format = opened
                     capabilities = capabilitiesOf(configuration, camera.mainZoomFactor)
-                    frames = IosCameraPreview(
+                    val preview = IosCameraPreview(
                         opened.resolution, camera.info.facing, control::previewLayer, main)
+                    frames = preview
+                    captures = newCapture(control) { preview.captureView() }
                 }
             }
             if (givenUp) return release()
@@ -202,7 +222,9 @@ internal class IosCameraProvider(
         /** Reports the camera open. */
         private fun report() {
             stage = Stage.OPEN
-            callback.onOpened(this, format ?: return, capabilities ?: return)
+            val opened = capabilities ?: return
+            // The photo output knows its flash only once the session runs.
+            callback.onOpened(this, format ?: return, withCapture(opened, captures ?: return))
         }
 
         override fun cancel() = giveUp()
@@ -257,6 +279,9 @@ internal class IosCameraProvider(
         /** Stops and lets go of the session, once. On the queue. */
         private fun release() {
             stage = Stage.ENDED
+            // A recording under way ends as a stop ends it, with what it has, before the camera
+            // goes.
+            captures?.close()
             control?.release()
             control = null
             frames?.release()

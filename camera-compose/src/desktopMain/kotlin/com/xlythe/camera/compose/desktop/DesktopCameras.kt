@@ -5,7 +5,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import com.xlythe.camera.compose.CameraProvider
 import com.xlythe.camera.compose.NoCameras
+import com.xlythe.camera.compose.media.AudioInput
+import com.xlythe.camera.compose.media.DesktopLibrary
 import com.xlythe.camera.compose.media.DesktopOs
+import com.xlythe.camera.compose.media.EncoderCatalog
 import com.xlythe.camera.compose.media.MediaRuntime
 import com.xlythe.camera.compose.media.MediaRuntimeException
 
@@ -48,7 +51,14 @@ internal object DesktopCameras {
         } catch (e: IllegalStateException) {
             return NoCameras
         }
-        return DesktopCameraProvider(system, monitor, GstStreamFactory(runtime, monitor))
+        val catalog = EncoderCatalog(runtime)
+        return DesktopCameraProvider(
+            system, monitor, GstStreamFactory(runtime, monitor),
+            library = DesktopLibrary.create(runtime.platform.os),
+            captures = { preview ->
+                DesktopCameraCapture(runtime, preview, { AudioInput.defaultMicrophone(catalog) })
+            },
+        )
     }
 
     /**
@@ -60,6 +70,14 @@ internal object DesktopCameras {
         if (patterns.isEmpty()) return null
         val os = runtime.platform.os
         val devices = PatternDevices(runtime, os, patterns)
-        return DesktopCameraProvider(GrantedSystem(os), devices, GstStreamFactory(runtime, devices))
+        return DesktopCameraProvider(
+            GrantedSystem(os), devices, GstStreamFactory(runtime, devices),
+            library = DesktopLibrary.create(os),
+            // A test tone for the microphone, as the cameras are test patterns.
+            captures = { preview -> DesktopCameraCapture(runtime, preview, { TEST_TONE }) },
+        )
     }
 }
+
+/** The sound a recording takes in place of a microphone where the cameras are test patterns. */
+private val TEST_TONE = AudioInput("audiotestsrc is-live=true wave=sine samplesperbuffer=480")

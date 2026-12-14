@@ -20,6 +20,11 @@ internal class StillRequest(
      * null for all of it. Keeping part of it encodes the picture a second time.
      */
     val crop: Rect? = null,
+    /**
+     * The most pixels its shorter side may have, as the shared quality's lines say, or null for
+     * the camera's own size. A smaller picture stays as it is; shrinking one encodes it again.
+     */
+    val lines: Int? = null,
 )
 
 /** A picture taken: its file's bytes, and how to turn it upright. */
@@ -81,6 +86,10 @@ internal class IosStillCapture(
     /** Writes the files. */
     private val io: MediaIo = MediaIo(),
 ) {
+    /** Whether the camera has a flash, which it then fires as a picture asks. */
+    val canFlash: Boolean
+        get() = PhotoFlash.ON in output.flashModes
+
     /** Why [request] can't be taken now, or null where it can. */
     fun unsupported(request: StillRequest): IosCaptureFailure? = when {
         request.codec !in output.codecs -> IosCaptureFailure.Unsupported("${request.codec} pictures")
@@ -106,10 +115,13 @@ internal class IosStillCapture(
             is PhotoResult.Taken -> {
                 // The picture as it's stored, before its orientation turns it, lies as the
                 // sensor's frame does, which the crop is in.
-                val bytes = request.crop?.let { crop ->
-                    croppedPicture(result.bytes.toNSData(), crop)?.toByteArray()
+                val bytes = if (request.crop == null && request.lines == null) {
+                    result.bytes
+                } else {
+                    reshapedPicture(result.bytes.toNSData(), request.crop, request.lines)
+                        ?.toByteArray()
                         ?: throw IosCaptureException(IosCaptureFailure.EncodeFailed)
-                } ?: result.bytes
+                }
                 TakenPicture(bytes, request.codec, orientationOf(result.metadata))
             }
             is PhotoResult.Failed ->
