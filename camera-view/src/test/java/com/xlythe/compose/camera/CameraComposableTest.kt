@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.SurfaceTexture
 import android.hardware.Sensor
 import android.hardware.SensorManager
@@ -11,6 +12,7 @@ import android.media.FakeImage
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.util.Size
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -18,10 +20,15 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CameraStateRecorder
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.CameraViewAccess
+import com.xlythe.view.camera.CaptureResultsAccess
 import com.xlythe.view.camera.CaptureDelivery
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView
 import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager
+import com.xlythe.view.camera.shadow.ShadowDisabledCameraManager
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.CameraTextureProvider
@@ -213,6 +220,7 @@ class CameraComposableTest {
             Camera(controller = controller, onCameraOpened = { opened.add(label) })
         }
         compose.waitForIdle()
+        awaitUntil { opened.isNotEmpty() }
         assertEquals("the lifecycle opened it once", listOf("first"), opened)
 
         which.value = "second"
@@ -221,7 +229,9 @@ class CameraComposableTest {
         camera.close()
         compose.waitForIdle()
         camera.open()
-        compose.waitForIdle()
+        // The camera closed first is let go on a thread of its own, and the next one opens only
+        // once it is, so the main looper can be idle before the open is announced.
+        awaitUntil { opened.size >= 2 }
 
         assertEquals("the second composition's callback is the live one",
                 listOf("first", "second"), opened)
@@ -246,6 +256,48 @@ class CameraComposableTest {
         compose.waitForIdle()
 
         assertEquals(listOf("second"), closed)
+    }
+
+    /** The preview's first frame reaches the callback once, after the camera opens. */
+    @Test
+    fun thePreviewStartingIsReported() {
+        val events = mutableListOf<String>()
+
+        compose.setContent {
+            Camera(
+                settings = rememberCameraSettings(),
+                onCameraOpened = { events.add("opened") },
+                onPreviewStarted = { events.add("preview") },
+            )
+        }
+        compose.waitForIdle()
+        assertTrue(requireCameraView().isOpen)
+        CameraStateRecorder.showFrame(requireCameraView())
+        CameraStateRecorder.showFrame(requireCameraView())
+        compose.waitForIdle()
+
+        assertEquals(listOf("opened", "preview"), events)
+    }
+
+    /** A camera the device refuses to open reaches the error callback once, and never opens. */
+    @Test
+    @Config(shadows = [ShadowDisabledCameraManager::class])
+    fun aCameraThatCannotOpenIsReported() {
+        val errors = mutableListOf<CameraError>()
+        var opened = 0
+
+        compose.setContent {
+            Camera(
+                settings = rememberCameraSettings(),
+                onCameraOpened = { opened++ },
+                onCameraError = { error -> errors.add(error) },
+            )
+        }
+        compose.waitForIdle()
+
+        assertEquals(1, errors.size)
+        assertEquals(0, opened)
+        assertFalse(requireCameraView().isOpen)
     }
 
     /** The controller's actions are safe to call whatever state the camera is in. */
@@ -316,6 +368,43 @@ class CameraComposableTest {
         }
     }
 
+    /**
+     * One camera's controller insets another's into its recordings where both stream together,
+     * and takes it off again with nulls.
+     */
+    @Test
+    @Config(shadows = [ShadowConcurrentCameraManager::class])
+    fun theControllerInsetsAnotherCameraIntoItsRecordings() {
+        ShadowConcurrentCameraManager.setConcurrentCameraIds(
+            FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID)
+        try {
+            val backController = mutableStateOf<CameraController?>(null)
+            val frontController = mutableStateOf<CameraController?>(null)
+            compose.setContent {
+                Camera(lensFacing = LensFacing.BACK, controller = backController)
+                Camera(lensFacing = LensFacing.FRONT, controller = frontController)
+            }
+            compose.waitForIdle()
+            val back = requireNotNull(backController.value)
+            val front = requireNotNull(frontController.value)
+            val backView = requireNotNull(back.shownView())
+            assertEquals(backView.isRecordingInsetSupported(requireNotNull(front.shownView())),
+                back.isRecordingInsetSupported(front))
+            assertTrue(back.isRecordingInsetSupported(front))
+
+            back.setRecordingInset(front, RectF(0.6f, 0.05f, 0.95f, 0.4f))
+            compose.waitForIdle()
+            assertNotNull(CameraViewAccess.getRecordingInset(backView))
+
+            back.setRecordingInset(null, null)
+            compose.waitForIdle()
+            assertNull(CameraViewAccess.getRecordingInset(backView))
+        } finally {
+            // Robolectric runs no resetter for a shadow named in a test's own @Config.
+            ShadowConcurrentCameraManager.reset()
+        }
+    }
+
     @Test
     fun togglingSwitchesTheLens() {
         val controller = mutableStateOf<CameraController?>(null)
@@ -327,6 +416,19 @@ class CameraComposableTest {
         compose.waitForIdle()
 
         assertEquals(CameraView.LensFacing.FRONT, requireCameraView().lensFacing)
+    }
+
+    /** The controller says what each quality records at, as the view does. */
+    @Test
+    fun theControllerSaysWhatEachQualityRecordsAt() {
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent { Camera(controller = controller) }
+        compose.waitForIdle()
+        val camera = requireNotNull(controller.value)
+
+        assertEquals(Size(1920, 1080), camera.getVideoSize(Quality.HIGH))
+        assertEquals(requireCameraView().getVideoSize(CameraView.Quality.LOW),
+            camera.getVideoSize(Quality.LOW))
     }
 
     /** A camera plugged into the device is a lens like the others. */
@@ -987,7 +1089,7 @@ class CameraComposableTest {
         compose.setContent {
             Camera(frameRenderer = renderer, controller = controller, state = state)
         }
-        compose.waitForIdle()
+        awaitOpen()
         val camera = requireNotNull(controller.value)
 
         assertFalse("no segmentation model here",
@@ -1013,7 +1115,7 @@ class CameraComposableTest {
         val renderer = FrameRenderer { false }
         val controller = mutableStateOf<CameraController?>(null)
         compose.setContent { Camera(frameRenderer = renderer, controller = controller) }
-        compose.waitForIdle()
+        awaitOpen()
         val camera = requireNotNull(controller.value)
         val mask = FaceMask(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888))
 
@@ -1217,6 +1319,35 @@ class CameraComposableTest {
         compose.waitForIdle()
     }
 
+    /**
+     * The controller says what the view says of a lens switch during a recording, and a toggle
+     * Camera2 cannot carry the recording through waits for the recording to end.
+     */
+    @Test
+    fun aToggleDuringARecordingWaitsWhereTheCameraCannotSwitch() {
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent { Camera(lensFacing = LensFacing.BACK, controller = controller) }
+        compose.waitForIdle()
+        val camera = requireNotNull(controller.value)
+        assertEquals(requireCameraView().isLensSwitchWhileRecordingSupported,
+            camera.isLensSwitchWhileRecordingSupported())
+        camera.startRecording()
+        compose.waitForIdle()
+        assertFalse(camera.isLensSwitchWhileRecordingSupported())
+
+        camera.toggleCamera()
+        compose.waitForIdle()
+        assertTrue(requireCameraView().isRecording)
+        assertEquals(CameraView.LensFacing.BACK, requireCameraView().lensFacing)
+
+        camera.stopRecording()
+        // The recording is filed and reported off the main thread before the switch.
+        CaptureResultsAccess.idleUntil({ compose.waitForIdle() }) {
+            requireCameraView().lensFacing == CameraView.LensFacing.FRONT
+        }
+        assertEquals(CameraView.LensFacing.FRONT, requireCameraView().lensFacing)
+    }
+
     /** The controller pauses and resumes a recording, and the published state follows. */
     @Test
     fun theControllerPausesAndResumesARecording() {
@@ -1290,6 +1421,17 @@ class CameraComposableTest {
             ShadowLooper.idleMainLooper(FRAME_MILLIS, TimeUnit.MILLISECONDS)
             recompose()
         }
+    }
+
+    /**
+     * Waits for the camera to open, for a test that goes on to use it. A renderer the update
+     * block sets while the camera's first session is still being configured has that session
+     * rebuilt, and the one it replaces lets go on a thread of its own, so the camera can still be
+     * opening once the main looper is idle.
+     */
+    private fun awaitOpen() {
+        awaitUntil { requireCameraView().isOpen }
+        assertTrue("the camera should open", requireCameraView().isOpen)
     }
 
     /** Runs the main looper until [done], for work that finishes on a thread of its own. */

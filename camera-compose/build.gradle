@@ -57,6 +57,9 @@ kotlin {
     sourceSets {
         commonMain {
             dependencies {
+                // Files on every platform, for the media the module writes and reads. Its types
+                // stay inside the module: no public signature names one.
+                implementation 'com.squareup.okio:okio:3.18.2'
                 // An exact version, unlike camera-view's floors: a Compose Multiplatform release
                 // states the Kotlin it needs on iOS, and a newer one would need a newer Kotlin than
                 // the build's.
@@ -116,6 +119,13 @@ kotlin {
     }
 }
 
+// Compose Multiplatform 1.10.3 gives the device tests' resource copy no destination when the
+// Android target comes from the multiplatform library plugin, and the build refuses the task. This
+// module has no Compose resources, so the copy has nothing to put there.
+tasks.matching { it.name == 'copyAndroidDeviceTestComposeResourcesToAndroidAssets' }.configureEach {
+    outputDirectory.set(layout.buildDirectory.dir('generated/compose/androidDeviceTestAssets'))
+}
+
 tasks.named('desktopTest') {
     // A GStreamer runtime unpacked outside the places apps look, such as on a test machine, is
     // named with -Pcameraview.gstreamer.root=<folder>.
@@ -137,11 +147,4 @@ tasks.named('desktopTest') {
             environment 'DISPLAY', display.get()
         }
     }
-}
-
-// Compose Multiplatform 1.10.3 gives the device tests' resource copy no destination when the
-// Android target comes from the multiplatform library plugin, and the build refuses the task. This
-// module has no Compose resources, so the copy has nothing to put there.
-tasks.matching { it.name == 'copyAndroidDeviceTestComposeResourcesToAndroidAssets' }.configureEach {
-    outputDirectory.set(layout.buildDirectory.dir('generated/compose/androidDeviceTestAssets'))
 }

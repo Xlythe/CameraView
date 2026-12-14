@@ -196,6 +196,23 @@ class IosSessionTest {
         assertEquals(1, system.sessions.single().releases)
     }
 
+    /**
+     * AVFoundation opens a camera without a viewfinder, so the session has nothing to show while
+     * it opens.
+     */
+    @Test
+    fun nothingIsShownWhileTheCameraOpens() = runTest {
+        val session = session()
+        val result = async { session.open(CameraId("f")) }
+        runCurrent()
+
+        assertIs<CameraSessionState.Opening>(session.state.value)
+        assertNull(session.preview.value)
+
+        settle()
+        assertIs<CameraSessionState.Open>(result.await())
+    }
+
     /** Stopping following the system stops hearing it. */
     @Test
     fun unwatchingStopsFollowingTheSystem() {

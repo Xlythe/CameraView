@@ -13,6 +13,7 @@ and what each platform is to support.
 - [The viewfinder](#the-viewfinder)
 - [Desktop cameras](#desktop-cameras)
 - [The Compose API today](#the-compose-api-today)
+- [Media in and out](#media-in-and-out)
 - [Capability matrix](#capability-matrix)
 
 
@@ -93,10 +94,12 @@ It looks for the runtime in these places, in order:
 then only that folder is looked at. When nothing usable is found, the error lists every place
 looked and what to install.
 
-Recording uses the OS's own encoders where it has them: Media Foundation's H.264 and AAC on
+Recording uses the OS's own encoders where it has them: Media Foundation's H.264, HEVC and AAC on
 Windows, and VideoToolbox and AudioToolbox on macOS. Linux has none, so it uses OpenH264 and
-FFmpeg's AAC encoder from gst-plugins-bad and gst-libav. GPL plugins such as x264enc are never
-picked.
+FFmpeg's AAC encoder from gst-plugins-bad and gst-libav, and VA-API's encoders where the GPU has
+them, which HEVC on Linux needs. GPL plugins such as x264enc are never picked. A machine without
+an encoder reports the format as unsupported, and names the plugin or package that provides it.
+Pictures are JPEG and PNG, through GStreamer's libjpeg and libpng plugins.
 
 What a bundled runtime needs, with sizes measured on GStreamer 1.28.9's own builds:
 
@@ -115,6 +118,12 @@ What a bundled runtime needs, with sizes measured on GStreamer 1.28.9's own buil
 - **Plugins:** coreelements, app, videoconvertscale, audioconvert, audioresample, isomp4,
   audioparsers and videoparsersbad, plus each OS's capture and encoder plugins: mediafoundation and
   wasapi2 on Windows, applemedia and osxaudio on macOS.
+- **For pictures, and to turn and crop:** the jpeg, png, videofilter and videocrop plugins, with
+  libjpeg and libpng. They add 6 files: 1.3 MB on Windows arm64, 1.4 MB on macOS arm64 and 1.6 MB
+  on macOS x86_64.
+- **On Windows, to convert and turn frames on the GPU:** the d3d11 plugin, with GStreamer's dxva
+  and codecs libraries: 3 files, 2.2 MB on arm64. Without them, frames are converted in software,
+  which on an ARM64 machine takes longer than a 1080p frame lasts.
 - **The plugin scanner:** `libexec/gstreamer-1.0/gst-plugin-scanner`.
 
 GStreamer's Windows libraries also import the Visual C++ runtime: `vcruntime140.dll` and
@@ -171,8 +180,9 @@ camera's formats are its frame sizes, each with every frame rate range AVFoundat
 
 Each open camera runs a capture session of its own, configured, started and stopped on one serial
 queue. The system's interruptions pass through as `Interrupted`, for `BACKGROUND`,
-`IN_USE_BY_ANOTHER_APP`, `MULTITASKING` or `SYSTEM_PRESSURE`, and the camera streams again when
-the system gives it back. After the media services reset, a session that ran starts again once;
+`IN_USE_BY_ANOTHER_APP`, `MULTITASKING` or `SYSTEM_PRESSURE`, or `OTHER` for a reason this library
+doesn't name, such as iOS 26's sensitive content mitigation. The camera streams again when the
+system gives it back. After the media services reset, a session that ran starts again once;
 any other runtime error fails it.
 
 An app needs `NSCameraUsageDescription` in its `Info.plist`, and `NSMicrophoneUsageDescription`
@@ -217,10 +227,11 @@ camera-view; captures (#604) take the same rule, so they show what the preview d
 and 48 turns, the Android host tests hold camera-view to those numbers, and every target holds
 the shared math to them.
 
-`rememberCameraSession()` opens the platform's own cameras: camera-view's on Android,
-AVFoundation's on iOS, and GStreamer's on the desktop, where a machine without the
-[desktop runtime](#desktop-runtime) lists none, so opening one fails with `NotFound`. Each session
-has a provider of its own, which follows the system's cameras while the call stays in the
+`rememberCameraSession()` opens the platform's own cameras: camera-view's on Android, and on the
+desktop the ones GStreamer's device monitor lists. A desktop without a camera, or without the
+[desktop runtime](#desktop-runtime), lists none, so opening one fails with `NotFound`; nothing
+stands in for a camera. iOS's provider hasn't landed yet (#607), so it lists none too. Each
+session has a provider of its own, which follows the system's cameras while the call stays in the
 composition.
 
 ### On Android
@@ -267,12 +278,6 @@ The desktop's `CameraProvider`, in `desktopMain` (#612 to #615), runs on the
   #618). A camera another app holds is `InUse` as it opens and `Interrupted` while it streams,
   until it's free again; one that's unplugged is `Disconnected`; a refusal is `PermissionDenied`,
   as `RESTRICTED` where the settings read granted.
-- **Test patterns.** Where `-Dcom.xlythe.camera.desktop.testPatterns=smpte,ball` names GStreamer
-  `videotestsrc` patterns, they're listed in place of the machine's cameras: the first facing the
-  user, the rest plugged in, each in YUY2 at 640x480, 1280x720 and 1920x1080 at 30 frames a
-  second, with both permissions granted. Everything after the source element is the real stream,
-  so an app's camera screens run on a machine with no camera, such as a build machine, and
-  nothing reaches a camera or asks for a permission. It's for tests and development only.
 
 
 The Compose API today
@@ -330,6 +335,33 @@ Android-only overload beside the shared one.
 | Editing | `Bitmap`, `Canvas` and `BitmapRegionDecoder`; `MediaMetadataRetriever` for a video's frames |
 | Streaming | `MediaCodec` and `AudioRecord`, into `VideoStream`'s input streams |
 | Permissions | Runtime permissions, per API level |
+
+
+Media in and out
+----------------
+How pictures and videos are written and read, in `commonMain` (#602):
+
+- **Destinations.** `MediaDestination` is `File(path)`, `Memory`, `Temporary`, `Stream(sink)` or
+  `Library`. The app owns what's written, except a `Temporary` file, which the library deletes when
+  the `Media` it returns is closed. A file is written beside its path and moved into place, so the
+  path never holds a partial file.
+- **Sources.** `MediaSource` is `File(path)`, `Memory(bytes)`, `Stream(chunks)` or
+  `Library(reference)`. A `LibraryReference` is the platform's own name for an item: a content URI,
+  a Photos local identifier, or a path.
+- **What it is.** `Media` carries its `MimeType` and its `MediaOrientation`: EXIF's eight
+  orientations, each a clockwise rotation and a mirror.
+- **Seeking.** A stream can't be sought. A muxer, which seeks back through its file, writes a
+  temporary file that's streamed afterwards; a reader that seeks gets a stream copied to a
+  temporary file first.
+- **Failures.** A failed or cancelled write deletes the files it made and adds nothing to the
+  library. Errors come out as a `MediaException`, whose `MediaFailure` is `StorageFull`,
+  `AccessDenied`, `NotFound`, `NotImplemented` or `IoError`. Progress is `MediaProgress`, in bytes.
+
+The internal `MediaIo` does all of this the same way on every platform, with Okio for files. Each
+platform adds its encoders and a `MediaLibrary`: MediaStore on Android (#606) and Photos on iOS
+(#609). On macOS, Windows and Linux the library is the user's Pictures and Videos folders, through
+the common `FolderLibrary`, given the folders and item names by the desktop target. Until a
+platform has its library, a write to `Library` fails with `NotImplemented`.
 
 
 Capability matrix

@@ -237,13 +237,19 @@ final class CameraSounds {
         return mShutterSoundRes;
     }
 
+    /**
+     * Lets the sounds go with the camera. They are let go on the loader, after any load still
+     * running there: letting a sound pool go waits for its threads to stop, and the camera closes
+     * on the main thread.
+     */
     synchronized void release() {
-        if (mSound != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
-            mSound.release();
-        }
+        MediaActionSound sound = mSound;
         mSound = null;
         mSoundLoading = false;
         mGeneration++;
+        if (sound != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN) {
+            loader().execute(sound::release);
+        }
         releaseShutterSound();
     }
 
