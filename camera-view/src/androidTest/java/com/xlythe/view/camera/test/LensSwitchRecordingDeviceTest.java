@@ -9,6 +9,7 @@ import static org.junit.Assert.assertTrue;
 import android.Manifest;
 import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
+import android.graphics.Rect;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.os.SystemClock;
@@ -253,8 +254,9 @@ public final class LensSwitchRecordingDeviceTest {
      *
      * <p>The numbers are logged under {@value #TAG} as one PROOF line per run. Each stretch is
      * compared with the preview captured while it was recorded, the way
-     * {@code FrontRecordingMirrorDeviceTest} compares a whole recording; a scene that looks the
-     * same either way round decides nothing and is logged as undecided.</p>
+     * {@code FrontRecordingMirrorDeviceTest} compares a whole recording, less the system bars
+     * drawn over the view; a scene that looks the same either way round decides nothing and is
+     * logged as undecided.</p>
      */
     private void carry(@NonNull CameraView.LensFacing from, @NonNull CameraView.LensFacing to)
             throws Exception {
@@ -268,6 +270,7 @@ public final class LensSwitchRecordingDeviceTest {
             Assume.assumeTrue(mBackend + " cannot carry a recording through a switch here",
                     onMain(session.camera::isLensSwitchWhileRecordingSupported));
             SystemClock.sleep(SETTLE_MILLIS);
+            Rect uncovered = ShownFrames.uncovered(session.camera);
 
             startRecording(session);
             assertTrue(mBackend + " said it could carry the recording, then not once started",
@@ -297,9 +300,9 @@ public final class LensSwitchRecordingDeviceTest {
             long askedAtUs = (session.switchedAt - session.startedAt) * 1_000;
             long fromAt = split == 0 ? askedAtUs
                     : Math.min(tracks.video.get(split - 1), askedAtUs);
-            String fromMirror = mirrorOf(saved, fromPreview,
+            String fromMirror = mirrorOf(saved, fromPreview, uncovered,
                     fromAt - COMPARE_MARGIN_MILLIS * 1_000);
-            String toMirror = mirrorOf(saved, toPreview,
+            String toMirror = mirrorOf(saved, toPreview, uncovered,
                     tracks.end() - COMPARE_MARGIN_MILLIS * 1_000);
             Log.i(TAG, String.format(Locale.US, "PROOF %s %s>%s frames=%d (%d+%d) gapMs=%d"
                             + " gapEndMs=%d askedAtMs=%d largestGapMs=%d"
@@ -339,16 +342,26 @@ public final class LensSwitchRecordingDeviceTest {
     /**
      * Whether a recording's frame near a time is shown as the preview was ("same"), as its
      * mirror image ("mirrored"), or cannot be told ("undecided"), with the two correlations.
+     *
+     * <p>Only the part of the view no system bar is drawn over is compared: the bars are in the
+     * capture of the preview but not in the file, and over a dark scene they are most of what
+     * the grid sees, so they can swing the comparison either way.</p>
+     *
+     * @param uncovered the part of the view no system bar is drawn over, in its pixels
      */
     @NonNull
-    private static String mirrorOf(@NonNull File file, @NonNull Bitmap preview, long timeUs)
-            throws Exception {
+    private static String mirrorOf(@NonNull File file, @NonNull Bitmap preview,
+            @NonNull Rect uncovered, long timeUs) throws Exception {
         Bitmap recorded = ShownFrames.ofRecording(file, Math.max(timeUs, 0));
         if (recorded == null) {
             return "undecided(no-frame)";
         }
-        Bitmap frame = ShownFrames.centredTo(recorded, preview.getWidth(), preview.getHeight());
-        float[] shown = ShownFrames.brightness(preview, GRID, GRID);
+        int width = preview.getWidth();
+        int height = preview.getHeight();
+        Bitmap frame = ShownFrames.partOf(ShownFrames.centredTo(recorded, width, height),
+                uncovered, width, height);
+        float[] shown = ShownFrames.brightness(ShownFrames.partOf(preview, uncovered, width,
+                height), GRID, GRID);
         float[] drawn = ShownFrames.brightness(frame, GRID, GRID);
         double same = ShownFrames.correlation(drawn, shown);
         double mirrored = ShownFrames.correlation(drawn, ShownFrames.mirrored(shown, GRID, GRID));
