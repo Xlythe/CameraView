@@ -11,6 +11,7 @@ import android.hardware.Camera;
 import android.media.CamcorderProfile;
 import android.media.MediaRecorder;
 import android.os.Build;
+import android.util.Size;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -42,9 +43,9 @@ import org.robolectric.util.ReflectionHelpers;
 
 /**
  * The shape of a recording on the old camera API when it matches the view's, as it does unless
- * told otherwise. The camera feeds the recorder itself, so nothing can cut the frames to the view
- * as the other backends cut theirs: the camera has to write the view's shape, at a size it lists
- * for recording. A tall phone's camera lists sizes in its full-screen shape, 2336x1080 for a
+ * told otherwise. Where the camera feeds the recorder itself, below API 21 or wherever GL won't
+ * run, nothing can cut the frames to the view as the other backends cut theirs: the camera has to
+ * write the view's shape, at a size it lists for recording. A tall phone's camera lists sizes in its full-screen shape, 2336x1080 for a
  * 1080x2340 view on one, and recording at the profile's 16:9 instead gave a file of another
  * shape than the preview showed and than the other backends recorded.
  */
@@ -118,6 +119,10 @@ public class LegacyViewShapedRecordingTest {
         cameraView = new TestCameraView(context);
         cameraView.layout(0, 0, TALL_WIDTH, TALL_HEIGHT);
         module = new LegacyCameraModule(cameraView);
+        // The camera's own route, which records below API 21 and wherever GL won't run. Where GL
+        // runs, a recording the camera would make in another shape is drawn through it and cut
+        // to the view instead, as the last tests here show.
+        ReflectionHelpers.setField(module, "mGlUnavailable", true);
     }
 
     @After
@@ -127,6 +132,30 @@ public class LegacyViewShapedRecordingTest {
         cameraView.release();
         ShadowCamera.clearCameraInfo();
         ReflectionHelpers.setStaticField(Build.class, "HARDWARE", mHardware);
+    }
+
+    /** The size the module says the quality records at is the size of the view's shape. */
+    @Test
+    public void theSizeSaidIsTheSizeRecorded() throws Exception {
+        listVideoSizes(BACK, TALL_PHONE_VIDEO_SIZES);
+
+        String recorded = record();
+
+        assertEquals("2400x1080", recorded);
+        assertEquals(recorded, said());
+    }
+
+    /** Where GL cuts a recording to the view, the size said is the cut. */
+    @Test
+    public void whereGlCutsARecordingTheSizeSaidIsTheCut() throws Exception {
+        ReflectionHelpers.setField(module, "mGlUnavailable", false);
+        listVideoSizes(BACK, null);
+        listPreviewSizes(BACK, 1920, 1080, 2400, 1080, 1280, 720);
+
+        String recorded = record();
+
+        assertEquals("1920x864", recorded);
+        assertEquals(recorded, said());
     }
 
     /** A recording through a tall view, held upright, is the view's shape on the back camera. */
@@ -267,6 +296,38 @@ public class LegacyViewShapedRecordingTest {
     }
 
     /**
+     * Where GL runs, a lone camera that lists a size of the view's shape still writes the
+     * recording itself, at that size: there is nothing to cut. Another camera to switch to would
+     * draw it through GL, to carry it on to that camera.
+     */
+    @Test
+    public void whereGlRunsACameraListingTheShapeStillWritesIt() throws Exception {
+        ShadowCamera.clearCameraInfo();
+        addCamera(BACK, Camera.CameraInfo.CAMERA_FACING_BACK, 90);
+        ReflectionHelpers.setField(module, "mGlUnavailable", false);
+        listVideoSizes(BACK, TALL_PHONE_VIDEO_SIZES);
+
+        assertEquals("2400x1080", record());
+        assertEquals(MediaRecorder.VideoSource.DEFAULT, Shadows.shadowOf(
+                ShadowGeotaggingMediaRecorder.getLastRecorder()).getVideoSource());
+    }
+
+    /**
+     * Where GL runs, a camera that lists no size of the view's shape has its profile's frames
+     * drawn through GL and cut to the view, rather than writing a recording of another shape.
+     */
+    @Test
+    public void whereGlRunsAProfileOfAnotherShapeIsCutToTheView() throws Exception {
+        ReflectionHelpers.setField(module, "mGlUnavailable", false);
+        listVideoSizes(BACK, null);
+        listPreviewSizes(BACK, 1920, 1080, 2400, 1080, 1280, 720);
+
+        assertEquals("1920x864", record());
+        assertEquals(MediaRecorder.VideoSource.SURFACE, Shadows.shadowOf(
+                ShadowGeotaggingMediaRecorder.getLastRecorder()).getVideoSource());
+    }
+
+    /**
      * Drawn through GL, a recording is cut from the preview's frames, so the preview is made large
      * enough to hold it rather than have it scaled up: here the recording's own size, whose frames
      * show the same field of view as the middle of the 4:3 size chosen for the view.
@@ -275,6 +336,7 @@ public class LegacyViewShapedRecordingTest {
     public void drawnThroughGlThePreviewHoldsTheRecording() throws Exception {
         listVideoSizes(BACK, TALL_PHONE_VIDEO_SIZES);
         listPreviewSizes(BACK, 1920, 1440, 2400, 1080, 1920, 1080, 1280, 720);
+        ReflectionHelpers.setField(module, "mGlUnavailable", false);
         module.setFrameRenderer(frame -> false);
 
         assertEquals("2400x1080", record());
@@ -333,6 +395,13 @@ public class LegacyViewShapedRecordingTest {
         module.stopRecording();
         ShadowLooper.shadowMainLooper().idle();
         return size;
+    }
+
+    /** What the open module says its quality records at. */
+    @NonNull
+    private String said() {
+        Size size = module.getVideoSize(module.getQuality());
+        return size.getWidth() + "x" + size.getHeight();
     }
 
     private static void addCamera(int id, int facing, int orientation) {

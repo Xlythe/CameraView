@@ -52,8 +52,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * person saw. The camera's own frames are unmirrored either way, so the comparison also says the
  * file is mirrored relative to them.</p>
  *
- * <p>The old API is left out. It hands its buffers straight to the encoder with nowhere to draw
- * them, so its front recordings are unmirrored, and its confirmation shows them so.</p>
+ * <p>The old API draws a front recording through GL from API 21, as the others do. Below that, or
+ * where GL will not run, it hands its buffers straight to the encoder, unmirrored, says so, and
+ * its confirmation shows them so.</p>
  */
 @RunWith(Parameterized.class)
 public final class FrontRecordingMirrorDeviceTest {
@@ -78,7 +79,8 @@ public final class FrontRecordingMirrorDeviceTest {
 
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
-        return Arrays.asList(CameraView.Backend.CAMERA2, CameraView.Backend.CAMERA_X);
+        return Arrays.asList(CameraView.Backend.CAMERA2, CameraView.Backend.CAMERA_X,
+                CameraView.Backend.LEGACY);
     }
 
     @Rule

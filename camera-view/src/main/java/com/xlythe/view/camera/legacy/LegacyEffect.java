@@ -193,7 +193,9 @@ final class LegacyEffect {
         if (!mRecording) {
             return;
         }
-        float[] crop = GlMath.carriedCrop(recorded, new Size(previewWidth, previewHeight),
+        // As record() does, the whole buffer is cut to the recording's shape: the old API's
+        // preview shows its buffer's middle, so that is the part it shows.
+        float[] crop = GlMath.carriedCrop(recorded, new Size(previewWidth, previewHeight), null,
                 fileOrientation, cameraOrientation);
         mRenderer.carryEncoderOutput(mRecordingKey,
                 (surfaceTextureMatrix, into) -> System.arraycopy(GlMath.multiply(
