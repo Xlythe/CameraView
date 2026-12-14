@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose
 
+import androidx.compose.runtime.Stable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -12,15 +13,26 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 
 /**
- * Opens one camera at a time from a [CameraProvider], and holds what an app sees of it in
- * [state]. It runs in [scope]; when the scope ends, so does the session, and it closes the camera.
+ * Opens one camera at a time and says where it stands, for a [Viewfinder] to show. Get one from
+ * [rememberCameraSession], which holds it for as long as it stays in the composition and closes
+ * its camera, once, as it leaves.
+ *
+ * ```
+ * val session = rememberCameraSession()
+ * val cameras by session.cameras.collectAsState()
+ * val camera = cameras.firstOrNull { it.facing == CameraFacing.BACK }
+ * LaunchedEffect(camera) { if (camera != null) session.open(camera.id) }
+ * Viewfinder(session, Modifier.fillMaxSize())
+ * ```
  *
  * Everything that changes the session, from the app or from the platform's callbacks on whatever
- * thread they come, goes through one queue that a single coroutine works through in order. That
- * coroutine alone touches the session's fields, so they need no lock, and it can tell a callback
- * for the open it's on from a late one for an open it has already given up.
+ * thread they come, goes through one queue that a single coroutine, in the scope the session runs
+ * in, works through in order. That coroutine alone touches the session's fields, so they need no
+ * lock, and it can tell a callback for the open it's on from a late one for an open it has
+ * already given up. When the scope ends, so does the session, and it closes the camera.
  */
-internal class CameraSession(
+@Stable
+public class CameraSession internal constructor(
     private val provider: CameraProvider,
     scope: CoroutineScope,
 ) {
@@ -31,11 +43,20 @@ internal class CameraSession(
     private val mutableState = MutableStateFlow<CameraSessionState>(CameraSessionState.Closed)
 
     /** Where the session stands, for an app to show. */
-    val state: StateFlow<CameraSessionState> = mutableState.asStateFlow()
+    public val state: StateFlow<CameraSessionState> = mutableState.asStateFlow()
 
-    /** The cameras the system has now. */
-    val cameras: StateFlow<List<CameraInfo>>
+    /** The cameras the system has now, for an app to choose from, as they come and go. */
+    public val cameras: StateFlow<List<CameraInfo>>
         get() = provider.cameras
+
+    /** Written by the loop only. */
+    private val mutablePreview = MutableStateFlow<CameraPreview?>(null)
+
+    /**
+     * What the open camera streams, for a [Viewfinder] to show: set as the camera opens, and
+     * cleared before it closes, so nothing draws a camera that's gone.
+     */
+    internal val preview: StateFlow<CameraPreview?> = mutablePreview.asStateFlow()
 
     /**
      * The open the session is on, whose callbacks it takes, or null when it's on none. Every
@@ -69,7 +90,7 @@ internal class CameraSession(
      * the session's end came first. Cancelling the caller during the open gives it up and leaves
      * the session closed; once it has returned, the camera stays open until [close].
      */
-    suspend fun open(camera: CameraId, format: CameraFormat? = null): CameraSessionState {
+    public suspend fun open(camera: CameraId, format: CameraFormat? = null): CameraSessionState {
         val attempt = Attempt(camera, format)
         deliver(Event.Open(attempt))
         try {
@@ -81,7 +102,7 @@ internal class CameraSession(
     }
 
     /** Closes the camera, if one is open or opening. */
-    fun close() {
+    public fun close() {
         deliver(Event.Close)
     }
 
@@ -189,6 +210,7 @@ internal class CameraSession(
         attempt.opened = event.camera
         attempt.format = event.format
         attempt.capabilities = event.capabilities
+        mutablePreview.value = event.camera.preview
         publish(attempt)
         attempt.result.complete(mutableState.value)
     }
@@ -248,7 +270,12 @@ internal class CameraSession(
         val attempt = current ?: return
         current = null
         val opened = attempt.opened
-        if (opened != null) opened.close() else attempt.pending?.cancel()
+        if (opened != null) {
+            mutablePreview.value = null
+            opened.close()
+        } else {
+            attempt.pending?.cancel()
+        }
         attempt.result.complete(CameraSessionState.Closed)
     }
 
