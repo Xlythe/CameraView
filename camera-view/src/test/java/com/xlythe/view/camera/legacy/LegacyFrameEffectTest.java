@@ -30,6 +30,7 @@ import com.xlythe.view.camera.shadow.ShadowRecordingEglExt;
 import com.xlythe.view.camera.shadow.ShadowRecordingGles20;
 
 import java.io.File;
+import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.After;
@@ -69,6 +70,9 @@ import org.robolectric.util.ReflectionHelpers;
 public class LegacyFrameEffectTest {
     @Rule
     public final TemporaryFolder folder = new TemporaryFolder();
+
+    /** The maximum duration the limit tests record to, in milliseconds of video. */
+    private static final int MAX_DURATION_MILLIS = 2_000;
 
     /** The view, whose texture a camera writing straight into it is given. */
     private TestCameraView cameraView;
@@ -341,6 +345,101 @@ public class LegacyFrameEffectTest {
         module.stopRecording();
     }
 
+    /**
+     * On Android 9 the module ends a recording drawn through GL at its maximum duration, not the
+     * recorder: MediaRecorder's own limit on a surface there can crash mediaserver.
+     */
+    @Test
+    @Config(sdk = 28, shadows = ShadowGeotaggingMediaRecorder.class)
+    public void onAndroid9TheModuleEndsADrawnRecordingAtItsMaximumDuration() throws Exception {
+        startALimitedRecording(1);
+
+        assertEquals(MediaRecorder.VideoSource.SURFACE, videoSource());
+        assertTrue("the recorder is given no limit", recorderMaxDuration() <= 0);
+        idleFor(MAX_DURATION_MILLIS - 100);
+        assertTrue("the recording runs until its limit", module.isRecording());
+        idleFor(200);
+        assertFalse("and then it ends", module.isRecording());
+    }
+
+    /**
+     * A time-lapse takes its speed's worth longer to reach its limit, and its renderer keeps no
+     * frame past it.
+     */
+    @Test
+    @Config(sdk = 28, shadows = ShadowGeotaggingMediaRecorder.class)
+    public void onAndroid9ATimeLapsesLimitIsTheLengthOfItsVideo() throws Exception {
+        startALimitedRecording(10);
+
+        assertTrue("the recorder is given no limit", recorderMaxDuration() <= 0);
+        TimeLapse timeLapse = recordingTimeLapse();
+        assertNotNull(timeLapse);
+        assertEquals(MAX_DURATION_MILLIS * 1_000_000L,
+                (long) ReflectionHelpers.<Long>getField(timeLapse, "mLimitNanos"));
+        idleFor(MAX_DURATION_MILLIS * 10 - 100);
+        assertTrue(module.isRecording());
+        idleFor(200);
+        assertFalse(module.isRecording());
+    }
+
+    /** The time paused doesn't count towards the limit the module keeps. */
+    @Test
+    @Config(sdk = 30, shadows = ShadowGeotaggingMediaRecorder.class)
+    public void theTimePausedDoesNotCountTowardsTheModulesLimit() throws Exception {
+        startALimitedRecording(1);
+        idleFor(MAX_DURATION_MILLIS / 2);
+        module.pauseRecording();
+
+        idleFor(MAX_DURATION_MILLIS * 2);
+        assertTrue("a paused recording waits", module.isRecording());
+
+        module.resumeRecording();
+        idleFor(MAX_DURATION_MILLIS / 2 - 100);
+        assertTrue("the rest of the limit is still to run", module.isRecording());
+        idleFor(200);
+        assertFalse(module.isRecording());
+    }
+
+    /** A recording stopped before its limit leaves nothing behind to stop the next one. */
+    @Test
+    @Config(sdk = 28, shadows = ShadowGeotaggingMediaRecorder.class)
+    public void aDrawnRecordingStoppedFirstLeavesNoStopBehind() throws Exception {
+        startALimitedRecording(1);
+        idleFor(MAX_DURATION_MILLIS / 2);
+        module.stopRecording();
+        ShadowLooper.shadowMainLooper().idle();
+
+        module.startRecording(folder.newFile("next.mp4"));
+        idleFor(MAX_DURATION_MILLIS / 2 + 100);
+
+        assertTrue("the first recording's limit doesn't end the next", module.isRecording());
+        module.stopRecording();
+    }
+
+    /**
+     * The recorder keeps the limit from Android 12, where its stop checks the encoder is still
+     * there, and wherever the camera writes into it itself, with no surface.
+     */
+    @Test
+    @Config(shadows = ShadowGeotaggingMediaRecorder.class)
+    public void elsewhereTheRecorderKeepsTheLimit() throws Exception {
+        assertEquals(0, LegacyCameraModule.ownDurationLimitMillis(1_000, 25));
+        assertEquals(1_000, LegacyCameraModule.ownDurationLimitMillis(1_000, 26));
+        assertEquals(1_000, LegacyCameraModule.ownDurationLimitMillis(1_000, 30));
+        assertEquals(0, LegacyCameraModule.ownDurationLimitMillis(1_000, 31));
+        assertEquals("no limit", 0, LegacyCameraModule.ownDurationLimitMillis(
+                CameraView.INDEFINITE_VIDEO_DURATION, 28));
+
+        ShadowGeotaggingMediaRecorder.forgetEverything();
+        module.setMaxVideoDuration(MAX_DURATION_MILLIS);
+        open();
+        module.startRecording(folder.newFile("direct-limited.mp4"));
+
+        assertEquals(MediaRecorder.VideoSource.DEFAULT, videoSource());
+        assertEquals(MAX_DURATION_MILLIS, recorderMaxDuration());
+        module.stopRecording();
+    }
+
     /** A renderer set during a recording moves a lone camera once the recording ends. */
     @Test
     public void aRendererSetDuringARecordingWaitsForItToEnd() throws Exception {
@@ -395,6 +494,33 @@ public class LegacyFrameEffectTest {
     /** Whether the camera was handed to a recorder. */
     private boolean isUnlocked() {
         return !Shadows.shadowOf(camera()).isLocked();
+    }
+
+    /**
+     * Starts a recording through the renderer with a maximum of {@link #MAX_DURATION_MILLIS} of
+     * video, at a time-lapse speed.
+     */
+    private void startALimitedRecording(int timeLapseSpeed) throws Exception {
+        ShadowGeotaggingMediaRecorder.forgetEverything();
+        module.setMaxVideoDuration(MAX_DURATION_MILLIS);
+        module.setTimeLapseSpeed(timeLapseSpeed);
+        module.setFrameRenderer(renderer);
+        open();
+        module.startRecording(folder.newFile("limited.mp4"));
+        assertTrue("the recording started", module.isRecording());
+    }
+
+    /** The maximum duration the last recorder was given, 0 or less for none. */
+    private static int recorderMaxDuration() {
+        MediaRecorder recorder = ShadowGeotaggingMediaRecorder.getLastRecorder();
+        assertNotNull("a recorder was set up", recorder);
+        ShadowMediaRecorder shadow = Shadow.extract(recorder);
+        return shadow.getMaxDuration();
+    }
+
+    /** Runs the main looper's clock this far ahead, running what comes due. */
+    private static void idleFor(long millis) {
+        ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(millis));
     }
 
     /** The time-lapse the renderer keeps the recording's frames by, or null for none. */
