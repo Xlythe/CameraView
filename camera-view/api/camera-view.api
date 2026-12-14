@@ -39,6 +39,7 @@ public abstract interface class com/xlythe/compose/camera/CameraController {
 	public fun getVideoSize (Lcom/xlythe/compose/camera/Quality;)Landroid/util/Size;
 	public fun hasCamera (Lcom/xlythe/compose/camera/LensFacing;)Z
 	public fun isLensSwitchWhileRecordingSupported ()Z
+	public fun isRecordingInsetSupported (Lcom/xlythe/compose/camera/CameraController;)Z
 	public fun pauseRecording ()V
 	public fun recordVideo (Ljava/io/File;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun recordVideo$default (Lcom/xlythe/compose/camera/CameraController;Ljava/io/File;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -47,6 +48,7 @@ public abstract interface class com/xlythe/compose/camera/CameraController {
 	public fun resumeRecording ()V
 	public abstract fun setFaceDetectionListener (Lkotlin/jvm/functions/Function2;)Z
 	public fun setKeyHoldAction (Lcom/xlythe/compose/camera/KeyHoldAction;)V
+	public fun setRecordingInset (Lcom/xlythe/compose/camera/CameraController;Landroid/graphics/RectF;)V
 	public fun setSubjectTrackingListener (Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;)V
 	public static synthetic fun setSubjectTrackingListener$default (Lcom/xlythe/compose/camera/CameraController;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;ILjava/lang/Object;)V
 	public fun setVolumeKeysEnabled (Z)V
@@ -101,11 +103,13 @@ public final class com/xlythe/compose/camera/CameraController$DefaultImpls {
 	public static fun getVideoSize (Lcom/xlythe/compose/camera/CameraController;Lcom/xlythe/compose/camera/Quality;)Landroid/util/Size;
 	public static fun hasCamera (Lcom/xlythe/compose/camera/CameraController;Lcom/xlythe/compose/camera/LensFacing;)Z
 	public static fun isLensSwitchWhileRecordingSupported (Lcom/xlythe/compose/camera/CameraController;)Z
+	public static fun isRecordingInsetSupported (Lcom/xlythe/compose/camera/CameraController;Lcom/xlythe/compose/camera/CameraController;)Z
 	public static fun pauseRecording (Lcom/xlythe/compose/camera/CameraController;)V
 	public static fun recordVideo (Lcom/xlythe/compose/camera/CameraController;Ljava/io/File;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun recordVideo$default (Lcom/xlythe/compose/camera/CameraController;Ljava/io/File;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun resumeRecording (Lcom/xlythe/compose/camera/CameraController;)V
 	public static fun setKeyHoldAction (Lcom/xlythe/compose/camera/CameraController;Lcom/xlythe/compose/camera/KeyHoldAction;)V
+	public static fun setRecordingInset (Lcom/xlythe/compose/camera/CameraController;Lcom/xlythe/compose/camera/CameraController;Landroid/graphics/RectF;)V
 	public static fun setSubjectTrackingListener (Lcom/xlythe/compose/camera/CameraController;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;)V
 	public static synthetic fun setSubjectTrackingListener$default (Lcom/xlythe/compose/camera/CameraController;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;ILjava/lang/Object;)V
 	public static fun setVolumeKeysEnabled (Lcom/xlythe/compose/camera/CameraController;Z)V
@@ -1154,6 +1158,7 @@ public class com/xlythe/view/camera/CameraView : android/widget/FrameLayout {
 	public fun isPinchToZoomEnabled ()Z
 	public fun isRecognizingText ()Z
 	public fun isRecording ()Z
+	public fun isRecordingInsetSupported (Lcom/xlythe/view/camera/CameraView;)Z
 	public fun isRecordingPauseSupported ()Z
 	public fun isRecordingPaused ()Z
 	public fun isReplacingBackground ()Z
@@ -1259,6 +1264,7 @@ public class com/xlythe/view/camera/CameraView : android/widget/FrameLayout {
 	public fun setPinchToZoomEnabled (Z)V
 	public fun setPitch (F)V
 	public fun setQuality (Lcom/xlythe/view/camera/CameraView$Quality;)V
+	public fun setRecordingInset (Lcom/xlythe/view/camera/CameraView;Landroid/graphics/RectF;)V
 	public fun setSharpening (Lcom/xlythe/view/camera/CameraView$ProcessingLevel;)V
 	public fun setShutterSound (I)V
 	public fun setShutterSoundEnabled (Z)V
@@ -1752,6 +1758,7 @@ public abstract class com/xlythe/view/camera/ICameraModule {
 	protected final fun applyBlurFallback ()V
 	protected fun attachSurface (Lcom/xlythe/view/camera/stream/VideoRecorder$SurfaceProvider;)V
 	protected fun bestStabilizationMode ()Lcom/xlythe/view/camera/CameraView$StabilizationMode;
+	public fun canPreviewBesideRecording (Lcom/xlythe/view/camera/CameraView$LensFacing;)Z
 	public fun canStreamWith (Lcom/xlythe/view/camera/CameraView$LensFacing;)Z
 	public abstract fun close ()V
 	protected fun detachSurface (Lcom/xlythe/view/camera/stream/VideoRecorder$SurfaceProvider;)V

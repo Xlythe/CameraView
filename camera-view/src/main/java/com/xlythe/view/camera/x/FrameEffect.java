@@ -69,10 +69,10 @@ final class FrameEffect extends CameraEffect {
     @Nullable private final CameraTextureProvider mTextureProvider;
 
     /**
-     * What draws a time-lapse recording on this effect's thread, from the recording's own stream,
-     * while one is being made. See {@link #startTimeLapse}.
+     * What draws the recording on this effect's thread, from the recording's own stream, while
+     * one is bound that way. See {@link #startRecordingStream}.
      */
-    @Nullable private Processor mTimeLapseProcessor;
+    @Nullable private Processor mRecordingProcessor;
 
     /**
      * Brings up the renderer and wraps it in an effect, or returns null if this device will not
@@ -113,7 +113,7 @@ final class FrameEffect extends CameraEffect {
         if (!renderThread.start()) {
             return null;
         }
-        return new FrameEffect(targets, new Processor(renderThread, executor, null),
+        return new FrameEffect(targets, new Processor(renderThread, executor, false, null),
                 textureProvider, executor, errorListener);
     }
 
@@ -209,7 +209,7 @@ final class FrameEffect extends CameraEffect {
 
     /**
      * This pipeline offered for the preview alone, for a bind whose recording is drawn from a
-     * stream of its own by {@link #startTimeLapse}.
+     * stream of its own by {@link #startRecordingStream}.
      *
      * <p>The same processor, so the same thread, texture and renderer: only what CameraX routes
      * through it changes. The still is left out, because CameraX accepts the preview and the
@@ -223,31 +223,37 @@ final class FrameEffect extends CameraEffect {
     }
 
     /**
-     * An effect for the recording alone that draws it as a time-lapse, on this effect's thread and
-     * through its renderer.
+     * An effect for the recording alone, drawn from a stream of its own on this effect's thread
+     * and through its renderer: every frame, or the ones a time-lapse keeps.
      *
      * <p>A separate effect because CameraX shares one output between every use case an effect
-     * covers. Keeping one frame in many there would keep one frame in many on the preview too;
-     * as an effect of its own the recording has a stream of its own, and the preview keeps every
-     * frame. It still comes to this thread, because the renderer is the caller's and runs on one
-     * thread only.</p>
+     * covers, and its own processor then copies that output into each of them. That processor
+     * writes the encoder and closes the encoder's surface on its own GL thread, which can stick
+     * for good, and the encoder and the microphone are then never let go (#521). The output here
+     * is ours, closed from the main thread. A time-lapse kept on a shared output would also keep
+     * one frame in many on the preview. It still comes to this thread, because the renderer is
+     * the caller's and runs on one thread only.</p>
      *
-     * <p>Replaces any time-lapse already started here.</p>
+     * <p>Replaces any recording stream already started here.</p>
+     *
+     * @param timeLapse which frames the recording keeps and when they play, or null for every
+     *     frame as it was taken
      */
     @NonNull
     @MainThread
-    CameraEffect startTimeLapse(@NonNull TimeLapse timeLapse) {
-        stopTimeLapse();
-        Processor processor = new Processor(mProcessor.mRenderThread, getExecutor(), timeLapse);
-        mTimeLapseProcessor = processor;
+    CameraEffect startRecordingStream(@Nullable TimeLapse timeLapse) {
+        stopRecordingStream();
+        Processor processor =
+                new Processor(mProcessor.mRenderThread, getExecutor(), true, timeLapse);
+        mRecordingProcessor = processor;
         return new TargetedEffect(VIDEO_CAPTURE, getExecutor(), processor, getErrorListener());
     }
 
-    /** Closes what {@link #startTimeLapse} drew into and lets its stream go. */
+    /** Closes what {@link #startRecordingStream} drew into and lets its stream go. */
     @MainThread
-    void stopTimeLapse() {
-        Processor processor = mTimeLapseProcessor;
-        mTimeLapseProcessor = null;
+    void stopRecordingStream() {
+        Processor processor = mRecordingProcessor;
+        mRecordingProcessor = null;
         if (processor != null) {
             processor.release();
         }
@@ -332,7 +338,7 @@ final class FrameEffect extends CameraEffect {
      */
     @MainThread
     void release() {
-        stopTimeLapse();
+        stopRecordingStream();
         mProcessor.release();
         // Blocks until the renderer has stopped, so a new effect can start the same renderer, and
         // until the outputs above, surfaces the next bind may hand a new effect, are let go.
@@ -362,10 +368,12 @@ final class FrameEffect extends CameraEffect {
         private final Executor mExecutor;
 
         /**
-         * Which frames the outputs keep, for a time-lapse drawn from a stream of its own, which is
-         * an input of the render thread's keyed by this processor. Null for the main pipeline,
-         * which draws every frame of the camera's main input.
+         * Whether the outputs are drawn from a stream of their own, an input of the render
+         * thread's keyed by this processor, rather than from the camera's main input.
          */
+        private final boolean mOwnStream;
+
+        /** Which frames the outputs keep, for a time-lapse, or null to keep every frame. */
         @Nullable private final TimeLapse mTimeLapse;
 
         /** The outputs CameraX has given us and not yet asked for back. Main thread only. */
@@ -386,24 +394,25 @@ final class FrameEffect extends CameraEffect {
         @Nullable private Runnable mOnInputsReturned;
 
         private Processor(@NonNull FrameRenderThread renderThread, @NonNull Executor executor,
-                @Nullable TimeLapse timeLapse) {
+                boolean ownStream, @Nullable TimeLapse timeLapse) {
             mRenderThread = renderThread;
             mExecutor = executor;
+            mOwnStream = ownStream;
             mTimeLapse = timeLapse;
         }
 
         @Override
         public void onInputSurface(@NonNull SurfaceRequest request) throws ProcessingException {
-            SurfaceTexture texture = mReleased ? null : mTimeLapse == null
-                    ? mRenderThread.getInputSurfaceTexture()
-                    : mRenderThread.addInput(this, request.getResolution());
+            SurfaceTexture texture = mReleased ? null : mOwnStream
+                    ? mRenderThread.addInput(this, request.getResolution())
+                    : mRenderThread.getInputSurfaceTexture();
             if (texture == null) {
                 // Answered as well as reported: the request is a promise CameraX waits on, and
                 // throwing alone would leave it waiting.
                 request.willNotProvideSurface();
                 throw new ProcessingException();
             }
-            if (mTimeLapse == null) {
+            if (!mOwnStream) {
                 mRenderThread.setInputBufferSize(request.getResolution());
             }
             // A new Surface per request over the one SurfaceTexture, which is how a rebind at a
@@ -463,9 +472,8 @@ final class FrameEffect extends CameraEffect {
                     GlMath.centerOnFrame(into, surfaceTextureMatrix);
                 }
             };
-            if (mTimeLapse != null) {
-                mRenderThread.addTimeLapseOutput(output, this, surface, size, transform,
-                        mTimeLapse);
+            if (mOwnStream) {
+                mRenderThread.addStreamOutput(output, this, surface, size, transform, mTimeLapse);
                 return;
             }
             // The frame is the size of the output, because the matrix above has already rotated
@@ -483,7 +491,7 @@ final class FrameEffect extends CameraEffect {
             }
         }
 
-        /** Closes every output, and lets a time-lapse's stream go. The thread is the effect's. */
+        /** Closes every output, and lets a stream of its own go. The thread is the effect's. */
         @MainThread
         private void release() {
             if (mReleased) {
@@ -495,7 +503,7 @@ final class FrameEffect extends CameraEffect {
                 output.close();
             }
             mOutputs.clear();
-            if (mTimeLapse != null) {
+            if (mOwnStream) {
                 mRenderThread.removeInput(this);
             }
         }

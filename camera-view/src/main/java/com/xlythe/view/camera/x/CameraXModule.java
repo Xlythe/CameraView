@@ -1183,7 +1183,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mHostLifecycleOwner = null;
         }
         getView().removeOnAttachStateChangeListener(mAttachStateListener);
-        releaseTimeLapseEffect();
+        releaseRecordingStreams();
         releaseRecordingHost();
         releaseFrameEffect();
         mLifecycleRegistry.setCurrentState(Lifecycle.State.DESTROYED);
@@ -1745,6 +1745,58 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @MainThread
     @Override public boolean canStreamWith(@NonNull CameraView.LensFacing other) {
+        return false;
+    }
+
+    /**
+     * True where CameraX lists this view's camera and one facing the other way as a concurrent
+     * set. The two then bind together, each with its own effects, and only a second recording
+     * would end this one.
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @MainThread
+    @Override public boolean canPreviewBesideRecording(@NonNull CameraView.LensFacing other) {
+        ProcessCameraProvider provider = mCameraProvider;
+        Camera camera = mActiveCamera;
+        if (provider == null || camera == null || other == CameraView.LensFacing.EXTERNAL) {
+            return false;
+        }
+        try {
+            String mine = Camera2CameraInfo.from(camera.getCameraInfo()).getCameraId();
+            List<Map<String, Integer>> sets = new ArrayList<>();
+            for (List<CameraInfo> infos : provider.getAvailableConcurrentCameraInfos()) {
+                Map<String, Integer> set = new HashMap<>();
+                for (CameraInfo info : infos) {
+                    set.put(Camera2CameraInfo.from(info).getCameraId(), info.getLensFacing());
+                }
+                sets.add(set);
+            }
+            return holdsPair(sets, mine, other == CameraView.LensFacing.FRONT
+                    ? CameraSelector.LENS_FACING_FRONT : CameraSelector.LENS_FACING_BACK);
+        } catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "Unable to ask which cameras can stream together", error);
+            return false;
+        }
+    }
+
+    /**
+     * Whether one of the concurrent sets, each from camera2 id to CameraX lens facing, holds the
+     * camera {@code mine} and another facing {@code facing}.
+     */
+    @VisibleForTesting
+    static boolean holdsPair(@NonNull List<Map<String, Integer>> sets, @NonNull String mine,
+            int facing) {
+        for (Map<String, Integer> set : sets) {
+            Integer myFacing = set.get(mine);
+            if (myFacing == null || myFacing == facing) {
+                continue;
+            }
+            for (Map.Entry<String, Integer> camera : set.entrySet()) {
+                if (!camera.getKey().equals(mine) && camera.getValue() == facing) {
+                    return true;
+                }
+            }
+        }
         return false;
     }
 
@@ -5767,11 +5819,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     /**
      * The effects to bind with, bringing them up or letting them go so that they match.
      *
-     * <p>Outside a time-lapse that is the caller's effect, if any. A time-lapse needs an effect on
+     * <p>Outside a recording that is the caller's effect, if any. A time-lapse needs an effect on
      * the recording alone, so that the preview keeps every frame while the recording keeps one in
      * many. With the caller's effect running, the recording is drawn on its thread and through its
      * renderer, and the caller's effect covers the preview alone; without it, the recording gets a
-     * render thread of its own with nothing to draw but the camera frame.</p>
+     * render thread of its own with nothing to draw but the camera frame. Any other recording
+     * through the caller's effect is drawn the same way: see
+     * {@link #drawsRecordingFromItsOwnStream}.</p>
      *
      * <p>Any other recording CameraX would draw through its own processor is drawn through a
      * render thread of ours instead: see {@link #routesRecordingThroughHost}.</p>
@@ -5780,9 +5834,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         CameraEffect pipeline = reconcileFrameEffect(drawing);
         TimeLapse timeLapse = mTimeLapse;
         if (!recordsTimeLapse() || timeLapse == null) {
-            releaseTimeLapseEffect();
-            if (pipeline != null) {
+            releaseTimeLapseHost();
+            FrameEffect pipelineEffect = pipeline != null ? mFrameEffect : null;
+            if (pipelineEffect != null) {
                 releaseRecordingHost();
+                if (drawsRecordingFromItsOwnStream()) {
+                    return Arrays.asList(pipelineEffect.forPreview(),
+                            pipelineEffect.startRecordingStream(null));
+                }
+                pipelineEffect.stopRecordingStream();
                 return Collections.singletonList(pipeline);
             }
             FrameEffect host = routesRecordingThroughHost() ? ensureRecordingHost() : null;
@@ -5797,13 +5857,48 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (pipelineEffect != null) {
             releaseTimeLapseHost();
             return Arrays.asList(pipelineEffect.forPreview(),
-                    pipelineEffect.startTimeLapse(timeLapse));
+                    pipelineEffect.startRecordingStream(timeLapse));
         }
         FrameEffect host = ensureTimeLapseHost();
         if (host == null) {
             return Collections.emptyList();
         }
-        return Collections.singletonList(host.startTimeLapse(timeLapse));
+        return Collections.singletonList(host.startRecordingStream(timeLapse));
+    }
+
+    /**
+     * Whether the recording being bound is drawn through the caller's renderer from a stream of
+     * its own, beside the caller's effect on the preview, rather than through one effect on both.
+     *
+     * <p>CameraX shares one stream between the use cases one effect covers, and copies the effect's
+     * output into each of them through a processor of its own. For a recording that processor
+     * writes the encoder, and it closes the encoder's surface on its GL thread, which can stick
+     * for good. The encoder and the microphone are then never let go, and later recordings in the
+     * process get no sound or fail (#521, #635). Drawn from a stream of its own, the recording is
+     * written by our processor, whose outputs are closed from the main thread. The renderer draws
+     * the recording's frames as it draws the preview's, as it draws each output on the other
+     * backends.</p>
+     *
+     * <p>An HDR recording stays on the shared output, which the caller's effect draws in HLG where
+     * a stream of its own is drawn in SDR. So does one beside another camera, which binds the way
+     * it always has.</p>
+     */
+    @MainThread
+    private boolean drawsRecordingFromItsOwnStream() {
+        VideoCapture<Recorder> videoCapture = mVideoCapture;
+        return videoCapture != null && drawsRecordingFromItsOwnStream(mBesideOthers,
+                videoCapture.getDynamicRange().getEncoding() == DynamicRange.ENCODING_SDR);
+    }
+
+    /**
+     * {@link #drawsRecordingFromItsOwnStream()}, from what it rests on.
+     *
+     * @param besideOthers whether the camera is bound beside another one
+     * @param sdr whether the recording is made in SDR
+     */
+    @VisibleForTesting
+    static boolean drawsRecordingFromItsOwnStream(boolean besideOthers, boolean sdr) {
+        return !besideOthers && sdr;
     }
 
     /**
@@ -5823,11 +5918,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return mTimeLapseHost;
     }
 
-    /** Lets go of whatever is drawing a time-lapse, once the recording no longer needs it. */
-    private void releaseTimeLapseEffect() {
+    /** Lets go of whatever draws a recording from a stream of its own, once none is bound. */
+    private void releaseRecordingStreams() {
         FrameEffect effect = mFrameEffect;
         if (effect != null) {
-            effect.stopTimeLapse();
+            effect.stopRecordingStream();
         }
         releaseTimeLapseHost();
     }
@@ -7381,7 +7476,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         // GL context does not survive the camera being let go: a renderer kept running against no
         // camera holds a thread and a context for as long as the view exists.
         mTimeLapse = null;
-        releaseTimeLapseEffect();
+        releaseRecordingStreams();
         releaseRecordingHost();
         releaseFrameEffect();
         mShownPreviewResolution = null;

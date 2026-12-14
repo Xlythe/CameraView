@@ -631,6 +631,24 @@ interface CameraController {
     fun isLensSwitchWhileRecordingSupported(): Boolean = false
 
     /**
+     * Whether [setRecordingInset] can draw [other]'s camera into this camera's recordings now,
+     * with both cameras open side by side. See [CameraView.isRecordingInsetSupported].
+     */
+    fun isRecordingInsetSupported(other: CameraController): Boolean = false
+
+    /**
+     * Draws [other]'s preview into [bounds] of this camera's frames, so a recording here holds
+     * both cameras picture in picture. The bounds are fractions of the upright frame from its top
+     * left; null for both takes the inset off. Throws where [isRecordingInsetSupported] says no.
+     * See [CameraView.setRecordingInset].
+     */
+    fun setRecordingInset(other: CameraController?, bounds: RectF?) {
+        if (other != null) {
+            throw IllegalStateException("This controller can't record another camera")
+        }
+    }
+
+    /**
      * The size a recording at [quality] would be made at on this camera now, as
      * [CameraView.getVideoSize] gives it: the longer side first, before the file is turned
      * upright. Null while the camera is not open, or where it would refuse to record.
@@ -923,6 +941,16 @@ interface CameraController {
     fun addArAnchor(x: Float, y: Float): ArAnchor? = null
 }
 
+/**
+ * The view showing a controller's camera: [Camera]'s own controller, or the one a hoisted
+ * controller is bound to. Null for one no camera shows, or one the app wrote itself.
+ */
+internal fun CameraController.shownView(): CameraView? = when (this) {
+    is CameraControllerImpl -> getView()
+    is HoistedCameraController -> bound.value?.shownView()
+    else -> null
+}
+
 private class CameraControllerImpl(
     private val viewProvider: () -> CameraView?,
     /** [Camera]'s frameRenderer, put back on the view once a background replacement ends. */
@@ -936,7 +964,8 @@ private class CameraControllerImpl(
     /** Counts cameras being plugged in or out, read by [hasCamera] to be recomposed by it. */
     private val camerasChanged: MutableIntState = mutableIntStateOf(0)
 ) : CameraController {
-    private fun getView(): CameraView? {
+    /** The view showing this camera, or null while none does. */
+    fun getView(): CameraView? {
         return viewProvider()
     }
 
@@ -1168,6 +1197,25 @@ private class CameraControllerImpl(
 
     override fun isLensSwitchWhileRecordingSupported(): Boolean {
         return getView()?.isLensSwitchWhileRecordingSupported ?: false
+    }
+
+    override fun isRecordingInsetSupported(other: CameraController): Boolean {
+        val view = getView() ?: return false
+        val otherView = other.shownView() ?: return false
+        return view.isRecordingInsetSupported(otherView)
+    }
+
+    override fun setRecordingInset(other: CameraController?, bounds: RectF?) {
+        val view = getView()
+        if (view == null) {
+            // Nothing is drawn without a camera, so there is nothing to take off.
+            if (other != null) throw IllegalStateException("No camera shows this controller")
+            return
+        }
+        val otherView = other?.let {
+            it.shownView() ?: throw IllegalStateException("No camera shows the other controller")
+        }
+        view.setRecordingInset(otherView, bounds)
     }
 
     override fun getVideoSize(quality: Quality): Size? {

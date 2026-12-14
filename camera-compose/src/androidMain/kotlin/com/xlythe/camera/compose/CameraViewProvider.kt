@@ -1,0 +1,488 @@
+package com.xlythe.camera.compose
+
+import android.Manifest
+import android.app.Activity
+import android.app.admin.DevicePolicyManager
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraAccessException
+import android.hardware.camera2.CameraManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.annotation.MainThread
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CameraView
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * camera-view's cameras, behind the shared provider: one [CameraView], with whichever backend
+ * the app chose through CameraView.setDefaultBackend, lists the cameras, opens them and streams
+ * the preview, and this reports what it does to the session.
+ *
+ * camera-view picks one camera for each way a camera faces, and names its cameras that way, so
+ * there's a camera here for each facing the device has, named by it. It opens a camera only once
+ * its preview has a surface on screen, so an open waits for a [Viewfinder] to show it, and a
+ * camera whose viewfinder leaves the screen closes until one shows it again. It runs only while
+ * [lifecycle] is started, as camera-view's own composable does.
+ *
+ * Everything here runs on the main thread, where CameraView must be used; a call from another
+ * thread is posted there.
+ */
+internal class CameraViewProvider(
+    /** Where the cameras, the permissions and the view come from. */
+    private val context: Context,
+    /** The lifecycle the camera runs in: open while started, and closed in the background. */
+    private val lifecycle: Lifecycle,
+) : CameraProvider {
+    /** The main thread's handler, for calls that come from elsewhere. */
+    private val main = Handler(Looper.getMainLooper())
+
+    /** The view that does the work. */
+    private val view = BridgedCameraView(context).also { it.events = Events() }
+
+    /** What [view] streams, for a viewfinder to show. */
+    private val preview = ViewPreview(view)
+
+    /**
+     * What each camera has said of itself once open, which camera-view can't say of a camera
+     * before then: its lenses, and the format it streams.
+     */
+    private val learned = mutableMapOf<CameraView.LensFacing, Learned>()
+
+    /** Written on the main thread only. */
+    private val mutableCameras = MutableStateFlow(listCameras())
+
+    override val cameras: StateFlow<List<CameraInfo>> = mutableCameras.asStateFlow()
+
+    /** Permissions whose rationale Android has asked the app to show, so has been refused once. */
+    private val refusedOnce = mutableSetOf<Permission>()
+
+    /** Where each permission stands, as last read. */
+    private val permissions: Map<Permission, MutableStateFlow<PermissionStatus>> =
+        Permission.entries.associateWith { MutableStateFlow(readPermission(it)) }
+
+    /** The open the view is on, or null when it's on none. */
+    private var current: Open? = null
+
+    /** Whether the view is being closed from here, so its close is no news. */
+    private var closingOnPurpose = false
+
+    /** Whether [release] has run, after which nothing opens again. */
+    private var released = false
+
+    /** Follows [lifecycle], from [start] to [release]. */
+    private val lifecycleObserver = LifecycleEventObserver { _, event ->
+        when (event) {
+            Lifecycle.Event.ON_START -> {
+                refreshCameras()
+                refreshPermissions()
+                current?.let { resume(it) }
+            }
+            Lifecycle.Event.ON_RESUME -> refreshPermissions()
+            Lifecycle.Event.ON_STOP -> current?.let { open ->
+                closeView()
+                interrupt(open, InterruptionReason.BACKGROUND)
+            }
+            else -> Unit
+        }
+    }
+
+    /**
+     * Hears cameras come and go, as an external camera does, and every other app opening and
+     * closing one, which can't change the list but costs only a look.
+     */
+    private val availability = object : CameraManager.AvailabilityCallback() {
+        override fun onCameraAvailable(cameraId: String) = refreshCameras()
+
+        override fun onCameraUnavailable(cameraId: String) = refreshCameras()
+    }
+
+    /** Starts following the lifecycle and the cameras. */
+    @MainThread
+    fun start() {
+        lifecycle.addObserver(lifecycleObserver)
+        ContextCompat.getSystemService(context, CameraManager::class.java)
+            ?.registerAvailabilityCallback(availability, main)
+    }
+
+    /** Lets go of the camera and stops following anything, for good. */
+    @MainThread
+    fun release() {
+        released = true
+        lifecycle.removeObserver(lifecycleObserver)
+        ContextCompat.getSystemService(context, CameraManager::class.java)
+            ?.unregisterAvailabilityCallback(availability)
+        current = null
+        closeView()
+    }
+
+    override fun permissionStatus(permission: Permission): StateFlow<PermissionStatus> {
+        // Read again on every ask, since a permission granted from the system's prompt is told
+        // only to the activity that asked.
+        val status = permissions.getValue(permission)
+        status.value = readPermission(permission)
+        return status.asStateFlow()
+    }
+
+    override fun open(
+        camera: CameraInfo,
+        format: CameraFormat?,
+        callback: CameraCallback,
+    ): PendingOpen {
+        val open = Open(camera, callback)
+        onMain { start(open, format) }
+        return open
+    }
+
+    /** Puts the view on [open]'s camera. */
+    @MainThread
+    private fun start(open: Open, format: CameraFormat?) {
+        if (released) return
+        val facing = facingOf(open.camera.id)
+        if (facing == null || !view.hasCamera(facing)) {
+            open.callback.onFailed(CameraFailure.NotFound)
+            return
+        }
+        if (format != null && format != learned[facing]?.format) {
+            // camera-view chooses the stream itself, so the one format it opens in is its own.
+            open.callback.onFailed(CameraFailure.UnsupportedFormat)
+            return
+        }
+        current?.let { closeView() }
+        current = open
+        open.facing = facing
+        view.lensFacing = facing
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) resume(open)
+    }
+
+    /** Opens the view for [open], or answers why it can't. */
+    @MainThread
+    private fun resume(open: Open) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) !=
+            PackageManager.PERMISSION_GRANTED) {
+            fail(open, CameraFailure.PermissionDenied(readPermission(Permission.CAMERA)))
+            return
+        }
+        if (open.facing?.let { view.hasCamera(it) } != true) {
+            fail(open, CameraFailure.Disconnected)
+            return
+        }
+        // Waits for its surface where no viewfinder shows it yet.
+        view.open()
+        if (!view.isAttachedToWindow) interrupt(open, InterruptionReason.NOT_SHOWN)
+    }
+
+    /** Says that [open]'s camera has stopped for [reason], once it has said it opened. */
+    @MainThread
+    private fun interrupt(open: Open, reason: InterruptionReason) {
+        if (!open.reported || open.interruption == reason) return
+        open.interruption = reason
+        open.callback.onInterrupted(reason)
+    }
+
+    /** Ends [open] with [failure], letting the camera go. */
+    @MainThread
+    private fun fail(open: Open, failure: CameraFailure) {
+        if (current !== open) return
+        current = null
+        closeView()
+        open.callback.onFailed(failure)
+    }
+
+    /** Lets the session's [open] go, whether it has opened or not. */
+    private fun close(open: Open) = onMain {
+        if (current === open) {
+            current = null
+            closeView()
+        }
+    }
+
+    /** Closes the view without taking its close for news. */
+    @MainThread
+    private fun closeView() {
+        closingOnPurpose = true
+        try {
+            view.close()
+        } finally {
+            closingOnPurpose = false
+        }
+    }
+
+    /**
+     * Tells the session about [open] once its camera streams: that it opened, the first time,
+     * and after that that it's back. Its preview has to have a size first, which is its format.
+     */
+    @MainThread
+    private fun report(open: Open) {
+        if (current !== open || !view.isOpen) return
+        val facing = open.facing ?: return
+        if (view.lensFacing != facing) {
+            // camera-view stays on the camera it has when the one asked for has gone.
+            fail(open, CameraFailure.Disconnected)
+            return
+        }
+        val geometry = view.geometry.value ?: return
+        val capabilities = capabilities()
+        val lenses = lensesOf(view)
+        if (!open.reported) {
+            val format = CameraFormat(
+                geometry.buffer,
+                view.supportedVideoFrameRates.map { it.toFloat()..it.toFloat() })
+            learned[facing] = Learned(lenses, format)
+            refreshCameras()
+            open.reported = true
+            open.capabilities = capabilities
+            open.callback.onOpened(open, format, capabilities)
+            return
+        }
+        val known = learned[facing]
+        if (known != null && known.lenses != lenses) {
+            // A backend can learn a camera's lenses a little after it opens, as CameraX does.
+            learned[facing] = Learned(lenses, known.format)
+            refreshCameras()
+        }
+        if (open.interruption != null) {
+            open.interruption = null
+            open.callback.onInterruptionEnded()
+        }
+        if (capabilities != open.capabilities) {
+            open.capabilities = capabilities
+            open.callback.onCapabilitiesChanged(capabilities)
+        }
+    }
+
+    /**
+     * What the open camera can do, as camera-view says. Capture is #606's; zoom and exposure are
+     * what the device offers, to be set once the shared controls exist.
+     */
+    @MainThread
+    private fun capabilities(): CameraCapabilities {
+        val minZoom = view.minZoomRatio
+        val maxZoom = view.maxZoomRatio
+        val step = view.exposureCompensationStep
+        return CameraCapabilities(
+            photo = Capability.NotImplemented,
+            video = Capability.NotImplemented,
+            audio = Capability.NotImplemented,
+            zoomRatio = if (maxZoom > minZoom) {
+                Capability.Supported(SupportedRange(minZoom..maxZoom, 0f))
+            } else {
+                Capability.Unsupported
+            },
+            exposureCompensation = if (view.isExposureCompensationSupported && step > 0f) {
+                Capability.Supported(
+                    SupportedRange(
+                        view.minExposureCompensation * step..view.maxExposureCompensation * step,
+                        step))
+            } else {
+                Capability.Unsupported
+            },
+        )
+    }
+
+    /** Lists the cameras again, as camera-view sees them now. */
+    @MainThread
+    private fun refreshCameras() {
+        if (released) return
+        mutableCameras.value = listCameras()
+    }
+
+    /** One camera for each way a camera faces that the device has one for. */
+    @MainThread
+    private fun listCameras(): List<CameraInfo> =
+        CameraView.LensFacing.entries.filter { view.hasCamera(it) }.map { facing ->
+            val known = learned[facing]
+            CameraInfo(
+                id = idOf(facing),
+                facing = facing.toShared(),
+                name = null,
+                lenses = known?.lenses ?: listOf(CameraLens(1f)),
+                formats = listOfNotNull(known?.format),
+            )
+        }
+
+    /** Reads every permission again. */
+    @MainThread
+    private fun refreshPermissions() {
+        for ((permission, status) in permissions) status.value = readPermission(permission)
+    }
+
+    /**
+     * Where [permission] stands. Android doesn't say whether the user has refused for good, so
+     * that is taken from its asking for a rationale: once it has asked and then stops, while the
+     * permission still isn't granted, asking again shows no prompt.
+     */
+    private fun readPermission(permission: Permission): PermissionStatus {
+        val name = when (permission) {
+            Permission.CAMERA -> Manifest.permission.CAMERA
+            Permission.MICROPHONE -> Manifest.permission.RECORD_AUDIO
+        }
+        if (permission == Permission.CAMERA && cameraDisabledByPolicy()) {
+            return PermissionStatus.RESTRICTED
+        }
+        if (ContextCompat.checkSelfPermission(context, name) ==
+            PackageManager.PERMISSION_GRANTED) {
+            return PermissionStatus.GRANTED
+        }
+        val activity = context.findActivity() ?: return PermissionStatus.REQUESTABLE
+        val rationale = ActivityCompat.shouldShowRequestPermissionRationale(activity, name)
+        synchronized(refusedOnce) {
+            if (rationale) {
+                refusedOnce += permission
+                return PermissionStatus.REQUESTABLE
+            }
+            return if (permission in refusedOnce) {
+                PermissionStatus.DENIED
+            } else {
+                PermissionStatus.REQUESTABLE
+            }
+        }
+    }
+
+    /** Whether a device administrator has turned the cameras off. */
+    private fun cameraDisabledByPolicy(): Boolean =
+        ContextCompat.getSystemService(context, DevicePolicyManager::class.java)
+            ?.getCameraDisabled(null) == true
+
+    /** Runs [action] on the main thread: now, from there, or posted, from elsewhere. */
+    private fun onMain(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) action() else main.post(action)
+    }
+
+    /** What the view tells the provider. */
+    private inner class Events : BridgedCameraView.Events {
+        override fun onOpened() {
+            val open = current
+            if (open == null) {
+                // Nothing wants a camera any more.
+                closeView()
+                return
+            }
+            report(open)
+        }
+
+        override fun onClosed() {
+            if (closingOnPurpose || released) return
+            val open = current ?: return
+            // camera-view closes its camera as its surface goes, when no viewfinder shows it
+            // any longer, and opens it again once one does.
+            interrupt(open, InterruptionReason.NOT_SHOWN)
+            // Once the close is over: this is called from inside it, with the surface going.
+            main.post {
+                if (current === open && !released &&
+                    lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    resume(open)
+                }
+            }
+        }
+
+        override fun onFailed(error: CameraError) {
+            val open = current ?: return
+            fail(open, failureOf(error))
+        }
+
+        override fun onPreviewChanged() {
+            current?.let { report(it) }
+        }
+
+        override fun onCamerasChanged() = refreshCameras()
+    }
+
+    /** What camera-view's [error] means to the session. */
+    private fun failureOf(error: CameraError): CameraFailure {
+        val reason = generateSequence<Throwable>(error) { it.cause }
+            .filterIsInstance<CameraAccessException>()
+            .firstOrNull()
+            ?.reason
+        return when {
+            reason == CameraAccessException.CAMERA_DISABLED ->
+                CameraFailure.PermissionDenied(PermissionStatus.RESTRICTED)
+            error is CameraError.CameraBusy -> CameraFailure.InUse
+            error is CameraError.CameraDisconnected -> CameraFailure.Disconnected
+            error is CameraError.PermissionDenied -> {
+                val status = readPermission(Permission.CAMERA)
+                CameraFailure.PermissionDenied(
+                    if (status == PermissionStatus.GRANTED) PermissionStatus.RESTRICTED else status)
+            }
+            else -> CameraFailure.SystemError(reason ?: 0)
+        }
+    }
+
+    /**
+     * One open the session asked for: what it's waiting on, and once its camera streams, the
+     * camera the session closes.
+     */
+    private inner class Open(
+        /** The camera asked for. */
+        val camera: CameraInfo,
+        /** Where what happens to it is told. */
+        val callback: CameraCallback,
+    ) : PendingOpen, OpenedCamera {
+        /** The facing camera-view opens it by, once it's known to exist. */
+        var facing: CameraView.LensFacing? = null
+
+        /** Whether the session has been told it opened. */
+        var reported = false
+
+        /** Why it's stopped, while it is. */
+        var interruption: InterruptionReason? = null
+
+        /** What it could do, as last told. */
+        var capabilities: CameraCapabilities? = null
+
+        override val preview: CameraPreview
+            get() = this@CameraViewProvider.preview
+
+        override fun cancel() = close(this)
+
+        override fun close() = close(this)
+    }
+
+    /** What a camera has said of itself once open. */
+    private class Learned(
+        /** Its lenses, as [CameraInfo.lenses] lists them. */
+        val lenses: List<CameraLens>,
+        /** The format it streamed. */
+        val format: CameraFormat,
+    )
+
+    private companion object {
+        /** The camera camera-view opens for [facing]. */
+        fun idOf(facing: CameraView.LensFacing): CameraId = CameraId(facing.name)
+
+        /** The facing [id] names, or null where it names none. */
+        fun facingOf(id: CameraId): CameraView.LensFacing? =
+            CameraView.LensFacing.entries.firstOrNull { idOf(it) == id }
+
+        /** As the shared API says it. */
+        fun CameraView.LensFacing.toShared(): CameraFacing = when (this) {
+            CameraView.LensFacing.FRONT -> CameraFacing.FRONT
+            CameraView.LensFacing.EXTERNAL -> CameraFacing.EXTERNAL
+            CameraView.LensFacing.BACK -> CameraFacing.BACK
+        }
+
+        /** The open camera's lenses, in increasing zoom ratio; its one main lens where it has no choice. */
+        fun lensesOf(view: CameraView): List<CameraLens> {
+            val ratios = view.lenses.map { it.zoomRatio }.filter { it > 0f }.distinct().sorted()
+            return if (ratios.isEmpty()) listOf(CameraLens(1f)) else ratios.map { CameraLens(it) }
+        }
+
+        /** The activity [this] belongs to, where it belongs to one. */
+        fun Context.findActivity(): Activity? {
+            var context: Context? = this
+            while (context != null) {
+                if (context is Activity) return context
+                context = (context as? ContextWrapper)?.baseContext
+            }
+            return null
+        }
+    }
+}

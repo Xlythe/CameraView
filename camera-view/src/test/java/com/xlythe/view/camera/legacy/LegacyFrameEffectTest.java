@@ -212,6 +212,41 @@ public class LegacyFrameEffectTest {
         }
     }
 
+    /**
+     * A recording asked for while a renderer reopens the camera, to move its frames into GL,
+     * starts through the renderer once the camera is open again, rather than failing as not open
+     * while the view still says it is (#696).
+     */
+    @Test
+    public void aRecordingAskedForAsARendererReopensTheCameraStartsOnceItIsOpen()
+            throws Exception {
+        List<Runnable> held = new ArrayList<>();
+        open();
+        LegacyCameraCloser.setReleaser(held::add);
+        try {
+            module.setFrameRenderer(renderer);
+            ShadowLooper.shadowMainLooper().idle();
+            assertNull("the camera reopens", camera());
+            assertEquals("once the one closed for the renderer is released", 1, held.size());
+
+            module.startRecording(folder.newFile("reopened.mp4"));
+
+            assertTrue("waiting for the camera counts as recording", module.isRecording());
+            held.remove(0).run();
+            ShadowLooper.shadowMainLooper().idle();
+            assertNotNull(camera());
+            assertEquals("recorded through the renderer", MediaRecorder.VideoSource.SURFACE,
+                    videoSource());
+            module.stopRecording();
+        } finally {
+            // A release left held would keep every later open waiting.
+            for (Runnable release : held) {
+                release.run();
+            }
+            LegacyCameraCloser.setReleaser(Runnable::run);
+        }
+    }
+
     /** With a renderer, the camera writes into it and it draws each frame for the view. */
     @Test
     public void aRendererDrawsThePreview() {

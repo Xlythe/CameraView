@@ -238,7 +238,8 @@ internal class MediaSample internal constructor(
         runtime.gst.gst_mini_object_unref(sample)
     }
 
-    private fun checkOpen(): Pointer = synchronized(this) {
+    /** The sample, or an [IllegalStateException] once it's closed. */
+    internal fun checkOpen(): Pointer = synchronized(this) {
         handle ?: throw IllegalStateException("The sample is closed")
     }
 }

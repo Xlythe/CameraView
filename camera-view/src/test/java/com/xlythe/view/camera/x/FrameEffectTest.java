@@ -350,7 +350,7 @@ public class FrameEffectTest {
         FrameEffect effect = create(new RecordingRenderer(), null);
 
         CameraEffect preview = effect.forPreview();
-        CameraEffect recording = effect.startTimeLapse(new TimeLapse(10, 30));
+        CameraEffect recording = effect.startRecordingStream(new TimeLapse(10, 30));
 
         assertEquals(CameraEffect.PREVIEW, preview.getTargets());
         assertSame("the preview keeps the pipeline it had",
@@ -369,7 +369,7 @@ public class FrameEffectTest {
         RecordingRenderer renderer = new RecordingRenderer();
         FrameEffect effect = create(renderer, null);
         TimeLapse timeLapse = new TimeLapse(10, 30);
-        SurfaceProcessor recording = effect.startTimeLapse(timeLapse).getSurfaceProcessor();
+        SurfaceProcessor recording = effect.startRecordingStream(timeLapse).getSurfaceProcessor();
         assertNotNull(recording);
         SurfaceRequest request = request(LANDSCAPE);
 
@@ -388,6 +388,36 @@ public class FrameEffectTest {
     }
 
     /**
+     * A recording drawn apart from the preview with no time-lapse keeps every frame of its own
+     * stream, each drawn through the same renderer, and its output is closed from the main thread
+     * when it stops, whatever the render thread is doing (#635).
+     */
+    @Test
+    public void aWholeRecordingIsDrawnFromAStreamOfItsOwn() throws ProcessingException {
+        RecordingRenderer renderer = new RecordingRenderer();
+        FrameEffect effect = create(renderer, null);
+        CameraEffect recordingEffect = effect.startRecordingStream(null);
+        SurfaceProcessor recording = recordingEffect.getSurfaceProcessor();
+        assertNotNull(recording);
+        FakeSurfaceOutput output = new FakeSurfaceOutput(LANDSCAPE, MIRROR);
+
+        recording.onInputSurface(request(LANDSCAPE));
+        recording.onOutputSurface(output);
+        SurfaceTexture recordingInput = secondInput();
+        for (int frame = 0; frame < 3; frame++) {
+            ShadowFrameSurfaceTexture.deliverFrame(recordingInput);
+        }
+
+        assertEquals(CameraEffect.VIDEO_CAPTURE, recordingEffect.getTargets());
+        assertEquals("every frame of its own stream", 3, renderer.frames().size());
+        assertEquals(LANDSCAPE, renderer.frames().get(2).size);
+
+        effect.stopRecordingStream();
+
+        assertTrue("closed as it stops, on the main thread", output.closed);
+    }
+
+    /**
      * Stopping the time-lapse closes the recording and gives its stream back, and leaves the
      * pipeline running; releasing the effect does both.
      */
@@ -395,7 +425,7 @@ public class FrameEffectTest {
     public void aStoppedTimeLapseGivesItsStreamBack() throws ProcessingException {
         RecordingRenderer renderer = new RecordingRenderer();
         FrameEffect effect = create(renderer, null);
-        SurfaceProcessor first = effect.startTimeLapse(new TimeLapse(10, 30))
+        SurfaceProcessor first = effect.startRecordingStream(new TimeLapse(10, 30))
                 .getSurfaceProcessor();
         assertNotNull(first);
         FakeSurfaceOutput output = new FakeSurfaceOutput(LANDSCAPE, MIRROR);
@@ -403,7 +433,7 @@ public class FrameEffectTest {
         first.onOutputSurface(output);
         SurfaceTexture firstInput = secondInput();
 
-        effect.stopTimeLapse();
+        effect.stopRecordingStream();
         ShadowFrameSurfaceTexture.flush(ShadowFrameSurfaceTexture.handlerOf(firstInput()));
 
         assertTrue(output.closed);
@@ -413,7 +443,7 @@ public class FrameEffectTest {
         assertThrows(ProcessingException.class, () -> first.onInputSurface(late));
         verify(late).willNotProvideSurface();
 
-        SurfaceProcessor second = effect.startTimeLapse(new TimeLapse(10, 30))
+        SurfaceProcessor second = effect.startRecordingStream(new TimeLapse(10, 30))
                 .getSurfaceProcessor();
         assertNotNull(second);
         FakeSurfaceOutput secondOutput = new FakeSurfaceOutput(LANDSCAPE, MIRROR);
