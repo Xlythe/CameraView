@@ -178,6 +178,11 @@ public class LegacyCameraModule extends ICameraModule {
      * camera's frames mirrored as the preview shows them.
      */
     private boolean mRecordingThroughGl;
+    /**
+     * Which frames a time-lapse drawn through {@link #mEffect} keeps, and when each plays, while
+     * one is recording; null otherwise. Main thread.
+     */
+    @Nullable private TimeLapse mRecordingTimeLapse;
 
     /** Whether {@link #mVideoRecorder} is paused. */
     private boolean mRecordingPaused;
@@ -1471,6 +1476,7 @@ public class LegacyCameraModule extends ICameraModule {
         // surface, so the camera stays this process's.
         boolean throughGl = Build.VERSION.SDK_INT >= 21 && mEffect != null;
         mRecordingThroughGl = throughGl;
+        mRecordingTimeLapse = null;
         if (!throughGl) {
             mCamera.unlock();
             mVideoRecorder.setCamera(mCamera);
@@ -1506,7 +1512,13 @@ public class LegacyCameraModule extends ICameraModule {
         CameraView.VideoCodec codec = videoCodec();
         int encoder = codec == CameraView.VideoCodec.AUTO
                 ? profile.videoCodec : VideoFormats.mediaRecorderEncoder(codec);
-        if (timeLapseSpeed > 1) {
+        if (timeLapseSpeed > 1 && throughGl) {
+            // The renderer keeps one frame in every timeLapseSpeed and stamps them a frame
+            // apart, so the recorder writes every frame it is given. Told a capture rate, a
+            // recorder fed through its surface keeps them all, a few milliseconds apart.
+            TimeLapse.setUpRecorder(mVideoRecorder, profile, 1, encoder);
+            mRecordingTimeLapse = new TimeLapse(timeLapseSpeed, profile.videoFrameRate);
+        } else if (timeLapseSpeed > 1) {
             // The camera hands its frames straight to the recorder, which keeps one in every
             // timeLapseSpeed of them itself.
             TimeLapse.setUpRecorder(mVideoRecorder, profile, 1, encoder);
@@ -1563,6 +1575,10 @@ public class LegacyCameraModule extends ICameraModule {
             // MediaRecorder takes the frames captured from when start() is called.
             onRecorderStarted();
             mVideoRecorder.start();
+            if (mRecordingTimeLapse != null) {
+                // Only now: the encoder drops frames stamped before it started.
+                mRecordingTimeLapse.start();
+            }
             holdFrameRate(frameRate);
         } catch (IOException | RuntimeException e) {
             Log.e(TAG, "Could not start the recorder", e);
@@ -1579,6 +1595,7 @@ public class LegacyCameraModule extends ICameraModule {
         MediaRecorder recorder = mVideoRecorder;
         mVideoRecorder = null;
         stopDrawingRecording();
+        mRecordingTimeLapse = null;
         if (recorder != null) {
             recorder.release();
         }
@@ -1888,7 +1905,8 @@ public class LegacyCameraModule extends ICameraModule {
         }
         effect.record(mVideoRecorder.getSurface(), new Size(recorded.x, recorded.y),
                 getPreviewWidth(), getPreviewHeight(),
-                getRelativeCameraOrientation(false /* isPreview */), isUsingFrontFacingCamera());
+                getRelativeCameraOrientation(false /* isPreview */), isUsingFrontFacingCamera(),
+                mRecordingTimeLapse);
     }
 
     /** The renderer the frames are drawn through now, which draws pictures too; or null. */
@@ -1947,6 +1965,7 @@ public class LegacyCameraModule extends ICameraModule {
             // or until the garbage collector finalizes it.
             mVideoRecorder.release();
             mVideoRecorder = null;
+            mRecordingTimeLapse = null;
             mRecordingPaused = false;
             releaseFrameRate();
             // A recording that couldn't be finished has nothing to report first.
@@ -2010,8 +2029,10 @@ public class LegacyCameraModule extends ICameraModule {
      * what was already written, the file's writer gives up on it, and stop() fails: the
      * recording is lost. So a recording pauses here from API 30.
      *
-     * <p>A time-lapse pauses as any recording does: MediaRecorder keeps its frames itself, and
-     * takes the time paused off them on the time-lapse's own scale.</p>
+     * <p>A time-lapse the camera writes pauses as any recording does: MediaRecorder keeps its
+     * frames itself, and takes the time paused off them on the time-lapse's own scale. One drawn
+     * through GL pauses its schedule rather than the recorder, which would take the time paused
+     * off the frames after it on the scale they were taken at, behind the frames before it.</p>
      */
     @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.R)
     @Override
@@ -2027,7 +2048,11 @@ public class LegacyCameraModule extends ICameraModule {
         }
         try {
             long pausedNs = SystemClock.elapsedRealtimeNanos();
-            mVideoRecorder.pause();
+            if (mRecordingTimeLapse != null) {
+                mRecordingTimeLapse.pause();
+            } else {
+                mVideoRecorder.pause();
+            }
             mRecordingPaused = true;
             onRecorderPaused(pausedNs);
         } catch (IllegalStateException e) {
@@ -2043,6 +2068,13 @@ public class LegacyCameraModule extends ICameraModule {
         }
         try {
             long resumedNs = SystemClock.elapsedRealtimeNanos();
+            if (mRecordingTimeLapse != null) {
+                // The schedule carries on as though the pause had not happened, keeping none of it.
+                mRecordingTimeLapse.resume();
+                mRecordingPaused = false;
+                onRecorderResumed(resumedNs, 0);
+                return;
+            }
             mVideoRecorder.resume();
             mRecordingPaused = false;
             onRecorderResumed(resumedNs, MEDIA_RECORDER_PAUSE_KEPT_NS);
