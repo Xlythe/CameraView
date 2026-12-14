@@ -112,6 +112,7 @@ import androidx.lifecycle.Observer;
 import androidx.lifecycle.ViewTreeLifecycleOwner;
 
 import com.google.common.util.concurrent.ListenableFuture;
+import com.xlythe.view.camera.BusyCameraRetry;
 import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraErrors;
 import com.xlythe.view.camera.CameraLens;
@@ -214,6 +215,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private static final long UNBOUND_RECORDING_FINALIZE_TIMEOUT_MILLIS = 3_000;
     /** Delay allowing a removed stream surface to settle before restoring stabilization. */
     private static final long STREAM_RECONFIGURE_DELAY_MILLIS = 500;
+    /**
+     * How long after the last layout pass a waiting aspect ratio binds without a settle. Longer
+     * than CameraView's settle delay, so a resize that does change the bounds settles first.
+     */
+    private static final long RATIO_FALLBACK_MILLIS = 200;
     /**
      * How long a bound camera's auto-exposure and white balance run before a hold keeps them,
      * since CameraX says nothing of when they settle.
@@ -343,6 +349,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * {@link CameraRecovery#DEADLINE_MILLIS}; null while no recovery is under way. Main thread.
      */
     @Nullable private Runnable mRecoveryDeadline;
+    /**
+     * Fails the observed camera as busy if it hasn't opened within
+     * {@link BusyCameraRetry#WINDOW_MILLIS} of CameraX first reporting another client holds it;
+     * null while it isn't reported busy. Main thread.
+     */
+    @Nullable private Runnable mBusyDeadline;
+    /** The last busy error the observed camera reported, while it is busy. Main thread. */
+    @Nullable private CameraState.StateError mBusyError;
     /** CameraX provider after its asynchronous initialization completes. */
     @Nullable private ProcessCameraProvider mCameraProvider;
     /** Whether CameraX has been asked for its extension manager. Main thread. */
@@ -740,6 +754,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private int mLastHeight;
     /** Set when a layout settles during a capture, so the rebind it asks for is owed, not lost. */
     private boolean mSizeRebindPending;
+    /**
+     * Set while a new aspect ratio waits for a resize to settle, which binds it; any bind clears
+     * it. Main thread only.
+     */
+    private boolean mRatioPending;
+    /** Binds a waiting ratio when the layout it waited for left the view's bounds as they were. */
+    private final Runnable mRatioFallback = () -> {
+        if (mRatioPending) onLayoutSettled();
+    };
     /** Monotonic token invalidating stale provider, surface, and binding callbacks. */
     private long mGeneration;
     /** Monotonic token ensuring an image request reports at most one terminal result. */
@@ -1315,8 +1338,42 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 Log.w(TAG, "The phone maker's photo modes are unavailable", error);
                 return;
             }
-            future.addListener(() -> onExtensionsManagerReady(future), mMainExecutor);
+            future.addListener(() -> {
+                askForPhotoModes(future);
+                mMainExecutor.execute(() -> onExtensionsManagerReady(future));
+            }, CHARACTERISTICS_EXECUTOR);
         });
+    }
+
+    /**
+     * Asks which photo modes each lens has, as publishSnapshot does, so CameraX reads each
+     * camera's extension characteristics here and keeps them. Starting up, CameraX stops reading
+     * at the first camera that has a mode, and publishSnapshot runs on the main thread, where a
+     * camera it hadn't read yet costs a call to the camera service.
+     */
+    @WorkerThread
+    private static void askForPhotoModes(@NonNull ListenableFuture<ExtensionsManager> future) {
+        ExtensionsManager extensionsManager;
+        try {
+            extensionsManager = future.get();
+        } catch (ExecutionException | RuntimeException error) {
+            // onExtensionsManagerReady reports it.
+            return;
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        for (int lensFacing : new int[] {
+                CameraSelector.LENS_FACING_BACK, CameraSelector.LENS_FACING_FRONT}) {
+            for (int photoMode : OWN_PHOTO_MODES) {
+                try {
+                    extensionsManager.isExtensionAvailable(
+                            selectorFor(lensFacing), toExtensionMode(photoMode));
+                } catch (RuntimeException error) {
+                    if (DEBUG) Log.d(TAG, "Camera cannot list its photo modes", error);
+                }
+            }
+        }
     }
 
     /** Puts the phone maker's photo modes to use, once CameraX has said which there are. */
@@ -1356,6 +1413,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mObservedCameraState.removeObserver(mCameraStateObserver);
         }
         cancelRecoveryDeadline();
+        cancelBusyDeadline();
         long generation = mGeneration;
         LiveData<CameraState> source = camera.getCameraInfo().getCameraState();
         CameraStateSinceBind sinceBind = new CameraStateSinceBind(source.getValue());
@@ -1372,6 +1430,18 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     + CameraRecovery.DEADLINE_MILLIS + " ms of camera error " + error.getCode());
             failOnCriticalError(error);
         };
+        Runnable busyDeadline = () -> {
+            CameraState.StateError error = mBusyError;
+            mBusyDeadline = null;
+            mBusyError = null;
+            if (generation != mGeneration || camera != mActiveCamera
+                    || source != mObservedCameraState || error == null) {
+                return;
+            }
+            Log.w(TAG, "CameraX didn't open the camera within " + BusyCameraRetry.WINDOW_MILLIS
+                    + " ms of camera error " + error.getCode());
+            failBusyCamera(error);
+        };
         Observer<CameraState> observer = cameraState -> {
             if (generation != mGeneration || camera != mActiveCamera
                     || source != mObservedCameraState) {
@@ -1384,7 +1454,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 }
                 return;
             }
-            onCameraStateChanged(cameraState, recovery, recoveryDeadline);
+            onCameraStateChanged(cameraState, recovery, recoveryDeadline, busyDeadline);
         };
         mObservedCameraState = source;
         mCameraStateObserver = observer;
@@ -1396,10 +1466,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      *
      * @param recovery the observed camera's recovery from a fatal error
      * @param recoveryDeadline what fails that recovery, posted as it starts
+     * @param busyDeadline what fails the camera as busy, posted when it is first reported busy
      */
     @MainThread
     private void onCameraStateChanged(@NonNull CameraState cameraState,
-            @NonNull CameraRecovery recovery, @NonNull Runnable recoveryDeadline) {
+            @NonNull CameraRecovery recovery, @NonNull Runnable recoveryDeadline,
+            @NonNull Runnable busyDeadline) {
         CameraState.StateError error = cameraState.getError();
         switch (recovery.onStateChanged(cameraState)) {
             case CameraRecovery.STARTED:
@@ -1425,10 +1497,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (error == null) {
             mLastCriticalCameraError = null;
             if (cameraState.getType() == CameraState.Type.OPEN) {
+                cancelBusyDeadline();
                 // The first moment the camera takes a zoom, so one asked for while it was opening
                 // is asked for again.
                 applyZoomOnMainThread();
             }
+            return;
+        }
+        if (isBusy(error)) {
+            onCameraBusy(error, busyDeadline);
             return;
         }
         if (error.getType() == CameraState.ErrorType.RECOVERABLE) {
@@ -1455,6 +1532,70 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (deadline != null) mMainHandler.removeCallbacks(deadline);
     }
 
+    /** Whether an error says another client holds the camera, or too many cameras are open. */
+    @AnyThread
+    static boolean isBusy(@NonNull CameraState.StateError error) {
+        return error.getCode() == CameraState.ERROR_CAMERA_IN_USE
+                || error.getCode() == CameraState.ERROR_MAX_CAMERAS_IN_USE;
+    }
+
+    /**
+     * Starts the busy window on the first report that another client holds the camera.
+     *
+     * <p>CameraX counts a busy camera as an error it recovers from, and waits for it with no end,
+     * opening it the moment the other client lets it go. A camera changing hands, as it does when
+     * the user switches apps, opens within the window, and nothing is reported. One held for
+     * longer fails when the window runs out, so the app is told what Camera2 and the old API tell
+     * it.</p>
+     *
+     * @param busyDeadline what fails the camera, posted unless the window has already started
+     */
+    @MainThread
+    private void onCameraBusy(@NonNull CameraState.StateError error,
+            @NonNull Runnable busyDeadline) {
+        mBusyError = error;
+        if (mBusyDeadline != null) return;
+        Log.w(TAG, "CameraX is waiting for a camera another client holds, camera error "
+                + error.getCode(), error.getCause());
+        mBusyDeadline = busyDeadline;
+        mMainHandler.postDelayed(busyDeadline, BusyCameraRetry.WINDOW_MILLIS);
+    }
+
+    /** Takes back the observed camera's busy deadline, if one is posted. */
+    @MainThread
+    private void cancelBusyDeadline() {
+        Runnable deadline = mBusyDeadline;
+        mBusyDeadline = null;
+        mBusyError = null;
+        if (deadline != null) mMainHandler.removeCallbacks(deadline);
+    }
+
+    /**
+     * Fails a camera another client has held for the whole busy window: closes it, which also
+     * stops CameraX waiting for it, and reports it busy. A failed view's camera has stopped, as it
+     * has on the other backends, and stays stopped until the view is opened again; left waiting,
+     * CameraX would open the camera behind a view that says it failed.
+     */
+    @MainThread
+    private void failBusyCamera(@NonNull CameraState.StateError error) {
+        CameraError busy = new CameraError.CameraBusy(
+                error.getCode() == CameraState.ERROR_MAX_CAMERAS_IN_USE
+                        ? "Too many cameras are open" : "Camera in use by another client",
+                error.getCause());
+        cancelRecoveryDeadline();
+        // Before the close, which would otherwise wait for a picture past its shutter that a
+        // camera held elsewhere won't deliver, or call it cancelled.
+        failPendingImage(busy);
+        // A recording the close stops lets the camera go as it finalizes, and stays failed.
+        mCriticalCameraFailure = true;
+        closeOnMainThread();
+        if (mVideoRecording == null) {
+            mState = State.ERROR;
+            publishSnapshot();
+        }
+        onCameraError(busy);
+    }
+
     /**
      * Fails the camera on a critical error: the view lets its camera go and reports the error,
      * and stays failed until it is opened again.
@@ -1462,6 +1603,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @MainThread
     private void failOnCriticalError(@NonNull CameraState.StateError error) {
         if (mLastCriticalCameraError != null && mLastCriticalCameraError.equals(error.getCode())) return;
+        cancelBusyDeadline();
         mLastCriticalCameraError = error.getCode();
         mCriticalCameraFailure = true;
         mState = State.ERROR;
@@ -3257,8 +3399,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         // Unchanged, a rebind would only stall the preview.
         if (aspectRatio == getAspectRatio()) return;
         super.setAspectRatio(aspectRatio);
-        runOnMainThread(() -> {
-            if (mOpenRequested && mVideoRecording == null && !mPaused) reconcileUseCases(true);
+        // Decided a message later, so a resize the app asks for right after the ratio, to shape
+        // its viewfinder to it, is pending by then and binds the ratio when it settles.
+        mMainHandler.post(() -> {
+            if (!mOpenRequested || mVideoRecording != null || mPaused) return;
+            if (getView().isLayoutRequested() || getWidth() != mLastWidth
+                    || getHeight() != mLastHeight) {
+                mRatioPending = true;
+                // A request need not change the bounds. In that case the view never calls
+                // onLayoutSettled, so allow a traversal and then check the bounds again.
+                mMainHandler.removeCallbacks(mRatioFallback);
+                mMainHandler.postDelayed(mRatioFallback, RATIO_FALLBACK_MILLIS);
+                return;
+            }
+            reconcileUseCases(true);
         });
     }
 
@@ -4707,6 +4861,106 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return DynamicRange.SDR;
     }
 
+    /**
+     * The size a recording's selector would settle on, as {@link #createRecorder} builds it: the
+     * first quality in its order that the camera records in the recording's dynamic range, no
+     * higher than FHD beside another camera. In 4:3, CameraX binds a 4:3 size of the camera's own
+     * whose height is in that quality's span, stepping down where the camera has none.
+     */
+    @Override
+    @MainThread
+    @Nullable
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    public Size getVideoSize(@NonNull CameraView.Quality quality) {
+        if (mActiveCamera == null) return null;
+        CameraInfo info = mActiveCamera.getCameraInfo();
+        if (Build.VERSION.SDK_INT >= 23 && getSlowMotionFrameRate() > 0) {
+            CameraXSlowMotion.Choice choice = CameraXSlowMotion.choose(
+                    slowMotionRanges(), getSlowMotionFrameRate(), quality);
+            return choice == null ? null : QualitySelector.getResolution(info, choice.mQuality);
+        }
+        VideoCapabilities capabilities = Recorder.getVideoCapabilities(info);
+        DynamicRange range = getTimeLapseSpeed() > 1 ? DynamicRange.SDR : recordingRange(info);
+        List<Quality> supported = capabilities.getSupportedQualities(range);
+        List<Quality> order = selectorOrder(mBesideOthers
+                ? Collections.singletonList(Quality.FHD)
+                : videoQualityPriority(quality));
+        if (recorderAspectRatio() == AspectRatio.RATIO_4_3) {
+            StreamConfigurationMap map = Camera2CameraInfo.from(info).getCameraCharacteristic(
+                    CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            Size[] sizes = map == null ? null : map.getOutputSizes(SurfaceTexture.class);
+            for (Quality candidate : order) {
+                Size size = sizes == null || !supported.contains(candidate)
+                        ? null : largestFourByThree(sizes, candidate);
+                if (size != null) return size;
+            }
+            return null;
+        }
+        for (Quality candidate : order) {
+            if (supported.contains(candidate)) {
+                return QualitySelector.getResolution(info, candidate);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The qualities a selector from {@code priorities} tries, in order: those, then, as
+     * {@link FallbackStrategy#lowerQualityOrHigherThan} the last of them, each lower one and then
+     * each higher one.
+     */
+    @NonNull
+    @VisibleForTesting
+    static List<Quality> selectorOrder(@NonNull List<Quality> priorities) {
+        List<Quality> all =
+                Arrays.asList(Quality.UHD, Quality.QHD, Quality.FHD, Quality.HD, Quality.SD);
+        List<Quality> order = new ArrayList<>(priorities);
+        int lowest = all.indexOf(priorities.get(priorities.size() - 1));
+        for (int i = lowest + 1; i < all.size(); i++) {
+            if (!order.contains(all.get(i))) order.add(all.get(i));
+        }
+        for (int i = lowest - 1; i >= 0; i--) {
+            if (!order.contains(all.get(i))) order.add(all.get(i));
+        }
+        return order;
+    }
+
+    /**
+     * The camera's largest 4:3 size whose height is in a quality's span, as CameraX groups sizes
+     * by quality for each shape, or null where it has none.
+     */
+    @Nullable
+    private static Size largestFourByThree(@NonNull Size[] sizes, @NonNull Quality quality) {
+        int low;
+        int high;
+        if (quality == Quality.UHD) {
+            low = 2160;
+            high = 4319;
+        } else if (quality == Quality.QHD) {
+            low = 1440;
+            high = 2159;
+        } else if (quality == Quality.FHD) {
+            low = 1080;
+            high = 1439;
+        } else if (quality == Quality.HD) {
+            low = 720;
+            high = 1079;
+        } else {
+            low = 241;
+            high = 719;
+        }
+        Size best = null;
+        for (Size size : sizes) {
+            int longSide = Math.max(size.getWidth(), size.getHeight());
+            int shortSide = Math.min(size.getWidth(), size.getHeight());
+            if (shortSide < low || shortSide > high || longSide * 3 != shortSide * 4) continue;
+            if (best == null || longSide * shortSide > best.getWidth() * best.getHeight()) {
+                best = size;
+            }
+        }
+        return best;
+    }
+
     @NonNull private QualitySelector createQualitySelector() {
         List<Quality> priorities = videoQualityPriority(getQuality());
         Quality lowestPreference = priorities.get(priorities.size() - 1);
@@ -4970,6 +5224,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // The size the use cases were resolved for, so a layout that settles at it doesn't
             // bind them again, handing the camera to any view beside this one in between.
             if (getWidth() > 0 && getHeight() > 0) {
+                mRatioPending = false;
+                mMainHandler.removeCallbacks(mRatioFallback);
                 mLastWidth = getWidth();
                 mLastHeight = getHeight();
             }
@@ -6978,6 +7234,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mObservedCameraState = null;
         mCameraStateObserver = null;
         cancelRecoveryDeadline();
+        cancelBusyDeadline();
         mActiveCamera = null;
         mPreview = null;
         mImageCapture = null;
@@ -7709,6 +7966,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     @Override public void onLayoutChanged() {
         runOnMainThread(() -> {
+            if (mRatioPending) {
+                mMainHandler.removeCallbacks(mRatioFallback);
+                mMainHandler.postDelayed(mRatioFallback, RATIO_FALLBACK_MILLIS);
+            }
             applyPreviewTransform();
             updateFrameEffectOrientation();
             if (mPreview != null) mPreview.setTargetRotation(getTargetRotation());
@@ -7735,7 +7996,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         runOnMainThread(() -> {
             int width = getWidth();
             int height = getHeight();
-            if (width <= 0 || height <= 0 || (width == mLastWidth && height == mLastHeight)) return;
+            if (width <= 0 || height <= 0
+                    || (!mRatioPending && width == mLastWidth && height == mLastHeight)) return;
+            mRatioPending = false;
+            mMainHandler.removeCallbacks(mRatioFallback);
             mLastWidth = width;
             mLastHeight = height;
             if (!mOpenRequested || mPaused || mVideoRecording != null) return;
