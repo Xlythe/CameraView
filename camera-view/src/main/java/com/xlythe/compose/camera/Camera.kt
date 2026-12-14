@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Parcelable
 import android.util.Log
+import android.util.Size
 import android.util.SparseArray
 import android.view.KeyEvent
 import android.view.Menu
@@ -621,6 +622,38 @@ interface CameraController {
      * and 1440p pictures and recordings. Open the second before this one starts recording.
      */
     fun canStreamWith(other: LensFacing): Boolean = false
+
+    /**
+     * Whether [toggleCamera] during a recording switches lens and carries the recording on into
+     * the same file. Where it is false, the switch waits for the recording to end. See
+     * [CameraView.isLensSwitchWhileRecordingSupported].
+     */
+    fun isLensSwitchWhileRecordingSupported(): Boolean = false
+
+    /**
+     * Whether [setRecordingInset] can draw [other]'s camera into this camera's recordings now,
+     * with both cameras open side by side. See [CameraView.isRecordingInsetSupported].
+     */
+    fun isRecordingInsetSupported(other: CameraController): Boolean = false
+
+    /**
+     * Draws [other]'s preview into [bounds] of this camera's frames, so a recording here holds
+     * both cameras picture in picture. The bounds are fractions of the upright frame from its top
+     * left; null for both takes the inset off. Throws where [isRecordingInsetSupported] says no.
+     * See [CameraView.setRecordingInset].
+     */
+    fun setRecordingInset(other: CameraController?, bounds: RectF?) {
+        if (other != null) {
+            throw IllegalStateException("This controller can't record another camera")
+        }
+    }
+
+    /**
+     * The size a recording at [quality] would be made at on this camera now, as
+     * [CameraView.getVideoSize] gives it: the longer side first, before the file is turned
+     * upright. Null while the camera is not open, or where it would refuse to record.
+     */
+    fun getVideoSize(quality: Quality): Size? = null
     fun confirmPicture()
     fun confirmVideo()
 
@@ -908,6 +941,16 @@ interface CameraController {
     fun addArAnchor(x: Float, y: Float): ArAnchor? = null
 }
 
+/**
+ * The view showing a controller's camera: [Camera]'s own controller, or the one a hoisted
+ * controller is bound to. Null for one no camera shows, or one the app wrote itself.
+ */
+internal fun CameraController.shownView(): CameraView? = when (this) {
+    is CameraControllerImpl -> getView()
+    is HoistedCameraController -> bound.value?.shownView()
+    else -> null
+}
+
 private class CameraControllerImpl(
     private val viewProvider: () -> CameraView?,
     /** [Camera]'s frameRenderer, put back on the view once a background replacement ends. */
@@ -921,7 +964,8 @@ private class CameraControllerImpl(
     /** Counts cameras being plugged in or out, read by [hasCamera] to be recomposed by it. */
     private val camerasChanged: MutableIntState = mutableIntStateOf(0)
 ) : CameraController {
-    private fun getView(): CameraView? {
+    /** The view showing this camera, or null while none does. */
+    fun getView(): CameraView? {
         return viewProvider()
     }
 
@@ -1149,6 +1193,33 @@ private class CameraControllerImpl(
 
     override fun canStreamWith(other: LensFacing): Boolean {
         return getView()?.canStreamWith(other.toCameraView()) ?: false
+    }
+
+    override fun isLensSwitchWhileRecordingSupported(): Boolean {
+        return getView()?.isLensSwitchWhileRecordingSupported ?: false
+    }
+
+    override fun isRecordingInsetSupported(other: CameraController): Boolean {
+        val view = getView() ?: return false
+        val otherView = other.shownView() ?: return false
+        return view.isRecordingInsetSupported(otherView)
+    }
+
+    override fun setRecordingInset(other: CameraController?, bounds: RectF?) {
+        val view = getView()
+        if (view == null) {
+            // Nothing is drawn without a camera, so there is nothing to take off.
+            if (other != null) throw IllegalStateException("No camera shows this controller")
+            return
+        }
+        val otherView = other?.let {
+            it.shownView() ?: throw IllegalStateException("No camera shows the other controller")
+        }
+        view.setRecordingInset(otherView, bounds)
+    }
+
+    override fun getVideoSize(quality: Quality): Size? {
+        return getView()?.getVideoSize(quality.toCameraView())
     }
 
     override fun confirmPicture() {
@@ -1823,6 +1894,10 @@ private fun Extension.toCameraView() = when (this) {
  * @param onVideoCaptured Receives a video from [CameraController.startRecording] given a file.
  * @param onVideoSaved Receives where a video from [CameraController.startRecording] without a
  *  file was filed.
+ * @param onPreviewStarted Called as the preview's first frame shows, after the camera opens and
+ *  again after each switch of lens.
+ * @param onCameraError Called once when the camera fails to open, or fails while open, and the
+ *  library has stopped trying, with why. A capture asked for afterwards fails with the same error.
  * @param onGesture Called as one of [CameraSettings.gestures] finishes. The camera does nothing
  *  with it itself: switching cameras on it, say, is [CameraController.toggleCamera].
  * @param onCountdown Called as a capture delayed by [CameraSettings.captureDelayMillis] starts
@@ -1869,6 +1944,8 @@ fun Camera(
     onVideoCaptureFailed: () -> Unit = {},
     onCameraOpened: () -> Unit = {},
     onCameraClosed: () -> Unit = {},
+    onPreviewStarted: () -> Unit = {},
+    onCameraError: (error: CameraError) -> Unit = {},
     onGesture: (gesture: Gesture) -> Unit = {},
     onCountdown: (remainingMillis: Long) -> Unit = {},
     onCountdownCancelled: () -> Unit = {},
@@ -1996,6 +2073,8 @@ fun Camera(
         onVideoCaptureFailed = onVideoCaptureFailed,
         onCameraOpened = onCameraOpened,
         onCameraClosed = onCameraClosed,
+        onPreviewStarted = onPreviewStarted,
+        onCameraError = onCameraError,
         onGesture = onGesture,
         onReadings = onReadings,
         onZoomChanged = { ratio ->
@@ -2004,6 +2083,74 @@ fun Camera(
             zoomSync.onReported(ratio)
             settings.zoomRatio = ratio
         },
+    )
+}
+
+@Deprecated(
+    "Kept for binary compatibility. The overload with onPreviewStarted and onCameraError " +
+        "replaces it.",
+    level = DeprecationLevel.HIDDEN,
+)
+@RequiresPermission(Manifest.permission.CAMERA)
+@Composable
+fun Camera(
+    settings: CameraSettings = rememberCameraSettings(),
+    controller: CameraController = rememberCameraController(),
+    modifier: Modifier = Modifier,
+    frameRenderer: FrameRenderer? = null,
+    cameraTextureProvider: CameraTextureProvider? = null,
+    audioProcessor: AudioProcessor? = null,
+    onShutter: () -> Unit = {},
+    onImageConfirmation: () -> Unit = {},
+    onImageCaptured: (file: File) -> Unit = {},
+    onImageSaved: (uri: Uri) -> Unit = {},
+    onImageCaptureFailed: () -> Unit = {},
+    onVideoConfirmation: () -> Unit = {},
+    onVideoCaptured: (file: File) -> Unit = {},
+    onVideoSaved: (uri: Uri) -> Unit = {},
+    onVideoCaptureFailed: () -> Unit = {},
+    onCameraOpened: () -> Unit = {},
+    onCameraClosed: () -> Unit = {},
+    onGesture: (gesture: Gesture) -> Unit = {},
+    onCountdown: (remainingMillis: Long) -> Unit = {},
+    onCountdownCancelled: () -> Unit = {},
+    onReadings: ((readings: CameraReadings) -> Unit)? = null,
+    onAudioLevel: ((peakDbfs: Float, rmsDbfs: Float) -> Unit)? = null,
+    onHistogram: ((histogram: Histogram) -> Unit)? = null,
+    onWaveform: ((waveform: Waveform) -> Unit)? = null,
+    onSuggestions: (suggestions: List<Suggestion>) -> Unit = {},
+    onCreateSuggestionActions: ((suggestion: Suggestion, menu: Menu) -> Unit)? = null,
+    onSuggestionActionClicked: (suggestion: Suggestion, item: MenuItem) -> Boolean =
+        { _, _ -> false },
+) {
+    Camera(
+        settings = settings,
+        controller = controller,
+        modifier = modifier,
+        frameRenderer = frameRenderer,
+        cameraTextureProvider = cameraTextureProvider,
+        audioProcessor = audioProcessor,
+        onShutter = onShutter,
+        onImageConfirmation = onImageConfirmation,
+        onImageCaptured = onImageCaptured,
+        onImageSaved = onImageSaved,
+        onImageCaptureFailed = onImageCaptureFailed,
+        onVideoConfirmation = onVideoConfirmation,
+        onVideoCaptured = onVideoCaptured,
+        onVideoSaved = onVideoSaved,
+        onVideoCaptureFailed = onVideoCaptureFailed,
+        onCameraOpened = onCameraOpened,
+        onCameraClosed = onCameraClosed,
+        onGesture = onGesture,
+        onCountdown = onCountdown,
+        onCountdownCancelled = onCountdownCancelled,
+        onReadings = onReadings,
+        onAudioLevel = onAudioLevel,
+        onHistogram = onHistogram,
+        onWaveform = onWaveform,
+        onSuggestions = onSuggestions,
+        onCreateSuggestionActions = onCreateSuggestionActions,
+        onSuggestionActionClicked = onSuggestionActionClicked,
     )
 }
 
@@ -2035,8 +2182,10 @@ fun Camera(
  * @param imageConfirmationEnabled Requires images to be confirmed via {@link CameraController#confirmPicture()} before saved. A preview of the image will be displayed.
  * @param videoConfirmationEnabled Requires videos to be confirmed via {@link CameraController#confirmVideo()} before saved. A preview of the video will be displayed.
  * @param matchPreviewAspectRatioEnabled Attempts to match image and video outputs to the preview aspect ratio,
- *  cutting each to the part of the camera's frame the view shows. On the old camera API a recording
- *  keeps the size the camera writes, because the camera feeds the recorder directly.
+ *  cutting each to the part of the camera's frame the view shows. On the old camera API from API 21
+ *  a recording the camera would make in another shape is drawn through GL and cut to the view's.
+ *  Below API 21 the camera feeds the recorder directly, so a recording takes the view's shape only
+ *  where the camera records a size of that shape at the quality's resolution.
  * @param zoomRatio The zoom in the camera's own terms, where 1 is the main lens, from
  *  [CameraState.minZoomRatio] to [CameraState.maxZoomRatio]. Null leaves the zoom to the camera,
  *  which is what [pinchToZoom] drives. A ratio reaches the camera when it changes, so an
@@ -2935,6 +3084,8 @@ private fun CameraImpl(
     onVideoCaptureFailed: () -> Unit,
     onCameraOpened: () -> Unit,
     onCameraClosed: () -> Unit,
+    onPreviewStarted: () -> Unit = {},
+    onCameraError: (error: CameraError) -> Unit = {},
     onGesture: (gesture: Gesture) -> Unit,
     onReadings: ((readings: CameraReadings) -> Unit)? = null,
     onZoomChanged: (ratio: Float) -> Unit,
@@ -2958,6 +3109,8 @@ private fun CameraImpl(
     val currentOnVideoCaptureFailed by rememberUpdatedState(onVideoCaptureFailed)
     val currentOnCameraOpened by rememberUpdatedState(onCameraOpened)
     val currentOnCameraClosed by rememberUpdatedState(onCameraClosed)
+    val currentOnPreviewStarted by rememberUpdatedState(onPreviewStarted)
+    val currentOnCameraError by rememberUpdatedState(onCameraError)
     val currentOnZoomChanged by rememberUpdatedState(onZoomChanged)
     val currentOnCountdown by rememberUpdatedState(onCountdown)
     val currentOnCountdownCancelled by rememberUpdatedState(onCountdownCancelled)
@@ -3072,6 +3225,15 @@ private fun CameraImpl(
                 override fun onCameraClosed() {
                     publishState(this@apply)
                     currentOnCameraClosed()
+                }
+
+                override fun onPreviewStarted() {
+                    currentOnPreviewStarted()
+                }
+
+                override fun onCameraError(error: CameraError) {
+                    publishState(this@apply)
+                    currentOnCameraError(error)
                 }
 
                 override fun onCamerasChanged() {

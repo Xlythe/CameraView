@@ -382,6 +382,20 @@ public final class FrameStream implements Closeable {
     }
 
     /**
+     * Stops delivering frames as {@link #closeWithoutWaiting} does, returning at once, and runs
+     * {@code release} on the release thread once the frame the analyzer is reading, if any, is
+     * done. For an analyzer whose models go with the stream, which a frame still being read
+     * must not see go. Only the first close of a stream hands a release on: one already closed
+     * never runs {@code release}.
+     */
+    @AnyThread
+    void closeThenRelease(@NonNull Runnable release) {
+        // The gate first, so no frame reaches the analyzer once the release is handed over.
+        mDelivery.closeThenRelease(release);
+        stop();
+    }
+
+    /**
      * Stops delivering frames and tells the thread pulling them to end.
      *
      * @return that thread, for the caller to wait for, or null when there is none other than the

@@ -252,24 +252,37 @@ final class FramingAnalysis {
         return true;
     }
 
-    /** Stops looking at frames, and lets the readers go. Findings in flight are dropped. */
+    /**
+     * Stops looking at frames, and lets the readers go. Findings in flight are dropped. Returns
+     * at once: a frame stream's readers go on the release thread once the frame being read, if
+     * any, is done.
+     */
     @MainThread
     void stop() {
         if (!mRunning) {
             return;
         }
         mRunning = false;
-        FrameStream stream = mFrameStream;
-        mFrameStream = null;
-        if (stream != null) {
-            stream.close();
-        }
         HandlerThread thread = mFrameThread;
         mFrameThread = null;
         if (thread != null) {
             mModule.setPreviewFrameListener(null);
             thread.quit();
         }
+        FrameStream stream = mFrameStream;
+        mFrameStream = null;
+        if (stream != null) {
+            // Not close(), which waits for the stream's thread: that thread gives the camera's
+            // surface back through the main thread as it ends, so a wait here only runs out.
+            stream.closeThenRelease(this::closeReaders);
+        } else {
+            closeReaders();
+        }
+    }
+
+    /** Lets the code and text readers go. */
+    @AnyThread
+    private void closeReaders() {
         if (mCodes != null) {
             mCodes.close();
         }
@@ -351,20 +364,27 @@ final class FramingAnalysis {
         Handler handler = new Handler(thread.getLooper());
         AtomicBoolean busy = new AtomicBoolean();
         boolean started = mModule.setPreviewFrameListener(
-                (nv21, width, height, rotationDegrees, frontFacing) -> {
+                (nv21, width, height, rotationDegrees, frontFacing, release) -> {
                     long start = SystemClock.uptimeMillis();
                     if (busy.get() || !mPacer.shouldAnalyze(start)) {
+                        release.run();
                         return;
                     }
                     busy.set(true);
-                    handler.post(() -> {
+                    boolean posted = handler.post(() -> {
                         try {
                             onPreviewFrame(nv21, width, height, rotationDegrees, frontFacing,
                                     start);
                         } finally {
                             busy.set(false);
+                            release.run();
                         }
                     });
+                    if (!posted) {
+                        // The thread has quit: analysis stopped.
+                        busy.set(false);
+                        release.run();
+                    }
                 });
         if (!started) {
             thread.quit();
@@ -374,7 +394,7 @@ final class FramingAnalysis {
         return true;
     }
 
-    /** Looks at a preview callback's frame, which the callback lets this keep. */
+    /** Looks at a preview callback's frame, which the callback lets this read until it returns. */
     @WorkerThread
     private void onPreviewFrame(@NonNull byte[] nv21, int width, int height,
             int rotationDegrees, boolean frontFacing, long start) {

@@ -36,7 +36,10 @@ public abstract interface class com/xlythe/compose/camera/CameraController {
 	public abstract fun focus (Landroid/graphics/Rect;Landroid/graphics/Rect;)V
 	public fun getLogLut (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun getState ()Lcom/xlythe/compose/camera/CameraState;
+	public fun getVideoSize (Lcom/xlythe/compose/camera/Quality;)Landroid/util/Size;
 	public fun hasCamera (Lcom/xlythe/compose/camera/LensFacing;)Z
+	public fun isLensSwitchWhileRecordingSupported ()Z
+	public fun isRecordingInsetSupported (Lcom/xlythe/compose/camera/CameraController;)Z
 	public fun pauseRecording ()V
 	public fun recordVideo (Ljava/io/File;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun recordVideo$default (Lcom/xlythe/compose/camera/CameraController;Ljava/io/File;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -45,6 +48,7 @@ public abstract interface class com/xlythe/compose/camera/CameraController {
 	public fun resumeRecording ()V
 	public abstract fun setFaceDetectionListener (Lkotlin/jvm/functions/Function2;)Z
 	public fun setKeyHoldAction (Lcom/xlythe/compose/camera/KeyHoldAction;)V
+	public fun setRecordingInset (Lcom/xlythe/compose/camera/CameraController;Landroid/graphics/RectF;)V
 	public fun setSubjectTrackingListener (Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;)V
 	public static synthetic fun setSubjectTrackingListener$default (Lcom/xlythe/compose/camera/CameraController;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;ILjava/lang/Object;)V
 	public fun setVolumeKeysEnabled (Z)V
@@ -96,12 +100,16 @@ public final class com/xlythe/compose/camera/CameraController$DefaultImpls {
 	public static fun exitTextRecognizer (Lcom/xlythe/compose/camera/CameraController;)V
 	public static fun getLogLut (Lcom/xlythe/compose/camera/CameraController;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun getState (Lcom/xlythe/compose/camera/CameraController;)Lcom/xlythe/compose/camera/CameraState;
+	public static fun getVideoSize (Lcom/xlythe/compose/camera/CameraController;Lcom/xlythe/compose/camera/Quality;)Landroid/util/Size;
 	public static fun hasCamera (Lcom/xlythe/compose/camera/CameraController;Lcom/xlythe/compose/camera/LensFacing;)Z
+	public static fun isLensSwitchWhileRecordingSupported (Lcom/xlythe/compose/camera/CameraController;)Z
+	public static fun isRecordingInsetSupported (Lcom/xlythe/compose/camera/CameraController;Lcom/xlythe/compose/camera/CameraController;)Z
 	public static fun pauseRecording (Lcom/xlythe/compose/camera/CameraController;)V
 	public static fun recordVideo (Lcom/xlythe/compose/camera/CameraController;Ljava/io/File;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun recordVideo$default (Lcom/xlythe/compose/camera/CameraController;Ljava/io/File;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun resumeRecording (Lcom/xlythe/compose/camera/CameraController;)V
 	public static fun setKeyHoldAction (Lcom/xlythe/compose/camera/CameraController;Lcom/xlythe/compose/camera/KeyHoldAction;)V
+	public static fun setRecordingInset (Lcom/xlythe/compose/camera/CameraController;Lcom/xlythe/compose/camera/CameraController;Landroid/graphics/RectF;)V
 	public static fun setSubjectTrackingListener (Lcom/xlythe/compose/camera/CameraController;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;)V
 	public static synthetic fun setSubjectTrackingListener$default (Lcom/xlythe/compose/camera/CameraController;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;ILjava/lang/Object;)V
 	public static fun setVolumeKeysEnabled (Lcom/xlythe/compose/camera/CameraController;Z)V
@@ -134,7 +142,8 @@ public final class com/xlythe/compose/camera/CameraKt {
 	public static final synthetic fun Camera (Landroidx/compose/ui/Modifier;Lcom/xlythe/compose/camera/Quality;Lcom/xlythe/compose/camera/Flash;Lcom/xlythe/compose/camera/LensFacing;ZLjava/util/Set;Ljava/lang/Long;Ljava/lang/Long;ZZZLjava/lang/Float;ZIZLcom/xlythe/compose/camera/ColorSpace;Lcom/xlythe/compose/camera/PictureFormat;Lcom/xlythe/compose/camera/DynamicRange;Lcom/xlythe/compose/camera/Extension;IZZZIIZIZZLcom/xlythe/view/camera/gl/FrameRenderer;Lcom/xlythe/view/camera/gl/CameraTextureProvider;Landroidx/compose/runtime/MutableState;Landroidx/compose/runtime/MutableState;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;IIIIIII)V
 	public static final fun Camera (Landroidx/compose/ui/Modifier;Lcom/xlythe/compose/camera/Quality;Lcom/xlythe/compose/camera/Flash;Lcom/xlythe/compose/camera/LensFacing;ZLjava/util/Set;Ljava/lang/Long;Ljava/lang/Long;ZZZLjava/lang/Float;ZIZLcom/xlythe/compose/camera/ColorSpace;Lcom/xlythe/compose/camera/PictureFormat;Lcom/xlythe/compose/camera/DynamicRange;Lcom/xlythe/compose/camera/Extension;IZZZIIZIZZZLcom/xlythe/view/camera/gl/FrameRenderer;Lcom/xlythe/view/camera/gl/CameraTextureProvider;Landroidx/compose/runtime/MutableState;Landroidx/compose/runtime/MutableState;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;IIIIIII)V
 	public static final synthetic fun Camera (Landroidx/compose/ui/Modifier;Lcom/xlythe/compose/camera/Quality;Lcom/xlythe/compose/camera/Flash;Lcom/xlythe/compose/camera/LensFacing;ZLjava/util/Set;Ljava/lang/Long;Ljava/lang/Long;ZZZLjava/lang/Float;ZIZLcom/xlythe/compose/camera/ColorSpace;Lcom/xlythe/compose/camera/PictureFormat;Lcom/xlythe/compose/camera/DynamicRange;Lcom/xlythe/compose/camera/Extension;IZZZIZIZZLcom/xlythe/view/camera/gl/FrameRenderer;Lcom/xlythe/view/camera/gl/CameraTextureProvider;Landroidx/compose/runtime/MutableState;Landroidx/compose/runtime/MutableState;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;IIIIIII)V
-	public static final fun Camera (Lcom/xlythe/compose/camera/CameraSettings;Lcom/xlythe/compose/camera/CameraController;Landroidx/compose/ui/Modifier;Lcom/xlythe/view/camera/gl/FrameRenderer;Lcom/xlythe/view/camera/gl/CameraTextureProvider;Lcom/xlythe/view/camera/AudioProcessor;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;IIII)V
+	public static final fun Camera (Lcom/xlythe/compose/camera/CameraSettings;Lcom/xlythe/compose/camera/CameraController;Landroidx/compose/ui/Modifier;Lcom/xlythe/view/camera/gl/FrameRenderer;Lcom/xlythe/view/camera/gl/CameraTextureProvider;Lcom/xlythe/view/camera/AudioProcessor;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;IIII)V
+	public static final synthetic fun Camera (Lcom/xlythe/compose/camera/CameraSettings;Lcom/xlythe/compose/camera/CameraController;Landroidx/compose/ui/Modifier;Lcom/xlythe/view/camera/gl/FrameRenderer;Lcom/xlythe/view/camera/gl/CameraTextureProvider;Lcom/xlythe/view/camera/AudioProcessor;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;IIII)V
 }
 
 public final class com/xlythe/compose/camera/CameraSettings {
@@ -1097,6 +1106,7 @@ public class com/xlythe/view/camera/CameraView : android/widget/FrameLayout {
 	public fun getVideoBitRate ()I
 	public fun getVideoCodec ()Lcom/xlythe/view/camera/CameraView$VideoCodec;
 	public fun getVideoFrameRate ()I
+	public fun getVideoSize (Lcom/xlythe/view/camera/CameraView$Quality;)Landroid/util/Size;
 	public fun getVoice ()I
 	public fun getWhiteBalance ()Lcom/xlythe/view/camera/CameraView$WhiteBalance;
 	public fun getZoomLevel ()I
@@ -1131,6 +1141,7 @@ public class com/xlythe/view/camera/CameraView : android/widget/FrameLayout {
 	public fun isImageConfirmationEnabled ()Z
 	public fun isImageConfirmationPending ()Z
 	public fun isInAr ()Z
+	public fun isLensSwitchWhileRecordingSupported ()Z
 	public fun isLevelEnabled ()Z
 	public fun isLocationTaggingEnabled ()Z
 	public fun isLowLightBoostEnabled ()Z
@@ -1147,6 +1158,7 @@ public class com/xlythe/view/camera/CameraView : android/widget/FrameLayout {
 	public fun isPinchToZoomEnabled ()Z
 	public fun isRecognizingText ()Z
 	public fun isRecording ()Z
+	public fun isRecordingInsetSupported (Lcom/xlythe/view/camera/CameraView;)Z
 	public fun isRecordingPauseSupported ()Z
 	public fun isRecordingPaused ()Z
 	public fun isReplacingBackground ()Z
@@ -1252,6 +1264,7 @@ public class com/xlythe/view/camera/CameraView : android/widget/FrameLayout {
 	public fun setPinchToZoomEnabled (Z)V
 	public fun setPitch (F)V
 	public fun setQuality (Lcom/xlythe/view/camera/CameraView$Quality;)V
+	public fun setRecordingInset (Lcom/xlythe/view/camera/CameraView;Landroid/graphics/RectF;)V
 	public fun setSharpening (Lcom/xlythe/view/camera/CameraView$ProcessingLevel;)V
 	public fun setShutterSound (I)V
 	public fun setShutterSoundEnabled (Z)V
@@ -1440,8 +1453,10 @@ public abstract interface class com/xlythe/view/camera/CameraView$OnCameraReadin
 
 public abstract interface class com/xlythe/view/camera/CameraView$OnCameraStateChangedListener {
 	public abstract fun onCameraClosed ()V
+	public fun onCameraError (Lcom/xlythe/view/camera/CameraError;)V
 	public abstract fun onCameraOpened ()V
 	public fun onCamerasChanged ()V
+	public fun onPreviewStarted ()V
 }
 
 public abstract interface class com/xlythe/view/camera/CameraView$OnCaptureResultListener {
@@ -1743,6 +1758,7 @@ public abstract class com/xlythe/view/camera/ICameraModule {
 	protected final fun applyBlurFallback ()V
 	protected fun attachSurface (Lcom/xlythe/view/camera/stream/VideoRecorder$SurfaceProvider;)V
 	protected fun bestStabilizationMode ()Lcom/xlythe/view/camera/CameraView$StabilizationMode;
+	public fun canPreviewBesideRecording (Lcom/xlythe/view/camera/CameraView$LensFacing;)Z
 	public fun canStreamWith (Lcom/xlythe/view/camera/CameraView$LensFacing;)Z
 	public abstract fun close ()V
 	protected fun detachSurface (Lcom/xlythe/view/camera/stream/VideoRecorder$SurfaceProvider;)V
@@ -1806,6 +1822,7 @@ public abstract class com/xlythe/view/camera/ICameraModule {
 	public fun getSurfaceTexture ()Landroid/graphics/SurfaceTexture;
 	protected fun getTransform (Landroid/graphics/Matrix;)Landroid/graphics/Matrix;
 	public fun getVerticalFieldOfView ()F
+	public fun getVideoSize (Lcom/xlythe/view/camera/CameraView$Quality;)Landroid/util/Size;
 	public fun getView ()Lcom/xlythe/view/camera/CameraView;
 	public fun getWhiteBalance ()Lcom/xlythe/view/camera/CameraView$WhiteBalance;
 	public fun getWidth ()I
@@ -1833,6 +1850,7 @@ public abstract class com/xlythe/view/camera/ICameraModule {
 	public fun isFrameEffectSupported ()Z
 	public fun isFrontVideoMirrored ()Z
 	public fun isHdrPreviewSupported ()Z
+	public fun isLensSwitchWhileRecordingSupported ()Z
 	public fun isLowLightBoostEnabled ()Z
 	public fun isLowLightBoostSupported ()Z
 	public fun isManualFocusSupported ()Z

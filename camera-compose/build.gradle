@@ -10,10 +10,27 @@ plugins {
     // The version the other modules ask for. The compiler plugin it adds is still 2.2.10's.
     id 'org.jetbrains.kotlin.plugin.compose' version '2.3.21'
     id 'org.jetbrains.compose' version '1.10.3'
+    id 'maven-publish'
+    id 'signing'
+    id 'com.gradleup.nmcp'
+}
+
+Properties localProperties = new Properties()
+File localPropertiesFile = rootProject.file('local.properties')
+if (localPropertiesFile.exists()) {
+    localProperties.load(localPropertiesFile.newDataInputStream())
 }
 
 // The Compose API that every platform shares, published apart from camera-view, whose Android-only
 // Compose API stays as it is. Its Android target is built on camera-view.
+
+// camera-view's group, which lint takes as this library's too, so that the hooks camera-view keeps
+// to its library group are this module's to use.
+group = providers.gradleProperty('bintray.groupId').get()
+// camera-view's version: the two are released together, and the Android target depends on the
+// camera-view of the same release.
+version = providers.gradleProperty('bintray.libraryVersion').get()
+
 kotlin {
     // A declaration is public only when it says so, so the shared API holds only what was meant
     // to be in it.
@@ -28,6 +45,10 @@ kotlin {
         }
         withHostTestBuilder {}.configure {
             includeAndroidResources = true
+        }
+        // The bridge on a real camera: each of camera-view's backends, on a device or emulator.
+        withDeviceTestBuilder {}.configure {
+            instrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
         }
     }
     // Device and simulator, on Apple silicon: Compose Multiplatform has no x86_64 Apple targets.
@@ -48,14 +69,19 @@ kotlin {
     sourceSets {
         commonMain {
             dependencies {
+                // Files on every platform, for the media the module writes and reads. Its types
+                // stay inside the module: no public signature names one.
+                implementation 'com.squareup.okio:okio:3.18.2'
                 // An exact version, unlike camera-view's floors: a Compose Multiplatform release
                 // states the Kotlin it needs on iOS, and a newer one would need a newer Kotlin than
-                // the build's.
-                implementation 'org.jetbrains.compose.runtime:runtime:1.10.3'
-                implementation 'org.jetbrains.compose.foundation:foundation:1.10.3'
+                // the build's. Part of the API, since the public signatures name Compose's types,
+                // so an app compiles against them without naming them itself.
+                api 'org.jetbrains.compose.runtime:runtime:1.10.3'
+                api 'org.jetbrains.compose.foundation:foundation:1.10.3'
                 // The version Compose Multiplatform 1.10.3 already brings, named because this
-                // module's own code uses it.
-                implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0'
+                // module's own code uses it, and part of the API for the StateFlows a session
+                // reports through.
+                api 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0'
             }
         }
         commonTest {
@@ -76,6 +102,18 @@ kotlin {
                 implementation 'androidx.test.ext:junit:1.3.0'
                 // The activity the tests compose into.
                 implementation 'androidx.compose.ui:ui-test-manifest:1.10.5'
+                // A camera service that refuses an open as another app's camera would, as
+                // camera-view's own tests stand one in.
+                implementation 'org.mockito:mockito-core:5.24.0'
+            }
+        }
+        androidDeviceTest {
+            dependencies {
+                // The instrumentation runner, ActivityScenario and the JUnit4 runner on a device.
+                implementation 'androidx.test:runner:1.7.0'
+                implementation 'androidx.test:core:1.7.0'
+                implementation 'androidx.test.ext:junit:1.3.0'
+                implementation 'org.jetbrains.kotlin:kotlin-test'
             }
         }
         desktopMain {
@@ -93,6 +131,13 @@ kotlin {
             }
         }
     }
+}
+
+// Compose Multiplatform 1.10.3 gives the device tests' resource copy no destination when the
+// Android target comes from the multiplatform library plugin, and the build refuses the task. This
+// module has no Compose resources, so the copy has nothing to put there.
+tasks.matching { it.name == 'copyAndroidDeviceTestComposeResourcesToAndroidAssets' }.configureEach {
+    outputDirectory.set(layout.buildDirectory.dir('generated/compose/androidDeviceTestAssets'))
 }
 
 tasks.named('desktopTest') {
@@ -116,4 +161,86 @@ tasks.named('desktopTest') {
             environment 'DISPLAY', display.get()
         }
     }
+}
+
+publishing {
+    // The Kotlin plugin makes a publication for each target, and kotlinMultiplatform for the
+    // Gradle module that sends a consumer to its platform's. Each takes the same POM, and a javadoc
+    // jar of its own, which Maven Central asks of every artifact. It's empty, as other Kotlin
+    // Multiplatform libraries' are: the sources jar beside it holds the KDoc.
+    publications.withType(MavenPublication).configureEach { publication ->
+        artifact(tasks.register("${publication.name}JavadocJar", Jar) {
+            archiveClassifier = 'javadoc'
+            archiveAppendix = publication.name
+        })
+        pom {
+            name = providers.gradleProperty('bintray.composeLibraryName')
+            description = providers.gradleProperty('bintray.composeLibraryDescription')
+            url = providers.gradleProperty('bintray.siteUrl')
+            licenses {
+                license {
+                    name = providers.gradleProperty('bintray.licenseName')
+                    url = providers.gradleProperty('bintray.licenseUrl')
+                }
+            }
+            developers {
+                developer {
+                    id = providers.gradleProperty('bintray.developerId')
+                    name = providers.gradleProperty('bintray.developerName')
+                    email = providers.gradleProperty('bintray.developerEmail')
+                }
+            }
+            scm {
+                connection = providers.gradleProperty('bintray.gitUrl')
+                developerConnection = providers.gradleProperty('bintray.gitUrl')
+                url = providers.gradleProperty('bintray.siteUrl')
+            }
+        }
+    }
+}
+
+nmcp {
+    publishAllPublicationsToCentralPortal {
+        username = localProperties.getProperty("bintray.username")
+        password = localProperties.getProperty("bintray.password")
+        publishingType = "AUTOMATIC"
+    }
+}
+
+// Only macOS builds the iOS targets, yet every host writes the Gradle module that names them, so a
+// release from another host would send iOS apps to artifacts it never made. There the release
+// leaves this module out, says so, and goes ahead with the others; this one is released from a Mac.
+def releasesHere = System.getProperty('os.name').startsWith('Mac')
+if (releasesHere) {
+    tasks.named("publish") {
+        dependsOn("nmcpPublishAllPublicationsToCentralPortal")
+    }
+} else {
+    // publish otherwise builds and signs each publication into nmcp's staging repository first.
+    afterEvaluate {
+        tasks.named("publish") {
+            setDependsOn([])
+        }
+    }
+    tasks.matching { it.name.startsWith('nmcp') }.configureEach {
+        enabled = false
+    }
+    def releaseTasks = ['publish', 'nmcpPublishAllPublicationsToCentralPortal']
+            .collect { "${project.path}:${it}".toString() }
+    gradle.taskGraph.whenReady { graph ->
+        if (releaseTasks.any { graph.hasTask(it) }) {
+            logger.warn("Skipping camera-compose's Maven Central release on " +
+                    "${System.getProperty('os.name')}: release it from macOS, the one host that " +
+                    "builds its iOS targets, with gradle :camera-compose:publish.")
+        }
+    }
+}
+
+signing {
+    useInMemoryPgpKeys(
+            localProperties.getProperty("signing.keyId"),
+            localProperties.getProperty("signing.key"),
+            localProperties.getProperty("signing.password"),
+    )
+    sign publishing.publications
 }

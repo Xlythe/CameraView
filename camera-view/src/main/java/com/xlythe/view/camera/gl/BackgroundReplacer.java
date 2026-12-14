@@ -733,15 +733,9 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
             return;
         }
         mUploadedMask = mask;
-        byte[] alpha = mask.toAlpha();
-        ByteBuffer buffer = ByteBuffer.allocateDirect(alpha.length);
-        buffer.put(alpha).position(0);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mMaskTexture);
-        // One channel, because a mask is coverage and nothing else. ALPHA rather than LUMINANCE
-        // so the shader can read it as .a without a swizzle that ES 2.0 does not have.
-        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_ALPHA, mask.getWidth(),
-                mask.getHeight(), 0, GLES20.GL_ALPHA, GLES20.GL_UNSIGNED_BYTE, buffer);
+        MaskTexture.upload(mask);
         mMaskWidth = mask.getWidth();
         mMaskHeight = mask.getHeight();
         mMaskMirrored = mask.isMirrored();

@@ -13,6 +13,7 @@ and what each platform is to support.
 - [The viewfinder](#the-viewfinder)
 - [Desktop cameras](#desktop-cameras)
 - [The Compose API today](#the-compose-api-today)
+- [Media in and out](#media-in-and-out)
 - [Capability matrix](#capability-matrix)
 
 
@@ -75,6 +76,59 @@ read: 1.11 needs Kotlin 2.3 for iOS, and 1.13 needs 2.4. A newer Compose Multipl
 newer Kotlin on the root classpath, which recompiles camera-view and raises the Kotlin its users
 need.
 
+### Publishing
+The module publishes as Kotlin Multiplatform libraries do. `com.xlythe:camera-compose` holds the
+Gradle module metadata that sends each app to its platform's artifact: `camera-compose-android`
+(an AAR), `camera-compose-desktop` (a jar), and `camera-compose-iosarm64` and
+`camera-compose-iossimulatorarm64` (klibs). Each has a sources jar, an empty javadoc jar and the
+library's POM. An app names `com.xlythe:camera-compose` alone, from a multiplatform source set or
+a plain Android or JVM build, and Gradle picks the artifact. It is released with camera-view at the
+same version, and its Android artifact depends on that camera-view, so an Android app's min SDK is
+the one camera-view's dependencies set: 24, for CameraX. Compose's runtime and foundation and
+kotlinx.coroutines are API dependencies, since the public signatures name their types.
+
+Only macOS builds the iOS artifacts, but every host writes the module metadata that names them,
+so camera-compose goes to Maven Central only from a Mac. A release takes two runs, each from a
+checkout with the owner's own `local.properties`, which holds the signing keys and the Central
+Portal token:
+
+```sh
+# On any host: camera-view, and camera-view-jxl where it builds. Off macOS, camera-compose is
+# skipped with a warning that says so.
+gradle publish
+# On a Mac, at the same commit: camera-compose for every target.
+gradle :camera-compose:publish
+```
+
+Releasing camera-compose therefore needs a Mac whose checkout has that `local.properties`. Setting
+one up, and when, is the owner's call; the build never copies the file or its keys anywhere.
+
+`consumer-fixture` is an app for each platform that depends on the published coordinates and
+nothing else, with the library resolved from Maven Local alone:
+
+- `android`, a plain Android app;
+- `desktop`, a plain JVM app, with a test that composes its screen off screen until the platform
+  answers the session's open and saves a picture of it;
+- `ios`, an Xcode project whose build phase runs the module's
+  `embedAndSignAppleFrameworkForXcode`, the integration Compose Multiplatform's own project
+  template uses. It needs no CocoaPods or Swift package, and Gradle resolves the library as it
+  does for the other two.
+
+It is its own Gradle build. To publish unsigned into a repository of your own and build the apps
+against it:
+
+```sh
+gradle --init-script consumer-fixture/publish-locally.gradle -Pcameraview.localVersion=0.0.0-local \
+    -Dmaven.repo.local="$PWD/build/m2" :camera-view:publishToMavenLocal :camera-compose:publishToMavenLocal
+gradle -p consumer-fixture -Pcameraview.version=0.0.0-local -Dmaven.repo.local="$PWD/build/m2" \
+    :android:assembleDebug :desktop:test
+```
+
+On a Mac, the iOS app builds with `xcodebuild` in `consumer-fixture/ios/xcode`, given
+`CAMERAVIEW_VERSION` and `MAVEN_REPO_LOCAL` as build settings, and `GRADLE` when Gradle isn't on
+Xcode's path. CI's multiplatform job publishes
+and builds the Android and desktop apps this way on each change.
+
 ### The desktop media runtime
 On macOS, Windows and Linux, the camera captures, converts, encodes and muxes through
 [GStreamer](https://gstreamer.freedesktop.org) 1.x, which the module calls through JNA. GStreamer
@@ -93,10 +147,12 @@ It looks for the runtime in these places, in order:
 then only that folder is looked at. When nothing usable is found, the error lists every place
 looked and what to install.
 
-Recording uses the OS's own encoders where it has them: Media Foundation's H.264 and AAC on
+Recording uses the OS's own encoders where it has them: Media Foundation's H.264, HEVC and AAC on
 Windows, and VideoToolbox and AudioToolbox on macOS. Linux has none, so it uses OpenH264 and
-FFmpeg's AAC encoder from gst-plugins-bad and gst-libav. GPL plugins such as x264enc are never
-picked.
+FFmpeg's AAC encoder from gst-plugins-bad and gst-libav, and VA-API's encoders where the GPU has
+them, which HEVC on Linux needs. GPL plugins such as x264enc are never picked. A machine without
+an encoder reports the format as unsupported, and names the plugin or package that provides it.
+Pictures are JPEG and PNG, through GStreamer's libjpeg and libpng plugins.
 
 What a bundled runtime needs, with sizes measured on GStreamer 1.28.9's own builds:
 
@@ -115,6 +171,12 @@ What a bundled runtime needs, with sizes measured on GStreamer 1.28.9's own buil
 - **Plugins:** coreelements, app, videoconvertscale, audioconvert, audioresample, isomp4,
   audioparsers and videoparsersbad, plus each OS's capture and encoder plugins: mediafoundation and
   wasapi2 on Windows, applemedia and osxaudio on macOS.
+- **For pictures, and to turn and crop:** the jpeg, png, videofilter and videocrop plugins, with
+  libjpeg and libpng. They add 6 files: 1.3 MB on Windows arm64, 1.4 MB on macOS arm64 and 1.6 MB
+  on macOS x86_64.
+- **On Windows, to convert and turn frames on the GPU:** the d3d11 plugin, with GStreamer's dxva
+  and codecs libraries: 3 files, 2.2 MB on arm64. Without them, frames are converted in software,
+  which on an ARM64 machine takes longer than a 1080p frame lasts.
 - **The plugin scanner:** `libexec/gstreamer-1.0/gst-plugin-scanner`.
 
 GStreamer's Windows libraries also import the Visual C++ runtime: `vcruntime140.dll` and
@@ -175,6 +237,35 @@ It also fails a camera that leaves the system's list or loses its permission, an
 `Unavailable` without the microphone permission. A fake provider in `commonTest` holds every
 platform to that.
 
+### On iOS
+
+The cameras are AVFoundation's (#607). A group of lenses that works as one camera, as an iPhone's
+back lenses do, is one camera, with its lenses on the shared zoom scale, and none of its lenses is
+listed again. A camera plugged into an iPad, or an iPhone used through Continuity Camera, is
+`EXTERNAL`: it's listed as it arrives, and an open one fails as `Disconnected` as it goes. A
+camera's formats are its frame sizes, each with every frame rate range AVFoundation lists at it.
+
+Each open camera runs a capture session of its own, configured, started and stopped on one serial
+queue. The system's interruptions pass through as `Interrupted`, for `BACKGROUND`,
+`IN_USE_BY_ANOTHER_APP`, `MULTITASKING` or `SYSTEM_PRESSURE`, or `OTHER` for a reason this library
+doesn't name, such as iOS 26's sensitive content mitigation. The camera streams again when the
+system gives it back. After the media services reset, a session that ran starts again once;
+any other runtime error fails it.
+
+An app needs `NSCameraUsageDescription` in its `Info.plist`, and `NSMicrophoneUsageDescription`
+once it records sound (#610): iOS stops an app that uses either without one. The app asks for
+access with `AVCaptureDevice.requestAccess(for:)`; until the user answers, the camera permission
+is `REQUESTABLE`. The system's prompt takes the app out of the active state and back, and the
+session hears the answer then.
+
+AVFoundation's preview layer draws an open camera's frames (#608), hosted in the viewfinder
+through Compose's UIKit interop, behind the overlay, and placed where the shared transform puts
+the frames. AVFoundation turns them upright as the interface stands, and mirrors a front camera's
+alone; a camera plugged in from outside doesn't turn with the device, so it stays as it comes.
+How the frames lie is read back from where AVFoundation maps the frame's corners on the layer, so
+a tap the overlay maps to the frame is the point AVFoundation's own mapping gives. The first
+viewfinder showing a camera hosts its layer, and the next takes it over as the first leaves.
+
 
 The viewfinder
 --------------
@@ -203,9 +294,25 @@ camera-view; captures (#604) take the same rule, so they show what the preview d
 and 48 turns, the Android host tests hold camera-view to those numbers, and every target holds
 the shared math to them.
 
-A platform whose provider hasn't landed yet (#605, #607) lists no cameras, so opening one fails
-with `NotFound`. The desktop provider below becomes the desktop's default once the platform hook
-from #605 lands; until then it's built but not reached.
+`rememberCameraSession()` opens the platform's own cameras: camera-view's on Android,
+AVFoundation's on iOS, and on the desktop the ones GStreamer's device monitor lists. A desktop
+without a camera, or without the [desktop runtime](#desktop-runtime), lists none, so opening one
+fails with `NotFound`; nothing stands in for a camera. Each session has a provider of its own,
+which follows the system's cameras while the call stays in the composition.
+
+### On Android
+
+The cameras are camera-view's own (#605). One `CameraView`, with whichever backend the app chose
+through `CameraView.setDefaultBackend`, lists a camera for each way a camera faces (`BACK`,
+`FRONT`, `EXTERNAL`), opens it, and streams its frames through that backend's own surface and
+matrix. The viewfinder moves them from camera-view's centre crop to its own placement, so the
+default placement shows exactly what camera-view shows. A camera lists its format and lenses once
+it has opened, since camera-view picks its stream itself.
+
+Android runs a camera only into a surface on screen, so an open waits for a `Viewfinder`, and a
+session whose viewfinder leaves is `Interrupted(NOT_SHOWN)` until one shows it again. While the
+app is stopped it's `Interrupted(BACKGROUND)`, with the camera free for other apps. The module's
+manifest declares the camera permission.
 
 
 Desktop cameras
@@ -303,6 +410,33 @@ Android-only overload beside the shared one.
 | Editing | `Bitmap`, `Canvas` and `BitmapRegionDecoder`; `MediaMetadataRetriever` for a video's frames |
 | Streaming | `MediaCodec` and `AudioRecord`, into `VideoStream`'s input streams |
 | Permissions | Runtime permissions, per API level |
+
+
+Media in and out
+----------------
+How pictures and videos are written and read, in `commonMain` (#602):
+
+- **Destinations.** `MediaDestination` is `File(path)`, `Memory`, `Temporary`, `Stream(sink)` or
+  `Library`. The app owns what's written, except a `Temporary` file, which the library deletes when
+  the `Media` it returns is closed. A file is written beside its path and moved into place, so the
+  path never holds a partial file.
+- **Sources.** `MediaSource` is `File(path)`, `Memory(bytes)`, `Stream(chunks)` or
+  `Library(reference)`. A `LibraryReference` is the platform's own name for an item: a content URI,
+  a Photos local identifier, or a path.
+- **What it is.** `Media` carries its `MimeType` and its `MediaOrientation`: EXIF's eight
+  orientations, each a clockwise rotation and a mirror.
+- **Seeking.** A stream can't be sought. A muxer, which seeks back through its file, writes a
+  temporary file that's streamed afterwards; a reader that seeks gets a stream copied to a
+  temporary file first.
+- **Failures.** A failed or cancelled write deletes the files it made and adds nothing to the
+  library. Errors come out as a `MediaException`, whose `MediaFailure` is `StorageFull`,
+  `AccessDenied`, `NotFound`, `NotImplemented` or `IoError`. Progress is `MediaProgress`, in bytes.
+
+The internal `MediaIo` does all of this the same way on every platform, with Okio for files. Each
+platform adds its encoders and a `MediaLibrary`: MediaStore on Android (#606) and Photos on iOS
+(#609). On macOS, Windows and Linux the library is the user's Pictures and Videos folders, through
+the common `FolderLibrary`, given the folders and item names by the desktop target. Until a
+platform has its library, a write to `Library` fails with `NotImplemented`.
 
 
 Capability matrix

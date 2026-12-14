@@ -1,17 +1,22 @@
 package com.xlythe.view.camera.legacy;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.hardware.Camera;
 import android.location.Location;
 import android.os.AsyncTask;
+import android.os.Build;
 import android.util.Log;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.CameraErrors;
+import com.xlythe.view.camera.DrawnPictures;
 import com.xlythe.view.camera.Exif;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.ExifNoRoomException;
@@ -21,6 +26,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.xlythe.view.camera.ICameraModule.TAG;
 
@@ -73,6 +79,17 @@ class LegacyPictureListener implements Camera.PictureCallback {
 
     // The quality a cut picture is encoded again at, which is the one the caller asked for
     private final int mQuality;
+    /** What draws the picture as the preview shows it, or null to write the camera's own. */
+    @Nullable private final LegacyEffect mEffect;
+    /** Whether this picture still holds {@link #mEffect} running for it. */
+    private final AtomicBoolean mHolding = new AtomicBoolean();
+    /** Whether the camera handed the picture over, after which it is written. Main thread. */
+    private boolean mTaken;
+    /**
+     * Whether the camera keeps its preview running through the picture, as it does during a
+     * recording, so it is not started again. Main thread.
+     */
+    private boolean mKeepsPreview;
 
     /** Saves a picture from takePicture, which the module shows for confirmation or fails. */
     LegacyPictureListener(File file, int orientation, boolean mirrored,
@@ -110,10 +127,63 @@ class LegacyPictureListener implements Camera.PictureCallback {
         mShapeWidth = shaped ? module.getWidth() : 0;
         mShapeHeight = shaped ? module.getHeight() : 0;
         mQuality = module.getPictureQuality();
+        mEffect = Build.VERSION.SDK_INT >= 21 ? module.getDrawingEffect() : null;
+        if (Build.VERSION.SDK_INT >= 21 && mEffect != null) {
+            mEffect.holdForPicture();
+            mHolding.set(true);
+        }
+    }
+
+    /**
+     * Says the camera keeps its preview running through this picture, as it does for a picture
+     * taken during a recording, so it is not started again once the picture is in.
+     */
+    @MainThread
+    void keepPreview() {
+        mKeepsPreview = true;
+    }
+
+    /** Lets the renderer go for a picture the camera will never hand over. */
+    @MainThread
+    void abandon() {
+        if (!mTaken) {
+            releaseEffect();
+        }
+    }
+
+    /** Lets go of this picture's hold on the renderer, once. */
+    @AnyThread
+    private void releaseEffect() {
+        if (Build.VERSION.SDK_INT >= 21 && mEffect != null && mHolding.getAndSet(false)) {
+            mEffect.releasePicture();
+        }
+    }
+
+    /**
+     * Draws the picture on disk through the renderer and writes the drawing over it, upright,
+     * with the picture's Exif.
+     */
+    @RequiresApi(21)
+    @WorkerThread
+    private void writeDrawn(@NonNull LegacyEffect effect) throws IOException {
+        Bitmap drawn;
+        try {
+            drawn = effect.drawPicture(mFile, mOrientation, mIsReversed);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted drawing the picture", e);
+        } catch (RuntimeException | OutOfMemoryError e) {
+            throw new IOException("Failed to draw the picture through the renderer", e);
+        }
+        if (!DrawnPictures.write(mModule.getContext(), drawn, mFile, mQuality, mExifParameters,
+                mModule.getLocation())) {
+            throw new IOException("Failed to write the drawn picture");
+        }
     }
 
     @Override
     public void onPictureTaken(final byte[] data, final Camera camera) {
+        mTaken = true;
         new AsyncTask<Void, Void, Boolean>() {
             /** Why the picture could not be written, read on the main thread once it is done. */
             @Nullable
@@ -131,6 +201,19 @@ class LegacyPictureListener implements Camera.PictureCallback {
                 }
                 // Cut once it is on disk, where the camera's Exif can be copied onto the cut.
                 cropToShape();
+                if (Build.VERSION.SDK_INT >= 21 && mEffect != null) {
+                    // Drawn as the preview shows it, so it is written upright and needs no turn.
+                    try {
+                        writeDrawn(mEffect);
+                    } catch (IOException e) {
+                        Log.e(TAG, "Failed to draw the picture", e);
+                        mError = e;
+                        return false;
+                    } finally {
+                        releaseEffect();
+                    }
+                    return true;
+                }
                 try {
                     Exif exif = new Exif(mFile);
                     exif.attachTimestamp();
@@ -168,14 +251,15 @@ class LegacyPictureListener implements Camera.PictureCallback {
                 }
             }
         }.executeOnExecutor(mExecutor);
-        boolean restarted;
-        try {
-            camera.startPreview();
-            restarted = true;
-        } catch (RuntimeException e) {
-            // The camera was released while the picture was on its way back.
-            Log.w(TAG, "Failed to restart the preview", e);
-            restarted = false;
+        boolean restarted = true;
+        if (!mKeepsPreview) {
+            try {
+                camera.startPreview();
+            } catch (RuntimeException e) {
+                // The camera was released while the picture was on its way back.
+                Log.w(TAG, "Failed to restart the preview", e);
+                restarted = false;
+            }
         }
         mCallback.onPreviewRestarted(restarted);
     }

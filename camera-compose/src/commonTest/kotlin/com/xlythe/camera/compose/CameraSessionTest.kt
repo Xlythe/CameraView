@@ -320,6 +320,29 @@ class CameraSessionTest {
     }
 
     @Test
+    fun aCameraStoppedForAnUnnamedReasonIsInterruptedAndComesBack() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val camera = openNow(session, provider, BACK)
+        val open = session.state.value
+
+        provider.opens.single().callback.onInterrupted(InterruptionReason.OTHER)
+        runCurrent()
+
+        val interrupted = assertIs<CameraSessionState.Interrupted>(session.state.value)
+        assertEquals(InterruptionReason.OTHER, interrupted.reason)
+        assertEquals(
+            Capability.Unavailable(UnavailableReason.Interrupted(InterruptionReason.OTHER)),
+            interrupted.capabilities.photo)
+        assertEquals(0, camera.closes, "an interrupted camera stays open")
+
+        provider.opens.single().callback.onInterruptionEnded()
+        runCurrent()
+
+        assertEquals(open, session.state.value)
+    }
+
+    @Test
     fun anInterruptionAsTheCameraOpensShowsOnceItHasOpened() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
@@ -532,5 +555,59 @@ class CameraSessionTest {
         session.close()
         runCurrent()
         assertEquals(1, cameras.last().closes)
+    }
+
+    /**
+     * A platform that opens a camera only once its preview is on screen, as Android's CameraView
+     * does, has the preview shown from the start of the open, and taken away the moment the open
+     * is given up, before the platform is told.
+     */
+    @Test
+    fun aPreviewNeededToOpenIsShownFromTheStartAndGoesWithTheOpen() = runTest {
+        val provider = FakeCameraProvider()
+        val preview = FakePreview(null)
+        provider.pendingPreview = preview
+        val session = sessionOn(provider)
+
+        launch { session.open(BACK.id) }
+        runCurrent()
+        assertEquals(CameraSessionState.Opening(BACK), session.state.value)
+        assertEquals(preview, session.preview.value, "shown while the camera opens")
+
+        session.close()
+        runCurrent()
+        assertEquals(null, session.preview.value)
+        assertEquals(1, provider.opens.single().cancels)
+
+        val reopened = async { session.open(BACK.id) }
+        runCurrent()
+        provider.opens.last().succeed(preview = preview)
+        runCurrent()
+        assertIs<CameraSessionState.Open>(reopened.getCompleted())
+        assertEquals(preview, session.preview.value, "and while it streams")
+    }
+
+    /**
+     * What the platform learns of a camera as it opens, such as Android's lenses, reaches the
+     * open state, whichever of the two the platform reports first.
+     */
+    @Test
+    fun whatThePlatformLearnsOfTheOpenCameraReachesTheState() = runTest {
+        val listed = BACK.copy(lenses = listOf(CameraLens(1f)))
+        val learned = BACK
+        val provider = FakeCameraProvider(cameras = listOf(listed, FRONT))
+        val session = sessionOn(provider)
+
+        val result = async { session.open(BACK.id) }
+        runCurrent()
+        provider.cameraList.value = listOf(learned, FRONT)
+        provider.opens.single().succeed()
+        runCurrent()
+        assertEquals(learned, assertIs<CameraSessionState.Open>(result.getCompleted()).camera)
+
+        val later = learned.copy(lenses = listOf(CameraLens(0.6f), CameraLens(1f)))
+        provider.cameraList.value = listOf(later, FRONT)
+        runCurrent()
+        assertEquals(later, assertIs<CameraSessionState.Open>(session.state.value).camera)
     }
 }
