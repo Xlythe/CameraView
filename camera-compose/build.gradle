@@ -48,16 +48,23 @@ kotlin {
     sourceSets {
         commonMain {
             dependencies {
+                // Files on every platform, for the media the module writes and reads. Its types
+                // stay inside the module: no public signature names one.
+                implementation 'com.squareup.okio:okio:3.18.2'
                 // An exact version, unlike camera-view's floors: a Compose Multiplatform release
                 // states the Kotlin it needs on iOS, and a newer one would need a newer Kotlin than
                 // the build's.
                 implementation 'org.jetbrains.compose.runtime:runtime:1.10.3'
                 implementation 'org.jetbrains.compose.foundation:foundation:1.10.3'
+                // The version Compose Multiplatform 1.10.3 already brings, named because this
+                // module's own code uses it.
+                implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0'
             }
         }
         commonTest {
             dependencies {
                 implementation 'org.jetbrains.kotlin:kotlin-test'
+                implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0'
                 implementation 'org.jetbrains.compose.ui:ui-test:1.10.3'
             }
         }
@@ -74,11 +81,28 @@ kotlin {
                 implementation 'androidx.compose.ui:ui-test-manifest:1.10.5'
             }
         }
+        desktopMain {
+            dependencies {
+                // Binds the desktop media runtime, GStreamer, which is a C library. JNA's one jar
+                // carries its native part for every desktop OS and architecture, and it works on
+                // the JDK 17 that Compose desktop apps may run on. Licensed Apache 2.0 or LGPL 2.1.
+                implementation 'net.java.dev.jna:jna:5.19.1'
+            }
+        }
         desktopTest {
             dependencies {
                 // Skia's native library for the machine running the tests.
                 implementation compose.desktop.currentOs
             }
         }
+    }
+}
+
+tasks.named('desktopTest') {
+    // A GStreamer runtime unpacked outside the places apps look, such as on a test machine, is
+    // named with -Pcameraview.gstreamer.root=<folder>.
+    def gstreamerRoot = providers.gradleProperty('cameraview.gstreamer.root')
+    if (gstreamerRoot.isPresent()) {
+        systemProperty 'com.xlythe.camera.gstreamer.root', gstreamerRoot.get()
     }
 }
