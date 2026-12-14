@@ -129,10 +129,11 @@ final class LegacyCallbackBuffers {
     /** Gives a buffer back to the camera on its own thread, if it still takes buffers back. */
     @AnyThread
     private void giveBack(@NonNull byte[] buffer) {
+        Runnable giveBack = () -> giveBackNow(buffer);
         if (Looper.myLooper() == mHandler.getLooper()) {
-            giveBackNow(buffer);
+            giveBack.run();
         } else {
-            mHandler.post(() -> giveBackNow(buffer));
+            mHandler.post(giveBack);
         }
     }
 
