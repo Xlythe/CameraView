@@ -1046,7 +1046,7 @@ class CameraComposableTest {
         compose.setContent {
             Camera(frameRenderer = renderer, controller = controller, state = state)
         }
-        compose.waitForIdle()
+        awaitOpen()
         val camera = requireNotNull(controller.value)
 
         assertFalse("no segmentation model here",
@@ -1072,7 +1072,7 @@ class CameraComposableTest {
         val renderer = FrameRenderer { false }
         val controller = mutableStateOf<CameraController?>(null)
         compose.setContent { Camera(frameRenderer = renderer, controller = controller) }
-        compose.waitForIdle()
+        awaitOpen()
         val camera = requireNotNull(controller.value)
         val mask = FaceMask(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888))
 
@@ -1349,6 +1349,17 @@ class CameraComposableTest {
             ShadowLooper.idleMainLooper(FRAME_MILLIS, TimeUnit.MILLISECONDS)
             recompose()
         }
+    }
+
+    /**
+     * Waits for the camera to open, for a test that goes on to use it. A renderer the update
+     * block sets while the camera's first session is still being configured has that session
+     * rebuilt, and the one it replaces lets go on a thread of its own, so the camera can still be
+     * opening once the main looper is idle.
+     */
+    private fun awaitOpen() {
+        awaitUntil { requireCameraView().isOpen }
+        assertTrue("the camera should open", requireCameraView().isOpen)
     }
 
     /** Runs the main looper until [done], for work that finishes on a thread of its own. */
