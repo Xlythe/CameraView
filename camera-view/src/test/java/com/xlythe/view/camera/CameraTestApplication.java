@@ -2,6 +2,8 @@ package com.xlythe.view.camera;
 
 import android.app.Application;
 
+import com.xlythe.view.camera.legacy.LegacyCameraCloser;
+
 /**
  * The application every Robolectric test here runs in, named in robolectric.properties.
  *
@@ -10,9 +12,10 @@ import android.app.Application;
  * camera went. So the process-wide record of open cameras starts afresh with each test, as it
  * does with each process.</p>
  *
- * <p>Sounds load, and text clients are built, on a thread of their own in an app. Here they run
- * on the test's thread, as they ran before they moved, so that a test hears each sound as it
- * plays and nothing lands in the next test. Their own tests hold them back to show they wait.</p>
+ * <p>Sounds load, text clients are built, and old-API cameras are released on a thread of their
+ * own in an app. Here they run on the test's thread, as they ran before they moved, so that a
+ * test hears each sound as it plays, finds each camera released as it closes, and nothing lands
+ * in the next test. Their own tests hold them back to show they wait.</p>
  */
 public class CameraTestApplication extends Application {
     @Override
@@ -21,5 +24,6 @@ public class CameraTestApplication extends Application {
         OpenCameras.resetForTesting();
         CameraSounds.setLoader(Runnable::run);
         TextClient.setBuilder(Runnable::run);
+        LegacyCameraCloser.setReleaser(Runnable::run);
     }
 }
