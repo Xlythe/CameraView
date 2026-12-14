@@ -88,8 +88,9 @@ the one camera-view's dependencies set: 24, for CameraX. Compose's runtime and f
 kotlinx.coroutines are API dependencies, since the public signatures name their types.
 
 Only macOS builds the iOS artifacts, but every host writes the module metadata that names them,
-so camera-compose goes to Maven Central only from a Mac. A release takes two runs, each with the
-signing keys and Central Portal token in `local.properties`:
+so camera-compose goes to Maven Central only from a Mac. A release takes two runs, each from a
+checkout with the owner's own `local.properties`, which holds the signing keys and the Central
+Portal token:
 
 ```sh
 # On any host: camera-view, and camera-view-jxl where it builds. Off macOS, camera-compose is
@@ -98,6 +99,9 @@ gradle publish
 # On a Mac, at the same commit: camera-compose for every target.
 gradle :camera-compose:publish
 ```
+
+Releasing camera-compose therefore needs a Mac whose checkout has that `local.properties`. Setting
+one up, and when, is the owner's call; the build never copies the file or its keys anywhere.
 
 `consumer-fixture` is an app for each platform that depends on the published coordinates and
 nothing else, with the library resolved from Maven Local alone:
