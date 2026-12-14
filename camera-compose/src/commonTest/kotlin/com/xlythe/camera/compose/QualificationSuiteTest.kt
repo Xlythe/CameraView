@@ -1,0 +1,318 @@
+package com.xlythe.camera.compose
+
+import com.xlythe.camera.compose.FakeCameraProvider.Companion.BACK
+import com.xlythe.camera.compose.FakeCameraProvider.Companion.FRONT
+import com.xlythe.camera.compose.FakeCameraProvider.Companion.PHONE_CAPABILITIES
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlin.time.ComparableTimeMark
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.DurationUnit
+import kotlin.time.TimeSource
+
+/**
+ * The qualification suite itself, on a scripted machine whose cameras answer at once and whose
+ * frames, interruptions and costs follow the test's clock, so every figure is known in advance.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class QualificationSuiteTest {
+    @Test
+    fun aMachineWhoseCamerasBehavePassesEveryCheck() = runTest {
+        val report = qualify(Machine(listOf(BACK, FRONT)))
+
+        assertTrue(report.passed, report.toJson())
+        assertEquals(ALL_CHECKS, report.checks.map { it.name })
+        assertTrue(report.checks.all { it.status == CheckStatus.PASSED }, report.toJson())
+        assertEquals(emptyList(), report.needsRealCamera)
+        // Each open answers at once and shows its first frame a frame later.
+        assertEquals(FRAME.millis, report.measured("open-close", "firstFrameMillisWorst"))
+        assertEquals(0.0, report.measured("open-close", "openMillisWorst"))
+        assertEquals(30.0, report.measured("frame-rate", "previewFps"), 0.5)
+        assertEquals(0.25, report.measured("resources", "cpuWhilePreviewing"), 0.01)
+        assertEquals(0.0, report.measured("resources", "memoryGrowthPerCycle"))
+    }
+
+    @Test
+    fun aTestPatternsReportSaysWhatOnlyACameraCanShow() = runTest {
+        val report = qualify(Machine(listOf(BACK, FRONT), source = QualificationSource.TEST_PATTERN))
+
+        assertTrue(report.passed, report.toJson())
+        assertEquals(
+            listOf("discovery", "open-close", "switching", "interruption", "frame-rate", "resources"),
+            report.needsRealCamera.map { it.substringBefore(':') })
+    }
+
+    @Test
+    fun aMachineWithNoCameraSkipsWhatNeedsOneAndFindsNoneThere() = runTest {
+        val report = qualify(Machine(emptyList()))
+
+        assertTrue(report.passed, report.toJson())
+        assertEquals(CheckStatus.PASSED, report.check("absent-camera").status)
+        assertEquals(
+            listOf("open-close", "switching", "interruption", "frame-rate", "resources"),
+            report.checks.filter { it.status == CheckStatus.SKIPPED }.map { it.name })
+        assertEquals("no camera is listed", report.check("open-close").reason)
+        assertTrue(report.needsRealCamera.first().startsWith("discovery: "))
+    }
+
+    @Test
+    fun withoutThePermissionAnAbsentCameraIsRefusedForIt() = runTest {
+        val report = qualify(Machine(listOf(BACK), permission = PermissionStatus.REQUESTABLE))
+
+        assertTrue(report.passed, report.toJson())
+        assertEquals(CheckStatus.PASSED, report.check("absent-camera").status)
+        assertEquals("the camera permission is REQUESTABLE", report.check("open-close").reason)
+    }
+
+    @Test
+    fun oneCameraSkipsSwitching() = runTest {
+        val report = qualify(Machine(listOf(BACK)))
+
+        assertEquals(CheckStatus.SKIPPED, report.check("switching").status)
+        assertEquals("only one camera is listed", report.check("switching").reason)
+    }
+
+    @Test
+    fun aCameraThatNeverAnswersFailsEachCycle() = runTest {
+        val report = qualify(Machine(listOf(BACK), answers = false), cycles = 2)
+
+        assertFalse(report.passed)
+        val openClose = report.check("open-close")
+        assertEquals(CheckStatus.FAILED, openClose.status)
+        assertEquals(
+            listOf("cycle 1: the open of 0 didn't answer", "cycle 2: the open of 0 didn't answer"),
+            openClose.problems)
+    }
+
+    @Test
+    fun aSlowFirstFrameFailsItsBudget() = runTest {
+        val report = qualify(Machine(listOf(BACK, FRONT), firstFrame = 3.seconds))
+
+        val openClose = report.check("open-close")
+        assertEquals(CheckStatus.FAILED, openClose.status)
+        assertEquals(
+            listOf("firstFrameMillisWorst was 3000.0 ms, over its budget of at most 1500.0 ms"),
+            openClose.problems)
+    }
+
+    @Test
+    fun aLeakFailsTheResourceCeiling() = runTest {
+        val report = qualify(Machine(listOf(BACK, FRONT), leakPerSample = 8L * 1024 * 1024))
+
+        val resources = report.check("resources")
+        assertEquals(CheckStatus.FAILED, resources.status)
+        assertTrue(resources.problems.single().startsWith("memoryGrowthPerCycle was 8.0 MB"))
+    }
+
+    @Test
+    fun anInterruptionForTheWrongReasonFails() = runTest {
+        val report = qualify(Machine(listOf(BACK), reason = InterruptionReason.IN_USE_BY_ANOTHER_APP))
+
+        val interruption = report.check("interruption")
+        assertEquals(CheckStatus.FAILED, interruption.status)
+        assertEquals(
+            "round 1: interrupted for IN_USE_BY_ANOTHER_APP, not BACKGROUND",
+            interruption.problems.first())
+    }
+
+    @Test
+    fun framesLostByTheCamerasOwnCountFailTheFrameRate() = runTest {
+        // One frame shown for every two the camera made, at its full rate.
+        val report = qualify(Machine(listOf(BACK, FRONT), framePeriod = FRAME * 2, madePerShown = 2))
+
+        val frameRate = report.check("frame-rate")
+        assertEquals(CheckStatus.FAILED, frameRate.status)
+        assertEquals(50.0, report.measured("frame-rate", "framesShown"), 1.0)
+        assertEquals(30.0, report.measured("frame-rate", "sourceFps"), 0.5)
+        assertTrue(frameRate.problems.single().startsWith("framesShown was "), frameRate.problems.toString())
+    }
+
+    @Test
+    fun aCameraSlowedByTheDarkIsObservedNotFailed() = runTest {
+        // Every frame shown, but the camera makes only 15 a second.
+        val report = qualify(Machine(listOf(BACK, FRONT), framePeriod = FRAME * 2, madePerShown = 1))
+
+        val frameRate = report.check("frame-rate")
+        assertEquals(CheckStatus.PASSED, frameRate.status, report.toJson())
+        assertEquals(100.0, report.measured("frame-rate", "framesShown"), 1.0)
+        assertEquals(15.0, report.measured("frame-rate", "sourceFps"), 0.5)
+        assertTrue(frameRate.observations.single().startsWith("The camera made 15.0 fps"), frameRate.observations.toString())
+    }
+
+    @Test
+    fun aCameraListingNoFormatBeforeItOpensLetsThePlatformChoose() = runTest {
+        val report = qualify(Machine(listOf(BACK.copy(formats = emptyList()), FRONT)))
+
+        val discovery = report.check("discovery")
+        assertEquals(CheckStatus.PASSED, discovery.status)
+        assertEquals(1.0, report.measured("discovery", "camerasListingFormats"))
+        assertEquals(
+            listOf("0 lists no format before it opens, so the platform chooses its stream"),
+            discovery.observations)
+    }
+
+    @Test
+    fun theReportIsJson() {
+        assertEquals(
+            """{"a":"say \"hi\"\n","b":[1,2.5,null,true],"c":{"d":0.33}}""",
+            json(linkedMapOf("a" to "say \"hi\"\n", "b" to listOf(1, 2.5, null, true), "c" to mapOf("d" to 1.0 / 3))))
+    }
+
+    /** Runs the suite on [machine], with fewer cycles than a real run, on the test's clock. */
+    private suspend fun TestScope.qualify(machine: Machine, cycles: Int = 3): QualificationReport {
+        machine.session = CameraSession(machine, backgroundScope)
+        machine.clock = testScheduler.timeSource
+        runCurrent()
+        val config = QualificationConfig(openCloseCycles = cycles, switches = 2, interruptions = 2)
+        return QualificationSuite(machine, config, clock = testScheduler.timeSource).run()
+    }
+
+    /** The scripted machine: its provider and its host at once. */
+    private class Machine(
+        cameras: List<CameraInfo>,
+        /** Where the camera permission stands. */
+        permission: PermissionStatus = PermissionStatus.GRANTED,
+        override val source: QualificationSource = QualificationSource.CAMERA,
+        /** Whether an open answers; it never does where false. */
+        private val answers: Boolean = true,
+        /** How long after counting starts the first frame comes. */
+        private val firstFrame: Duration = FRAME,
+        /** How long between the frames shown. */
+        private val framePeriod: Duration = FRAME,
+        /**
+         * How many frames the camera makes for each one shown, by timestamps the platform shows,
+         * or null where it shows none.
+         */
+        private val madePerShown: Int? = null,
+        /** How much memory each sample finds more than the last. */
+        private val leakPerSample: Long = 0,
+        /** The reason the platform gives for an interruption. */
+        private val reason: InterruptionReason = InterruptionReason.BACKGROUND,
+    ) : CameraProvider, QualificationHost {
+        /** The listed cameras. */
+        private val listed = MutableStateFlow(cameras)
+
+        /** Where each permission stands. */
+        private val permissions = mapOf(
+            Permission.CAMERA to MutableStateFlow(permission),
+            Permission.MICROPHONE to MutableStateFlow(PermissionStatus.GRANTED),
+        )
+
+        /** Where the open camera's reports go. */
+        private var open: CameraCallback? = null
+
+        /** How many samples have been taken. */
+        private var samples = 0L
+
+        /** The test's clock, which frames and CPU time follow. */
+        lateinit var clock: TimeSource.WithComparableMarks
+
+        /** When the run started, on [clock]. */
+        private val started: ComparableTimeMark by lazy { clock.markNow() }
+
+        override lateinit var session: CameraSession
+
+        override val cameras: StateFlow<List<CameraInfo>> = listed
+
+        override fun permissionStatus(permission: Permission): StateFlow<PermissionStatus> =
+            permissions.getValue(permission)
+
+        override fun open(camera: CameraInfo, format: CameraFormat?, callback: CameraCallback): PendingOpen {
+            open = callback
+            if (answers) {
+                val streamed = format ?: camera.formats.firstOrNull() ?: FRONT.formats.first()
+                callback.onOpened(OpenedCamera { }, streamed, PHONE_CAPABILITIES)
+            }
+            return PendingOpen { }
+        }
+
+        override val platform = "test"
+
+        override val machine = mapOf("model" to "scripted")
+
+        override fun countFrames(clock: TimeSource.WithComparableMarks): FrameCount {
+            val start = clock.markNow()
+            return object : FrameCount {
+                override val frames: Long
+                    get() {
+                        val elapsed = start.elapsedNow() - firstFrame
+                        return if (elapsed.isNegative()) 0 else elapsed.inWholeMicroseconds / framePeriod.inWholeMicroseconds + 1
+                    }
+
+                override val first: ComparableTimeMark?
+                    get() = if (frames > 0) start + firstFrame else null
+
+                override val made: Long?
+                    get() = madePerShown?.let { frames * it }
+
+                override val sourceFps: Double?
+                    get() = madePerShown?.let { it / framePeriod.toDouble(DurationUnit.SECONDS) }
+
+                override fun stop() = Unit
+            }
+        }
+
+        override val noFrameCount = ""
+
+        override val interruption = object : InterruptionDriver {
+            override val expected = InterruptionReason.BACKGROUND
+
+            override suspend fun interrupt() {
+                open?.onInterrupted(reason)
+            }
+
+            override suspend fun end() {
+                open?.onInterruptionEnded()
+            }
+        }
+
+        override val noInterruption = ""
+
+        override val memoryMeasure = "scripted"
+
+        override val notes = emptyList<String>()
+
+        override fun collectGarbage() = Unit
+
+        override fun resources(): ResourceSample {
+            samples++
+            // A quarter of a core all along, and memory that grows only where the test leaks.
+            val cpu = started.elapsedNow().inWholeNanoseconds / 4
+            return ResourceSample(cpu, BASE_MEMORY + samples * leakPerSample)
+        }
+    }
+
+    private companion object {
+        /** Every check, in the order the suite runs them. */
+        val ALL_CHECKS = listOf(
+            "discovery", "absent-camera", "open-close", "switching", "interruption", "frame-rate",
+            "resources")
+
+        /** A frame's time at 30 frames a second, to the microsecond. */
+        val FRAME = 33_333.0.milliseconds / 1000
+
+        /** The scripted machine's memory before any leak. */
+        const val BASE_MEMORY = 100L * 1024 * 1024
+
+        /** This duration in milliseconds, as the report rounds it. */
+        val Duration.millis: Double
+            get() = format(toDouble(DurationUnit.MILLISECONDS)).toDouble()
+
+        /** The check named [name]. */
+        fun QualificationReport.check(name: String): CheckResult = checks.single { it.name == name }
+
+        /** The figure the check named [checkName] measured as [name], as the report rounds it. */
+        fun QualificationReport.measured(checkName: String, name: String): Double =
+            check(checkName).measurements.single { it.name == name }.value.let { format(it).toDouble() }
+    }
+}
