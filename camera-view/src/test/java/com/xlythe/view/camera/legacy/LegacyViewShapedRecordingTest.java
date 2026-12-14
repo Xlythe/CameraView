@@ -11,6 +11,7 @@ import android.hardware.Camera;
 import android.media.CamcorderProfile;
 import android.media.MediaRecorder;
 import android.os.Build;
+import android.util.Size;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -131,6 +132,30 @@ public class LegacyViewShapedRecordingTest {
         cameraView.release();
         ShadowCamera.clearCameraInfo();
         ReflectionHelpers.setStaticField(Build.class, "HARDWARE", mHardware);
+    }
+
+    /** The size the module says the quality records at is the size of the view's shape. */
+    @Test
+    public void theSizeSaidIsTheSizeRecorded() throws Exception {
+        listVideoSizes(BACK, TALL_PHONE_VIDEO_SIZES);
+
+        String recorded = record();
+
+        assertEquals("2400x1080", recorded);
+        assertEquals(recorded, said());
+    }
+
+    /** Where GL cuts a recording to the view, the size said is the cut. */
+    @Test
+    public void whereGlCutsARecordingTheSizeSaidIsTheCut() throws Exception {
+        ReflectionHelpers.setField(module, "mGlUnavailable", false);
+        listVideoSizes(BACK, null);
+        listPreviewSizes(BACK, 1920, 1080, 2400, 1080, 1280, 720);
+
+        String recorded = record();
+
+        assertEquals("1920x864", recorded);
+        assertEquals(recorded, said());
     }
 
     /** A recording through a tall view, held upright, is the view's shape on the back camera. */
@@ -362,6 +387,13 @@ public class LegacyViewShapedRecordingTest {
         module.stopRecording();
         ShadowLooper.shadowMainLooper().idle();
         return size;
+    }
+
+    /** What the open module says its quality records at. */
+    @NonNull
+    private String said() {
+        Size size = module.getVideoSize(module.getQuality());
+        return size.getWidth() + "x" + size.getHeight();
     }
 
     private static void addCamera(int id, int facing, int orientation) {

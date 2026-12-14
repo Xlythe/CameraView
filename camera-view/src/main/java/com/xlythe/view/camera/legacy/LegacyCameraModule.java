@@ -1761,18 +1761,19 @@ public class LegacyCameraModule extends ICameraModule {
         return chooseProfile(getQuality());
     }
 
-    /** The profile's size, or the camera's size of the shape asked for, as a recording sets. */
+    /**
+     * The size a recording at the quality is set to, as {@link #startRecording} sets it: the
+     * camera's own size, cut to the view's shape where GL runs and it hasn't that shape, since
+     * such a recording is drawn through GL.
+     */
     @Override
     @MainThread
     @RequiresApi(21)
     @Nullable
     public Size getVideoSize(@NonNull CameraView.Quality quality) {
-        CamcorderProfile profile = chooseProfile(quality);
-        List<Point> videoSizes = outputRatio() > 0 ? listedVideoSizes() : null;
-        Point shaped = videoSizes == null ? null
-                : shapedVideoSize(videoSizes, profile.videoFrameWidth, profile.videoFrameHeight);
-        return shaped == null ? new Size(profile.videoFrameWidth, profile.videoFrameHeight)
-                : new Size(shaped.x, shaped.y);
+        Point size = cameraRecordingSize(chooseProfile(quality));
+        Point cut = isFrameEffectSupported() ? viewShapedRecording(size) : null;
+        return cut != null ? new Size(cut.x, cut.y) : new Size(size.x, size.y);
     }
 
     /**
