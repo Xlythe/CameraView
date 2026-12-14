@@ -237,6 +237,11 @@ The desktop's `CameraProvider`, in `desktopMain` (#612 to #615), runs on the
   included, is `DENIED`: the portal keeps it, and asking again shows no dialog until the user
   changes it in their settings. Once the portal says yes, its PipeWire connection lists the
   cameras the user let the app use. A sandbox given the device nodes themselves needs no portal.
+  A camera streaming when its permission stops being `GRANTED` stops, and its session fails with
+  `PermissionDenied`. In a sandbox, the permission store says at once where the sandbox lets the
+  app hear it. Flatpak's doesn't by default, so the portal is also asked every couple of seconds,
+  without a dialog, whether it still says yes. Where it doesn't, the status is `REQUESTABLE`,
+  since a refusal and a reset look alike from there, and asking again tells them apart.
 - **Capabilities and failures.** Capture, sound, zoom and exposure are `NotImplemented` (#616 to
   #618). A camera another app holds is `InUse` as it opens and `Interrupted` while it streams,
   until it's free again; one that's unplugged is `Disconnected`; a refusal is `PermissionDenied`,

@@ -7,6 +7,7 @@ import com.xlythe.camera.compose.media.DesktopPlatform
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -133,6 +134,26 @@ class DesktopSystemTest {
             remotes++
             return PIPEWIRE_FD
         }
+
+        /** Whether the portal still says yes, as the test sets it; null where it can't be asked. */
+        @Volatile
+        var allowed: Boolean? = true
+
+        /** The app whose answer is followed, once a watch starts. */
+        @Volatile
+        var watchedApp: String? = null
+
+        /** Takes the user's changed answer, while a watch runs. */
+        @Volatile
+        var watcher: ((PermissionStatus) -> Unit)? = null
+
+        override fun stillAllowed(): Boolean? = allowed
+
+        override fun watchPermission(appId: String, changed: (PermissionStatus) -> Unit): AutoCloseable {
+            watchedApp = appId
+            watcher = changed
+            return AutoCloseable { watcher = null }
+        }
     }
 
     /** A Flatpak's file system, with no device nodes shared. */
@@ -169,6 +190,73 @@ class DesktopSystemTest {
         val silent = LinuxSystem(sandbox(), portal = { FakeAccess(true, null) }) { null }
         runBlocking { silent.request(Permission.CAMERA) }
         assertEquals(PermissionStatus.REQUESTABLE, silent.permission(Permission.CAMERA))
+    }
+
+    @Test
+    fun aSandboxFollowsTheAnswerAsTheUserChangesItInTheirSettings() {
+        val access = FakeAccess(available = true, answer = PermissionStatus.GRANTED)
+        val linux = LinuxSystem(sandbox(), portal = { access }, portalCheckMillis = 60_000) { null }
+        runBlocking { linux.request(Permission.CAMERA) }
+        var changes = 0
+        val watch = linux.watchPermissions { changes++ }
+        assertEquals("com.example.Camera", access.watchedApp)
+
+        access.watcher!!(PermissionStatus.DENIED)
+        assertEquals(PermissionStatus.DENIED, linux.permission(Permission.CAMERA))
+        assertNull(linux.pipeWireRemote(), "no PipeWire once the yes is taken back")
+        // A reset record has the portal ask again.
+        access.watcher!!(PermissionStatus.REQUESTABLE)
+        assertEquals(PermissionStatus.REQUESTABLE, linux.permission(Permission.CAMERA))
+        access.watcher!!(PermissionStatus.GRANTED)
+        assertEquals(PermissionStatus.GRANTED, linux.permission(Permission.CAMERA))
+        assertEquals(3, changes)
+
+        watch.close()
+        assertNull(access.watcher)
+    }
+
+    @Test
+    fun aSandboxThatCantHearTheStoreStillFindsTheYesTakenBack() {
+        val access = FakeAccess(available = true, answer = PermissionStatus.GRANTED)
+        val linux = LinuxSystem(sandbox(), portal = { access }, portalCheckMillis = 20) { null }
+        val changes = AtomicInteger()
+        linux.watchPermissions { changes.incrementAndGet() }.use {
+            // Nothing to check before the portal has said yes.
+            access.allowed = false
+            Thread.sleep(100)
+            assertEquals(0, changes.get())
+            access.allowed = true
+            runBlocking { linux.request(Permission.CAMERA) }
+
+            // A portal that can't be asked isn't a refusal.
+            access.allowed = null
+            Thread.sleep(100)
+            assertEquals(PermissionStatus.GRANTED, linux.permission(Permission.CAMERA))
+
+            // A refusal and a reset look the same from here; asking again tells them apart.
+            access.allowed = false
+            DesktopCameraProviderTest.awaitTrue { changes.get() == 1 }
+            assertEquals(PermissionStatus.REQUESTABLE, linux.permission(Permission.CAMERA))
+            Thread.sleep(100)
+            assertEquals(1, changes.get(), "nothing more to check once the yes is gone")
+        }
+    }
+
+    @Test
+    fun aSnapIsKnownToThePortalByItsSnapName() {
+        val access = FakeAccess(available = true, answer = PermissionStatus.GRANTED)
+        val env = mapOf("SNAP" to "/snap/camera/7", "SNAP_INSTANCE_NAME" to "camera_beta")
+        val linux = LinuxSystem(tempDir(), portal = { access }) { env[it] }
+        linux.watchPermissions {}.close()
+        assertEquals("snap.camera_beta", access.watchedApp)
+    }
+
+    @Test
+    fun anAppOutsideASandboxWatchesNoPortal() {
+        var connected = false
+        val linux = LinuxSystem(tempDir(), portal = { connected = true; null }) { null }
+        linux.watchPermissions {}.close()
+        assertFalse(connected)
     }
 
     @Test
