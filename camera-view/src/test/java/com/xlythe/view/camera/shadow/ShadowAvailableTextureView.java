@@ -33,7 +33,11 @@ public class ShadowAvailableTextureView extends ShadowView {
 
     @RealObject private TextureView realTextureView;
 
+    /** The texture the view hands out, made the first time it is asked for. */
     @Nullable private SurfaceTexture mSurfaceTexture;
+
+    /** Who hears of the texture, as {@link TextureView#setSurfaceTextureListener} was given. */
+    @Nullable private TextureView.SurfaceTextureListener mListener;
 
     @Implementation
     protected boolean isAvailable() {
@@ -49,11 +53,28 @@ public class ShadowAvailableTextureView extends ShadowView {
     @Implementation
     protected void setSurfaceTextureListener(
             @Nullable TextureView.SurfaceTextureListener listener) {
+        mListener = listener;
         if (listener == null) {
             return;
         }
         SurfaceTexture texture = surfaceTexture();
         realTextureView.post(() -> listener.onSurfaceTextureAvailable(texture, width(), height()));
+    }
+
+    @Implementation
+    @Nullable
+    protected TextureView.SurfaceTextureListener getSurfaceTextureListener() {
+        return mListener;
+    }
+
+    /**
+     * Shows a frame, as the platform does when a producer queues one into the texture: the
+     * listener hears {@code onSurfaceTextureUpdated} on the main thread.
+     */
+    public void showFrame() {
+        if (mListener != null) {
+            mListener.onSurfaceTextureUpdated(surfaceTexture());
+        }
     }
 
     /** Reports the size the view was laid out at, or a plausible one if it never was. */

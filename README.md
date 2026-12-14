@@ -730,6 +730,14 @@ already implements this.
 ```java
 mCameraView.setOnCameraStateChangedListener(listener);
 ```
+onPreviewStarted says the preview's first frame is on screen, after each open and lens switch.
+onCameraError says the camera failed and the library stopped trying, with the CameraError a
+capture would get, such as CameraBusy while another app holds the camera.
+```java
+@Override public void onPreviewStarted() { mSpinner.setVisibility(View.GONE); }
+@Override public void onCameraError(CameraError error) { showRetry(error); }
+```
+In Compose, pass onPreviewStarted and onCameraError to Camera.
 
 ### Aspect ratio
 setAspectRatio(AspectRatio) sets the shape of pictures and recordings, apart from the preview,
