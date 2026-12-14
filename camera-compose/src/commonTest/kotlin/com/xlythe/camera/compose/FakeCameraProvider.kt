@@ -116,18 +116,26 @@ internal class FakeOpen(
         cancels++
     }
 
-    /** Opens the camera, handing the session a camera that counts its closes. */
+    /**
+     * Opens the camera, handing the session a camera that counts its closes and streams to
+     * [preview].
+     */
     fun succeed(
         format: CameraFormat = this.format ?: camera.formats.first(),
         capabilities: CameraCapabilities = FakeCameraProvider.PHONE_CAPABILITIES,
-    ): FakeOpenedCamera = FakeOpenedCamera().also { callback.onOpened(it, format, capabilities) }
+        preview: CameraPreview? = null,
+    ): FakeOpenedCamera =
+        FakeOpenedCamera(preview).also { callback.onOpened(it, format, capabilities) }
 
     /** Fails the open, or the open camera. */
     fun fail(failure: CameraFailure) = callback.onFailed(failure)
 }
 
 /** A camera the fake opened, which counts how often the session closes it. */
-internal class FakeOpenedCamera : OpenedCamera {
+internal class FakeOpenedCamera(
+    /** What it streams, or null for nothing. */
+    override val preview: CameraPreview? = null,
+) : OpenedCamera {
     /** How many times it was closed; exactly once is right. */
     var closes = 0
         private set

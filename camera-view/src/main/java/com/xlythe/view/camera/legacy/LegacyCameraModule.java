@@ -1877,9 +1877,9 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
-     * The size a recording at the quality is set to, as {@link #startRecording} sets it: the
-     * camera's own size, cut to the view's shape where GL runs and it hasn't that shape, since
-     * such a recording is drawn through GL.
+     * The camera's own size for a recording at the quality, as {@link #startRecording} chooses
+     * it. A recording drawn through GL is then cut to the view's shape, which this leaves out, as
+     * the other backends do: the size names the quality, and the cut follows the view.
      */
     @Override
     @MainThread
@@ -1887,8 +1887,7 @@ public class LegacyCameraModule extends ICameraModule {
     @Nullable
     public Size getVideoSize(@NonNull CameraView.Quality quality) {
         Point size = cameraRecordingSize(chooseProfile(quality));
-        Point cut = isFrameEffectSupported() ? viewShapedRecording(size) : null;
-        return cut != null ? new Size(cut.x, cut.y) : new Size(size.x, size.y);
+        return new Size(size.x, size.y);
     }
 
     /**

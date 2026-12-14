@@ -40,6 +40,13 @@ internal fun interface PendingOpen {
 internal fun interface OpenedCamera {
     /** Closes the camera and releases everything it holds. */
     fun close()
+
+    /**
+     * What the camera streams to a viewfinder, or null where the platform has nothing to show
+     * there, so a viewfinder stays empty. The session stops showing it before it closes the camera.
+     */
+    val preview: CameraPreview?
+        get() = null
 }
 
 /**
