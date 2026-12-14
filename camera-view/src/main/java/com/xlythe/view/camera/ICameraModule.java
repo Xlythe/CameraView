@@ -4138,6 +4138,19 @@ public abstract class ICameraModule {
     }
 
     /**
+     * Whether a {@link FrameStream} an app starts with these params gets this camera's frames.
+     * Every camera that hands out an analysis surface does; one whose own readers take its frames
+     * another way may still feed a stream, at a cost those readers have no need to pay.
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public boolean isFrameStreamSupported(@NonNull FrameStream.Params params) {
+        return isFrameAnalysisSupported();
+    }
+
+    /**
      * Whether this camera can follow a subject: it needs preview frames to find the subject in,
      * and an area it can be told to focus or meter on to keep the subject sharp and exposed.
      */

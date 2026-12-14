@@ -18,7 +18,8 @@ public final class FakeImage extends Image {
     private final int format;
     private final int width;
     private final int height;
-    private final long timestamp;
+    /** When the frame was taken, which a writer filling it sets. */
+    private long timestamp;
     private final Plane[] planes;
     private boolean closed;
 
@@ -244,6 +245,12 @@ public final class FakeImage extends Image {
     @Override
     public long getTimestamp() {
         return timestamp;
+    }
+
+    /** Stamps the frame, as an ImageWriter's caller does before queueing it. */
+    @Override
+    public void setTimestamp(long timestamp) {
+        this.timestamp = timestamp;
     }
 
     @Override
