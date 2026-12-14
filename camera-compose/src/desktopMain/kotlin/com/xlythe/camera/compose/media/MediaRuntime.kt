@@ -183,7 +183,8 @@ internal class MediaRuntime private constructor(
         private const val UTF_8 = "UTF-8"
 
         /** Strings as UTF-8, so paths outside ASCII survive a JVM whose default charset differs. */
-        private val OPTIONS = mapOf(Library.OPTION_STRING_ENCODING to UTF_8)
+        internal val LIBRARY_OPTIONS: Map<String, String> =
+            mapOf(Library.OPTION_STRING_ENCODING to UTF_8)
 
         /** Guards [loaded]. */
         private val lock = Any()
@@ -241,9 +242,9 @@ internal class MediaRuntime private constructor(
                 }
                 val libraries = try {
                     Triple(
-                        Native.load(files.gstreamer, GstLibrary::class.java, OPTIONS),
-                        Native.load(files.app, GstAppLibrary::class.java, OPTIONS),
-                        Native.load(files.glib, GLibLibrary::class.java, OPTIONS),
+                        Native.load(files.gstreamer, GstLibrary::class.java, LIBRARY_OPTIONS),
+                        Native.load(files.app, GstAppLibrary::class.java, LIBRARY_OPTIONS),
+                        Native.load(files.glib, GLibLibrary::class.java, LIBRARY_OPTIONS),
                     )
                 } catch (e: UnsatisfiedLinkError) {
                     kernel32?.SetDllDirectoryW(null)
@@ -299,7 +300,7 @@ internal class MediaRuntime private constructor(
         }
 
         /** The three libraries' files at [location], or null where a folder isn't supported. */
-        private fun libraryFiles(
+        internal fun libraryFiles(
             platform: DesktopPlatform,
             location: RuntimeLocation,
         ): LibraryFiles? =
@@ -370,7 +371,7 @@ internal class MediaRuntime private constructor(
     }
 
     /** The paths, or names for the dynamic linker, of the libraries the bridge binds. */
-    private class LibraryFiles(
+    internal class LibraryFiles(
         /** libgstreamer-1.0. */
         val gstreamer: String,
         /** libgstapp-1.0. */
