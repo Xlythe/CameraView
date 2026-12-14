@@ -1,5 +1,7 @@
 package com.xlythe.view.camera;
 
+import android.graphics.BitmapFactory;
+import android.graphics.Rect;
 import android.os.Build;
 import android.util.Log;
 
@@ -41,6 +43,19 @@ public final class HeifPictures {
     @VisibleForTesting
     @Nullable
     static Encoder sEncoder = Build.VERSION.SDK_INT >= 28 ? HeifEncoder::encodeJpeg : null;
+
+    /** Encodes part of a JPEG or a HEIF into a HEIF: a seam for the tests, as Encoder is. */
+    @VisibleForTesting
+    interface RegionEncoder {
+        void encode(@NonNull File picture, @NonNull Rect region, int quality, @NonNull File heif)
+                throws IOException;
+    }
+
+    /** The device's own region encoder, used outside the tests; null before API 28. */
+    @VisibleForTesting
+    @Nullable
+    static RegionEncoder sRegionEncoder =
+            Build.VERSION.SDK_INT >= 28 ? HeifEncoder::encodeRegion : null;
 
     /** Whether HEIF is supported, once asked, or null before. */
     @VisibleForTesting
@@ -131,18 +146,50 @@ public final class HeifPictures {
     @RequiresApi(28)
     @WorkerThread
     static boolean rewrite(@NonNull File file, int quality) {
+        return rewrite(file, quality, false);
+    }
+
+    /**
+     * {@link #rewrite(File, int)}, keeping only the picture's centre square when asked. A square
+     * is encoded straight from the stored pixels, a JPEG's or a HEIF the camera wrote, so it
+     * costs no second lossy generation; the centre square of the stored pixels is the centre
+     * square however the picture turns. A HEIF that is square already is left as it is.
+     *
+     * @param square whether to keep only the centre square
+     * @return whether the file is now a HEIF, of the shape asked for
+     */
+    @RequiresApi(28)
+    @WorkerThread
+    static boolean rewrite(@NonNull File file, int quality, boolean square) {
         Encoder encoder = sEncoder;
+        RegionEncoder regionEncoder = sRegionEncoder;
         File partial = new File(file.getPath() + PARTIAL_SUFFIX);
         try {
             int format = MediaTags.open(file).getFormat();
-            if (format == MediaTags.FORMAT_HEIF) {
+            if (format == MediaTags.FORMAT_HEIF && !square) {
                 return true;
             }
-            if (format != MediaTags.FORMAT_JPEG || encoder == null) {
+            if ((format != MediaTags.FORMAT_JPEG && format != MediaTags.FORMAT_HEIF)
+                    || (square ? regionEncoder == null : encoder == null)) {
                 Log.w(TAG, "Left " + file + " as it is: it isn't a JPEG this device can rewrite");
                 return false;
             }
-            encoder.encode(file, quality, partial);
+            if (square) {
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(file.getPath(), bounds);
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    throw new IOException("Cannot read picture dimensions");
+                }
+                if (format == MediaTags.FORMAT_HEIF && bounds.outWidth == bounds.outHeight) {
+                    return true;
+                }
+                regionEncoder.encode(file,
+                        SquareCrop.centreSquare(bounds.outWidth, bounds.outHeight), quality,
+                        partial);
+            } else {
+                encoder.encode(file, quality, partial);
+            }
             MediaTags heif = MediaTags.open(partial);
             if (!MediaTags.open(file).copyTo(heif)) {
                 Log.w(TAG, "Some of " + file + "'s tags couldn't be carried into its HEIF");
@@ -154,7 +201,7 @@ public final class HeifPictures {
             return true;
         } catch (IOException | RuntimeException | OutOfMemoryError e) {
             // OutOfMemoryError too: a picture too large to encode is still a picture.
-            Log.w(TAG, "Kept " + file + " as a JPEG", e);
+            Log.w(TAG, "Kept original picture " + file, e);
             if (partial.exists() && !partial.delete()) {
                 Log.w(TAG, "Unable to delete " + partial);
             }

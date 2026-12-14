@@ -30,12 +30,20 @@ final class CameraStateSinceBind {
         mOpeningSinceBind = stateAtBind != null && isOpeningWell(stateAtBind);
     }
 
-    /** Whether a state the camera reports is about the use cases bound now. */
+    /**
+     * Whether a state the camera reports is about the use cases bound now.
+     *
+     * <p>A camera another client holds is held now, whatever was bound when CameraX said so, so
+     * a busy camera always counts. It can't wait for the opening before it: CameraX posts its
+     * states to the main thread, and a refusal posted straight after the opening takes its place
+     * before the main thread hears of either.</p>
+     */
     boolean isAboutTheBind(@NonNull CameraState state) {
         if (!mOpeningSinceBind && state != mStateAtBind && isOpeningWell(state)) {
             mOpeningSinceBind = true;
         }
-        return mOpeningSinceBind;
+        CameraState.StateError error = state.getError();
+        return mOpeningSinceBind || (error != null && CameraXModule.isBusy(error));
     }
 
     private static boolean isOpeningWell(@NonNull CameraState state) {

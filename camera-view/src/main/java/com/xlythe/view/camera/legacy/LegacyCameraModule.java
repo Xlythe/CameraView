@@ -89,6 +89,12 @@ public class LegacyCameraModule extends ICameraModule {
     private static final double MIN_MATCHED_PIXEL_FRACTION = 0.5;
 
     /**
+     * The heights of the standard video qualities below 4K, tallest first. A recording of the
+     * view's shape keeps more lines than the one below its quality's.
+     */
+    private static final int[] STANDARD_LINES = {1080, 720, 480, 240};
+
+    /**
      * The slowest the preview may run, in frames per second times 1000 as the old API counts
      * them: frames no longer than 1/15 s, which a dim scene may still use to gather light.
      */
@@ -229,10 +235,10 @@ public class LegacyCameraModule extends ICameraModule {
     @Nullable private Burst mBurst;
 
     /**
-     * Whether a recording holds the camera to a steady frame rate, which its end lets go of.
-     * Main thread.
+     * The preview frame rate range from before the recording, which its end puts back, or null
+     * when none was read. Main thread.
      */
-    private boolean mHoldingFrameRate;
+    @Nullable private int[] mFpsRangeBeforeRecording;
 
     /**
      * Where the burst picture the camera is taking goes, or null between pictures. A camera that
@@ -322,6 +328,24 @@ public class LegacyCameraModule extends ICameraModule {
             mPreviewSize = chooseOptimalPreviewSize(parameters.getSupportedPreviewSizes(),
                     parameters.getSupportedPictureSizes(), getWidth(), getHeight(),
                     cameraOrientation % 180 != 0);
+            // The emulator's back camera crops each size differently, so its preview shows the
+            // part of the scene a recording of the view's shape holds only at the recording's own
+            // size.
+            if (matchesViewShape() && !isUsingFrontFacingCamera()
+                    && ("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))) {
+                CamcorderProfile profile = chooseProfile();
+                List<Camera.Size> videoSizes = parameters.getSupportedVideoSizes();
+                Point shaped = videoSizes == null ? null : viewShapedVideoSize(
+                        toPoints(videoSizes), profile.videoFrameWidth, profile.videoFrameHeight);
+                Point recorded = shaped != null ? shaped
+                        : new Point(profile.videoFrameWidth, profile.videoFrameHeight);
+                for (Camera.Size size : parameters.getSupportedPreviewSizes()) {
+                    if (size.width == recorded.x && size.height == recorded.y) {
+                        mPreviewSize = size;
+                        break;
+                    }
+                }
+            }
             parameters.setPreviewSize(getPreviewWidth(), getPreviewHeight());
             parameters.setPictureFormat(ImageFormat.JPEG);
             parameters.setJpegQuality(stillJpegQuality());
@@ -444,16 +468,34 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
+     * The sizes the open camera lists for recording, or null where it lists none and records at
+     * its preview's size.
+     */
+    @MainThread
+    @Nullable
+    private List<Point> ownVideoSizes() {
+        try {
+            List<Camera.Size> listed = mCamera.getParameters().getSupportedVideoSizes();
+            return listed == null ? null : toPoints(listed);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not say what sizes it records at", e);
+            return null;
+        }
+    }
+
+    /**
      * The size to record at for a ratio asked for: the largest of the camera's sizes of that
-     * shape that fits within the profile's, which is what its encoder was set up for. Null where
-     * no ratio was asked for, or none fits, and the profile's size stands.
+     * shape that fits within the profile's, which is what its encoder was set up for. Without a
+     * ratio, the view's shape where that is matched, as {@link #viewShapedVideoSize} picks it.
+     * Null where neither is asked for, or none fits, and the profile's size stands.
      */
     @VisibleForTesting
     @Nullable
     Point shapedVideoSize(@NonNull List<Point> sizes, int profileWidth, int profileHeight) {
         float ratio = outputRatio();
         if (ratio <= 0) {
-            return null;
+            return matchesViewShape()
+                    ? viewShapedVideoSize(sizes, profileWidth, profileHeight) : null;
         }
         int longSide = Math.max(profileWidth, profileHeight);
         int shortSide = Math.min(profileWidth, profileHeight);
@@ -463,6 +505,66 @@ public class LegacyCameraModule extends ICameraModule {
             int sizeShort = Math.min(size.x, size.y);
             if (sizeLong > longSide || sizeShort > shortSide
                     || Math.abs((float) sizeLong / sizeShort - ratio) >= 0.01f) {
+                continue;
+            }
+            if (best == null || area(size) > area(best)) {
+                best = size;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * The size to record at for the view's shape. The camera feeds the recorder itself, so
+     * nothing cuts its frames to the view as the other backends do, and the camera has to write
+     * that shape: the largest size it lists in the shape the camera sees the view in, at the
+     * quality's resolution, and within the camera's largest profile, which its encoder takes. The
+     * quality's resolution is no more lines than its profile and more than the next standard
+     * height down, so a 4K recording never drops to 1080 lines for its shape, nor a 720p one to
+     * 480. Null where the profile's size has that shape already, or the camera lists no such
+     * size, and the profile's size stands.
+     */
+    @VisibleForTesting
+    @MainThread
+    @Nullable
+    Point viewShapedVideoSize(@NonNull List<Point> sizes, int profileWidth, int profileHeight) {
+        int width = getWidth();
+        int height = getHeight();
+        if (width <= 0 || height <= 0 || profileWidth <= 0 || profileHeight <= 0) {
+            return null;
+        }
+        if (getRelativeCameraOrientation(false /* isPreview */) % 180 != 0) {
+            // A quarter turn, so the camera sees the view lying on its side.
+            int upright = width;
+            width = height;
+            height = upright;
+        }
+        float shape = (float) width / height;
+        // Within 0.01, as a ratio asked for is matched.
+        if (Math.abs((float) profileWidth / profileHeight - shape) < 0.01f) {
+            return null;
+        }
+        int lines = Math.min(profileWidth, profileHeight);
+        int longest = Math.max(profileWidth, profileHeight);
+        int fewerLines = 0;
+        for (int standard : STANDARD_LINES) {
+            if (standard < lines) {
+                fewerLines = standard;
+                break;
+            }
+        }
+        int camera = getActiveCamera();
+        if (camera != INVALID_CAMERA_ID
+                && CamcorderProfile.hasProfile(camera, CamcorderProfile.QUALITY_HIGH)) {
+            CamcorderProfile high = CamcorderProfile.get(camera, CamcorderProfile.QUALITY_HIGH);
+            longest = Math.max(longest, Math.max(high.videoFrameWidth, high.videoFrameHeight));
+        }
+        Point best = null;
+        for (Point size : sizes) {
+            int sizeLines = Math.min(size.x, size.y);
+            if (size.y <= 0 || Math.abs((float) size.x / size.y - shape) >= 0.01f
+                    || sizeLines > lines || sizeLines <= fewerLines
+                    || Math.max(size.x, size.y) > longest) {
                 continue;
             }
             if (best == null || area(size) > area(best)) {
@@ -721,6 +823,53 @@ public class LegacyCameraModule extends ICameraModule {
             return floored;
         }
         return floored ? min < thanMin : min > thanMin;
+    }
+
+    /**
+     * The camera's preview frame rate range, or null for a camera that will not say.
+     */
+    @MainThread
+    @Nullable
+    private static int[] previewFpsRangeOf(@NonNull Camera camera) {
+        try {
+            int[] range = new int[2];
+            camera.getParameters().getPreviewFpsRange(range);
+            // A camera without a range leaves both bounds at 0.
+            return range[Camera.Parameters.PREVIEW_FPS_MAX_INDEX] > 0 ? range : null;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not give its preview frame rate range", e);
+            return null;
+        }
+    }
+
+    /**
+     * The fixed preview frame rate range a recording holds when no rate was asked for: 30 fps,
+     * or else the fastest fixed range the camera lists below it. The range MediaRecorder leaves
+     * would let a dim scene slow the recording to its floor, where Camera2's record template
+     * holds a fixed rate.
+     *
+     * @return the range, or null for a camera that lists no fixed range up to 30 fps
+     */
+    @AnyThread
+    @VisibleForTesting
+    @Nullable
+    static int[] recordingFpsRange(@Nullable List<int[]> supported) {
+        if (supported == null) {
+            return null;
+        }
+        int[] best = null;
+        for (int[] range : supported) {
+            if (range == null || range.length <= Camera.Parameters.PREVIEW_FPS_MAX_INDEX) {
+                continue;
+            }
+            int max = range[Camera.Parameters.PREVIEW_FPS_MAX_INDEX];
+            if (range[Camera.Parameters.PREVIEW_FPS_MIN_INDEX] == max && max > 0
+                    && max <= MAX_PREVIEW_FPS
+                    && (best == null || max > best[Camera.Parameters.PREVIEW_FPS_MAX_INDEX])) {
+                best = range;
+            }
+        }
+        return best;
     }
 
     /**
@@ -1272,12 +1421,11 @@ public class LegacyCameraModule extends ICameraModule {
         // camera service refuses its parameters. A time-lapse keeps its profile's frame rate,
         // which its capture rate is worked out from.
         int frameRate = timeLapseSpeed == 1 ? steadyFrameRate() : 0;
-        if (frameRate > 0) {
-            // Held steady, rather than slowed in the dark, to the rate the file is written at.
-            holdFrameRate(frameRate);
-            mHoldingFrameRate = true;
-        }
-        List<Point> videoSizes = outputRatio() > 0 ? listedVideoSizes() : null;
+        mFpsRangeBeforeRecording = previewFpsRangeOf(mCamera);
+        // The view's shape only from sizes the camera lists for recording: one that records its
+        // preview's frames would have its preview moved to another size while it runs.
+        List<Point> videoSizes = outputRatio() > 0 ? listedVideoSizes()
+                : matchesViewShape() ? ownVideoSizes() : null;
         mCamera.unlock();
         mVideoRecorder.setCamera(mCamera);
 
@@ -1363,6 +1511,7 @@ public class LegacyCameraModule extends ICameraModule {
             // MediaRecorder takes the frames captured from when start() is called.
             onRecorderStarted();
             mVideoRecorder.start();
+            holdFrameRate(frameRate);
         } catch (IOException | RuntimeException e) {
             Log.e(TAG, "Could not start the recorder", e);
             abandonRecorder();
@@ -1497,24 +1646,59 @@ public class LegacyCameraModule extends ICameraModule {
         return VideoFormats.fixedFrameRates(bounds);
     }
 
-    /** Gives the camera back its own preview frame rate range once a recording has ended. */
+    /**
+     * Gives the camera back the preview frame rate range it had before a recording, once the
+     * recording has ended or failed to start. MediaRecorder leaves the camera at its widest
+     * range, which lets a dim scene's preview fall to 5 fps until the camera reopens, and the
+     * steady rate held for the recording goes too.
+     */
     @MainThread
     private void releaseFrameRate() {
-        if (mHoldingFrameRate && mCamera != null) {
-            applyPreviewFpsRange(mCamera);
+        int[] before = mFpsRangeBeforeRecording;
+        mFpsRangeBeforeRecording = null;
+        if (mCamera == null) {
+            return;
         }
-        mHoldingFrameRate = false;
+        if (before == null) {
+            applyPreviewFpsRange(mCamera);
+            return;
+        }
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            parameters.setPreviewFpsRange(before[Camera.Parameters.PREVIEW_FPS_MIN_INDEX],
+                    before[Camera.Parameters.PREVIEW_FPS_MAX_INDEX]);
+            mCamera.setParameters(parameters);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not take its preview frame rate range back", e);
+        }
     }
 
-    /** Holds the camera to a steady frame rate for a recording, where it lists that rate. */
+    /**
+     * Holds the camera to a steady frame rate for the recording just started, rather than letting
+     * a dim scene slow it: the rate asked for, or else {@link #recordingFpsRange}.
+     *
+     * <p>Only once the recorder has started: as it starts, MediaRecorder hands the camera its
+     * frame rate alone, which the camera service turns into the listed range with the lowest
+     * floor that reaches it, whatever range was set before (15 to 30 fps on a Galaxy S25 Ultra,
+     * 5 to 30 on the API 37 emulator).</p>
+     *
+     * @param framesPerSecond the steady rate asked for, or 0 for none
+     */
     @MainThread
     private void holdFrameRate(int framesPerSecond) {
         try {
             Camera.Parameters parameters = mCamera.getParameters();
-            parameters.setPreviewFpsRange(framesPerSecond * 1000, framesPerSecond * 1000);
+            int[] range = framesPerSecond > 0
+                    ? new int[] {framesPerSecond * 1000, framesPerSecond * 1000}
+                    : recordingFpsRange(parameters.getSupportedPreviewFpsRange());
+            if (range == null) {
+                return;
+            }
+            parameters.setPreviewFpsRange(range[Camera.Parameters.PREVIEW_FPS_MIN_INDEX],
+                    range[Camera.Parameters.PREVIEW_FPS_MAX_INDEX]);
             mCamera.setParameters(parameters);
         } catch (RuntimeException e) {
-            Log.w(TAG, "Camera would not hold " + framesPerSecond + " frames a second", e);
+            Log.w(TAG, "Camera would not hold a steady frame rate", e);
         }
     }
 
@@ -1558,13 +1742,7 @@ public class LegacyCameraModule extends ICameraModule {
             mVideoRecorder.release();
             mVideoRecorder = null;
             mRecordingPaused = false;
-            // MediaRecorder leaves the camera at its widest frame rate range, which lets a dim
-            // scene's preview fall to 5 fps until the camera reopens, and a steady rate held for
-            // the recording goes with it.
-            if (mCamera != null) {
-                applyPreviewFpsRange(mCamera);
-            }
-            mHoldingFrameRate = false;
+            releaseFrameRate();
             // A recording that couldn't be finished has nothing to report first.
             if (!mCallbackAfterRecording) {
                 installPreviewCallback();
@@ -2421,10 +2599,34 @@ public class LegacyCameraModule extends ICameraModule {
     public void toggleCamera() {
         boolean shouldOpen = isOpenOrOpening();
         close();
-        mActiveCamera = (mActiveCamera + 1) % Camera.getNumberOfCameras();
+        mActiveCamera = cameraAcross();
         if (shouldOpen) {
             open();
         }
+    }
+
+    /**
+     * The camera a toggle goes to: the first one facing the other way, as
+     * {@link #setLensFacing} picks it. A phone can list a second front camera to the old API
+     * (back, front, front), so the next one in the list is not always on the other side. Where
+     * every camera faces the same way, the toggle steps to the next one instead.
+     */
+    private int cameraAcross() {
+        int numberOfCameras = Camera.getNumberOfCameras();
+        int activeCamera = getActiveCamera();
+        if (activeCamera == INVALID_CAMERA_ID) {
+            return INVALID_CAMERA_ID;
+        }
+        Camera.CameraInfo active = new Camera.CameraInfo();
+        Camera.getCameraInfo(activeCamera, active);
+        for (int i = 0; i < numberOfCameras; i++) {
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            Camera.getCameraInfo(i, info);
+            if (info.facing != active.facing) {
+                return i;
+            }
+        }
+        return (activeCamera + 1) % numberOfCameras;
     }
 
     @Override
