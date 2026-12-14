@@ -322,6 +322,19 @@ public class LegacyCameraModule extends ICameraModule {
             mPreviewSize = chooseOptimalPreviewSize(parameters.getSupportedPreviewSizes(),
                     parameters.getSupportedPictureSizes(), getWidth(), getHeight(),
                     cameraOrientation % 180 != 0);
+            // The emulator's back camera crops each size differently, so its preview shows the
+            // part of the scene a recording of the view's shape holds only at the recording's own
+            // size.
+            if (matchesViewShape() && !isUsingFrontFacingCamera()
+                    && ("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE))) {
+                CamcorderProfile profile = chooseProfile();
+                for (Camera.Size size : parameters.getSupportedPreviewSizes()) {
+                    if (size.width == profile.videoFrameWidth && size.height == profile.videoFrameHeight) {
+                        mPreviewSize = size;
+                        break;
+                    }
+                }
+            }
             parameters.setPreviewSize(getPreviewWidth(), getPreviewHeight());
             parameters.setPictureFormat(ImageFormat.JPEG);
             parameters.setJpegQuality(stillJpegQuality());

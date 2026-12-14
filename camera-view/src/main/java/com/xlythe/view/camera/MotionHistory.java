@@ -10,6 +10,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 
 import androidx.annotation.AnyThread;
+import androidx.annotation.GuardedBy;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
@@ -119,6 +120,12 @@ final class MotionHistory implements SensorEventListener {
     /** When the latest reading kept was read, in nanoseconds. Guarded by this. */
     private long mLatestNs = Long.MIN_VALUE;
 
+    /** Whether the gyroscope is reading, so a wait for readings waits for its. Guarded by this. */
+    private boolean mGyroscopeRegistered;
+
+    /** When the latest gyroscope reading kept was read, in nanoseconds. Guarded by this. */
+    private long mLatestGyroNs = Long.MIN_VALUE;
+
     MotionHistory(@NonNull Context context) {
         Context application = context.getApplicationContext();
         mContext = application == null ? context : application;
@@ -142,7 +149,7 @@ final class MotionHistory implements SensorEventListener {
         mHandler = handler;
         boolean fullRate = MotionRecorder.mayReadAtFullRate(mContext);
         if (gyroscope != null) {
-            mSensorManager.registerListener(this, gyroscope,
+            mGyroscopeRegistered = mSensorManager.registerListener(this, gyroscope,
                     MotionRecorder.periodUs(gyroscope, GYROSCOPE_PERIOD_US, fullRate), handler);
         }
         if (accelerometer != null) {
@@ -176,6 +183,8 @@ final class MotionHistory implements SensorEventListener {
         mNext = 0;
         mCount = 0;
         mLatestNs = Long.MIN_VALUE;
+        mLatestGyroNs = Long.MIN_VALUE;
+        mGyroscopeRegistered = false;
         // Nothing more will be read for anyone waiting.
         notifyAll();
     }
@@ -230,6 +239,25 @@ final class MotionHistory implements SensorEventListener {
         return mHolders > 0;
     }
 
+    /**
+     * Whether readings are kept or may still come: a sensor that is reading can deliver its first
+     * reading after a burst's first picture is written.
+     */
+    @AnyThread
+    synchronized boolean canRead() {
+        return mCount > 0 || mHandler != null;
+    }
+
+    /**
+     * When the readings a wait is for run to: the gyroscope's, while it reads. The accelerometer
+     * delivers in batches that can arrive ahead of the gyroscope's readings over the same moment,
+     * and the motion over a picture is mostly its turn.
+     */
+    @GuardedBy("this")
+    private long throughNs() {
+        return mGyroscopeRegistered ? mLatestGyroNs : mLatestNs;
+    }
+
     /** Whether any readings are kept. */
     @AnyThread
     synchronized boolean hasReadings() {
@@ -246,7 +274,7 @@ final class MotionHistory implements SensorEventListener {
      */
     @WorkerThread
     synchronized boolean awaitReadingSince(long timeNs, long deadlineNanos) {
-        while (mHolders > 0 && mLatestNs < timeNs) {
+        while (mHolders > 0 && throughNs() < timeNs) {
             long left = deadlineNanos - System.nanoTime();
             if (left <= 0) {
                 return false;
@@ -258,7 +286,7 @@ final class MotionHistory implements SensorEventListener {
                 return false;
             }
         }
-        return mLatestNs >= timeNs;
+        return throughNs() >= timeNs;
     }
 
     /**
@@ -320,6 +348,9 @@ final class MotionHistory implements SensorEventListener {
         mNext = (mNext + 1) % CAPACITY;
         mCount = Math.min(mCount + 1, CAPACITY);
         mLatestNs = Math.max(mLatestNs, timeNs);
+        if (type == MediaTags.MotionSample.TYPE_GYROSCOPE) {
+            mLatestGyroNs = Math.max(mLatestGyroNs, timeNs);
+        }
         notifyAll();
     }
 }

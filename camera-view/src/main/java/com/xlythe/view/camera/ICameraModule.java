@@ -1454,7 +1454,7 @@ public abstract class ICameraModule {
     @Nullable
     Runnable pictureMotionWriter(@NonNull File file) {
         MotionHistory history = mMotionHistory;
-        return history != null && history.hasReadings()
+        return history != null && history.canRead()
                 ? () -> writePictureMotion(file, MOTION_WAIT_MILLIS) : null;
     }
 
@@ -2474,12 +2474,14 @@ public abstract class ICameraModule {
             then.run();
             return;
         }
+        boolean square = getAspectRatio() == CameraView.AspectRatio.RATIO_1_1
+                && !isMotionPhotoEnabled();
         int quality = getPictureQuality();
         mPendingAmbientWrites.incrementAndGet();
         mAmbientWriter.execute(() -> {
             // Only a device that can encode one marks a picture as HEIF.
             if (heif != null && Build.VERSION.SDK_INT >= 28) {
-                HeifPictures.rewrite(heif, quality);
+                HeifPictures.rewrite(heif, quality, square);
             }
             writeAmbientConditions(files, conditions, heading, magnetic);
             mAmbientHandOff.post(() -> {
