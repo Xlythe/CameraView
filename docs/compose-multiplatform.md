@@ -11,6 +11,7 @@ and what each platform is to support.
 - [Desktop runtime](#desktop-runtime)
 - [Cameras and sessions](#cameras-and-sessions)
 - [The viewfinder](#the-viewfinder)
+- [Desktop cameras](#desktop-cameras)
 - [The Compose API today](#the-compose-api-today)
 - [Media in and out](#media-in-and-out)
 - [Capability matrix](#capability-matrix)
@@ -232,6 +233,37 @@ session whose viewfinder leaves is `Interrupted(NOT_SHOWN)` until one shows it a
 app is stopped it's `Interrupted(BACKGROUND)`, with the camera free for other apps. The module's
 manifest declares the camera permission. An app that records sound declares the microphone's
 itself, and the app asks for both at run time.
+
+
+Desktop cameras
+---------------
+The desktop's `CameraProvider`, in `desktopMain` (#612 to #615), runs on the
+[desktop runtime](#desktop-runtime):
+
+- **Discovery.** GStreamer's device monitor lists `Video/Source` devices and follows them as they
+  come and go. Each OS opens cameras through its own source: `avfvideosrc` on macOS, whose
+  provider only lists devices when asked, so it's asked every 2 seconds and before each open;
+  `mfvideosrc` on Windows, then `ksvideosrc` and `dshowvideosrc` for a camera Media Foundation
+  can't stream; and `v4l2src` on Linux, then `pipewiresrc` for a camera only PipeWire reaches. A
+  camera listed by several APIs is one camera. Its `CameraId` is AVFoundation's unique ID, the
+  Windows device instance, or the V4L2 serial or USB port, so it survives reconnects and
+  reboots.
+- **Formats.** Each size the device's caps list in raw frames or JPEG is a `CameraFormat`, with
+  every frame rate it reaches. A camera that takes any size in a range lists the standard sizes
+  within it. An open streams the format at its fastest rate, in raw frames where they reach it
+  and JPEG otherwise; with no format, it picks the largest up to 1920x1080 that runs at 30.
+- **Preview.** Frames are converted to BGRA in the pipeline (by Direct3D 11 on Windows, whose
+  ARM build has no SIMD for the CPU's conversion) and copied once into a Skia image that
+  Compose draws through the shared transform. A screen that falls behind drops frames rather than
+  queueing them: one frame waits and one shows.
+- **Permissions.** macOS reports AVFoundation's authorization for the app, read without
+  prompting; Windows reports its privacy settings for desktop apps, with Group Policy's
+  `RESTRICTED`; Linux grants a camera whose device node the user can open. A sandboxed Linux app
+  reaches cameras through the camera portal, which is still to come.
+- **Capabilities and failures.** Capture, sound, zoom and exposure are `NotImplemented` (#616 to
+  #618). A camera another app holds is `InUse` as it opens and `Interrupted` while it streams,
+  until it's free again; one that's unplugged is `Disconnected`; a refusal is `PermissionDenied`,
+  as `RESTRICTED` where the settings read granted.
 
 
 The Compose API today
