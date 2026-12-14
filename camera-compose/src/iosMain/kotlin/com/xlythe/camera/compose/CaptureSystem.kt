@@ -65,6 +65,12 @@ internal interface CaptureControl {
     /** Whether the system has stopped the session for a while. */
     val isInterrupted: Boolean
 
+    /**
+     * A preview layer showing the session's frames, mirrored if [mirrored] says, on the main
+     * thread. It lasts until released, whatever happens to the session.
+     */
+    fun previewLayer(mirrored: Boolean): PreviewLayer
+
     /** Stops the session, stops listening to it and lets go of the camera. */
     fun release()
 }

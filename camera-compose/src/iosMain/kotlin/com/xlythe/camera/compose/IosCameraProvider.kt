@@ -26,6 +26,8 @@ internal class IosCameraProvider(
     private val system: CaptureSystem,
     /** Where every session is configured, started and stopped, one step at a time. */
     private val queue: SerialQueue,
+    /** The main thread, where previews are shown. */
+    private val main: SerialQueue,
 ) : CameraProvider {
     /** The cameras as last listed, by identifier, for an open to find its device. */
     @Volatile
@@ -147,6 +149,13 @@ internal class IosCameraProvider(
         /** What it can do there, to report once it runs. */
         private var capabilities: CameraCapabilities? = null
 
+        /** What it streams to a viewfinder, from once it's configured. Read from any thread. */
+        @Volatile
+        private var frames: IosCameraPreview? = null
+
+        override val preview: CameraPreview?
+            get() = frames
+
         /** Configures and starts the session for [id] in [requested]. On the queue. */
         fun start(id: CameraId, requested: CameraFormat?) {
             if (givenUp) return
@@ -176,8 +185,11 @@ internal class IosCameraProvider(
                     return
                 }
                 is Configuration.Done -> {
-                    format = cameraFormatOf(camera.device, configuration.format)
+                    val opened = cameraFormatOf(camera.device, configuration.format)
+                    format = opened
                     capabilities = capabilitiesOf(configuration, camera.mainZoomFactor)
+                    frames = IosCameraPreview(
+                        opened.resolution, camera.info.facing, control::previewLayer, main)
                 }
             }
             if (givenUp) return release()
@@ -247,6 +259,7 @@ internal class IosCameraProvider(
             stage = Stage.ENDED
             control?.release()
             control = null
+            frames?.release()
         }
 
         private fun cameraPermission(): PermissionStatus = readPermission(Permission.CAMERA)
