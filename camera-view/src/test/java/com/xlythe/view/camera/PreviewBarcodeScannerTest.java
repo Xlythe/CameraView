@@ -38,6 +38,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * The old camera API's barcode scanner reads its NV21 preview frames one at a time, hearing each
@@ -61,6 +62,8 @@ public class PreviewBarcodeScannerTest {
     private com.google.mlkit.vision.barcode.BarcodeScanner mlKit;
     /** Each batch of codes heard, in order. */
     private final List<List<Barcode>> heard = new ArrayList<>();
+    /** How many frames the scanner has given back to the camera. */
+    private final AtomicInteger released = new AtomicInteger();
     private PreviewBarcodeScanner scanner;
 
     @Before
@@ -84,7 +87,7 @@ public class PreviewBarcodeScannerTest {
     /** A frame is scanned as NV21, turned as the camera says, and its codes are heard. */
     @Test
     public void aFrameIsScannedAndItsCodesHeard() {
-        scanner.onPreviewFrame(new byte[WIDTH * HEIGHT * 3 / 2], WIDTH, HEIGHT, 90, false);
+        scanner.onPreviewFrame(new byte[WIDTH * HEIGHT * 3 / 2], WIDTH, HEIGHT, 90, false, released::incrementAndGet);
 
         ArgumentCaptor<InputImage> image = ArgumentCaptor.forClass(InputImage.class);
         verify(mlKit).process(image.capture());
@@ -92,9 +95,11 @@ public class PreviewBarcodeScannerTest {
         assertEquals(WIDTH, image.getValue().getWidth());
         assertEquals(HEIGHT, image.getValue().getHeight());
         assertEquals(90, image.getValue().getRotationDegrees());
+        assertEquals("ML Kit reads the frame's bytes until it answers", 0, released.get());
 
         task.setResult(Collections.singletonList(code("https://example.com")));
         idle();
+        awaitReleased(1);
 
         assertEquals(1, heard.size());
         assertEquals(1, heard.get(0).size());
@@ -104,14 +109,16 @@ public class PreviewBarcodeScannerTest {
     /** Frames that arrive while one is being scanned are skipped, rather than queued behind it. */
     @Test
     public void framesDuringAScanAreSkipped() {
-        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false);
-        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false);
-        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false);
+        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false, released::incrementAndGet);
+        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false, released::incrementAndGet);
+        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false, released::incrementAndGet);
         verify(mlKit, times(1)).process(any(InputImage.class));
+        assertEquals("skipped frames go straight back", 2, released.get());
 
         task.setResult(Collections.emptyList());
         idle();
-        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false);
+        awaitReleased(3);
+        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false, released::incrementAndGet);
 
         verify(mlKit, times(2)).process(any(InputImage.class));
         assertEquals("an empty frame is heard too, so a code that leaves can be let go",
@@ -121,11 +128,12 @@ public class PreviewBarcodeScannerTest {
     /** A scan that fails is not heard, and the next frame is scanned. */
     @Test
     public void aFailedScanIsSkipped() {
-        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false);
+        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false, released::incrementAndGet);
 
         task.setException(new IllegalStateException("no model"));
         idle();
-        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false);
+        assertEquals(1, released.get());
+        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false, released::incrementAndGet);
 
         assertTrue(heard.isEmpty());
         verify(mlKit, times(2)).process(any(InputImage.class));
@@ -134,26 +142,28 @@ public class PreviewBarcodeScannerTest {
     /** Once closed, a scan in flight goes unheard, and no frame is scanned again. */
     @Test
     public void aClosedScannerHearsNothing() {
-        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false);
+        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false, released::incrementAndGet);
 
         scanner.close();
         scanner.close();
         task.setResult(Collections.singletonList(code("late")));
         idle();
-        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false);
+        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false, released::incrementAndGet);
 
         assertTrue(heard.isEmpty());
         verify(mlKit, times(1)).process(any(InputImage.class));
         verify(mlKit, times(1)).close();
+        assertEquals("both frames are given back", 2, released.get());
     }
 
     /** A frame ML Kit cannot take, such as one at a turn it does not know, is skipped. */
     @Test
     public void aFrameMlKitRefusesIsSkipped() {
-        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 45, false);
+        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 45, false, released::incrementAndGet);
 
         verify(mlKit, never()).process(any(InputImage.class));
-        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false);
+        assertEquals(1, released.get());
+        scanner.onPreviewFrame(frame(), WIDTH, HEIGHT, 0, false, released::incrementAndGet);
         verify(mlKit, times(1)).process(any(InputImage.class));
     }
 
@@ -170,11 +180,12 @@ public class PreviewBarcodeScannerTest {
         feed.attach(highlight);
         scanner = new PreviewBarcodeScanner(new BarcodeHighlight.Scanning(heard::add, feed), mlKit);
 
-        scanner.onPreviewFrame(codeFrame(), WIDTH, HEIGHT, 0, false);
+        scanner.onPreviewFrame(codeFrame(), WIDTH, HEIGHT, 0, false, released::incrementAndGet);
         task.setResult(Collections.singletonList(code("https://example.com", CODE_LEFT,
                 CODE_TOP, CODE_SIZE)));
         idle();
         awaitCodes(highlight);
+        awaitReleased(1);
 
         assertEquals("the app hears the code as before", 1, heard.size());
         BarcodeHighlight.Code seen = highlight.getCodes().get(0);
@@ -208,7 +219,7 @@ public class PreviewBarcodeScannerTest {
         BarcodeHighlight.Feed feed = new BarcodeHighlight.Feed(new Handler(Looper.getMainLooper()));
         scanner = new PreviewBarcodeScanner(new BarcodeHighlight.Scanning(heard::add, feed), mlKit);
 
-        scanner.onPreviewFrame(codeFrame(), WIDTH, HEIGHT, 0, false);
+        scanner.onPreviewFrame(codeFrame(), WIDTH, HEIGHT, 0, false, released::incrementAndGet);
         task.setResult(Collections.singletonList(code("off", CODE_LEFT, CODE_TOP, CODE_SIZE)));
         idle();
         pause(200);
@@ -252,6 +263,21 @@ public class PreviewBarcodeScannerTest {
             pause(10);
             idle();
         }
+    }
+
+    /**
+     * Waits for the scanner to have given back {@code count} frames, which the highlight's thread
+     * does after it cuts one, on the real clock.
+     */
+    private void awaitReleased(int count) {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (released.get() < count) {
+            assertFalse("only " + released.get() + " of " + count + " frames were given back",
+                    System.nanoTime() > deadline);
+            pause(10);
+            idle();
+        }
+        assertEquals(count, released.get());
     }
 
     private static void pause(long millis) {

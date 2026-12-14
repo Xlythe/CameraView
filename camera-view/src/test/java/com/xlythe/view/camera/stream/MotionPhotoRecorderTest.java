@@ -28,6 +28,7 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * The recorder behind motion photos, fed frames by hand on a clock the test keeps, so that where a
@@ -276,8 +277,12 @@ public class MotionPhotoRecorderTest {
         } catch (IllegalStateException expected) {
             // As it should.
         }
-        // Frames handed over as bytes are dropped rather than thrown back at the camera.
-        mRecorder.queueFrame(new byte[640 * 480 * 3 / 2], 640, 480, 90, false);
+        // Frames handed over as bytes are dropped rather than thrown back at the camera, and
+        // their bytes given back to it.
+        AtomicInteger released = new AtomicInteger();
+        mRecorder.queueFrame(new byte[640 * 480 * 3 / 2], 640, 480, 90, false,
+                released::incrementAndGet);
+        assertEquals(1, released.get());
     }
 
     @Test
