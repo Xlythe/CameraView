@@ -53,7 +53,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * file is mirrored relative to them.</p>
  *
  * <p>The old API draws a front recording through GL from API 21, as the others do. Below that, or
- * where GL will not run, it hands its buffers straight to the encoder, unmirrored, and says so.</p>
+ * where GL will not run, it hands its buffers straight to the encoder, unmirrored, says so, and
+ * its confirmation flips them for display.</p>
  */
 @RunWith(Parameterized.class)
 public final class FrontRecordingMirrorDeviceTest {
@@ -110,16 +111,22 @@ public final class FrontRecordingMirrorDeviceTest {
     }
 
     /**
-     * The claim: a front recording is mirrored as its preview was, wherever GL runs, and its
-     * confirmation shows the file as it is.
+     * The claim: a front recording is mirrored as its preview was, and the backend says so.
+     *
+     * <p>What the backend says is read off the confirmation, which flips a front file for display
+     * exactly when the backend reports it unmirrored - so a confirmation that plays it as it is
+     * means {@code isFrontVideoMirrored()} answered true.</p>
      */
     @Test
     public void aFrontRecordingIsMirroredLikeItsPreview() throws Exception {
         Recording recording = record(CameraView.LensFacing.FRONT);
 
-        assertFalse("the confirmation was flipped", recording.confirmationMirrored);
-        // Where GL will not run, the camera writes the recording itself, unmirrored.
-        Assume.assumeTrue("GL will not run here, so the recording is unmirrored", recording.glRuns);
+        // A file reported unmirrored is right only where GL will not run, which leaves the camera
+        // writing the recording itself as it always did.
+        assertFalse("the front recording was reported unmirrored although GL runs here",
+                recording.confirmationMirrored && recording.glRuns);
+        Assume.assumeFalse("GL will not run here, so the recording is unmirrored and its"
+                + " confirmation flips it", recording.confirmationMirrored);
         assertLooksLikeItsPreview(recording);
     }
 
@@ -159,7 +166,7 @@ public final class FrontRecordingMirrorDeviceTest {
         CameraView.LensFacing lensFacing;
         Bitmap preview;
         Bitmap frame;
-        /** Whether the confirmation flipped the file for display, which it never should. */
+        /** Whether the confirmation flipped the file for display. */
         boolean confirmationMirrored;
         /** Whether the backend could still draw frames afterwards, which is whether GL runs. */
         boolean glRuns;
@@ -231,6 +238,7 @@ public final class FrontRecordingMirrorDeviceTest {
             scenario.onActivity(activity -> {
                 CameraView view = activity.getCameraView();
                 MediaView confirmation = ConfirmationDeviceTest.confirmationOf(view);
+                // The confirmation turns its view round to show an unmirrored file mirrored.
                 recording.confirmationMirrored = confirmation.getScaleX() < 0;
                 recording.glRuns = view.isFrameEffectSupported();
                 view.setVideoConfirmationEnabled(false);

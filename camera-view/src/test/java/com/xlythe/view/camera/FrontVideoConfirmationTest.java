@@ -29,7 +29,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 
-/** A recording's confirmation shows the file as every player will play it. */
+/** A recording's confirmation looks like the preview it was framed in. */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37},
         shadows = {ShadowAvailableTextureView.class, ShadowInjectableImageReader.class})
@@ -61,25 +61,22 @@ public class FrontVideoConfirmationTest {
         FakeCamera2.idleMainLooper();
     }
 
-    /**
-     * A front file that was not written mirrored, as none has been here, is shown unflipped: as
-     * every other player will show it, rather than as its preview looked.
-     */
+    /** A front file that was not written mirrored, as none has been here, is flipped to show. */
     @Test
-    public void aFrontRecordingWrittenUnmirroredIsShownAsItPlays() throws IOException {
+    public void aFrontRecordingIsShownMirrored() throws IOException {
         cameraView.toggleCamera();
         FakeCamera2.idleMainLooper();
         assertTrue(cameraView.isUsingFrontFacingCamera());
 
         cameraView.showVideoConfirmation(recording("front.mp4"));
 
-        assertEquals(1f, videoPreview().getScaleX(), 0f);
+        assertEquals(-1f, videoPreview().getScaleX(), 0f);
     }
 
     /**
-     * A front recording on Camera2 is drawn mirrored on its way to the file, and its confirmation
-     * shows the file as it is, before a restore and after one. Robolectric's EGL starts and draws
-     * nothing, which is all this needs: the confirmation is never flipped, whatever the pixels.
+     * A front recording on Camera2 is drawn mirrored on its way to the file, so its confirmation
+     * shows the file as it is. Robolectric's EGL starts and draws nothing, which is all this needs:
+     * it is the module's answer about the file that decides the flip, not the pixels.
      */
     @Test
     @Config(shadows = {ShadowCallbackCameraCaptureSession.class})

@@ -410,6 +410,9 @@ public class CameraView extends FrameLayout {
     /** How many seconds apart the count shows while more than ten are left. */
     private static final int COUNT_STEP_SECONDS = 5;
 
+    /** Saved-state key for whether the recording awaiting confirmation is shown mirrored. */
+    private static final String EXTRA_PENDING_VIDEO_MIRRORED = "pending_video_mirrored";
+
     /**
      * How loud a recording awaiting confirmation plays: quietly, since it starts on its own and
      * the phone is often still held up to the scene.
@@ -1180,6 +1183,11 @@ public class CameraView extends FrameLayout {
      */
     private List<File> mImagePendingFiles = Collections.emptyList();
     private File mVideoPendingConfirmation;
+    /**
+     * Whether {@link #mVideoPendingConfirmation} is shown mirrored, because it came from the
+     * user-facing lens unmirrored while its preview was mirrored.
+     */
+    private boolean mVideoPendingMirrored;
 
     /** The pictures asked for and not yet reported, so each result reaches its own listener. */
     private final CaptureRequests mPictureRequests = new CaptureRequests();
@@ -1643,6 +1651,8 @@ public class CameraView extends FrameLayout {
         }
         if (mVideoPendingConfirmation != null) {
             state.putString(EXTRA_PENDING_VIDEO_FILE_PATH, mVideoPendingConfirmation.getAbsolutePath());
+            // The backend that knew whether the file is mirrored may not know after a restore.
+            state.putBoolean(EXTRA_PENDING_VIDEO_MIRRORED, mVideoPendingMirrored);
         }
         mHasSavedState = true;
         return state;
@@ -1741,6 +1751,11 @@ public class CameraView extends FrameLayout {
                 File file = new File(state.getString(EXTRA_PENDING_VIDEO_FILE_PATH));
                 if (file.exists()) {
                     showVideoConfirmation(file);
+                    if (mVideoPendingConfirmation != null) {
+                        mVideoPendingMirrored = state.getBoolean(EXTRA_PENDING_VIDEO_MIRRORED,
+                                mVideoPendingMirrored);
+                        showPendingConfirmation();
+                    }
                 }
             }
         } else {
@@ -2237,9 +2252,10 @@ public class CameraView extends FrameLayout {
     @MainThread
     private void showPendingConfirmation() {
         if (mVideoPendingConfirmation != null) {
-            // Shown as the file plays anywhere else. A front recording the backend couldn't
-            // mirror isn't flipped here, since no player would flip it after.
-            mConfirmationView.setScaleX(1f);
+            // A recording written unmirrored from the user-facing lens is turned round for
+            // display, so it shows as its preview did. Mirroring it in the file instead would
+            // take a track matrix Android's players read as no rotation at all.
+            mConfirmationView.setScaleX(mVideoPendingMirrored ? -1f : 1f);
             mConfirmationView.setLooping(true);
             mConfirmationView.setVolume(CONFIRMATION_VOLUME);
             mConfirmationView.setFile(mVideoPendingConfirmation);
@@ -2377,6 +2393,10 @@ public class CameraView extends FrameLayout {
         Log.d(TAG, "Saved the video to " + file);
         if (isVideoConfirmationEnabled()) {
             mCameraModule.pause();
+            // Mirrored for display only where the file is not, so the confirmation looks like
+            // the preview either way.
+            mVideoPendingMirrored =
+                    isUsingFrontFacingCamera() && !mCameraModule.isFrontVideoMirrored();
             mVideoPendingConfirmation = file;
             CaptureRequests.Request request = mRecordingRequests.find(file);
             if (request != null) {

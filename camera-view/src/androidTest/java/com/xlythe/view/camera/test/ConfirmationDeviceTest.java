@@ -1,7 +1,6 @@
 package com.xlythe.view.camera.test;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -339,8 +338,7 @@ public final class ConfirmationDeviceTest {
 
     /**
      * A recording awaiting confirmation plays, cropped to the view as its preview was, and
-     * mirrored from the front camera exactly as the preview was: the file is, and the
-     * confirmation shows it as it is.
+     * mirrored from the front camera exactly as the preview was.
      */
     @Test
     public void aRecordingOpensAsThePreviewLooked() throws Exception {
@@ -387,23 +385,20 @@ public final class ConfirmationDeviceTest {
             Thread.sleep(DRAWN_MILLIS * 2);
 
             AtomicBoolean playing = new AtomicBoolean();
-            AtomicBoolean flipped = new AtomicBoolean();
-            AtomicBoolean glRuns = new AtomicBoolean();
+            AtomicBoolean mirrored = new AtomicBoolean();
             scenario.onActivity(activity -> {
                 MediaView confirmation = confirmationOf(activity.getCameraView());
                 assertEquals(MediaView.VIDEO, confirmation.getMediaType());
                 playing.set(confirmation.isPlaying());
-                flipped.set(confirmation.getScaleX() < 0);
-                glRuns.set(activity.getCameraView().isFrameEffectSupported());
+                mirrored.set(confirmation.getScaleX() < 0);
             });
-            assertFalse("the confirmation was flipped", flipped.get());
-            // Where GL will not run, the camera writes a front recording itself, unmirrored.
-            Assume.assumeTrue("GL will not run here, so a front recording is unmirrored",
-                    glRuns.get() || lensFacing != CameraView.LensFacing.FRONT);
             assertTrue("the recording is not playing", playing.get());
             Bitmap confirmation = ShownFrames.onScreen(camera);
             Bitmap frame = ShownFrames.ofRecording(file, RECORDING_MILLIS * 500);
             Assume.assumeTrue("no frame could be decoded from the recording", frame != null);
+            if (mirrored.get()) {
+                frame = mirror(frame);
+            }
             ShownFrames.save(confirmation, label("recording-confirmation"));
             ShownFrames.save(preview, label("recording-preview"));
             assertLooksLikeThePreview("recording", preview, confirmation, frame);
