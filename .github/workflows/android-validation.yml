@@ -257,10 +257,12 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    # One runner per device, so an emulator going down costs only its own results.
+    # One runner per device and shard, so an emulator going down costs only its own results.
     strategy:
       fail-fast: false
       matrix:
+        device: [pixel2Api28, pixel6Api37]
+        shard: [0, 1]
         include:
           - device: pixel2Api28
             image: system-images;android-28;google_apis;x86
@@ -300,12 +302,14 @@ jobs:
         run: >-
           gradle --no-daemon --stacktrace
           :camera-view:${{ matrix.device }}DebugAndroidTest
+          -Pandroid.testInstrumentationRunnerArguments.numShards=2
+          -Pandroid.testInstrumentationRunnerArguments.shardIndex=${{ matrix.shard }}
           -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
       - name: Upload device-test results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: managed-device-results-${{ matrix.device }}
+          name: managed-device-results-${{ matrix.device }}-${{ matrix.shard }}
           if-no-files-found: ignore
           path: |
             camera-view/build/reports/androidTests/**

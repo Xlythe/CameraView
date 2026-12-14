@@ -94,10 +94,12 @@ It looks for the runtime in these places, in order:
 then only that folder is looked at. When nothing usable is found, the error lists every place
 looked and what to install.
 
-Recording uses the OS's own encoders where it has them: Media Foundation's H.264 and AAC on
+Recording uses the OS's own encoders where it has them: Media Foundation's H.264, HEVC and AAC on
 Windows, and VideoToolbox and AudioToolbox on macOS. Linux has none, so it uses OpenH264 and
-FFmpeg's AAC encoder from gst-plugins-bad and gst-libav. GPL plugins such as x264enc are never
-picked.
+FFmpeg's AAC encoder from gst-plugins-bad and gst-libav, and VA-API's encoders where the GPU has
+them, which HEVC on Linux needs. GPL plugins such as x264enc are never picked. A machine without
+an encoder reports the format as unsupported, and names the plugin or package that provides it.
+Pictures are JPEG and PNG, through GStreamer's libjpeg and libpng plugins.
 
 What a bundled runtime needs, with sizes measured on GStreamer 1.28.9's own builds:
 
@@ -116,6 +118,12 @@ What a bundled runtime needs, with sizes measured on GStreamer 1.28.9's own buil
 - **Plugins:** coreelements, app, videoconvertscale, audioconvert, audioresample, isomp4,
   audioparsers and videoparsersbad, plus each OS's capture and encoder plugins: mediafoundation and
   wasapi2 on Windows, applemedia and osxaudio on macOS.
+- **For pictures, and to turn and crop:** the jpeg, png, videofilter and videocrop plugins, with
+  libjpeg and libpng. They add 6 files: 1.3 MB on Windows arm64, 1.4 MB on macOS arm64 and 1.6 MB
+  on macOS x86_64.
+- **On Windows, to convert and turn frames on the GPU:** the d3d11 plugin, with GStreamer's dxva
+  and codecs libraries: 3 files, 2.2 MB on arm64. Without them, frames are converted in software,
+  which on an ARM64 machine takes longer than a 1080p frame lasts.
 - **The plugin scanner:** `libexec/gstreamer-1.0/gst-plugin-scanner`.
 
 GStreamer's Windows libraries also import the Visual C++ runtime: `vcruntime140.dll` and
