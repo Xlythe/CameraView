@@ -505,6 +505,20 @@ public final class CameraXModuleTest {
     }
 
     /**
+     * Through a caller's renderer, an SDR recording is drawn from a stream of its own beside the
+     * renderer's preview, rather than copied into the encoder by CameraX's sharing processor, whose
+     * stuck output close keeps the microphone for good (#635). HDR stays on the shared output, which
+     * the renderer draws in HLG, and so does a recording beside another camera.
+     */
+    @Test
+    public void aRecordingThroughARendererIsDrawnFromItsOwnStream() {
+        assertTrue(CameraXModule.drawsRecordingFromItsOwnStream(false, true));
+        assertFalse("HDR", CameraXModule.drawsRecordingFromItsOwnStream(false, false));
+        assertFalse("beside another camera",
+                CameraXModule.drawsRecordingFromItsOwnStream(true, true));
+    }
+
+    /**
      * While frames are drawn the still is built as a JPEG whatever format was asked for, as it is
      * on Camera2. CameraX throws out of a bind that pairs an effect with a raw or Ultra HDR still,
      * so getting this wrong costs the camera, not the effect.
