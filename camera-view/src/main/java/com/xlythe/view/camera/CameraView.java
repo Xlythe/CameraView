@@ -5853,7 +5853,8 @@ public class CameraView extends FrameLayout {
     }
 
     /**
-     * Whether this camera can write pictures in a given format.
+     * Whether this camera can write pictures in a given format. Ask again after switching
+     * lenses, since the new camera may not support the selected format.
      *
      * <p>While a renderer, filter or mask is drawing, a picture is drawn as the preview shows it
      * and written as a JPEG, so JPEG, and HEIF encoded from it, are the only formats supported.
@@ -5872,8 +5873,12 @@ public class CameraView extends FrameLayout {
     }
 
     /**
-     * The format pictures are written in, JPEG by default. A format this camera cannot write is
-     * logged and dropped.
+     * The format pictures are written in, JPEG by default. A format the current camera
+     * cannot write is logged and dropped when set.
+     *
+     * <p>Switching lenses keeps the selected format. If the new camera cannot write it,
+     * each picture fails with {@link CameraError.UnsupportedFeature} until the format
+     * is changed or a compatible lens is selected again.</p>
      */
     @MainThread
     public void setPictureFormat(PictureFormat format) {
