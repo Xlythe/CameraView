@@ -297,13 +297,19 @@ public final class LensSwitchRecordingDeviceTest {
                     split > stretch);
             assertTrue(mBackend + " kept " + after + " frames from the " + to + " camera",
                     after > stretch);
-            assertFalse(mBackend + " recorded no sound", tracks.audio.isEmpty());
-            assertEquals(mBackend + " wrote sound out of order", 0, tracks.audioRegressions());
-            assertTrue(mBackend + " left a " + tracks.largestAudioGap() + " us gap in the sound",
-                    tracks.largestAudioGap() <= MAX_AUDIO_GAP_US);
-            assertTrue(mBackend + " ended the sound at " + tracks.audioEnd() / 1000
-                            + " ms of a " + tracks.end() / 1000 + " ms recording",
-                    tracks.audioEnd() > tracks.end() - MAX_SWITCH_GAP_US);
+            // An emulator's microphone has no audio behind it and writes sound at the wrong
+            // rate, so the sound is judged on a phone.
+            if (!DeviceState.isEmulator()) {
+                assertFalse(mBackend + " recorded no sound", tracks.audio.isEmpty());
+                assertEquals(mBackend + " wrote sound out of order", 0,
+                        tracks.audioRegressions());
+                assertTrue(mBackend + " left a " + tracks.largestAudioGap()
+                                + " us gap in the sound",
+                        tracks.largestAudioGap() <= MAX_AUDIO_GAP_US);
+                assertTrue(mBackend + " ended the sound at " + tracks.audioEnd() / 1000
+                                + " ms of a " + tracks.end() / 1000 + " ms recording",
+                        tracks.audioEnd() > tracks.end() - MAX_SWITCH_GAP_US);
+            }
             assertFalse(mBackend + " recorded the " + from + " camera backwards: " + fromMirror,
                     fromMirror.startsWith("mirrored"));
             assertFalse(mBackend + " recorded the " + to + " camera backwards: " + toMirror,
