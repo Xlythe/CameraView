@@ -61,6 +61,7 @@ import platform.UIKit.UIApplicationDidBecomeActiveNotification
 import platform.UIKit.UIApplicationWillEnterForegroundNotification
 import platform.darwin.NSObjectProtocol
 import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_main_queue
 import platform.darwin.dispatch_queue_create
 
 /** AVFoundation itself, behind the calls the iOS cameras make. */
@@ -239,6 +240,9 @@ private class AvfCaptureControl(
     override val isInterrupted: Boolean
         get() = session.isInterrupted()
 
+    override fun previewLayer(mirrored: Boolean, turnsWithDevice: Boolean): PreviewLayer =
+        AvfPreviewLayer(session, mirrored, turnsWithDevice)
+
     override fun release() {
         observers.close()
         if (session.isRunning()) session.stopRunning()
@@ -292,6 +296,11 @@ internal fun dispatchQueue(label: String): SerialQueue {
     // A null attribute makes it serial.
     val queue = dispatch_queue_create(label, null)
     return SerialQueue { block -> dispatch_async(queue, block) }
+}
+
+/** The main thread's dispatch queue, where views and layers live. */
+internal val mainQueue: SerialQueue = SerialQueue { block ->
+    dispatch_async(dispatch_get_main_queue(), block)
 }
 
 /** Whether this runs on iOS [major] or later. */
