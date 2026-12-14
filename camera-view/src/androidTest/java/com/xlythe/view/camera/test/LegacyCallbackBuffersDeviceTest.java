@@ -26,12 +26,13 @@ import org.junit.Test;
 import org.junit.rules.TestRule;
 import org.junit.runner.RunWith;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.Collections;
-import java.util.IdentityHashMap;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -106,8 +107,7 @@ public final class LegacyCallbackBuffersDeviceTest {
             SystemClock.sleep(SETTLE_MILLIS);
             long idleCpu = cpuMillisPerSecond();
 
-            Set<byte[]> buffers = Collections.synchronizedSet(
-                    Collections.newSetFromMap(new IdentityHashMap<>()));
+            DistinctArrays buffers = new DistinctArrays();
             AtomicInteger frames = new AtomicInteger();
             AtomicReference<String> size = new AtomicReference<>("none");
             onMain(() -> listen(module, (nv21, width, height, rotation, frontFacing, release) -> {
@@ -135,12 +135,45 @@ public final class LegacyCallbackBuffersDeviceTest {
             Log.i(TAG, String.format(Locale.US, "%s %s: idle %d ms/s; callback %d ms/s at %.1f"
                             + " fps, %d buffers over %d frames; analysis%s %d ms/s at %.1f fps",
                     front ? "front" : "back", size.get(), idleCpu, callbackCpu,
-                    framesCounted * 1000f / WINDOW_MILLIS, buffers.size(), frames.get(),
+                    framesCounted * 1000f / WINDOW_MILLIS, buffers.count(), frames.get(),
                     analyzing ? "" : " (unsupported)", analysisCpu,
                     analyzedCounted * 1000f / WINDOW_MILLIS));
             assertTrue("no preview frames", frames.get() > 0);
-            assertTrue("a buffer of its own for each frame: " + buffers.size() + " over "
-                    + frames.get() + " frames", buffers.size() <= MAX_BUFFERS);
+            assertTrue("a buffer of its own for each frame: " + buffers.count() + " over "
+                    + frames.get() + " frames", buffers.count() <= MAX_BUFFERS);
+        }
+    }
+
+    /**
+     * Counts the distinct arrays it is shown without keeping any of them alive. A reader that kept
+     * every frame's array would hold a frame's worth of heap per frame, and starve the camera's own
+     * allocations of the memory a reader that lets go leaves them.
+     */
+    private static final class DistinctArrays {
+        /** The arrays seen so far that are still alive, held weakly. */
+        private final List<WeakReference<byte[]>> mSeen = new ArrayList<>();
+        /** How many distinct arrays it has been shown. */
+        private int mCount;
+
+        /** Counts {@code array} if it is one it has not been shown before. */
+        synchronized void add(byte[] array) {
+            for (Iterator<WeakReference<byte[]>> it = mSeen.iterator(); it.hasNext(); ) {
+                byte[] seen = it.next().get();
+                if (seen == array) {
+                    return;
+                }
+                if (seen == null) {
+                    // A collected array cannot come back, so it never needs comparing again.
+                    it.remove();
+                }
+            }
+            mSeen.add(new WeakReference<>(array));
+            mCount++;
+        }
+
+        /** How many distinct arrays it has been shown. */
+        synchronized int count() {
+            return mCount;
         }
     }
 
