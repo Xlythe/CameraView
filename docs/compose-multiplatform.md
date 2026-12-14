@@ -11,6 +11,7 @@ and what each platform is to support.
 - [Cameras and sessions](#cameras-and-sessions)
 - [The viewfinder](#the-viewfinder)
 - [The Compose API today](#the-compose-api-today)
+- [Media in and out](#media-in-and-out)
 - [Capability matrix](#capability-matrix)
 
 
@@ -211,6 +212,33 @@ Android-only overload beside the shared one.
 | Editing | `Bitmap`, `Canvas` and `BitmapRegionDecoder`; `MediaMetadataRetriever` for a video's frames |
 | Streaming | `MediaCodec` and `AudioRecord`, into `VideoStream`'s input streams |
 | Permissions | Runtime permissions, per API level |
+
+
+Media in and out
+----------------
+How pictures and videos are written and read, in `commonMain` (#602):
+
+- **Destinations.** `MediaDestination` is `File(path)`, `Memory`, `Temporary`, `Stream(sink)` or
+  `Library`. The app owns what's written, except a `Temporary` file, which the library deletes when
+  the `Media` it returns is closed. A file is written beside its path and moved into place, so the
+  path never holds a partial file.
+- **Sources.** `MediaSource` is `File(path)`, `Memory(bytes)`, `Stream(chunks)` or
+  `Library(reference)`. A `LibraryReference` is the platform's own name for an item: a content URI,
+  a Photos local identifier, or a path.
+- **What it is.** `Media` carries its `MimeType` and its `MediaOrientation`: EXIF's eight
+  orientations, each a clockwise rotation and a mirror.
+- **Seeking.** A stream can't be sought. A muxer, which seeks back through its file, writes a
+  temporary file that's streamed afterwards; a reader that seeks gets a stream copied to a
+  temporary file first.
+- **Failures.** A failed or cancelled write deletes the files it made and adds nothing to the
+  library. Errors come out as a `MediaException`, whose `MediaFailure` is `StorageFull`,
+  `AccessDenied`, `NotFound`, `NotImplemented` or `IoError`. Progress is `MediaProgress`, in bytes.
+
+The internal `MediaIo` does all of this the same way on every platform, with Okio for files. Each
+platform adds its encoders and a `MediaLibrary`: MediaStore on Android (#606) and Photos on iOS
+(#609). On macOS, Windows and Linux the library is the user's Pictures and Videos folders, through
+the common `FolderLibrary`, given the folders and item names by the desktop target. Until a
+platform has its library, a write to `Library` fails with `NotImplemented`.
 
 
 Capability matrix
