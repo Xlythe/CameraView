@@ -136,6 +136,26 @@ public class BackgroundLookDeviceTest {
             // surface comes back a little off full red on some GPUs.
             assertEquals("the subject is the camera's", Color.red(plain[0]), Color.red(looked[0]),
                     2);
+
+            // The middle row is the subject only at the left. If GL pads these three-byte
+            // rows, the middle row begins with a background pixel instead.
+            ByteBuffer confidence = ByteBuffer.allocateDirect(9 * Float.BYTES)
+                    .order(ByteOrder.nativeOrder());
+            for (int i = 0; i < 9; i++) {
+                confidence.putFloat(i % 3 == 0 ? 1f : 0f);
+            }
+            confidence.position(0);
+            mReplacer.setBackgroundLook(null);
+            mReplacer.setMask(new SegmentationMask(confidence, 3, 3, false, TIMESTAMP_NANOS));
+            GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 8);
+            int[] odd = draw(frame);
+            // The earlier 4:3 mask is cropped and interpolated at the first pixel.
+            // Check the two ends of this square mask directly against their own colors.
+            assertTrue("left column is the red subject", Color.red(odd[0]) > 240);
+            assertEquals("right column is the black background", 0, Color.red(odd[SIZE - 1]), 2);
+            int[] alignment = new int[1];
+            GLES20.glGetIntegerv(GLES20.GL_UNPACK_ALIGNMENT, alignment, 0);
+            assertEquals("preserve the caller's unpack alignment", 8, alignment[0]);
         } finally {
             surface.release();
             texture.release();

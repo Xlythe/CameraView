@@ -95,7 +95,7 @@ public final class FrameEffectDeviceTest {
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
         return Arrays.asList(
-                CameraView.Backend.CAMERA2, CameraView.Backend.CAMERA_X);
+                CameraView.Backend.CAMERA2, CameraView.Backend.CAMERA_X, CameraView.Backend.LEGACY);
     }
 
     @Parameterized.Parameter
