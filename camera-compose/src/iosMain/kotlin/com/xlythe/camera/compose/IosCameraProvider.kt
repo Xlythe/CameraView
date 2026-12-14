@@ -147,6 +147,13 @@ internal class IosCameraProvider(
         /** What it can do there, to report once it runs. */
         private var capabilities: CameraCapabilities? = null
 
+        /**
+         * Nothing, while it opens or once open: AVFoundation opens a camera without a viewfinder,
+         * and this provider has no preview of its own to show yet.
+         */
+        override val preview: CameraPreview?
+            get() = null
+
         /** Configures and starts the session for [id] in [requested]. On the queue. */
         fun start(id: CameraId, requested: CameraFormat?) {
             if (givenUp) return
