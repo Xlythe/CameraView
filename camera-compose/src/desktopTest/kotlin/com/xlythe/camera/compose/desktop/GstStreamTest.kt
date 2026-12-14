@@ -136,6 +136,24 @@ class GstStreamTest {
         assertEquals(received, preview.frames.stats.received.get(), "a cancelled start stops streaming")
     }
 
+    @Test
+    fun framesAreDecodedAndConvertedOnlyWhereTheyNeedIt() {
+        fun description(caps: String, converter: FrameConverter) = GstStreamFactory.description(
+            choice(TestPatternDevices.record(DesktopOs.LINUX, 1, caps)), converter)
+
+        val jpeg = description(TestPatternDevices.jpegCaps(640 to 480), FrameConverter.D3D11)
+        val nv12 = description(TestPatternDevices.rawCaps(640 to 480, format = "NV12"), FrameConverter.D3D11)
+        val bgra = description(TestPatternDevices.rawCaps(640 to 480, format = "BGRA"), FrameConverter.D3D11)
+
+        assertTrue("jpegdec ! d3d11upload" in jpeg, jpeg)
+        assertTrue("d3d11convert" in nv12 && "jpegdec" !in nv12, nv12)
+        assertTrue("d3d11" !in bgra && "videoconvert" in bgra, bgra)
+        assertTrue(bgra.endsWith("appsink name=frames max-buffers=1 drop=true sync=false enable-last-sample=false"))
+        val best = FrameConverter.best(runtime)
+        println("${runtime.platform.os} converts with $best")
+        if (runtime.platform.os != DesktopOs.WINDOWS) assertEquals(FrameConverter.CPU, best)
+    }
+
     /** Starts a stream of [source], whose record lists [caps], at its first format. */
     private fun start(caps: String, source: String): Triple<CameraStream, DesktopPreview, RecordingEvents> {
         val record = TestPatternDevices.record(DesktopOs.LINUX, 1, caps)

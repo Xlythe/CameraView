@@ -107,4 +107,13 @@ tasks.named('desktopTest') {
     project.properties.findAll { it.key.startsWith('cameraview.desktop.') }.each {
         systemProperty it.key, it.value.toString()
     }
+    if (project.hasProperty('cameraview.desktop.benchmark')) {
+        // The benchmark opens a window, on the X display named with
+        // -Pcameraview.desktop.display where the machine has none of its own, such as Xvfb's.
+        systemProperty 'java.awt.headless', 'false'
+        def display = providers.gradleProperty('cameraview.desktop.display')
+        if (display.isPresent()) {
+            environment 'DISPLAY', display.get()
+        }
+    }
 }

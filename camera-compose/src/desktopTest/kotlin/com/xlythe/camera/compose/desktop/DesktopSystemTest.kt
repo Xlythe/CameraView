@@ -67,19 +67,20 @@ class DesktopSystemTest {
 
     @Test
     fun linuxFacesFromLibcameraOrFromWhetherTheUsbPortIsFixed() {
+        // Sysfs as udev names it, less the colons, which not every test machine's files allow.
         val root = tempDir()
-        val port = File(root, "sys/devices/pci0000:00/0000:00:14.0/usb3/3-6").apply { mkdirs() }
+        val port = File(root, "sys/devices/pci0000_00/usb3/3-6").apply { mkdirs() }
         File(port, "removable").writeText("fixed\n")
-        val node = File(port, "3-6:1.0/video4linux/video0").apply { mkdirs() }
-        val plugged = File(root, "sys/devices/pci0000:00/0000:00:14.0/usb3/3-2").apply { mkdirs() }
+        File(port, "3-6.1.0/video4linux/video0").mkdirs()
+        val plugged = File(root, "sys/devices/pci0000_00/usb3/3-2").apply { mkdirs() }
         File(plugged, "removable").writeText("removable\n")
-        File(plugged, "3-2:1.0/video4linux/video2").mkdirs()
+        File(plugged, "3-2.1.0/video4linux/video2").mkdirs()
         val linux = LinuxSystem(root) { null }
 
         assertEquals(CameraFacing.FRONT,
-            linux.facing(mapOf("sysfs.path" to "/" + node.relativeTo(root).invariantSeparatorsPath)))
+            linux.facing(mapOf("sysfs.path" to "/sys/devices/pci0000_00/usb3/3-6/3-6.1.0/video4linux/video0")))
         assertEquals(CameraFacing.EXTERNAL,
-            linux.facing(mapOf("sysfs.path" to "/sys/devices/pci0000:00/0000:00:14.0/usb3/3-2/3-2:1.0/video4linux/video2")))
+            linux.facing(mapOf("sysfs.path" to "/sys/devices/pci0000_00/usb3/3-2/3-2.1.0/video4linux/video2")))
         assertEquals(CameraFacing.EXTERNAL, linux.facing(emptyMap()))
         assertEquals(CameraFacing.BACK, linux.facing(mapOf("api.libcamera.location" to "back")))
         assertEquals(CameraFacing.FRONT, linux.facing(mapOf("api.libcamera.location" to "front")))

@@ -3,11 +3,14 @@ package com.xlythe.camera.compose.desktop
 import com.sun.jna.Pointer
 import com.sun.jna.ptr.PointerByReference
 import com.xlythe.camera.compose.media.AppSink
+import com.xlythe.camera.compose.media.DesktopOs
 import com.xlythe.camera.compose.media.GstConstants
 import com.xlythe.camera.compose.media.GstDeviceConstants
 import com.xlythe.camera.compose.media.MediaPipeline
 import com.xlythe.camera.compose.media.MediaRuntime
+import com.xlythe.camera.compose.media.PipelineEnd
 import com.xlythe.camera.compose.media.devices
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -122,6 +125,8 @@ internal class GstStreamFactory(
     private val devices: DeviceSource,
     /** How long a stream may take to deliver its first frame. */
     private val startTimeoutMillis: Long = START_TIMEOUT_MILLIS,
+    /** How frames that aren't BGRA already become BGRA on this machine. */
+    private val converter: () -> FrameConverter = { FrameConverter.best(runtime) },
 ) : StreamFactory {
     override fun start(
         source: DeviceRecord,
@@ -131,7 +136,7 @@ internal class GstStreamFactory(
         cancelled: () -> Boolean,
     ): StreamStart {
         val pipeline = try {
-            runtime.pipeline(description(choice))
+            runtime.pipeline(description(choice, converter()))
         } catch (e: IllegalArgumentException) {
             return StreamStart.Failed(
                 StreamError(StreamError.STREAM, 0, e.message.orEmpty(), null))
@@ -339,17 +344,70 @@ internal class GstStreamFactory(
 
         /**
          * How long a camera has to deliver its first frame: long enough for a USB camera's
-         * exposure to settle and for macOS's first-use prompt.
+         * exposure to settle.
          */
         const val START_TIMEOUT_MILLIS = 10_000L
 
-        /** The pipeline after the source element, for [choice]. */
-        fun description(choice: StreamChoice): String = buildString {
+        /** The pipeline after the source element, for [choice], converting with [converter]. */
+        fun description(choice: StreamChoice, converter: FrameConverter): String = buildString {
             append("capsfilter name=$WANT ! ")
             append("queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! ")
             if (choice.option.media == DeviceFormats.JPEG) append("jpegdec ! ")
-            append("videoconvert ! video/x-raw,format=BGRA ! ")
-            append("appsink name=$FRAMES max-buffers=1 drop=true sync=false enable-last-sample=false")
+            // Frames already BGRA, or BGRx, need at most a copy, which the CPU does best.
+            val bgr = choice.option.format in setOf("BGRA", "BGRx")
+            append(if (bgr) FrameConverter.CPU.description else converter.description)
+            append(" ! appsink name=$FRAMES max-buffers=1 drop=true sync=false enable-last-sample=false")
+        }
+    }
+}
+
+/**
+ * How a stream turns the camera's frames into BGRA. The CPU's conversion is fast where GStreamer
+ * has SIMD code for the processor, but Windows on ARM has none, and converts 1080p there at
+ * 26 ms a frame across every core; Direct3D 11 converts it in 2.
+ */
+internal enum class FrameConverter(
+    /** The elements, in launch syntax, ending in BGRA in system memory. */
+    val description: String,
+) {
+    /** GStreamer's own conversion, across every core. */
+    CPU("videoconvert n-threads=0 ! video/x-raw,format=BGRA"),
+
+    /** Direct3D 11's, on the GPU, on Windows. */
+    D3D11(
+        "d3d11upload ! d3d11convert ! video/x-raw(memory:D3D11Memory),format=BGRA ! " +
+            "d3d11download ! video/x-raw,format=BGRA"),
+    ;
+
+    companion object {
+        /** The converter each runtime has, found once. */
+        private val found = ConcurrentHashMap<MediaRuntime, FrameConverter>()
+
+        /** How long the trial conversion may take. */
+        private const val TRIAL_NANOS = 3_000_000_000L
+
+        /**
+         * The best converter [runtime] has: Direct3D 11 on Windows where its elements are
+         * installed and a trial frame converts, as a machine without a GPU driver won't, and
+         * otherwise the CPU.
+         */
+        fun best(runtime: MediaRuntime): FrameConverter = found.getOrPut(runtime) {
+            val d3d11 = runtime.platform.os == DesktopOs.WINDOWS &&
+                listOf("d3d11upload", "d3d11convert", "d3d11download").all(runtime::hasElement) &&
+                converts(runtime, D3D11)
+            if (d3d11) D3D11 else CPU
+        }
+
+        /** Whether [converter] converts a frame on [runtime]. */
+        private fun converts(runtime: MediaRuntime, converter: FrameConverter): Boolean = try {
+            runtime.pipeline(
+                "videotestsrc num-buffers=1 ! video/x-raw,format=NV12,width=64,height=64 ! " +
+                    "${converter.description} ! fakesink",
+            ).use { trial ->
+                trial.play() && trial.awaitEnd(TRIAL_NANOS) == PipelineEnd.EndOfStream
+            }
+        } catch (e: IllegalArgumentException) {
+            false
         }
     }
 }

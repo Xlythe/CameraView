@@ -94,6 +94,8 @@ class DeviceMonitorTest {
         /** GStreamer's functions the test needs. */
         private interface Gst : Library {
             fun gst_device_get_type(): Long
+            fun gst_caps_get_type(): Long
+            fun gst_structure_get_type(): Long
             fun gst_caps_from_string(caps: String): Pointer?
             fun gst_structure_new_from_string(structure: String): Pointer?
             fun gst_structure_free(structure: Pointer)
@@ -116,8 +118,20 @@ class DeviceMonitorTest {
                 flags: Int,
             ): Long
 
-            /** Variadic, as declared, so the properties go where a variadic call puts them. */
-            fun g_object_new(type: Long, vararg properties: Any?): Pointer?
+            fun g_object_new_with_properties(
+                type: Long,
+                count: Int,
+                names: Array<String>,
+                values: Pointer,
+            ): Pointer?
+
+            fun g_value_init(value: Pointer, type: Long): Pointer
+
+            fun g_value_set_string(value: Pointer, string: String)
+
+            fun g_value_set_boxed(value: Pointer, boxed: Pointer)
+
+            fun g_value_unset(value: Pointer)
         }
 
         /** The library files. */
@@ -146,11 +160,18 @@ class DeviceMonitorTest {
         fun device(name: String, caps: String, properties: String): Pointer {
             val capsHandle = gst.gst_caps_from_string(caps)!!
             val structure = gst.gst_structure_new_from_string(properties)!!
+            // Not g_object_new, whose variable arguments JNA can't place for every ABI.
+            val values = Memory(GVALUE_SIZE * 4).apply { clear() }
+            val value = { index: Int, type: Long -> gobject.g_value_init(values.share(GVALUE_SIZE * index), type) }
             try {
-                return gobject.g_object_new(
-                    type, "display-name", name, "device-class", "Video/Source",
-                    "caps", capsHandle, "properties", structure, null)!!
+                gobject.g_value_set_string(value(0, G_TYPE_STRING), name)
+                gobject.g_value_set_string(value(1, G_TYPE_STRING), "Video/Source")
+                gobject.g_value_set_boxed(value(2, gst.gst_caps_get_type()), capsHandle)
+                gobject.g_value_set_boxed(value(3, gst.gst_structure_get_type()), structure)
+                return gobject.g_object_new_with_properties(
+                    type, 4, arrayOf("display-name", "device-class", "caps", "properties"), values)!!
             } finally {
+                for (index in 0 until 4) gobject.g_value_unset(values.share(GVALUE_SIZE * index))
                 runtime.gst.gst_mini_object_unref(capsHandle)
                 gst.gst_structure_free(structure)
             }
@@ -174,6 +195,12 @@ class DeviceMonitorTest {
         companion object {
             /** The test type's name. */
             const val TYPE_NAME = "CameraViewTestDevice"
+
+            /** G_TYPE_STRING: fundamental type 16, shifted as GLib does. */
+            const val G_TYPE_STRING = 16L shl 2
+
+            /** A GValue's size: its GType and two words of data. */
+            const val GVALUE_SIZE = 24L
 
             /** GTypeQuery's size: a GType, a name and two sizes. */
             const val QUERY_SIZE = 24L
