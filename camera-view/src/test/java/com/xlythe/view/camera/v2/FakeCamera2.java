@@ -458,9 +458,16 @@ public final class FakeCamera2 {
      * the picture surface reads the JPEG sizes.
      */
     private static android.hardware.camera2.params.StreamConfigurationMap streamConfigurationMap(
-            RawSupport rawSupport) {
+            RawSupport rawSupport, Size... extra) {
         StreamConfigurationMapBuilder builder = StreamConfigurationMapBuilder.newBuilder();
-        for (Size size : new Size[] {SIZE_1080P, SIZE_720P, SIZE_480P}) {
+        List<Size> sizes = new ArrayList<>();
+        for (Size size : extra) {
+            sizes.add(size);
+        }
+        sizes.add(SIZE_1080P);
+        sizes.add(SIZE_720P);
+        sizes.add(SIZE_480P);
+        for (Size size : sizes) {
             builder.addOutputSize(size);
             builder.addOutputSize(HAL_PIXEL_FORMAT_BLOB, size);
             builder.addOutputSize(ImageFormat.YUV_420_888, size);
@@ -472,6 +479,18 @@ public final class FakeCamera2 {
             builder.addOutputSize(ImageFormat.RAW_SENSOR, SIZE_RAW);
         }
         return builder.build();
+    }
+
+    /**
+     * Lists one more size for a camera's preview, recording and still streams, as a phone whose
+     * screen is wider than 16:9 lists one of the screen's shape. For a camera that writes no RAW.
+     */
+    static void addOutputSize(Context context, String id, Size size)
+            throws CameraAccessException {
+        ShadowCameraCharacteristics shadow = Shadow.extract(
+                context.getSystemService(CameraManager.class).getCameraCharacteristics(id));
+        shadow.set(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP,
+                streamConfigurationMap(RawSupport.NONE, size));
     }
 
     /** The physical cameras {@link #addLogicalBackCamera} puts behind the logical one. */

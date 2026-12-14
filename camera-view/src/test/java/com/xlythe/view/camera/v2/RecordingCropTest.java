@@ -11,6 +11,7 @@ import android.util.Size;
 
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
+import com.xlythe.view.camera.shadow.ShadowConfigurableCameraDevice;
 import com.xlythe.view.camera.shadow.ShadowUnavailableEgl;
 import com.xlythe.view.camera.v2.VideoSession.RecordingPath;
 
@@ -38,7 +39,8 @@ import java.lang.reflect.Field;
  * on a device, in {@code PresentationDeviceTest}.</p>
  */
 @RunWith(RobolectricTestRunner.class)
-@Config(sdk = {29, 37}, shadows = {ShadowCallbackCameraCaptureSession.class},
+@Config(sdk = {29, 37}, shadows = {ShadowCallbackCameraCaptureSession.class,
+        ShadowConfigurableCameraDevice.class},
         qualifiers = "w360dp-h800dp-xxxhdpi")
 public class RecordingCropTest {
     /** The view recorded through, laid out at the shape a test gives it. */
@@ -51,6 +53,7 @@ public class RecordingCropTest {
     @Before
     public void setUp() {
         ShadowMediaCodecList.reset();
+        ShadowConfigurableCameraDevice.reset();
         FakeCamera2.addBackAndFrontCameras(RuntimeEnvironment.getApplication());
         output = new File(RuntimeEnvironment.getApplication().getCacheDir(), "crop-test.mp4");
     }
@@ -64,6 +67,7 @@ public class RecordingCropTest {
         if (cameraView != null) {
             cameraView.release();
         }
+        ShadowConfigurableCameraDevice.reset();
         ShadowMediaCodecList.reset();
         if (output.exists() && !output.delete()) {
             output.deleteOnExit();
@@ -114,6 +118,55 @@ public class RecordingCropTest {
 
         assertEquals(RecordingPath.RECORDING_RENDERER, session().getRecordingPath());
         assertEquals(new Size(1920, 864), recorderSize());
+    }
+
+    /**
+     * A preview stream wider than the view sees less of the sensor than a 16:9 recording stream,
+     * so the recording is cut to what the preview shows, not only to the view's shape. A
+     * 1080x2340 view shows 3900x1800 of the 4000x3000 sensor through a 2400x1080 preview: that is
+     * 1872x864 of the 1920x1080 recording stream, where the view's shape alone keeps 1920x886.
+     */
+    @Test
+    public void aRecordingShowsWhatAWiderPreviewStreamShows() throws Exception {
+        givenAScreenShapedSize();
+
+        record(1080, 2340);
+
+        assertEquals(new Size(2400, 1080), previewSize());
+        assertEquals(FakeCamera2.SIZE_1080P, cameraSize());
+        assertEquals(RecordingPath.RECORDING_RENDERER, session().getRecordingPath());
+        assertEquals(new Size(1872, 864), recordedSize());
+        assertEquals(new Size(1872, 864), recorderSize());
+    }
+
+    /** The same for the front camera, whose recording is drawn mirrored. */
+    @Test
+    public void aFrontRecordingShowsWhatAWiderPreviewStreamShows() throws Exception {
+        givenAScreenShapedSize();
+        cameraView = FakeCamera2.laidOutCameraView(RuntimeEnvironment.getApplication(), 1080, 2340);
+        module = new Camera2Module(cameraView);
+        module.setLensFacing(CameraView.LensFacing.FRONT);
+        startRecording();
+
+        assertEquals(new Size(2400, 1080), previewSize());
+        assertEquals(new Size(1872, 864), recorderSize());
+    }
+
+    /**
+     * An effect draws the recording from the preview stream, so it keeps the part of that stream
+     * the view shows: 2340 of its 2400 columns and all its rows, which has the recording's shape.
+     */
+    @Test
+    public void anEffectDrawsThePartOfThePreviewStreamTheViewShows() throws Exception {
+        givenAScreenShapedSize();
+        record(1080, 2340);
+        VideoSession session = session();
+        setRecordingPath(session, RecordingPath.EFFECT);
+
+        float[] crop = session.recordingCrop(recordedSize(), cameraSize());
+
+        assertEquals(2340f / 2400, crop[0], 1e-4f);
+        assertEquals(1f, crop[5], 1e-4f);
     }
 
     /** A view the shape of the camera's frame needs no cut, so the camera writes the file. */
@@ -230,6 +283,31 @@ public class RecordingCropTest {
                                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface})
                         .build())
                 .build());
+    }
+
+    /**
+     * Has both cameras list a 2400x1080 size too, as a phone with a 20:9 screen does, and confirm
+     * it as a preview larger than the one every camera guarantees.
+     */
+    private static void givenAScreenShapedSize() throws Exception {
+        ShadowConfigurableCameraDevice.setSessionConfigurationSupported(true);
+        for (String id : new String[] {FakeCamera2.BACK_ID, FakeCamera2.FRONT_ID}) {
+            FakeCamera2.addOutputSize(RuntimeEnvironment.getApplication(), id,
+                    new Size(2400, 1080));
+        }
+    }
+
+    /** The size the camera writes the preview at. */
+    private Size previewSize() throws ReflectiveOperationException {
+        return session().getPreviewSurface().mSize;
+    }
+
+    /** Has the session draw the recording as an effect would, from the preview stream. */
+    private static void setRecordingPath(VideoSession session, RecordingPath path)
+            throws ReflectiveOperationException {
+        Field field = VideoSession.class.getDeclaredField("mPath");
+        field.setAccessible(true);
+        field.set(session, path);
     }
 
     /** The session the module is recording through. */
