@@ -1086,15 +1086,35 @@ class VideoSession extends PictureSession {
             mHighSpeed = highSpeed;
         }
 
+        /**
+         * The size the camera would write an ordinary recording's frames at for a quality, beside
+         * this preview, without a recording: nothing is opened, and the surface made to ask is
+         * never initialized.
+         */
+        @NonNull
+        static Size cameraSizeFor(@NonNull Camera2Module module, @NonNull CameraSurface preview,
+                @NonNull StreamConfigurationMap map, @NonNull CameraView.Quality quality) {
+            return new VideoSurface(module, new File(""), preview, null)
+                    .chooseCameraSize(map, quality);
+        }
+
         /** The size the camera writes this recording's frames at. */
         @NonNull
         Size chooseCameraSize(@NonNull StreamConfigurationMap map) {
+            return chooseCameraSize(map, getQuality());
+        }
+
+        /** The size the camera writes this recording's frames at, for a quality. */
+        @NonNull
+        private Size chooseCameraSize(@NonNull StreamConfigurationMap map,
+                @NonNull CameraView.Quality quality) {
             if (mHighSpeed != null) {
                 return mHighSpeed.mSize;
             }
             // A phone whose outputs are cropped at other sizes records at the one CameraX tested.
             Size verified = mCameraView.verifiedSize(Camera2Quirks.Output.PRIVATE);
-            return verified != null ? verified : chooseSize(getSizes(map), mPreviewSurface.mSize);
+            return verified != null ? verified
+                    : chooseSize(getSizes(map), mPreviewSurface.mSize, quality);
         }
 
         /**
