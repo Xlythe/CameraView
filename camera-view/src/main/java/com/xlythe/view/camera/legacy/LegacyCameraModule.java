@@ -89,6 +89,12 @@ public class LegacyCameraModule extends ICameraModule {
     private static final double MIN_MATCHED_PIXEL_FRACTION = 0.5;
 
     /**
+     * The heights of the standard video qualities below 4K, tallest first. A recording of the
+     * view's shape keeps more lines than the one below its quality's.
+     */
+    private static final int[] STANDARD_LINES = {1080, 720, 480, 240};
+
+    /**
      * The slowest the preview may run, in frames per second times 1000 as the old API counts
      * them: frames no longer than 1/15 s, which a dim scene may still use to gather light.
      */
@@ -513,10 +519,10 @@ public class LegacyCameraModule extends ICameraModule {
      * nothing cuts its frames to the view as the other backends do, and the camera has to write
      * that shape: the largest size it lists in the shape the camera sees the view in, at the
      * quality's resolution, and within the camera's largest profile, which its encoder takes. The
-     * quality's resolution is no more lines than its profile and more than the next profile
-     * down, so a 4K recording never drops to 1080 lines for its shape. Null where the profile's
-     * size has that shape already, or the camera lists no such size, and the profile's size
-     * stands.
+     * quality's resolution is no more lines than its profile and more than the next standard
+     * height down, so a 4K recording never drops to 1080 lines for its shape, nor a 720p one to
+     * 480. Null where the profile's size has that shape already, or the camera lists no such
+     * size, and the profile's size stands.
      */
     @VisibleForTesting
     @MainThread
@@ -541,22 +547,17 @@ public class LegacyCameraModule extends ICameraModule {
         int lines = Math.min(profileWidth, profileHeight);
         int longest = Math.max(profileWidth, profileHeight);
         int fewerLines = 0;
-        int camera = getActiveCamera();
-        if (camera != INVALID_CAMERA_ID) {
-            for (int quality : new int[] {CamcorderProfile.QUALITY_HIGH,
-                    CamcorderProfile.QUALITY_1080P, CamcorderProfile.QUALITY_720P,
-                    CamcorderProfile.QUALITY_480P, CamcorderProfile.QUALITY_LOW}) {
-                if (!CamcorderProfile.hasProfile(camera, quality)) {
-                    continue;
-                }
-                CamcorderProfile profile = CamcorderProfile.get(camera, quality);
-                int profileLines = Math.min(profile.videoFrameWidth, profile.videoFrameHeight);
-                longest = Math.max(longest,
-                        Math.max(profile.videoFrameWidth, profile.videoFrameHeight));
-                if (profileLines < lines) {
-                    fewerLines = Math.max(fewerLines, profileLines);
-                }
+        for (int standard : STANDARD_LINES) {
+            if (standard < lines) {
+                fewerLines = standard;
+                break;
             }
+        }
+        int camera = getActiveCamera();
+        if (camera != INVALID_CAMERA_ID
+                && CamcorderProfile.hasProfile(camera, CamcorderProfile.QUALITY_HIGH)) {
+            CamcorderProfile high = CamcorderProfile.get(camera, CamcorderProfile.QUALITY_HIGH);
+            longest = Math.max(longest, Math.max(high.videoFrameWidth, high.videoFrameHeight));
         }
         Point best = null;
         for (Point size : sizes) {

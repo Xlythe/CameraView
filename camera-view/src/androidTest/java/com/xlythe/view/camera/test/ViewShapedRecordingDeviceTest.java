@@ -135,8 +135,8 @@ public final class ViewShapedRecordingDeviceTest {
      * Whether the old API's back camera records the upright view's shape, by the rule the library
      * documents for a HIGH recording: the profile it records at has that shape, or the camera
      * lists a size of it to record at, in the shape the camera sees the view in, at that
-     * profile's resolution (no more lines than it, more than the next profile down) and within
-     * the camera's largest profile.
+     * profile's resolution (no more lines than it, more than the next of 1080, 720, 480 and 240
+     * lines down) and within the camera's largest profile.
      */
     private boolean legacyCameraRecordsTheShape(int viewWidth, int viewHeight) {
         if (mLegacyCamera < 0) {
@@ -164,18 +164,16 @@ public final class ViewShapedRecordingDeviceTest {
         int lines = Math.min(profile.videoFrameWidth, profile.videoFrameHeight);
         int longest = Math.max(profile.videoFrameWidth, profile.videoFrameHeight);
         int fewerLines = 0;
-        for (int quality : new int[] {CamcorderProfile.QUALITY_HIGH,
-                CamcorderProfile.QUALITY_1080P, CamcorderProfile.QUALITY_720P,
-                CamcorderProfile.QUALITY_480P, CamcorderProfile.QUALITY_LOW}) {
-            if (!CamcorderProfile.hasProfile(mLegacyCamera, quality)) {
-                continue;
+        for (int standard : new int[] {1080, 720, 480, 240}) {
+            if (standard < lines) {
+                fewerLines = standard;
+                break;
             }
-            CamcorderProfile other = CamcorderProfile.get(mLegacyCamera, quality);
-            int otherLines = Math.min(other.videoFrameWidth, other.videoFrameHeight);
-            longest = Math.max(longest, Math.max(other.videoFrameWidth, other.videoFrameHeight));
-            if (otherLines < lines) {
-                fewerLines = Math.max(fewerLines, otherLines);
-            }
+        }
+        if (CamcorderProfile.hasProfile(mLegacyCamera, CamcorderProfile.QUALITY_HIGH)) {
+            CamcorderProfile high = CamcorderProfile.get(mLegacyCamera,
+                    CamcorderProfile.QUALITY_HIGH);
+            longest = Math.max(longest, Math.max(high.videoFrameWidth, high.videoFrameHeight));
         }
         for (Camera.Size size : mLegacyVideoSizes) {
             int sizeLines = Math.min(size.width, size.height);

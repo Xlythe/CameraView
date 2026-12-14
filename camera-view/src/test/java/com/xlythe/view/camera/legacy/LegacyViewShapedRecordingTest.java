@@ -193,6 +193,25 @@ public class LegacyViewShapedRecordingTest {
     }
 
     /**
+     * The quality's resolution goes by the standard heights, not by which profiles a camera has:
+     * a 720p recording on a camera with no 480p profile, as the emulator's, doesn't drop to 480
+     * lines for a 4:3 view.
+     */
+    @Test
+    public void aSizeAtTheStandardHeightBelowIsLeft() throws Exception {
+        ShadowCamcorderProfile.reset();
+        for (int[] profile : new int[][] {{CamcorderProfile.QUALITY_HIGH, 1280, 720},
+                {CamcorderProfile.QUALITY_720P, 1280, 720},
+                {CamcorderProfile.QUALITY_LOW, 176, 144}}) {
+            addProfile(BACK, profile[0], profile[1], profile[2]);
+        }
+        listVideoSizes(BACK, "1024x768,1280x720,640x480,320x240");
+        cameraView.layout(0, 0, 1080, 1440);
+
+        assertEquals("1280x720", record());
+    }
+
+    /**
      * A camera that lists no sizes of its own for recording records at its preview's: its frames
      * are what the recorder gets, so it keeps the profile's size rather than having the recorder
      * move its preview to another.
@@ -278,12 +297,17 @@ public class LegacyViewShapedRecordingTest {
                 {CamcorderProfile.QUALITY_LOW, 176, 144},
         };
         for (int[] profile : profiles) {
-            ShadowCamcorderProfile.addProfile(camera, profile[0],
-                    ShadowCamcorderProfile.createProfile(30, profile[0],
-                            MediaRecorder.OutputFormat.MPEG_4, MediaRecorder.VideoEncoder.H264,
-                            8_000_000, 30, profile[1], profile[2],
-                            MediaRecorder.AudioEncoder.AAC, 96_000, 44_100, 1));
+            addProfile(camera, profile[0], profile[1], profile[2]);
         }
+    }
+
+    /** Gives a camera a recording profile at a quality, of a size. */
+    private static void addProfile(int camera, int quality, int width, int height) {
+        ShadowCamcorderProfile.addProfile(camera, quality,
+                ShadowCamcorderProfile.createProfile(30, quality,
+                        MediaRecorder.OutputFormat.MPEG_4, MediaRecorder.VideoEncoder.H264,
+                        8_000_000, 30, width, height,
+                        MediaRecorder.AudioEncoder.AAC, 96_000, 44_100, 1));
     }
 
     /**
