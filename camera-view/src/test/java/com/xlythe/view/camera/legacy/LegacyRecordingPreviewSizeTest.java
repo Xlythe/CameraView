@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.legacy;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -181,6 +182,9 @@ public class LegacyRecordingPreviewSizeTest {
         cameraView = new TestCameraView(context);
         cameraView.layout(0, 0, 480, 640);
         module = new LegacyCameraModule(cameraView);
+        // The camera's own route, which records below API 21 and wherever GL won't run. Where GL
+        // runs, a front camera's frames are drawn through it instead, as the last test shows.
+        ReflectionHelpers.setField(module, "mGlUnavailable", true);
     }
 
     @After
@@ -282,6 +286,38 @@ public class LegacyRecordingPreviewSizeTest {
         Shadows.shadowOf(camera).invokePreviewCallback(new byte[640 * 480 * 3 / 2]);
 
         assertEquals("[640x480]", sizes.toString());
+    }
+
+    /**
+     * Where GL runs, a front camera's frames are drawn through GL, as the API 22 emulator's front
+     * lens records, which lists no video sizes: the recorder never takes the camera, and the
+     * preview carries on at its own size.
+     */
+    @Test
+    public void whereGlRunsAFrontCameraWithNoVideoSizesKeepsItsPreview() throws Exception {
+        ReflectionHelpers.setField(module, "mGlUnavailable", false);
+        Camera.CameraInfo front = new Camera.CameraInfo();
+        front.facing = Camera.CameraInfo.CAMERA_FACING_FRONT;
+        front.orientation = 270;
+        front.canDisableShutterSound = true;
+        ShadowCamera.clearCameraInfo();
+        ShadowCamera.addCameraInfo(BACK, front);
+        listSizes(EMULATOR_SIZES, EMULATOR_SIZES, null);
+        module.open();
+        ShadowLooper.shadowMainLooper().idle();
+        String before = previewSize();
+
+        module.startRecording(folder.newFile("video.mp4"));
+        ShadowLooper.shadowMainLooper().idle();
+
+        assertTrue(module.isRecording());
+        assertNull("the recorder never took the camera",
+                ShadowCameraReadingMediaRecorder.sPreviewSizeAtStart);
+        assertEquals(before, previewSize());
+        assertEquals(0, ShadowSizeCheckingCamera.sChangesWhilePreviewing);
+        module.stopRecording();
+        ShadowLooper.shadowMainLooper().idle();
+        assertEquals(before, previewSize());
     }
 
     /** Gives the camera one recording size, at the qualities the module asks for. */
