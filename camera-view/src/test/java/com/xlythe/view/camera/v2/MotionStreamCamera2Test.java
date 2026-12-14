@@ -125,12 +125,14 @@ public class MotionStreamCamera2Test {
         FakeCamera2.idleMainLooper();
         Rect sensor = new Rect(0, 0, 4000, 3000);
         MotionAccess.frameDetails(module, 1_000_000L, sensor);
+        // Longer than any stall a busy machine has, so that only whether the calibration waits is
+        // tested, and not how long the machine takes to get round to the result.
+        long waitMillis = TimeUnit.SECONDS.toMillis(5);
+        MotionAccess.setFrameDetailsWait(module, waitMillis);
+        Thread analysis = Thread.currentThread();
+        // The camera says how the frame was captured once the calibration is waiting for it.
         Thread result = new Thread(() -> {
-            try {
-                Thread.sleep(30);
-            } catch (InterruptedException e) {
-                return;
-            }
+            awaitCalibrationWaiting(analysis);
             MotionAccess.frameDetails(module, 2_000_000L, sensor);
         });
 
@@ -142,8 +144,9 @@ public class MotionStreamCamera2Test {
         long start = System.nanoTime();
         assertNull("one the camera passed over without a word",
                 MotionAccess.lensCalibration(module, 1_500_000L, 4000, 3000));
+        // Half the wait, as before the wait was lengthened: back at once, not at the wait's end.
         assertTrue("and is not waited for",
-                System.nanoTime() - start < TimeUnit.MILLISECONDS.toNanos(50));
+                System.nanoTime() - start < TimeUnit.MILLISECONDS.toNanos(waitMillis / 2));
     }
 
     @Test
@@ -224,6 +227,24 @@ public class MotionStreamCamera2Test {
                     .getCameraCharacteristics(FakeCamera2.BACK_ID);
         } catch (Exception e) {
             throw new AssertionError(e);
+        }
+    }
+
+    /**
+     * Waits, for up to five seconds, until the thread waits in a frame's lens calibration for
+     * what the camera says of the frame.
+     */
+    private static void awaitCalibrationWaiting(@NonNull Thread thread) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (System.nanoTime() < deadline) {
+            if (thread.getState() == Thread.State.TIMED_WAITING) {
+                for (StackTraceElement frame : thread.getStackTrace()) {
+                    if (frame.getMethodName().endsWith("getLensCalibration")) {
+                        return;
+                    }
+                }
+            }
+            Thread.yield();
         }
     }
 
