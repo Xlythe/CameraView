@@ -23,6 +23,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
 
 /**
  * The two hooks a caller reaches camera frames through, and the probe that says whether they do
@@ -89,18 +90,20 @@ public class FrameEffectSeamTest {
      * <p>Camera2 used to answer no, on the grounds that it hands its buffers straight to the
      * surfaces that consume them - which is true and turned out not to matter, because the
      * surfaces its session writes to can be the renderer's as easily as the preview's. The old
-     * backend really has nowhere: it gives buffers to a consumer with nothing in between.</p>
+     * backend now does the same from API 21: its camera writes into the renderer, which draws
+     * the preview and a recording into MediaRecorder's surface. Below API 21 MediaRecorder takes
+     * the camera's frames itself, so there it still has nowhere.</p>
      *
      * <p>CameraX's answer is asserted against the bound backend in {@code CameraXHarnessTest},
      * because reaching it here would mean standing a camera provider up.</p>
      */
     @Test
-    public void camera2DrawsFramesAndTheOldestBackendDoesNot() {
+    public void camera2AndTheOldestBackendDrawFrames() {
         CameraView.setDefaultBackend(CameraView.Backend.CAMERA2);
         assertTrue(new CameraView(context).isFrameEffectSupported());
 
         CameraView.setDefaultBackend(CameraView.Backend.LEGACY);
-        assertFalse(new CameraView(context).isFrameEffectSupported());
+        assertTrue(new CameraView(context).isFrameEffectSupported());
     }
 
     /**
@@ -114,6 +117,9 @@ public class FrameEffectSeamTest {
     public void aBackendWithNoEffectsStillTakesARenderer() {
         CameraView.setDefaultBackend(CameraView.Backend.LEGACY);
         CameraView cameraView = new CameraView(context);
+        // Where GL will not start, as below API 21, the old backend has no effects.
+        ReflectionHelpers.setField(ReflectionHelpers.getField(cameraView, "mCameraModule"),
+                "mGlUnavailable", true);
         FrameRenderer renderer = new CountingRenderer();
 
         cameraView.setFrameRenderer(renderer);
