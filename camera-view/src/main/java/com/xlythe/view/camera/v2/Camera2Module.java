@@ -5011,12 +5011,16 @@ public class Camera2Module extends ICameraModule {
 
     /**
      * Rebuilds the session, for a setting the session itself carries, unless
-     * {@link #isRecordingSession}.
+     * {@link #isRecordingSession}. A session still on its way is rebuilt too: it was built from
+     * the settings before.
      */
     private void restartActiveSession() {
         mHandler.post(() -> {
-            if (mCameraDevice == null || mActiveSession == null || mIsPaused
-                    || isRecordingSession()) {
+            // One that follows a recording, say, built as the recording stopped, or one built for
+            // the change before this one, while the session before it lets go.
+            boolean sessionOnItsWay = mRegisteringSession != null || mNextSession != null;
+            if (mCameraDevice == null || (mActiveSession == null && !sessionOnItsWay)
+                    || mIsPaused || isRecordingSession()) {
                 // No session is coming, or none until the recording ends, so a capture waiting for
                 // one goes to the session there is.
                 if (mRetirement == null) {
