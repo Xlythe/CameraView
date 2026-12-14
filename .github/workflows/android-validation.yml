@@ -50,6 +50,31 @@ jobs:
           :camera-view:assembleRelease
           :app:assembleDebug
           :app-compose:assembleDebug
+      # The library's public API against its baseline in camera-view/api, and the Compose callers
+      # in compat-fixture, which must keep compiling against it unchanged.
+      - name: Verify API compatibility
+        run: >-
+          gradle --no-daemon --stacktrace
+          :camera-view:apiCheck
+          :compat-fixture:compileReleaseKotlin
+      # camera-compose's desktop tests record through GStreamer, the desktop media runtime, which a
+      # Linux app gets from the distribution. The runner has none, so Ubuntu's goes in first:
+      # plugins-bad holds the H.264 parser and encoder, and libav the AAC encoder.
+      - name: Install GStreamer for the desktop tests
+        run: >-
+          sudo apt-get update -q &&
+          sudo apt-get install -y -q --no-install-recommends
+          gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+          gstreamer1.0-libav
+      # camera-compose's common, Android and desktop targets. Its iOS targets build only on macOS,
+      # which CI doesn't run, so a change builds and tests them on a Mac and says so in its PR.
+      - name: Verify the multiplatform module
+        run: >-
+          gradle --no-daemon --stacktrace
+          :camera-compose:lint
+          :camera-compose:compileCommonMainKotlinMetadata
+          :camera-compose:testAndroidHostTest
+          :camera-compose:desktopTest
       # The core build is held at its minSdk by lint for its own code and by verifyCoreMinSdk for
       # what it depends on.
       - name: Verify the core build
