@@ -130,8 +130,10 @@ class FrameAnalysisDeviceTest {
                 "gapsMs" to seenGaps, "state" to state::class.simpleName)
             assertIs<CameraSessionState.Open>(state)
             assertTrue(seenAges.size in 5..20, "${seenAges.size} frames in $WINDOW_MILLIS ms")
-            // Frames 300 ms apart, not the camera's 33: each is the newest when the last ends.
-            assertTrue(seenGaps.drop(1).all { it >= SLOW_MILLIS - 40 }, "gaps $seenGaps")
+            // A frame queued behind the last would follow it by a frame interval. The newest
+            // follows by about the call's length, less up to an interval, and the old camera API
+            // stamps a frame when its callback gets it, which jitters.
+            assertTrue(seenGaps.drop(1).all { it >= SLOW_MILLIS / 2 }, "gaps $seenGaps")
             if (seenAges.all { it in 0..1_000 }) {
                 // A frame that waited behind the last call would be older than that call took:
                 // the newest is only as old as the camera's own latency and one frame.
