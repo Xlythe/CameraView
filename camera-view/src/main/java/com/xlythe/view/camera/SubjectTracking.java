@@ -268,19 +268,26 @@ final class SubjectTracking {
         Handler handler = new Handler(thread.getLooper());
         AtomicBoolean busy = new AtomicBoolean();
         boolean started = mModule.setPreviewFrameListener(
-                (nv21, width, height, rotationDegrees, frontFacing) -> {
+                (nv21, width, height, rotationDegrees, frontFacing, release) -> {
                     if (!busy.compareAndSet(false, true)) {
+                        release.run();
                         return;
                     }
-                    handler.post(() -> {
+                    boolean posted = handler.post(() -> {
                         try {
                             // NV21 starts with its brightness plane, a byte per pixel.
                             onFrame(ByteBuffer.wrap(nv21), width, height, width, rotationDegrees,
                                     frontFacing);
                         } finally {
                             busy.set(false);
+                            release.run();
                         }
                     });
+                    if (!posted) {
+                        // The thread has quit: tracking stopped.
+                        busy.set(false);
+                        release.run();
+                    }
                 });
         if (!started) {
             thread.quit();

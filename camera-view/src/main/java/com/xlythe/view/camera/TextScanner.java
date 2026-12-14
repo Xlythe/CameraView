@@ -130,19 +130,21 @@ final class TextScanner {
     }
 
     /**
-     * Reads one preview frame, unless one is being read already. The camera hands over a buffer
-     * of its own each time, so this one can be read after the callback returns.
+     * Reads one preview frame, unless one is being read already. The frame's bytes are read after
+     * the callback returns, and given back to the camera once the read is done.
      */
     @UiThread
     private void processPreviewFrame(@NonNull byte[] nv21, int width, int height,
-            int rotationDegrees, boolean frontFacing) {
+            int rotationDegrees, boolean frontFacing, @NonNull Runnable release) {
         if (mStopped.get() || mReadingPreviewFrame) {
+            release.run();
             return;
         }
         TextReader reader = mClient.reader();
         if (reader == null) {
             // The client is still being built, or could not be: the frames meanwhile go unread,
             // as do those that arrive while one is read.
+            release.run();
             return;
         }
         mReadingPreviewFrame = true;
@@ -151,10 +153,13 @@ final class TextScanner {
                     .addOnSuccessListener(mMainHandler::post, read -> deliver(read, frontFacing))
                     .addOnFailureListener(mMainHandler::post,
                             error -> Log.w(TAG, "Text recognition failed", error))
-                    .addOnCompleteListener(mMainHandler::post,
-                            ignored -> mReadingPreviewFrame = false);
+                    .addOnCompleteListener(mMainHandler::post, ignored -> {
+                        mReadingPreviewFrame = false;
+                        release.run();
+                    });
         } catch (RuntimeException error) {
             mReadingPreviewFrame = false;
+            release.run();
             Log.w(TAG, "Text recognition could not start", error);
         }
     }

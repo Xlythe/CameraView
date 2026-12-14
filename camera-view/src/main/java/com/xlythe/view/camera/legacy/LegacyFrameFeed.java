@@ -100,7 +100,7 @@ final class LegacyFrameFeed {
 
     /** One preview frame, as the camera's callback handed it over. */
     private static final class Preview {
-        /** The NV21 bytes, which the camera gave this callback alone. */
+        /** The NV21 bytes, which the camera writes nothing else into until {@link #release} runs. */
         final byte[] data;
         /** The frame's width, in the sensor's orientation. */
         final int width;
@@ -112,15 +112,18 @@ final class LegacyFrameFeed {
         final boolean front;
         /** When the callback received it, on the boot clock. */
         final long timestampNanos;
+        /** Gives the bytes back to the camera, once they are written or the frame is dropped. */
+        final Runnable release;
 
         Preview(byte[] data, int width, int height, int orientation, boolean front,
-                long timestampNanos) {
+                long timestampNanos, Runnable release) {
             this.data = data;
             this.width = width;
             this.height = height;
             this.orientation = orientation;
             this.front = front;
             this.timestampNanos = timestampNanos;
+            this.release = release;
         }
 
         /** Whether {@code other} is a frame of the same camera, as the surface was asked for. */
@@ -177,19 +180,27 @@ final class LegacyFrameFeed {
     }
 
     /**
-     * Takes one NV21 preview frame from the camera's callback, which gave it this buffer alone.
-     * Returns at once.
+     * Takes one NV21 preview frame from the camera's callback. Returns at once; {@code release}
+     * runs once nothing reads the frame's bytes any more: it is written, or its planes are let go
+     * of, or it is dropped for a newer one.
      */
     @AnyThread
     void onPreviewFrame(@NonNull byte[] data, int width, int height, int orientation,
-            boolean front) {
-        Preview frame = new Preview(data, width, height, orientation, front, bootNanos());
+            boolean front, @NonNull Runnable release) {
+        Preview frame = new Preview(data, width, height, orientation, front, bootNanos(),
+                release);
+        Preview dropped;
         synchronized (mLock) {
             if (mClosed) {
-                return;
+                dropped = frame;
+            } else {
+                dropped = mPending;
+                mPending = frame;
+                mLock.notifyAll();
             }
-            mPending = frame;
-            mLock.notifyAll();
+        }
+        if (dropped != null) {
+            dropped.release.run();
         }
     }
 
@@ -200,12 +211,17 @@ final class LegacyFrameFeed {
     @AnyThread
     void close(@NonNull Runnable released) {
         boolean finished;
+        Preview dropped;
         synchronized (mLock) {
             mClosed = true;
+            dropped = mPending;
             mPending = null;
             mReleased = released;
             finished = mFinished;
             mLock.notifyAll();
+        }
+        if (dropped != null) {
+            dropped.release.run();
         }
         if (finished) {
             released.run();
@@ -230,10 +246,15 @@ final class LegacyFrameFeed {
                 if (mProvider.getImageFormat() != ImageFormat.YUV_420_888) {
                     // The old API's frames are YUV, and turning them into anything else isn't
                     // done here.
+                    frame.release.run();
                     continue;
                 }
                 if (Build.VERSION.SDK_INT >= 23) {
-                    write(frame);
+                    try {
+                        write(frame);
+                    } finally {
+                        frame.release.run();
+                    }
                 } else {
                     offer(frame);
                 }
@@ -303,18 +324,25 @@ final class LegacyFrameFeed {
         byte[] nv21 = frame.data;
         int width = frame.width;
         int height = frame.height;
+        // The planes are over the camera's own bytes, which go back once the stream lets go.
+        Runnable release = frame.release;
         if (Build.VERSION.SDK_INT >= 21) {
             // Below API 21 a stream can't be given a bound.
             Size size = fitted(width, height, mProvider.getMaxSize());
             if (size.getWidth() != width || size.getHeight() != height) {
-                nv21 = scaled(frame.data, width, height, size.getWidth(), size.getHeight());
+                try {
+                    nv21 = scaled(frame.data, width, height, size.getWidth(), size.getHeight());
+                } finally {
+                    // The scaled copy is the stream's own, so the camera's bytes go back now.
+                    frame.release.run();
+                }
+                release = () -> {};
                 width = size.getWidth();
                 height = size.getHeight();
             }
         }
-        // Nothing to give back: the bytes are this frame's alone, and go with it.
         mProvider.offerPlanes(width, height, ImageFormat.YUV_420_888, frame.timestampNanos,
-                planesOf(nv21, width, height), frame.orientation, frame.front, () -> {});
+                planesOf(nv21, width, height), frame.orientation, frame.front, release);
     }
 
     /**

@@ -5687,9 +5687,10 @@ public class CameraView extends FrameLayout {
                     });
             mPanoramaFrames.start();
         } else if (!mCameraModule.setPreviewFrameListener(
-                (nv21, width, height, rotationDegrees, frontFacing) -> session.offerFrame(
-                        PanoramaFrame.fromNv21(nv21, width, height, rotationDegrees,
-                                frontFacing, SystemClock.elapsedRealtimeNanos())))) {
+                (nv21, width, height, rotationDegrees, frontFacing, release) ->
+                        session.offerFrame(PanoramaFrame.fromNv21(nv21, width, height,
+                                rotationDegrees, frontFacing, SystemClock.elapsedRealtimeNanos()),
+                                release))) {
             session.cancel();
             Log.w(TAG, "The " + getBackend() + " backend cannot deliver frames to a sweep");
             updateDetections();

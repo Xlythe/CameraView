@@ -38,6 +38,7 @@ import org.robolectric.util.ReflectionHelpers;
 import java.nio.ByteBuffer;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -218,6 +219,55 @@ public class LegacyFrameAnalysisTest {
         await("the feed is gone", () -> feeds().isEmpty());
     }
 
+    /**
+     * Below API 23 a frame within the bound is handed over as planes over the camera's own
+     * buffer, which goes back to the camera only once the analyzer is done with it.
+     */
+    @Test
+    @Config(minSdk = 23)
+    public void belowApi23PlanesGoBackToTheCameraOnceRead() throws InterruptedException {
+        openCamera(Camera.CameraInfo.CAMERA_FACING_BACK, 90);
+        ReflectionHelpers.setStaticField(Build.VERSION.class, "SDK_INT", 22);
+        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(1);
+        Camera.Size size = startBlockingAnalysis(new FrameStream.Params(), reading, done);
+        byte[] held = nv21(size.width, size.height);
+        try {
+            previewCallback().onPreviewFrame(held, camera());
+            await("the analyzer has the frame", () -> reading.getCount() == 0);
+            idle();
+            assertFalse("kept from the camera while read", givenBack(held));
+        } finally {
+            done.countDown();
+        }
+        await("the buffer went back to the camera", () -> givenBack(held));
+    }
+
+    /**
+     * Below API 23 a frame scaled to the bound is handed over as a copy, so the camera's buffer
+     * goes back at once, while the analyzer still reads the copy.
+     */
+    @Test
+    @Config(minSdk = 23)
+    public void belowApi23ScaledFramesGoBackToTheCameraAtOnce() throws InterruptedException {
+        openCamera(Camera.CameraInfo.CAMERA_FACING_BACK, 90);
+        Camera.Size preview = ReflectionHelpers.getField(module(), "mPreviewSize");
+        Size bound = new Size(preview.width / 2, preview.width / 2);
+        ReflectionHelpers.setStaticField(Build.VERSION.class, "SDK_INT", 22);
+        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(1);
+        Camera.Size size = startBlockingAnalysis(
+                new FrameStream.Params().setMaxSize(bound), reading, done);
+        byte[] held = nv21(size.width, size.height);
+        try {
+            previewCallback().onPreviewFrame(held, camera());
+            await("the analyzer has the frame", () -> reading.getCount() == 0);
+            await("the buffer went back to the camera", () -> givenBack(held));
+        } finally {
+            done.countDown();
+        }
+    }
+
     /** The front camera's frames say they're mirrored, as its preview is, and their turn. */
     @Test
     @Config(minSdk = 23)
@@ -287,6 +337,34 @@ public class LegacyFrameAnalysisTest {
         assertTrue(cameraView.startFrameAnalysis(seenFrame -> seen.add(new Seen(seenFrame)), params));
         await("the stream reached the camera", () -> feeds().size() == 1);
         return ReflectionHelpers.getField(module(), "mPreviewSize");
+    }
+
+    /**
+     * Starts analysis with an analyzer that counts {@code reading} down as a frame comes and
+     * holds it until {@code done}, and says the preview's size.
+     */
+    private Camera.Size startBlockingAnalysis(FrameStream.Params params, CountDownLatch reading,
+            CountDownLatch done) throws InterruptedException {
+        assertTrue(cameraView.startFrameAnalysis(frame -> {
+            reading.countDown();
+            try {
+                done.await(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }, params));
+        await("the stream reached the camera", () -> feeds().size() == 1);
+        return ReflectionHelpers.getField(module(), "mPreviewSize");
+    }
+
+    /** Whether {@code buffer} itself has been given to the camera to write a frame into. */
+    private boolean givenBack(byte[] buffer) {
+        for (byte[] added : Shadows.shadowOf(camera()).getAddedCallbackBuffers()) {
+            if (added == buffer) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Hands the callback preview frames until the analyzer has seen one, and returns it. */
