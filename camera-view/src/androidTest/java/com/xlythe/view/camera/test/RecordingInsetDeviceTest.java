@@ -300,6 +300,10 @@ public final class RecordingInsetDeviceTest {
         assertTrue(mBackend + " streams both cameras but refuses the inset",
                 onMain(() -> pair.back.isRecordingInsetSupported(pair.front)));
         onMain(() -> pair.back.setRecordingInset(pair.front, CORNER));
+        // The old API reopens its camera for the inset where its frames were not drawn through
+        // GL, and a recording asked for before the camera is back fails as not open (#696).
+        assertTrue(mBackend + " never got its camera back after the inset was set",
+                waitFor(() -> RecordingInsetAccess.isCameraReady(pair.back)));
     }
 
     /** Closes both cameras, even after a failure. */
