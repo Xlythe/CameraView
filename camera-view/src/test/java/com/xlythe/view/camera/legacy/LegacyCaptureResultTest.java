@@ -273,6 +273,57 @@ public class LegacyCaptureResultTest {
         assertTrue(recorder.results().isEmpty());
     }
 
+    /**
+     * A recording the view asks for without sound leaves the microphone alone, so a recorder that
+     * refuses it records, as camera-compose's bridge records a video without sound.
+     */
+    @Test
+    @Config(shadows = ShadowMicrophoneRefusingMediaRecorder.class)
+    public void aRecordingWithoutSoundRecordsWithoutTheMicrophone() throws Exception {
+        cameraView.close();
+        cameraView = new CameraView(context) {
+            @Override
+            protected boolean recordsSound() {
+                return false;
+            }
+        };
+        cameraView.layout(0, 0, 1080, 1920);
+        openCamera();
+        shadowOf(context).denyPermissions(Manifest.permission.RECORD_AUDIO);
+        CaptureResultRecorder recorder = new CaptureResultRecorder();
+
+        startRecording(folder.newFile("a.mp4"), recorder);
+        idle();
+
+        assertTrue("it records: " + recorder.results(), cameraView.isRecording());
+        assertTrue(recorder.results().isEmpty());
+    }
+
+    /**
+     * A recording tells the view once its recorder starts, after startRecording returns, which
+     * camera-compose's bridge waits for before it counts the time recorded.
+     */
+    @Test
+    public void aRecordingSaysWhenItsRecorderStarts() throws Exception {
+        int[] started = new int[1];
+        cameraView.close();
+        cameraView = new CameraView(context) {
+            @Override
+            protected void onRecordingStarted() {
+                started[0]++;
+            }
+        };
+        cameraView.layout(0, 0, 1080, 1920);
+        openCamera();
+        CaptureResultRecorder recorder = new CaptureResultRecorder();
+
+        startRecording(folder.newFile("a.mp4"), recorder);
+        idle();
+
+        assertTrue("it records: " + recorder.results(), cameraView.isRecording());
+        assertEquals(1, started[0]);
+    }
+
     /** A recording asked of a closed camera is called off, as a picture is. */
     @Test
     public void aRecordingOfAClosedCameraIsCancelled() throws Exception {

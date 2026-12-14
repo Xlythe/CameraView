@@ -1195,7 +1195,7 @@ class VideoSession extends PictureSession {
                 // the picture, which MediaRecorder then records alone. A time-lapse or slow
                 // motion records none.
                 boolean sound = !timeLapse && mHighSpeed == null
-                        && !mCameraView.recordsOwnSound();
+                        && !mCameraView.recordsOwnSound() && mCameraView.recordsSound();
                 if (sound) {
                     // CAMCORDER rather than MIC: on a phone with several microphones it selects
                     // the one facing the same way as the camera, and it applies the camcorder

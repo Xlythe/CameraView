@@ -136,6 +136,9 @@ object Scene {
                     it.setShutterSoundEnabled(false)
                     // Streamed whole, as the bridge streams it, so the two lay out the same frames.
                     it.setMatchPreviewAspectRatio(false)
+                    // Shaped to the view, as the bridge shapes captures while its viewfinder
+                    // crops, which picks the stream a camera-view of that shape picks.
+                    it.aspectRatio = CameraView.AspectRatio.VIEW
                     it.lensFacing = facing
                     cameraView = it
                 }
