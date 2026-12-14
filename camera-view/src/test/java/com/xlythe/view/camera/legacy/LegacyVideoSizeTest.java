@@ -14,6 +14,8 @@ import android.media.CamcorderProfile;
 import android.media.MediaRecorder;
 import android.util.Size;
 
+import androidx.annotation.Nullable;
+
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
@@ -88,17 +90,19 @@ public class LegacyVideoSizeTest {
     }
 
     /**
-     * Each quality's size is the size the recorder is then set to. The 4:3 480p profile hasn't
-     * the 16:9 view's shape, so it is drawn through GL and cut to the view.
+     * Each quality's size is the camera's size the recorder is then set to. The 4:3 480p profile
+     * hasn't the 9:16 view's shape, so its recording is drawn through GL and cut to the view,
+     * which the size leaves out, as the other backends leave theirs out.
      */
     @Test
     public void eachQualityIsTheSizeItRecordsAt() throws Exception {
         open();
 
-        assertEquals(new Size(1920, 1080), recordedAt(CameraView.Quality.MAX));
-        assertEquals(new Size(1920, 1080), recordedAt(CameraView.Quality.HIGH));
-        assertEquals(new Size(1280, 720), recordedAt(CameraView.Quality.MEDIUM));
-        assertEquals(new Size(640, 360), recordedAt(CameraView.Quality.LOW));
+        assertEquals(new Size(1920, 1080), recordedAt(CameraView.Quality.MAX, null));
+        assertEquals(new Size(1920, 1080), recordedAt(CameraView.Quality.HIGH, null));
+        assertEquals(new Size(1280, 720), recordedAt(CameraView.Quality.MEDIUM, null));
+        assertEquals(new Size(640, 480),
+                recordedAt(CameraView.Quality.LOW, new Size(640, 360)));
     }
 
     /** Qualities that give the same size here say so, so a picker shows one of them. */
@@ -121,11 +125,12 @@ public class LegacyVideoSizeTest {
 
     /**
      * Asks the view for a quality's size, then records at that quality and checks that the
-     * recorder is set to the same size.
+     * recorder is set to the same size, or to its cut where the recording is cut to the view.
      *
+     * @param cut the size a recording cut to the view is set to, or null where it isn't cut
      * @return the size the view gave
      */
-    private Size recordedAt(CameraView.Quality quality) throws Exception {
+    private Size recordedAt(CameraView.Quality quality, @Nullable Size cut) throws Exception {
         Size said = cameraView.getVideoSize(quality);
         cameraView.setQuality(quality);
         idle();
@@ -138,7 +143,8 @@ public class LegacyVideoSizeTest {
         Size written = new Size(shadow.getVideoWidth(), shadow.getVideoHeight());
         cameraView.stopRecording();
         idle();
-        assertEquals("what " + quality + " was said to record at", written, said);
+        assertEquals("what " + quality + " was said to record at",
+                cut != null ? cut : said, written);
         return said;
     }
 
