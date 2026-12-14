@@ -386,7 +386,7 @@ in `commonMain` (#621):
 
 | | Android | iOS | Desktop |
 |---|---|---|---|
-| Frames from | camera-view's frame analysis, on Camera2 and CameraX: the old camera API's backend has none yet (#712) | An `AVCaptureVideoDataOutput` that discards late frames | The stream's appsink, beside the viewfinder's copy |
+| Frames from | camera-view's frame analysis: Camera2, CameraX, and the old camera API from API 23 | An `AVCaptureVideoDataOutput` that discards late frames | The stream's appsink, beside the viewfinder's copy |
 | As the camera gives them | YUV | YUV (`420f`) or BGRA, as asked | BGRA |
 | Timestamp | The image's, on the sensor's clock | The presentation time, on the host clock | When the stream took the frame, on `System.nanoTime()` |
 | Turn | The display's, as the preview's | The interface orientation's, as the preview's | None |

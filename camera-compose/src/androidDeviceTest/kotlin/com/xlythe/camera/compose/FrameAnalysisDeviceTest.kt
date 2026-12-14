@@ -54,8 +54,8 @@ class FrameAnalysisDeviceTest {
                 instrumentation.targetContext, Manifest.permission.CAMERA) ==
                 PackageManager.PERMISSION_GRANTED)
         assumeTrue(
-            "camera-view's old camera API hands over no frames yet (#712)",
-            backend != CameraView.Backend.LEGACY)
+            "camera-view's old camera API hands over frames from API 23",
+            backend != CameraView.Backend.LEGACY || Build.VERSION.SDK_INT >= 23)
         instrumentation.runOnMainSync {
             CameraView.setDefaultBackend(backend)
             Scene.reset()
