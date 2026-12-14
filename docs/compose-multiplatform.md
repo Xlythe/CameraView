@@ -264,6 +264,12 @@ The desktop's `CameraProvider`, in `desktopMain` (#612 to #615), runs on the
   #618). A camera another app holds is `InUse` as it opens and `Interrupted` while it streams,
   until it's free again; one that's unplugged is `Disconnected`; a refusal is `PermissionDenied`,
   as `RESTRICTED` where the settings read granted.
+- **Test patterns.** Where `-Dcom.xlythe.camera.desktop.testPatterns=smpte,ball` names GStreamer
+  `videotestsrc` patterns, they're listed in place of the machine's cameras: the first facing the
+  user, the rest plugged in, each in YUY2 at 640x480, 1280x720 and 1920x1080 at 30 frames a
+  second, with both permissions granted. Everything after the source element is the real stream,
+  so an app's camera screens run on a machine with no camera, such as a build machine, and
+  nothing reaches a camera or asks for a permission. It's for tests and development only.
 
 
 The Compose API today

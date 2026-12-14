@@ -5,8 +5,6 @@ import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.ptr.PointerByReference
 import com.xlythe.camera.compose.CameraFacing
-import com.xlythe.camera.compose.Permission
-import com.xlythe.camera.compose.PermissionStatus
 import com.xlythe.camera.compose.media.DesktopOs
 import com.xlythe.camera.compose.media.MediaRuntime
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,13 +50,19 @@ internal class TestPatternDevices(
         records.value = emptyList()
     }
 
-    /** The GStreamer function the patterns need and the library doesn't. */
+    /** The GStreamer functions the patterns and their tests need and the library doesn't. */
     interface TestGst : Library {
         fun gst_parse_bin_from_description(
             description: String,
             ghostUnlinkedPads: Boolean,
             error: PointerByReference,
         ): Pointer?
+
+        fun gst_object_ref_sink(instance: Pointer): Pointer?
+
+        fun gst_element_get_factory(element: Pointer): Pointer?
+
+        fun gst_object_get_name(target: Pointer): String?
 
         companion object {
             /** Bound once per runtime. */
@@ -110,15 +114,6 @@ internal class TestPatternDevices(
                 "image/jpeg, width=(int)$width, height=(int)$height, framerate=(fraction)$rate"
             }
     }
-}
-
-/** An OS whose permissions are granted and whose cameras face as the records say. */
-internal class GrantedSystem(override val os: DesktopOs) : DesktopSystem {
-    override val sandboxed: Boolean = false
-
-    override fun permission(permission: Permission): PermissionStatus = PermissionStatus.GRANTED
-
-    override fun facing(properties: Map<String, String>): CameraFacing = CameraFacing.EXTERNAL
 }
 
 /** [image]'s pixel at ([x], [y]) as ARGB. */
