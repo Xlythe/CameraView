@@ -273,7 +273,9 @@ On Android (#606), camera-view's own capture takes them, on whichever backend th
 quality and limits set on the view first. The view takes the viewfinder's shape (camera-view's
 `AspectRatio.VIEW`) while the viewfinder crops the frames, and the whole frame while it shows all
 of it; an off-centre alignment still captures the centred part. A recording without sound has no
-sound track and needs no microphone, through a hook camera-view keeps to its library group.
+sound track and needs neither the microphone nor its permission, and a recording returns once its
+recorder takes frames, through hooks camera-view keeps to its library group. The old camera API's
+recorder takes the camera's whole frame, so its videos aren't cropped as its pictures are.
 `Library` is MediaStore, under Pictures/CameraView and Movies/CameraView as camera-view's own
 gallery captures are. A burst never fires the flash, so `FlashMode.ON` in a burst, or in a picture
 during a recording, is `Unsupported`.
