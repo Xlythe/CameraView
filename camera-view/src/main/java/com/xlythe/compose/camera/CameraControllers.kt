@@ -178,6 +178,10 @@ internal class HoistedCameraController : CameraController {
     override fun canStreamWith(other: LensFacing): Boolean =
         bound.value?.canStreamWith(other) ?: false
 
+    /** Promises no switch while no camera shows this controller. */
+    override fun isLensSwitchWhileRecordingSupported(): Boolean =
+        bound.value?.isLensSwitchWhileRecordingSupported() ?: false
+
     /** Promises no inset while no camera shows this controller. */
     override fun isRecordingInsetSupported(other: CameraController): Boolean =
         bound.value?.isRecordingInsetSupported(other) ?: false

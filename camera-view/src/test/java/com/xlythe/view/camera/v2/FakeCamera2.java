@@ -485,7 +485,7 @@ public final class FakeCamera2 {
      * Lists one more size for a camera's preview, recording and still streams, as a phone whose
      * screen is wider than 16:9 lists one of the screen's shape. For a camera that writes no RAW.
      */
-    static void addOutputSize(Context context, String id, Size size)
+    public static void addOutputSize(Context context, String id, Size size)
             throws CameraAccessException {
         ShadowCameraCharacteristics shadow = Shadow.extract(
                 context.getSystemService(CameraManager.class).getCameraCharacteristics(id));
