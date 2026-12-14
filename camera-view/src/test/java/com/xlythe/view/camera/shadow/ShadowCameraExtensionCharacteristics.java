@@ -5,6 +5,7 @@ import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraExtensionCharacteristics;
 import android.hardware.camera2.CaptureRequest;
+import android.os.Looper;
 import android.util.Range;
 import android.util.Size;
 
@@ -46,6 +47,12 @@ public class ShadowCameraExtensionCharacteristics {
 
     /** How many times any camera's modes were asked for. */
     private static int sQueries;
+
+    /**
+     * How many of a mode's characteristics the main thread has read, each a binder round trip to
+     * the phone maker's extension service on a phone.
+     */
+    private static int sMainThreadReads;
 
     @RealObject private CameraExtensionCharacteristics realCharacteristics;
 
@@ -100,10 +107,16 @@ public class ShadowCameraExtensionCharacteristics {
         return sQueries;
     }
 
+    /** How many of a mode's characteristics the main thread has read since the last reset. */
+    public static int getMainThreadReads() {
+        return sMainThreadReads;
+    }
+
     @Resetter
     public static void reset() {
         sListings.clear();
         sQueries = 0;
+        sMainThreadReads = 0;
     }
 
     @Implementation
@@ -145,13 +158,32 @@ public class ShadowCameraExtensionCharacteristics {
     }
 
     @Implementation(minSdk = 35)
+    protected Set<CameraCharacteristics.Key> getKeys(int extension) {
+        countRead();
+        Listing listing = listing();
+        if (listing == null || listing.mZoomRange == null
+                || !listing.mExtensions.contains(extension)) {
+            return Collections.emptySet();
+        }
+        return Collections.singleton(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+    }
+
+    @Implementation(minSdk = 35)
     @SuppressWarnings("unchecked")
     protected <T> T get(int extension, CameraCharacteristics.Key<T> key) {
+        countRead();
         Listing listing = listing();
         if (listing == null || !CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE.equals(key)) {
             return null;
         }
         return (T) listing.mZoomRange;
+    }
+
+    /** Counts a read of a mode's characteristics, if it is the main thread's. */
+    private static void countRead() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            sMainThreadReads++;
+        }
     }
 
     /** What the camera these characteristics describe lists, or null for nothing. */

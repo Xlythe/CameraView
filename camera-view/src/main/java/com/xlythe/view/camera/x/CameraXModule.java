@@ -305,6 +305,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 thread.setDaemon(true);
                 return thread;
             });
+    /**
+     * Hands zoom requests to CameraX off the main thread, in the order they were made. In a photo
+     * mode of the camera's own, CameraX reads the mode's zoom range over binder for each one.
+     */
+    private static final Executor ZOOM_EXECUTOR =
+            Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "CameraView-Zoom");
+                thread.setDaemon(true);
+                return thread;
+            });
     /** Each camera's characteristics, fetched off the main thread. */
     private final CameraCharacteristicsCache mCharacteristics;
     /**
@@ -1022,11 +1032,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // callbacks and from CameraX's own listeners, so an escaping exception takes the host
             // down. Ask each question on its own and treat a failure as unsupported, which is
             // what an unanswerable capability means anyway.
-            ZoomState zoom = query(cameraInfo, "zoom",
-                    info -> info.getZoomState().getValue(), null);
-            if (zoom != null && zoom.getMaxZoomRatio() > zoom.getMinZoomRatio()) {
-                minZoomRatio = zoom.getMinZoomRatio();
-                maxZoomRatio = zoom.getMaxZoomRatio();
+            float[] zoom = query(cameraInfo, "zoom", CameraInfoAnswers::zoomRange, null);
+            if (zoom != null && zoom[1] > zoom[0]) {
+                minZoomRatio = zoom[0];
+                maxZoomRatio = zoom[1];
             }
             float min = minZoomRatio;
             float max = maxZoomRatio;
@@ -1043,9 +1052,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
             hdrSupported = query(cameraInfo, "HDR", CameraXModule::supportsHdr, false);
             previewStabilizationSupported = query(cameraInfo, "preview stabilization",
-                    info -> Preview.getPreviewCapabilities(info).isStabilizationSupported(), false);
+                    info -> CameraInfoAnswers.previewCapabilities(info)
+                            .isStabilizationSupported(), false);
             videoStabilizationSupported = query(cameraInfo, "video stabilization",
-                    info -> Recorder.getVideoCapabilities(info).isStabilizationSupported(), false);
+                    info -> CameraInfoAnswers.videoCapabilities(info)
+                            .isStabilizationSupported(), false);
             CameraCharacteristics characteristics = cameraCharacteristics(cameraInfo);
             if (characteristics != null) {
                 opticalStabilizationSupported =
@@ -1762,12 +1773,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return false;
         }
         try {
-            String mine = Camera2CameraInfo.from(camera.getCameraInfo()).getCameraId();
+            String mine = CameraInfoAnswers.camera2(camera.getCameraInfo()).getCameraId();
             List<Map<String, Integer>> sets = new ArrayList<>();
             for (List<CameraInfo> infos : provider.getAvailableConcurrentCameraInfos()) {
                 Map<String, Integer> set = new HashMap<>();
                 for (CameraInfo info : infos) {
-                    set.put(Camera2CameraInfo.from(info).getCameraId(), info.getLensFacing());
+                    set.put(CameraInfoAnswers.camera2(info).getCameraId(), info.getLensFacing());
                 }
                 sets.add(set);
             }
@@ -2287,10 +2298,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
             return;
         }
-        ZoomState zoom = camera == null ? null : camera.getCameraInfo().getZoomState().getValue();
+        float[] zoom = camera == null ? null : CameraInfoAnswers.zoomRange(camera.getCameraInfo());
         if (zoom != null) {
-            mZoomRatio = ZoomMath.clamp(
-                    mZoomRatio, zoom.getMinZoomRatio(), zoom.getMaxZoomRatio());
+            mZoomRatio = ZoomMath.clamp(mZoomRatio, zoom[0], zoom[1]);
         }
         reportZoomRatio(mZoomRatio);
         if (camera == null || zoom == null) {
@@ -2298,8 +2308,19 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return;
         }
 
+        CameraControl control = camera.getCameraControl();
         float requested = mZoomRatio;
-        ListenableFuture<Void> result = camera.getCameraControl().setZoomRatio(requested);
+        ZOOM_EXECUTOR.execute(() -> requestZoom(control, requested));
+    }
+
+    /**
+     * Asks CameraX for a zoom, and goes back to the last zoom confirmed if the camera fails it. A
+     * request that reaches a camera already let go is cancelled, as one a newer request replaced
+     * is.
+     */
+    @WorkerThread
+    private void requestZoom(@NonNull CameraControl control, float requested) {
+        ListenableFuture<Void> result = control.setZoomRatio(requested);
         result.addListener(() -> {
             try {
                 result.get();
@@ -2381,7 +2402,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
     @NonNull
     private List<CameraLens> lensesOf(@NonNull CameraInfo cameraInfo) {
-        String cameraId = Camera2CameraInfo.from(cameraInfo).getCameraId();
+        String cameraId = CameraInfoAnswers.camera2(cameraInfo).getCameraId();
         synchronized (mLensLock) {
             if (!cameraId.equals(mLensesCameraId)) {
                 CameraCharacteristics camera = characteristicsOf(cameraId);
@@ -2468,7 +2489,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
     @NonNull
     private float[] zoomPresets(@NonNull CameraInfo cameraInfo, float minRatio, float maxRatio) {
-        String cameraId = Camera2CameraInfo.from(cameraInfo).getCameraId();
+        String cameraId = CameraInfoAnswers.camera2(cameraInfo).getCameraId();
         String key = cameraId + ':' + minRatio + ':' + maxRatio;
         if (!key.equals(mZoomPresetsKey)) {
             float[] presets;
@@ -2569,7 +2590,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (Build.VERSION.SDK_INT < 34) return false;
         try {
             return Camera2Module.listsColorSpace(
-                    Camera2CameraInfo.from(cameraInfo).getCameraCharacteristic(
+                    CameraInfoAnswers.camera2(cameraInfo).getCameraCharacteristic(
                             CameraCharacteristics.REQUEST_AVAILABLE_COLOR_SPACE_PROFILES),
                     colorSpace, format);
         } catch (RuntimeException | LinkageError error) {
@@ -2817,13 +2838,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         switch (picked) {
             case PREVIEW:
                 usable = query(cameraInfo, "preview stabilization",
-                        info -> Preview.getPreviewCapabilities(info).isStabilizationSupported(),
-                        false);
+                        info -> CameraInfoAnswers.previewCapabilities(info)
+                                .isStabilizationSupported(), false);
                 break;
             case STANDARD:
                 usable = query(cameraInfo, "video stabilization",
-                        info -> Recorder.getVideoCapabilities(info).isStabilizationSupported(),
-                        false);
+                        info -> CameraInfoAnswers.videoCapabilities(info)
+                                .isStabilizationSupported(), false);
                 break;
             case OPTICAL:
                 usable = Camera2Module.offersOpticalStabilization(
@@ -2935,7 +2956,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return true;
         }
         try {
-            return !Boolean.FALSE.equals(Camera2CameraInfo.from(camera.getCameraInfo())
+            return !Boolean.FALSE.equals(CameraInfoAnswers.camera2(camera.getCameraInfo())
                     .getCameraCharacteristic(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE));
         } catch (IllegalArgumentException | IllegalStateException | LinkageError error) {
             Log.w(TAG, "Could not tell whether the camera can hold its white balance", error);
@@ -3241,7 +3262,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return null;
         }
         try {
-            return Camera2CameraInfo.from(camera.getCameraInfo()).getCameraCharacteristic(key);
+            return CameraInfoAnswers.camera2(camera.getCameraInfo()).getCameraCharacteristic(key);
         } catch (IllegalArgumentException | IllegalStateException | LinkageError error) {
             return null;
         }
@@ -3415,7 +3436,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return true;
         }
         try {
-            return !Boolean.FALSE.equals(Camera2CameraInfo.from(camera.getCameraInfo())
+            return !Boolean.FALSE.equals(CameraInfoAnswers.camera2(camera.getCameraInfo())
                     .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE));
         } catch (IllegalArgumentException | IllegalStateException | LinkageError error) {
             Log.w(TAG, "Could not tell whether the camera can hold its exposure", error);
@@ -4367,12 +4388,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         try {
             parameters = ExifCaptureParameters.forCamera(
                     (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE),
-                    Camera2CameraInfo.from(info).getCameraId());
+                    CameraInfoAnswers.camera2(info).getCameraId());
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "Unable to describe the camera for a picture's Exif", error);
             parameters = new ExifCaptureParameters();
         }
-        ZoomState zoom = info.getZoomState().getValue();
+        ZoomState zoom = CameraInfoAnswers.zoomState(info).getValue();
         if (zoom != null) {
             parameters.setZoomRatio(zoom.getZoomRatio());
         }
@@ -4996,7 +5017,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private static boolean supportsHdr(@NonNull CameraInfo cameraInfo) {
         Set<DynamicRange> cameraRanges = cameraInfo.querySupportedDynamicRanges(
                 Collections.singleton(DynamicRange.HDR_UNSPECIFIED_10_BIT));
-        Set<DynamicRange> videoRanges = Recorder.getVideoCapabilities(cameraInfo)
+        Set<DynamicRange> videoRanges = CameraInfoAnswers.videoCapabilities(cameraInfo)
                 .getSupportedDynamicRanges();
         for (DynamicRange range : videoRanges) {
             if (range.getEncoding() != DynamicRange.ENCODING_SDR && cameraRanges.contains(range)) {
@@ -5010,7 +5031,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (getDynamicRange() == CameraView.DynamicRange.SDR) return DynamicRange.SDR;
         Set<DynamicRange> cameraRanges = cameraInfo.querySupportedDynamicRanges(
                 Collections.singleton(DynamicRange.HDR_UNSPECIFIED_10_BIT));
-        VideoCapabilities capabilities = Recorder.getVideoCapabilities(cameraInfo);
+        VideoCapabilities capabilities = CameraInfoAnswers.videoCapabilities(cameraInfo);
         for (DynamicRange range : capabilities.getSupportedDynamicRanges()) {
             if (range.getEncoding() != DynamicRange.ENCODING_SDR && cameraRanges.contains(range)) {
                 return range;
@@ -5053,14 +5074,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
     private Size videoSizeOn(@NonNull CameraInfo info, @NonNull CameraView.Quality quality,
             int aspectRatio) {
-        VideoCapabilities capabilities = Recorder.getVideoCapabilities(info);
+        VideoCapabilities capabilities = CameraInfoAnswers.videoCapabilities(info);
         DynamicRange range = getTimeLapseSpeed() > 1 ? DynamicRange.SDR : recordingRange(info);
         List<Quality> supported = capabilities.getSupportedQualities(range);
         List<Quality> order = selectorOrder(mBesideOthers
                 ? Collections.singletonList(Quality.FHD)
                 : videoQualityPriority(quality));
         if (aspectRatio == AspectRatio.RATIO_4_3) {
-            StreamConfigurationMap map = Camera2CameraInfo.from(info).getCameraCharacteristic(
+            StreamConfigurationMap map = CameraInfoAnswers.camera2(info).getCameraCharacteristic(
                     CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             Size[] sizes = map == null ? null : map.getOutputSizes(SurfaceTexture.class);
             for (Quality candidate : order) {
@@ -5425,6 +5446,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             if (isLowLightBoostEnabled() && !isPhotoModeOn()) {
                 setLowLightBoostEnabledOnMainThread(true);
             }
+            askAheadInPhotoMode(provider);
             return true;
         } catch (CameraInfoUnavailableException | IllegalArgumentException | IllegalStateException
                 | UnsupportedOperationException error) {
@@ -5450,7 +5472,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             @NonNull CameraInfo cameraInfo) {
         String cameraId;
         try {
-            cameraId = Camera2CameraInfo.from(cameraInfo).getCameraId();
+            cameraId = CameraInfoAnswers.camera2(cameraInfo).getCameraId();
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "Camera cannot say which it is, so it opens as it always has", error);
             return;
@@ -5507,7 +5529,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             for (List<CameraInfo> infos : provider.getAvailableConcurrentCameraInfos()) {
                 List<String> ids = new ArrayList<>();
                 for (CameraInfo info : infos) {
-                    ids.add(Camera2CameraInfo.from(info).getCameraId());
+                    ids.add(CameraInfoAnswers.camera2(info).getCameraId());
                 }
                 sets.add(ids);
             }
@@ -6178,8 +6200,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return;
         }
         mLensGeometry.setCalibration(calibrationOf(camera));
-        ZoomState zoom = camera.getCameraInfo().getZoomState().getValue();
-        mLensGeometry.setZoomRatio(zoom == null ? 1f : zoom.getZoomRatio());
+        mLensGeometry.setZoomRatio(CameraInfoAnswers.zoomRatio(camera.getCameraInfo()));
     }
 
     /**
@@ -6193,7 +6214,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable
     private LensOptics calibrationOf(@NonNull Camera camera) {
         try {
-            String cameraId = Camera2CameraInfo.from(camera.getCameraInfo()).getCameraId();
+            String cameraId = CameraInfoAnswers.camera2(camera.getCameraInfo()).getCameraId();
             CameraCharacteristics characteristics = characteristicsOf(cameraId);
             return characteristics == null ? null : LensOptics.from(characteristics);
         } catch (IllegalArgumentException | IllegalStateException | LinkageError error) {
@@ -6428,7 +6449,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             builder.setDynamicRange(hdrRange);
         }
         if (allowStabilization && !isPhotoModeOn() && wantsPreviewStabilization(cameraInfo)
-                && Preview.getPreviewCapabilities(cameraInfo).isStabilizationSupported()) {
+                && CameraInfoAnswers.previewCapabilities(cameraInfo).isStabilizationSupported()) {
             builder.setPreviewStabilizationEnabled(true);
         }
         applyCaptureOptions(builder, cameraInfo);
@@ -6471,7 +6492,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return 0f;
         }
         try {
-            Camera2CameraInfo info = Camera2CameraInfo.from(camera.getCameraInfo());
+            Camera2CameraInfo info = CameraInfoAnswers.camera2(camera.getCameraInfo());
             float[] focalLengths = info.getCameraCharacteristic(
                     CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
             // The first focal length, for the reason the camera2 backend records: a zoom ratio
@@ -6492,7 +6513,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 return 0f;
             }
 
-            ZoomState zoom = camera.getCameraInfo().getZoomState().getValue();
+            ZoomState zoom = CameraInfoAnswers.zoomState(camera.getCameraInfo()).getValue();
             if (zoom == null) {
                 return full;
             }
@@ -6606,7 +6627,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
     @RequiresApi(28)
     private static boolean offersOisData(@NonNull CameraInfo cameraInfo) {
-        int[] modes = Camera2CameraInfo.from(cameraInfo).getCameraCharacteristic(
+        int[] modes = CameraInfoAnswers.camera2(cameraInfo).getCameraCharacteristic(
                 CameraCharacteristics.STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES);
         if (modes != null) {
             for (int mode : modes) {
@@ -6654,7 +6675,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         CameraInfo info = camera.getCameraInfo();
         if (info != mCalibrationCamera) {
             mCalibrationLens = FrameCalibration.lens(
-                    Camera2CameraInfo.from(info)::getCameraCharacteristic);
+                    CameraInfoAnswers.camera2(info)::getCameraCharacteristic);
             mCalibrationCamera = info;
         }
         return mCalibrationLens;
@@ -6685,7 +6706,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return null;
         }
         try {
-            Camera2CameraInfo camera2 = Camera2CameraInfo.from(cameraInfo);
+            Camera2CameraInfo camera2 = CameraInfoAnswers.camera2(cameraInfo);
             int[] modes = camera2.getCameraCharacteristic(
                     CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES);
             Integer maxFaces = camera2.getCameraCharacteristic(
@@ -6768,7 +6789,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         CameraInfo cameraInfo = camera.getCameraInfo();
         try {
-            return Camera2CameraInfo.from(cameraInfo).getCameraCharacteristic(
+            return CameraInfoAnswers.camera2(cameraInfo).getCameraCharacteristic(
                     CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
         } catch (RuntimeException | LinkageError error) {
             if (DEBUG) Log.d(TAG, "Camera cannot report its active array", error);
@@ -7035,7 +7056,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable private CameraCharacteristics cameraCharacteristics(@NonNull CameraInfo cameraInfo) {
         String cameraId;
         try {
-            cameraId = Camera2CameraInfo.from(cameraInfo).getCameraId();
+            cameraId = CameraInfoAnswers.camera2(cameraInfo).getCameraId();
         } catch (RuntimeException | LinkageError error) {
             if (DEBUG) Log.d(TAG, "Camera cannot report its id", error);
             return null;
@@ -7790,7 +7811,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             videoBuilder.setDynamicRange(mTimeLapse == null
                     ? recordingRange(cameraInfo) : DynamicRange.SDR);
             if (wantsVideoStabilization(cameraInfo)
-                    && Recorder.getVideoCapabilities(cameraInfo).isStabilizationSupported()) {
+                    && CameraInfoAnswers.videoCapabilities(cameraInfo).isStabilizationSupported()) {
                 videoBuilder.setVideoStabilizationEnabled(true);
             }
             applyOisData(videoBuilder, cameraInfo);
@@ -7854,6 +7875,38 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
         }
         return selector;
+    }
+
+    /**
+     * Asks, off the main thread, what a bind asks of each lens in the photo mode just bound, so
+     * that a lens switch finds the answers kept. In a mode of the camera's own, CameraX answers
+     * by reading the mode's characteristics over binder, and the first bind of a lens in a mode
+     * would otherwise ask on the main thread.
+     */
+    @MainThread
+    private void askAheadInPhotoMode(@NonNull ProcessCameraProvider provider) {
+        ExtensionsManager manager = mExtensionsManager;
+        if (!mBindsOwnPhotoMode || manager == null) return;
+        int extensionMode = toExtensionMode(getOwnPhotoMode());
+        CHARACTERISTICS_EXECUTOR.execute(() -> {
+            for (int lensFacing : new int[] {
+                    CameraSelector.LENS_FACING_BACK, CameraSelector.LENS_FACING_FRONT}) {
+                try {
+                    CameraSelector selector = selectorFor(lensFacing);
+                    if (!manager.isExtensionAvailable(selector, extensionMode)) continue;
+                    // The CameraInfo a bind through this selector hands back.
+                    CameraInfo info = provider.getCameraInfo(
+                            manager.getExtensionEnabledCameraSelector(selector, extensionMode));
+                    CameraInfoAnswers.camera2(info);
+                    CameraInfoAnswers.zoomState(info);
+                    CameraInfoAnswers.previewCapabilities(info);
+                    CameraInfoAnswers.videoCapabilities(info);
+                } catch (RuntimeException error) {
+                    // The bind asks again, and reports what goes wrong.
+                    if (DEBUG) Log.d(TAG, "Camera cannot say ahead what its mode offers", error);
+                }
+            }
+        });
     }
 
     @NonNull private static CameraSelector selectorFor(int lensFacing) {
@@ -7949,8 +8002,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         int[] outputs;
         try {
-            StreamConfigurationMap map = Camera2CameraInfo.from(cameraInfo).getCameraCharacteristic(
-                    CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            StreamConfigurationMap map = CameraInfoAnswers.camera2(cameraInfo)
+                    .getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             outputs = map == null ? null : map.getValidOutputFormatsForInput(ImageFormat.PRIVATE);
         } catch (RuntimeException | LinkageError error) {
             // A camera that takes no PRIVATE input says so by throwing.
@@ -8006,7 +8059,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable
     private static Integer hardwareLevel(@NonNull CameraInfo cameraInfo) {
         try {
-            return Camera2CameraInfo.from(cameraInfo).getCameraCharacteristic(
+            return CameraInfoAnswers.camera2(cameraInfo).getCameraCharacteristic(
                     CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
         } catch (RuntimeException | LinkageError error) {
             if (DEBUG) Log.d(TAG, "Camera cannot report its hardware level", error);
@@ -8048,7 +8101,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (camera == null) {
             return null;
         }
-        Camera2CameraInfo info = Camera2CameraInfo.from(camera.getCameraInfo());
+        Camera2CameraInfo info = CameraInfoAnswers.camera2(camera.getCameraInfo());
         return LensGeometry.ofCamera2(
                 info.getCameraCharacteristic(
                         CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS),
@@ -8072,7 +8125,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (camera == null) {
             return false;
         }
-        Integer source = Camera2CameraInfo.from(camera.getCameraInfo()).getCameraCharacteristic(
+        Integer source = CameraInfoAnswers.camera2(camera.getCameraInfo()).getCameraCharacteristic(
                 CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE);
         return source != null
                 && source == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME;
