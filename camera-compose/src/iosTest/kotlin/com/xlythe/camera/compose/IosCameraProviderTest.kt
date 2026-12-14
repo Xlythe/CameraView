@@ -20,6 +20,8 @@ import platform.AVFoundation.AVErrorSessionHardwareCostOverage
 import platform.AVFoundation.AVErrorUnsupportedDeviceActiveFormat
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -35,8 +37,11 @@ class IosCameraProviderTest {
     /** The session queue, run by hand. */
     private val queue = ManualQueue()
 
+    /** The main thread, run by hand. */
+    private val main = ManualQueue()
+
     /** The provider under test. */
-    private val provider = IosCameraProvider(system, queue)
+    private val provider = IosCameraProvider(system, queue, main)
 
     /** The listed camera with [id]. */
     private fun camera(id: String): CameraInfo =
@@ -81,6 +86,47 @@ class IosCameraProviderTest {
         assertEquals(
             Capability.Supported(SupportedRange(0.5f..61.875f, 0f)),
             callback.capabilities?.zoomRatio)
+    }
+
+    /**
+     * An open camera shows its own session: its preview makes that session's layer, mirrored for
+     * a front camera alone, on the frames the session streams, and lets it go on the main thread
+     * once the camera closes.
+     */
+    @Test
+    fun anOpenCameraShowsItsOwnSession() {
+        val front = openNow("f")
+        val preview = assertIs<IosCameraPreview>(front.opened?.preview)
+        assertTrue(system.sessions.single().layers.isEmpty(), "nothing until a viewfinder shows it")
+        preview.host()
+        val layer = system.sessions.single().layers.single()
+        assertTrue(layer.mirrored)
+        assertEquals(Resolution(1920, 1080), preview.geometry.value?.buffer)
+
+        assertTrue(layer.turnsWithDevice)
+        assertIs<IosCameraPreview>(openNow("triple").opened?.preview).host()
+        assertFalse(system.sessions.last().layers.single().mirrored)
+        assertTrue(system.sessions.last().layers.single().turnsWithDevice)
+        // A camera plugged in doesn't turn with the device, nor is it mirrored.
+        assertIs<IosCameraPreview>(openNow("usb").opened?.preview).host()
+        assertFalse(system.sessions.last().layers.single().mirrored)
+        assertFalse(system.sessions.last().layers.single().turnsWithDevice)
+
+        front.opened?.close()
+        queue.runAll()
+        assertEquals(1, system.sessions.first().releases)
+        assertFalse(layer.released, "not until the main thread runs")
+        main.runAll()
+        assertTrue(layer.released)
+    }
+
+    /** A camera that fails before it opens has no preview to show. */
+    @Test
+    fun aFailedOpenHasNoPreview() {
+        system.nextConfiguration = { _, _ -> Configuration.Failed(AVErrorDeviceInUseByAnotherApplication) }
+        assertNull(openNow().opened)
+        main.runAll()
+        assertTrue(system.sessions.single().layers.isEmpty())
     }
 
     /** A format asked for opens in its full-range pixel format. */

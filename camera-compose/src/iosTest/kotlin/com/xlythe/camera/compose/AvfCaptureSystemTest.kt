@@ -85,13 +85,13 @@ class AvfCaptureSystemTest {
     fun theSimulatorListsNoCameras() {
         assertEquals(emptyList(), AvfCaptureSystem.devices())
         assertEquals(
-            emptyList(), IosCameraProvider(AvfCaptureSystem, dispatchQueue("test")).cameras.value)
+            emptyList(), IosCameraProvider(AvfCaptureSystem, dispatchQueue("test"), mainQueue).cameras.value)
     }
 
     /** The authorization AVFoundation reports is one of its four, read as its shared state. */
     @Test
     fun theAuthorizationIsReadAsItsSharedState() {
-        val provider = IosCameraProvider(AvfCaptureSystem, dispatchQueue("test"))
+        val provider = IosCameraProvider(AvfCaptureSystem, dispatchQueue("test"), mainQueue)
         for (permission in Permission.entries) {
             val raw = AvfCaptureSystem.authorizationStatus(permission)
             assertTrue(
@@ -109,7 +109,7 @@ class AvfCaptureSystemTest {
      */
     @Test
     fun opensInTheSimulatorFailWithoutACrash() = runTest {
-        val provider = IosCameraProvider(AvfCaptureSystem, dispatchQueue("test"))
+        val provider = IosCameraProvider(AvfCaptureSystem, dispatchQueue("test"), mainQueue)
         val session = CameraSession(provider, backgroundScope).also { runCurrent() }
         val status = permissionStatusOf(AvfCaptureSystem.authorizationStatus(Permission.CAMERA))
 

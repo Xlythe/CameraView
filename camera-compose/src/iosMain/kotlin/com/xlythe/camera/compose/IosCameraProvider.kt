@@ -26,6 +26,8 @@ internal class IosCameraProvider(
     private val system: CaptureSystem,
     /** Where every session is configured, started and stopped, one step at a time. */
     private val queue: SerialQueue,
+    /** The main thread, where previews are shown. */
+    private val main: SerialQueue,
 ) : CameraProvider {
     /** The cameras as last listed, by identifier, for an open to find its device. */
     @Volatile
@@ -147,12 +149,17 @@ internal class IosCameraProvider(
         /** What it can do there, to report once it runs. */
         private var capabilities: CameraCapabilities? = null
 
+        /** What it streams to a viewfinder, from once it's configured. Read from any thread. */
+        @Volatile
+        private var frames: IosCameraPreview? = null
+
         /**
-         * Nothing, while it opens or once open: AVFoundation opens a camera without a viewfinder,
-         * and this provider has no preview of its own to show yet.
+         * Its frames, from once it's configured. AVFoundation opens a camera without a viewfinder,
+         * so they come with the opened camera. The session also asks as the open starts, before
+         * the queue has usually configured anything, and finds nothing or the same frames early.
          */
         override val preview: CameraPreview?
-            get() = null
+            get() = frames
 
         /** Whether the camera faces the user, once [start] has found it. */
         private var front = false
@@ -194,8 +201,11 @@ internal class IosCameraProvider(
                     return
                 }
                 is Configuration.Done -> {
-                    format = cameraFormatOf(camera.device, configuration.format)
+                    val opened = cameraFormatOf(camera.device, configuration.format)
+                    format = opened
                     capabilities = capabilitiesOf(configuration, camera.mainZoomFactor)
+                    frames = IosCameraPreview(
+                        opened.resolution, camera.info.facing, control::previewLayer, main)
                 }
             }
             if (givenUp) return release()
@@ -265,6 +275,7 @@ internal class IosCameraProvider(
             stage = Stage.ENDED
             control?.release()
             control = null
+            frames?.release()
         }
 
         private fun cameraPermission(): PermissionStatus = readPermission(Permission.CAMERA)
