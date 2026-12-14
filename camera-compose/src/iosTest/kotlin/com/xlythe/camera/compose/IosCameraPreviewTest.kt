@@ -63,6 +63,8 @@ class IosCameraPreviewTest {
         assertFalse(layer.mirrored)
         assertEquals(view.layer, layer.layer.superlayer)
         assertEquals(view, layer.followed)
+        assertFalse(view.userInteractionEnabled, "touches go to the overlay")
+        assertTrue(view.clipsToBounds, "nothing shows past the viewfinder")
         assertTrue(layer.layer.hidden)
         assertEquals(PreviewGeometry(buffer, 90, false), back.geometry.value)
 

@@ -68,8 +68,12 @@ internal class IosCameraPreview(
 
     /** A new view for a viewfinder to host the frames in, which the first takes the layer into. */
     internal fun host(): UIView {
-        // Takes no touches, which pass through to the viewfinder's overlay.
-        val view = UIView(CGRectMake(0.0, 0.0, 0.0, 0.0)).apply { userInteractionEnabled = false }
+        // Takes no touches, which pass through to the viewfinder's overlay, and shows nothing
+        // past the viewfinder's edges, where a cropped frame overflows.
+        val view = UIView(CGRectMake(0.0, 0.0, 0.0, 0.0)).apply {
+            userInteractionEnabled = false
+            clipsToBounds = true
+        }
         val host = Host(view)
         hosts += host
         if (hosts.size == 1) show(host)
