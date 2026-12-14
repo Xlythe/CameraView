@@ -2561,10 +2561,11 @@ public class CameraView extends FrameLayout {
 
     /**
      * Attempts to match image and video outputs to the preview aspect ratio: each is cut to the
-     * part of the camera's frame the view shows. On the old camera API the camera feeds the
-     * recorder directly, so a recording takes the view's shape only where the camera records a
-     * size of that shape at the quality's resolution; elsewhere it keeps the camera's whole
-     * frame.
+     * part of the camera's frame the view shows. On the old camera API from API 21, a recording
+     * the camera would make in another shape is drawn through GL and cut to the view's. Below
+     * API 21 the camera feeds the recorder directly, so a recording takes the view's shape only
+     * where the camera records a size of that shape at the quality's resolution; elsewhere it
+     * keeps the camera's whole frame.
      */
     @MainThread
     public void setMatchPreviewAspectRatio(boolean enabled) {
