@@ -183,6 +183,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import kotlin.Unit;
@@ -765,6 +766,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     };
     /** Monotonic token invalidating stale provider, surface, and binding callbacks. */
     private long mGeneration;
+    /**
+     * The bind, by its {@link #mGeneration}, whose camera has begun capturing for its display
+     * preview, or -1 before one has. Until the latest bind's has, the frames reaching the view are
+     * the last camera's: a bind leaves the camera it replaces streaming into the same texture until
+     * that camera closes. Main thread.
+     */
+    private long mStreamingGeneration = -1;
     /** Monotonic token ensuring an image request reports at most one terminal result. */
     private long mImageOperationId;
     /** Monotonic token ensuring a video request reports at most one terminal result. */
@@ -5478,6 +5486,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         observeCameraState(camera);
         mState = State.BINDING;
         publishSnapshot();
+        // The bare preview carries no capture callback to say when the camera begins capturing
+        // for it, so it counts as streaming once bound.
+        mStreamingGeneration = generation;
         onCameraReady();
         mConfirmedZoomRatio = 1f;
         applyZoomOnMainThread();
@@ -6310,7 +6321,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             builder.setPreviewStabilizationEnabled(true);
         }
         applyCaptureOptions(builder, cameraInfo);
-        applyPreviewResults(builder, cameraInfo);
+        applyPreviewResults(builder, cameraInfo, generation);
         Preview preview = builder.build();
         setDisplaySurfaceProvider(preview, generation);
         return preview;
@@ -6407,15 +6418,18 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * Asks the camera, through Camera2, for what the preview's results carry beyond the frame:
      * the faces it is tracking, what each frame was exposed at, for the app's exposure and the
      * readings, what it says of each frame for a frame stream's lens calibrations, and how far
-     * optical stabilisation moved the lens.
+     * optical stabilisation moved the lens. The first capture also says the bind's camera is
+     * streaming into the view.
      *
      * <p>CameraX has none of these of its own, so this goes straight to the camera2 request the
      * pipeline is going to issue anyway. That is request options and one session callback, all
      * fixed when a use case is bound, which is why turning any of them on rebinds.</p>
+     *
+     * @param generation the bind the preview is built for
      */
     @OptIn(markerClass = ExperimentalCamera2Interop.class)
-    private void applyPreviewResults(
-            @NonNull Preview.Builder builder, @Nullable CameraInfo cameraInfo) {
+    private void applyPreviewResults(@NonNull Preview.Builder builder,
+            @Nullable CameraInfo cameraInfo, long generation) {
         Integer faceMode = mFaceDetectionRequested ? faceDetectMode(cameraInfo) : null;
         // A frame stream's frames each want what the camera said of them, for their lens.
         boolean frameDetails = hasFrameStream();
@@ -6433,11 +6447,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             extender.setCaptureRequestOption(CaptureRequest.STATISTICS_OIS_DATA_MODE,
                     CaptureRequest.STATISTICS_OIS_DATA_MODE_ON);
         }
-        // One callback, since a use case takes one: the faces, what each frame was exposed at,
-        // which the app's exposure is worked out from and the readings report, what a frame
-        // stream's frames want of their lens, and the lens's shifts.
+        // One callback, since a use case takes one: the camera's first capture, the faces, what
+        // each frame was exposed at, which the app's exposure is worked out from and the readings
+        // report, what a frame stream's frames want of their lens, and the lens's shifts.
         boolean faces = faceMode != null;
+        AtomicBoolean started = new AtomicBoolean();
         extender.setSessionCaptureCallback(new CameraCaptureSession.CaptureCallback() {
+            @WorkerThread
+            @Override public void onCaptureStarted(@NonNull CameraCaptureSession session,
+                    @NonNull CaptureRequest request, long timestamp, long frameNumber) {
+                if (started.compareAndSet(false, true)) {
+                    mMainHandler.post(() -> onPreviewCaptureStarted(generation));
+                }
+            }
+
             @WorkerThread
             @Override public void onCaptureCompleted(
                     @NonNull CameraCaptureSession session,
@@ -6460,6 +6483,23 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 mMainHandler.post(() -> onFrameResult(iso, time, focus, temperature));
             }
         });
+    }
+
+    /**
+     * Notes that a bind's camera has begun capturing for its display preview, so the frames
+     * reaching the view from now on are its own. A bind replaced since is ignored: its camera is
+     * the one leaving.
+     */
+    @MainThread
+    private void onPreviewCaptureStarted(long generation) {
+        if (generation == mGeneration) mStreamingGeneration = generation;
+    }
+
+    /** Whether the latest bind's camera has begun capturing for the preview. */
+    @Override
+    @MainThread
+    public boolean isPreviewStreaming() {
+        return mStreamingGeneration == mGeneration;
     }
 
     @Override public int getMeteredIso() {

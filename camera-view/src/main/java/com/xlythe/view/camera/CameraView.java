@@ -879,7 +879,9 @@ public class CameraView extends FrameLayout {
             mCameraModule.dispatchPreviewFrameShown();
             // Every way the preview is drawn, the camera's own frames, a renderer's, and the HDR
             // and Ultra HDR paths, ends in this view, and only the current view has this listener.
-            if (mAwaitingPreview && isOpen()) {
+            // A camera being replaced can stream on into it after the new one is configured, and
+            // its frames are not the new one's.
+            if (mAwaitingPreview && isOpen() && mCameraModule.isPreviewStreaming()) {
                 mAwaitingPreview = false;
                 if (mOnCameraStateChangedListener != null) {
                     mOnCameraStateChangedListener.onPreviewStarted();
@@ -1222,8 +1224,9 @@ public class CameraView extends FrameLayout {
     private CameraView mInsetSource;
 
     /**
-     * Whether the next frame the preview shows is the first since the camera opened or changed
-     * lens, and so is reported through {@link OnCameraStateChangedListener#onPreviewStarted}.
+     * Whether the next frame the preview shows from the camera as it is now configured is the first
+     * since the camera opened or changed lens, and so is reported through
+     * {@link OnCameraStateChangedListener#onPreviewStarted}.
      */
     private boolean mAwaitingPreview;
 
