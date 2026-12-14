@@ -7,6 +7,7 @@ import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
 import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureFailure;
@@ -35,7 +36,6 @@ import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.ICameraModule;
 import com.xlythe.view.camera.MicrophoneDirections;
-import com.xlythe.view.camera.PictureCrop;
 import com.xlythe.view.camera.SlowMotion;
 import com.xlythe.view.camera.VideoFormats;
 import com.xlythe.view.camera.gl.FrameRenderThread;
@@ -894,8 +894,7 @@ class VideoSession extends PictureSession {
         int orientation = mVideoSurface.mOrientationHint;
         // An HDR recording through the effect is drawn the camera's HLG as it is.
         boolean hlg = mPath == RecordingPath.EFFECT && mVideoSurface.mHdr;
-        float[] crop = GlMath.centerCrop((float) recorded.getWidth() / cameraSize.getWidth(),
-                (float) recorded.getHeight() / cameraSize.getHeight());
+        float[] crop = recordingCrop(recorded, cameraSize);
         renderer.addEncoderOutput(mVideoSurface, mVideoSurface.getSurface(), recorded,
                 (surfaceTextureMatrix, into) -> System.arraycopy(GlMath.multiply(
                         GlMath.recordingMatrix(surfaceTextureMatrix, orientation, frontFacing),
@@ -914,9 +913,12 @@ class VideoSession extends PictureSession {
      * <p>This camera's frames are turned for the display as it was when the recording started,
      * which is what the tag says. A frame is then shown the way this camera's preview showed it
      * then, as the frames before the switch are shown the way that camera's preview showed them.
-     * The camera writes at a size it lists with the recording's shape, and the middle of the frame
-     * is kept where its shape still differs, so a camera that records smaller or larger frames is
-     * scaled to the file's size rather than refused.</p>
+     * The camera writes at a size it lists at the recording's quality, beside its preview, and the
+     * part of the frame drawn is the part this camera's preview shows, as
+     * {@link #recordingCrop} keeps on the camera the recording started on: a preview stream of
+     * another shape than the recording stream sees another part of the sensor. Where that part's
+     * shape still differs from the file's, its middle is kept, so a camera that records smaller
+     * or larger frames is scaled to the file's size rather than refused or squashed.</p>
      */
     @MainThread
     private void takeOverRecording(@NonNull StreamConfigurationMap map)
@@ -924,6 +926,7 @@ class VideoSession extends PictureSession {
         Camera2Module module = getModule();
         FrameRenderThread effect = module.getEffect();
         FrameRenderThread renderer;
+        Size preview = getPreviewSurface().mSize;
         Size input;
         if (mPath == RecordingPath.EFFECT && effect != null) {
             if (effect != mCarried.mRenderer) {
@@ -931,7 +934,7 @@ class VideoSession extends PictureSession {
                 mRecorderDrawn = false;
             }
             renderer = effect;
-            input = getPreviewSurface().mSize;
+            input = preview;
         } else {
             if (mPath == RecordingPath.EFFECT) {
                 // The effect that drew it has gone, so the recording gets a renderer of its own.
@@ -947,7 +950,7 @@ class VideoSession extends PictureSession {
                 throw new CameraAccessException(CameraAccessException.CAMERA_ERROR,
                         "GL stopped, so the recording cannot be carried on to this camera");
             }
-            input = mVideoSurface.chooseCameraSize(map, getPreviewSurface().mSize);
+            input = mVideoSurface.chooseCarriedCameraSize(map, preview);
             renderer.setInputBufferSize(input);
             mRecordingInput = new Surface(renderer.getInputSurfaceTexture());
         }
@@ -955,8 +958,10 @@ class VideoSession extends PictureSession {
         int fileRotation = mVideoSurface.mOrientationHint;
         int cameraRotation = module.getRelativeCameraOrientation(mVideoSurface.mDisplayRotation);
         boolean frontFacing = module.isUsingFrontFacingCamera();
-        float[] crop = GlMath.carriedCrop(mVideoSurface.getRecordedSize(), input, fileRotation,
-                cameraRotation);
+        // This camera's preview, not the one the recording started beside, says what it shows.
+        Rect shown = mVideoSurface.viewShapedCrop(input, preview);
+        float[] crop = GlMath.carriedCrop(mVideoSurface.getRecordedSize(), input, shown,
+                fileRotation, cameraRotation);
         FrameRenderThread.TextureTransform transform = (surfaceTextureMatrix, into) ->
                 System.arraycopy(GlMath.multiply(GlMath.carriedRecordingMatrix(
                         surfaceTextureMatrix, fileRotation, cameraRotation, frontFacing), crop),
@@ -974,6 +979,30 @@ class VideoSession extends PictureSession {
         // The file holds a stretch from a front camera, mirrored as its preview was, if either
         // camera faced the front.
         module.setRecordingMirrored(frontFacing || module.isFrontVideoMirrored());
+    }
+
+    /**
+     * What part of its input a renderer draws into the recorder: the part of the camera's frame
+     * the recorder is given, on this session's renderer, whose input is that frame. An effect
+     * draws from the preview stream instead, whose shape may not be the recording stream's, so
+     * it draws the part of the preview stream that shows what the preview shows.
+     *
+     * @param recorded the size the recorder writes
+     * @param cameraSize the size the camera writes the recording's frames at
+     */
+    @MainThread
+    @NonNull
+    @VisibleForTesting
+    float[] recordingCrop(@NonNull Size recorded, @NonNull Size cameraSize) {
+        if (mPath == RecordingPath.EFFECT) {
+            Size preview = getPreviewSurface().mSize;
+            Rect shown = preview == null ? null : mVideoSurface.viewShapedCrop(preview);
+            return shown == null ? GlMath.identity() : GlMath.centerCrop(
+                    (float) shown.width() / preview.getWidth(),
+                    (float) shown.height() / preview.getHeight());
+        }
+        return GlMath.centerCrop((float) recorded.getWidth() / cameraSize.getWidth(),
+                (float) recorded.getHeight() / cameraSize.getHeight());
     }
 
     /**
@@ -1295,6 +1324,13 @@ class VideoSession extends PictureSession {
          */
         private int mDisplayRotation;
 
+        /**
+         * The quality the recording was set up at, which a camera it is carried on to writes its
+         * frames at too; null until {@link #initialize} sizes it.
+         */
+        @Nullable
+        private CameraView.Quality mRecordingQuality;
+
         private MediaRecorder mMediaRecorder;
         /**
          * Writes an HDR recording drawn through an effect, in {@link #mMediaRecorder}'s place, or
@@ -1321,47 +1357,94 @@ class VideoSession extends PictureSession {
             mHighSpeed = highSpeed;
         }
 
+        /**
+         * The size the camera would write an ordinary recording's frames at for a quality, beside
+         * this preview, without a recording: nothing is opened, and the surface made to ask is
+         * never initialized.
+         */
+        @NonNull
+        static Size cameraSizeFor(@NonNull Camera2Module module, @NonNull CameraSurface preview,
+                @NonNull StreamConfigurationMap map, @NonNull CameraView.Quality quality) {
+            return new VideoSurface(module, new File(""), preview, null)
+                    .chooseCameraSize(map, quality);
+        }
+
         /** The size the camera writes this recording's frames at. */
         @NonNull
         Size chooseCameraSize(@NonNull StreamConfigurationMap map) {
+            return chooseCameraSize(map, getQuality());
+        }
+
+        /** The size the camera writes this recording's frames at, for a quality. */
+        @NonNull
+        private Size chooseCameraSize(@NonNull StreamConfigurationMap map,
+                @NonNull CameraView.Quality quality) {
+            return chooseCameraSize(map, mPreviewSurface.mSize, quality);
+        }
+
+        /**
+         * The size a camera this recording is carried on to writes its frames at, beside that
+         * camera's preview: at the quality the recording was set up at, which the view's quality
+         * may have moved on from since, as a session after the recording takes.
+         */
+        @NonNull
+        Size chooseCarriedCameraSize(@NonNull StreamConfigurationMap map, @NonNull Size preview) {
+            return chooseCameraSize(map, preview,
+                    mRecordingQuality != null ? mRecordingQuality : getQuality());
+        }
+
+        /**
+         * The size the active camera writes a recording's frames at for a quality, beside a
+         * preview of this size, whose shape it takes where outputs take the view's.
+         */
+        @NonNull
+        private Size chooseCameraSize(@NonNull StreamConfigurationMap map, @NonNull Size preview,
+                @NonNull CameraView.Quality quality) {
             if (mHighSpeed != null) {
                 return mHighSpeed.mSize;
             }
-            return chooseCameraSize(map, mPreviewSurface.mSize);
-        }
-
-        /**
-         * The size the active camera writes a recording's frames at beside a preview of this
-         * size, which is how a camera a recording is carried on to is sized too.
-         */
-        @NonNull
-        Size chooseCameraSize(@NonNull StreamConfigurationMap map, @NonNull Size preview) {
             // A phone whose outputs are cropped at other sizes records at the one CameraX tested.
             Size verified = mCameraView.verifiedSize(Camera2Quirks.Output.PRIVATE);
-            return verified != null ? verified : chooseSize(getSizes(map), preview);
+            return verified != null ? verified : chooseSize(getSizes(map), preview, quality);
         }
 
         /**
-         * The centred part of a camera frame that has the view's shape once the file is turned
-         * upright, as CameraX's view port keeps; null where the whole frame is kept. That is
-         * where outputs do not take the view's shape (matching the preview's aspect ratio is off,
-         * or a ratio was asked for, which wins over the view's), where the frame is the view's
-         * shape already, and in slow motion, which the camera writes itself.
+         * The centred part of a camera stream that shows what the preview shows, which has the
+         * view's shape once the file is turned upright, as CameraX's view port keeps; null where
+         * the whole stream is kept. That is where outputs do not take the view's shape (matching
+         * the preview's aspect ratio is off, or a ratio was asked for, which wins over the
+         * view's), where the stream shows just what the preview does already, and in slow
+         * motion, which the camera writes itself.
+         *
+         * @param frame the size of the stream the recording is drawn from: its own, or the
+         *     preview's where an effect draws it
          */
         @Nullable
         Rect viewShapedCrop(@NonNull Size frame) {
+            return viewShapedCrop(frame, mPreviewSurface.mSize);
+        }
+
+        /**
+         * {@link #viewShapedCrop(Size)} beside a preview stream of this size: the active camera's,
+         * which for a recording carried on to it is not the one the recording started beside.
+         */
+        @Nullable
+        Rect viewShapedCrop(@NonNull Size frame, @Nullable Size preview) {
             if (mHighSpeed != null || !mCameraView.matchesViewShape()) {
                 return null;
             }
-            return PictureCrop.centerCrop(frame.getWidth(), frame.getHeight(),
+            CameraCharacteristics characteristics = mCameraView.getCameraCharacteristics();
+            Rect activeArray = characteristics == null ? null
+                    : characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            return ShownPart.of(frame, preview, activeArray,
                     mCameraView.getRelativeCameraOrientation(), mCameraView.getWidth(),
                     mCameraView.getHeight());
         }
 
         /**
-         * Cuts what the recorder writes to the view's shape, where a renderer draws it: the
-         * camera writes only the sizes it lists, a renderer any. Each side is rounded down to a
-         * size the encoder takes.
+         * Cuts what the recorder writes to what the preview shows, in the view's shape, where a
+         * renderer draws it: the camera writes only the sizes it lists, a renderer any. Each side
+         * is rounded down to a size the encoder takes.
          *
          * @param mimeType the type of video the recorder encodes
          */
@@ -1435,7 +1518,8 @@ class VideoSession extends PictureSession {
         @RequiresPermission(Manifest.permission.RECORD_AUDIO)
         void initialize(StreamConfigurationMap map) {
             if (DEBUG) Log.d(TAG, "Initializing VideoSession");
-            super.initialize(chooseCameraSize(map));
+            mRecordingQuality = getQuality();
+            super.initialize(chooseCameraSize(map, mRecordingQuality));
             mCroppedSize = null;
 
             // A time-lapse records in SDR: its schedule of kept frames is proven only with the

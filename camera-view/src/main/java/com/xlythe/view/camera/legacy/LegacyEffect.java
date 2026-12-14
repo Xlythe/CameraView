@@ -218,15 +218,30 @@ final class LegacyEffect {
      */
     @MainThread
     void stop() {
+        Runnable stop = stopDrawing();
+        if (stop != null) {
+            stop.run();
+        }
+    }
+
+    /**
+     * Stops drawing for the view and the recorder, and returns the renderer's own stop, which
+     * blocks until its GL thread has let everything go, to run once the camera no longer writes
+     * into it. Null where a picture past its shutter is still to be drawn: the renderer then
+     * stops once it is.
+     */
+    @MainThread
+    @Nullable
+    Runnable stopDrawing() {
         hide();
         stopRecording();
         synchronized (this) {
             if (mPicturesPending > 0) {
                 mStopPending = true;
-                return;
+                return null;
             }
         }
-        mRenderer.stop();
+        return mRenderer::stop;
     }
 
     /** Keeps the renderer running for a picture being taken, until {@link #releasePicture}. */

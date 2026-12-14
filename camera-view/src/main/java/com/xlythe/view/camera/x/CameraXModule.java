@@ -411,6 +411,18 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     private boolean mPersistent;
     /**
+     * The quality the active recording's Recorder was built for, which it keeps on the other
+     * camera, whatever the view's quality has moved on to since; null before the first recording.
+     * Read only while a recording runs. Main thread.
+     */
+    @Nullable private CameraView.Quality mRecordingQuality;
+    /**
+     * The shape the active recording's Recorder was built in: the one asked for, or AUTO where
+     * CameraX could record only in its own. Null before the first recording; read only while a
+     * recording runs. Main thread.
+     */
+    @Nullable private CameraView.AspectRatio mRecordingAspectRatio;
+    /**
      * Whether a recording's lens switch is binding the other camera, which is the one bind a
      * recording lets through.
      */
@@ -1785,11 +1797,28 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * True where a persistent recording can move to the other built-in camera: both record SDR at
      * the same size for the quality, nothing is drawn into the frames, and no lens, photo mode,
      * time-lapse, slow motion or camera beside this one pins the bind. During a recording, only
-     * once it has started and until it is stopping.
+     * once it has started and until it is stopping, and for the quality and shape its Recorder
+     * was built for.
      */
     @Override
     @MainThread
     public boolean isLensSwitchWhileRecordingSupported() {
+        boolean recording = mVideoRecording != null && mRecordingQuality != null
+                && mRecordingAspectRatio != null;
+        return isLensSwitchWhileRecordingSupported(
+                recording ? mRecordingQuality : getQuality(),
+                recording ? mRecordingAspectRatio : getAspectRatio());
+    }
+
+    /**
+     * {@link #isLensSwitchWhileRecordingSupported()} for a Recorder built for this quality and
+     * shape. Both cameras' sizes are the ones {@link #getVideoSize} gives, so a 4:3 recording is
+     * compared at the 4:3 sizes CameraX binds, and a quality a camera lacks at the one its
+     * selector falls back to.
+     */
+    @MainThread
+    private boolean isLensSwitchWhileRecordingSupported(@NonNull CameraView.Quality quality,
+            @NonNull CameraView.AspectRatio aspectRatio) {
         if (mCameraProvider == null || mActiveCamera == null || mBesideOthers
                 || getSlowMotionFrameRate() > 0 || getTimeLapseSpeed() > 1
                 || getLens() != null || isPhotoModeOn() || isDrawingFrames()
@@ -1803,16 +1832,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             CameraInfo there = mCameraProvider.getCameraInfo(selectorFor(opposite));
             if (!DynamicRange.SDR.equals(recordingRange(here))
                     || !DynamicRange.SDR.equals(recordingRange(there))) return false;
-            for (Quality q : videoQualityPriority(getQuality())) {
-                Size size = QualitySelector.getResolution(here, q);
-                if (size != null) {
-                    return size.equals(QualitySelector.getResolution(there, q));
-                }
-            }
+            int ratio = recorderAspectRatio(aspectRatio);
+            Size size = videoSizeOn(here, quality, ratio);
+            return size != null && size.equals(videoSizeOn(there, quality, ratio));
         } catch (RuntimeException unavailable) {
             return false;
         }
-        return false;
     }
 
     @SuppressLint("MissingPermission")
@@ -4460,6 +4485,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         } else {
             recorder = createRecorder(recorderAspectRatio(), cameraInfo);
             mVideoCapture = createVideoCapture(recorder, cameraInfo);
+            mRecordingQuality = getQuality();
+            mRecordingAspectRatio = getAspectRatio();
         }
         // The recording shares the preview's crop, which a 16:9 recording beside a 4:3 preview
         // narrows, so the preview is carried to the new crop rather than snapped to it.
@@ -4473,6 +4500,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     + " recording in its own shape");
             recorder = createRecorder(AspectRatio.RATIO_DEFAULT, cameraInfo);
             mVideoCapture = createVideoCapture(recorder, cameraInfo);
+            mRecordingAspectRatio = CameraView.AspectRatio.AUTO;
             bound = reconcileUseCases(false);
         }
         // GL has to run for a time-lapse, and a device that will not give us a context is found
@@ -4504,7 +4532,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                             getContext(), Manifest.permission.RECORD_AUDIO)) {
                 pending = pending.withAudioEnabled();
             }
-            mPersistent = isLensSwitchWhileRecordingSupported();
+            // For the Recorder just built, which may be in CameraX's own shape rather than the
+            // one asked for.
+            mPersistent = slowMotion == null && isLensSwitchWhileRecordingSupported(
+                    mRecordingQuality, mRecordingAspectRatio);
             if (mPersistent) pending = persistent(pending);
             mVideoFile = file;
             mVideoStarted = false;
@@ -4935,6 +4966,121 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
         Log.w(TAG, "Falling back to SDR because HDR is unavailable for this lens");
         return DynamicRange.SDR;
+    }
+
+    /**
+     * The size a recording's selector would settle on, as {@link #createRecorder} builds it: the
+     * first quality in its order that the camera records in the recording's dynamic range, no
+     * higher than FHD beside another camera. In 4:3, CameraX binds a 4:3 size of the camera's own
+     * whose height is in that quality's span, stepping down where the camera has none.
+     */
+    @Override
+    @MainThread
+    @Nullable
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    public Size getVideoSize(@NonNull CameraView.Quality quality) {
+        if (mActiveCamera == null) return null;
+        CameraInfo info = mActiveCamera.getCameraInfo();
+        if (Build.VERSION.SDK_INT >= 23 && getSlowMotionFrameRate() > 0) {
+            CameraXSlowMotion.Choice choice = CameraXSlowMotion.choose(
+                    slowMotionRanges(), getSlowMotionFrameRate(), quality);
+            return choice == null ? null : QualitySelector.getResolution(info, choice.mQuality);
+        }
+        return videoSizeOn(info, quality, recorderAspectRatio());
+    }
+
+    /**
+     * The size a Recorder built for a quality and shape settles on, on a camera: see
+     * {@link #getVideoSize}, which asks it of the active camera. A lens switch during a recording
+     * asks it of both cameras, since the recording keeps its Recorder.
+     *
+     * @param aspectRatio CameraX's name for the shape the Recorder is built in
+     */
+    @MainThread
+    @Nullable
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private Size videoSizeOn(@NonNull CameraInfo info, @NonNull CameraView.Quality quality,
+            int aspectRatio) {
+        VideoCapabilities capabilities = Recorder.getVideoCapabilities(info);
+        DynamicRange range = getTimeLapseSpeed() > 1 ? DynamicRange.SDR : recordingRange(info);
+        List<Quality> supported = capabilities.getSupportedQualities(range);
+        List<Quality> order = selectorOrder(mBesideOthers
+                ? Collections.singletonList(Quality.FHD)
+                : videoQualityPriority(quality));
+        if (aspectRatio == AspectRatio.RATIO_4_3) {
+            StreamConfigurationMap map = Camera2CameraInfo.from(info).getCameraCharacteristic(
+                    CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            Size[] sizes = map == null ? null : map.getOutputSizes(SurfaceTexture.class);
+            for (Quality candidate : order) {
+                Size size = sizes == null || !supported.contains(candidate)
+                        ? null : largestFourByThree(sizes, candidate);
+                if (size != null) return size;
+            }
+            return null;
+        }
+        for (Quality candidate : order) {
+            if (supported.contains(candidate)) {
+                return QualitySelector.getResolution(info, candidate);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The qualities a selector from {@code priorities} tries, in order: those, then, as
+     * {@link FallbackStrategy#lowerQualityOrHigherThan} the last of them, each lower one and then
+     * each higher one.
+     */
+    @NonNull
+    @VisibleForTesting
+    static List<Quality> selectorOrder(@NonNull List<Quality> priorities) {
+        List<Quality> all =
+                Arrays.asList(Quality.UHD, Quality.QHD, Quality.FHD, Quality.HD, Quality.SD);
+        List<Quality> order = new ArrayList<>(priorities);
+        int lowest = all.indexOf(priorities.get(priorities.size() - 1));
+        for (int i = lowest + 1; i < all.size(); i++) {
+            if (!order.contains(all.get(i))) order.add(all.get(i));
+        }
+        for (int i = lowest - 1; i >= 0; i--) {
+            if (!order.contains(all.get(i))) order.add(all.get(i));
+        }
+        return order;
+    }
+
+    /**
+     * The camera's largest 4:3 size whose height is in a quality's span, as CameraX groups sizes
+     * by quality for each shape, or null where it has none.
+     */
+    @Nullable
+    private static Size largestFourByThree(@NonNull Size[] sizes, @NonNull Quality quality) {
+        int low;
+        int high;
+        if (quality == Quality.UHD) {
+            low = 2160;
+            high = 4319;
+        } else if (quality == Quality.QHD) {
+            low = 1440;
+            high = 2159;
+        } else if (quality == Quality.FHD) {
+            low = 1080;
+            high = 1439;
+        } else if (quality == Quality.HD) {
+            low = 720;
+            high = 1079;
+        } else {
+            low = 241;
+            high = 719;
+        }
+        Size best = null;
+        for (Size size : sizes) {
+            int longSide = Math.max(size.getWidth(), size.getHeight());
+            int shortSide = Math.min(size.getWidth(), size.getHeight());
+            if (shortSide < low || shortSide > high || longSide * 3 != shortSide * 4) continue;
+            if (best == null || longSide * shortSide > best.getWidth() * best.getHeight()) {
+                best = size;
+            }
+        }
+        return best;
     }
 
     @NonNull private QualitySelector createQualitySelector() {

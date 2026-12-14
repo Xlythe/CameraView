@@ -6,6 +6,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.net.Uri
 import android.util.Log
+import android.util.Size
 import android.view.KeyEvent
 import android.view.Menu
 import android.view.MenuItem
@@ -180,6 +181,9 @@ internal class HoistedCameraController : CameraController {
     /** Promises no switch while no camera shows this controller. */
     override fun isLensSwitchWhileRecordingSupported(): Boolean =
         bound.value?.isLensSwitchWhileRecordingSupported() ?: false
+
+    /** Knows of no size while no camera shows this controller. */
+    override fun getVideoSize(quality: Quality): Size? = bound.value?.getVideoSize(quality)
 
     override fun confirmPicture() {
         target("confirmPicture")?.confirmPicture()

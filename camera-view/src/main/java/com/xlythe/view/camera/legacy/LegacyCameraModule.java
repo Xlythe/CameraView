@@ -140,6 +140,20 @@ public class LegacyCameraModule extends ICameraModule {
     /** Whether an open waits for {@link #mClosingCamera} to be released, which may be its camera. */
     private boolean mOpenAfterPicture;
 
+    /**
+     * Whether an open waits for the cameras closed before it to be released, which may hold its
+     * camera. See {@link LegacyCameraCloser}.
+     */
+    private boolean mOpenAfterRelease;
+
+    /** Opens the camera an open was waiting to, once the cameras closed before it are released. */
+    private final Runnable mOpenOnceReleased = () -> {
+        if (mOpenAfterRelease) {
+            mOpenAfterRelease = false;
+            open();
+        }
+    };
+
     /** Gives up on the picture {@link #mClosingCamera} is kept for, if it never comes. */
     private final Runnable mFinishPictureTimeout = () -> {
         if (mClosingCamera == null) {
@@ -360,6 +374,12 @@ public class LegacyCameraModule extends ICameraModule {
             // The camera this opens may be the one still finishing a picture, and an old device
             // opens one camera at a time, so it waits for that one to be released.
             mOpenAfterPicture = true;
+            return;
+        }
+        if (LegacyCameraCloser.isReleasing()) {
+            // Likewise for a camera closed just before, which is released on a thread of its own.
+            mOpenAfterRelease = true;
+            LegacyCameraCloser.runOnceReleased(mOpenOnceReleased);
             return;
         }
         openCamera();
@@ -1091,6 +1111,7 @@ public class LegacyCameraModule extends ICameraModule {
         }
         // A close while a picture finishes takes back the open that was waiting for it.
         mOpenAfterPicture = false;
+        mOpenAfterRelease = false;
         // The next camera starts with none of the subject's areas.
         mFocusModeBeforeSubject = null;
         mSubjectFocusRunning = false;
@@ -1099,6 +1120,8 @@ public class LegacyCameraModule extends ICameraModule {
             // and for a callback set without buffers the camera re-arms it on each one, which
             // throws on a released camera. With the callback taken off first, they're dropped.
             mCamera.setPreviewCallback(null);
+            // Faces seen until the camera is released are not this view's any more.
+            mCamera.setFaceDetectionListener(null);
             if (mTakingPicture && mPictureExposed) {
                 // Released, the camera would never deliver the picture its shutter has fired
                 // for, so it is kept until it does. Its preview has stopped for the picture.
@@ -1111,20 +1134,20 @@ public class LegacyCameraModule extends ICameraModule {
                 return;
             }
             boolean lost = mTakingPicture;
-            mCamera.stopPreview();
-            mCamera.release();
+            Camera camera = mCamera;
             mCamera = null;
-            // A picture the released camera never handed over lets the renderer go.
+            // A picture the released camera never hands over lets the renderer go.
             LegacyPictureListener listener = mPictureListener;
             mPictureListener = null;
             if (listener != null) {
                 listener.abandon();
             }
-            // Once the camera no longer writes into it. A recording carried on to the next
-            // camera keeps it, to draw that camera's frames into the same recorder.
-            if (!mCarryingRecording) {
-                stopFrameEffect();
-            }
+            // Released on a thread of its own, which the camera service takes a phone a few
+            // hundred milliseconds to do; whatever opens a camera next waits for it. The renderer
+            // the camera writes into is torn down there too, once the camera is released, since
+            // its GL thread can take as long to let go. A recording carried on to the next camera
+            // keeps it, to draw that camera's frames into the same recorder.
+            LegacyCameraCloser.release(camera, mCarryingRecording ? null : stopFrameEffectLater());
             mPreviewSize = null;
             clearPreviewBufferSize(this);
             // A released camera delivers no picture still being taken, so one that had not
@@ -1147,15 +1170,11 @@ public class LegacyCameraModule extends ICameraModule {
         }
         mClosingCamera = null;
         mHandler.removeCallbacks(mFinishPictureTimeout);
-        try {
-            camera.stopPreview();
-            camera.release();
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Failed to release a camera kept for a picture", e);
-        }
+        LegacyCameraCloser.release(camera);
         if (mOpenAfterPicture) {
             mOpenAfterPicture = false;
-            openCamera();
+            // Which waits for the release in turn.
+            open();
         }
     }
 
@@ -1317,13 +1336,22 @@ public class LegacyCameraModule extends ICameraModule {
         mPictureListener = listener;
         mTakingPicture = true;
         mPictureExposed = false;
+        // A camera closed before its shutter fires is released on a thread of its own, and may
+        // still fire it and deliver the picture meanwhile; that picture has already failed.
+        Camera taking = mCamera;
         try {
             mCamera.takePicture(() -> {
+                if (taking != mCamera) {
+                    return;
+                }
                 // Before onShutter, because an app may close the camera from inside it, and the
                 // close has to see the picture it is to wait for.
                 mPictureExposed = true;
                 onShutter();
             }, null, (data, camera) -> {
+                if (camera != mCamera && camera != mClosingCamera) {
+                    return;
+                }
                 mTakingPicture = false;
                 mPictureExposed = false;
                 listener.onPictureTaken(data, camera);
@@ -1436,15 +1464,32 @@ public class LegacyCameraModule extends ICameraModule {
             // picture, and the platform clicks for each only where it cannot be silenced. It is
             // all this API says of when the picture was exposed.
             camera.takePicture(() -> {
+                // A camera closed mid-burst may still fire while it is released; the burst ended.
+                if (camera != mCamera) {
+                    return;
+                }
                 onPictureShutter(file);
                 onBurstShutter();
-            }, null, listener);
+            }, null, whileOpen(listener));
         } catch (RuntimeException e) {
             Log.e(TAG, "Failed to take a burst picture", e);
             listener.abandon();
             mBurstFile = null;
             burst.onPictureFailed(file);
         }
+    }
+
+    /**
+     * Hands on only the pictures of the camera open now. A camera closed since may still deliver
+     * one while it is released on a thread of its own, after its picture has been failed.
+     */
+    @NonNull
+    private Camera.PictureCallback whileOpen(@NonNull Camera.PictureCallback callback) {
+        return (data, camera) -> {
+            if (camera == mCamera) {
+                callback.onPictureTaken(data, camera);
+            }
+        };
     }
 
     /**
@@ -1719,7 +1764,30 @@ public class LegacyCameraModule extends ICameraModule {
      */
     @NonNull
     private CamcorderProfile chooseProfile() {
-        switch (getQuality()) {
+        return chooseProfile(getQuality());
+    }
+
+    /** The profile's size, or the camera's size of the shape asked for, as a recording sets. */
+    @Override
+    @MainThread
+    @RequiresApi(21)
+    @Nullable
+    public Size getVideoSize(@NonNull CameraView.Quality quality) {
+        CamcorderProfile profile = chooseProfile(quality);
+        List<Point> videoSizes = outputRatio() > 0 ? listedVideoSizes() : null;
+        Point shaped = videoSizes == null ? null
+                : shapedVideoSize(videoSizes, profile.videoFrameWidth, profile.videoFrameHeight);
+        return shaped == null ? new Size(profile.videoFrameWidth, profile.videoFrameHeight)
+                : new Size(shaped.x, shaped.y);
+    }
+
+    /**
+     * The open camera's own profile for a quality, stepping down to the next it has. See
+     * {@link #chooseProfile()}.
+     */
+    @NonNull
+    private CamcorderProfile chooseProfile(@NonNull CameraView.Quality quality) {
+        switch (quality) {
             case MAX:
                 if (CamcorderProfile.hasProfile(mActiveCamera, CamcorderProfile.QUALITY_HIGH)) {
                     return CamcorderProfile.get(mActiveCamera, CamcorderProfile.QUALITY_HIGH);
@@ -2129,11 +2197,25 @@ public class LegacyCameraModule extends ICameraModule {
     /** Stops the renderer, once the camera no longer writes into it. */
     @MainThread
     private void stopFrameEffect() {
+        Runnable stop = stopFrameEffectLater();
+        if (stop != null) {
+            stop.run();
+        }
+    }
+
+    /**
+     * Stops drawing through the renderer, and returns its teardown, to run once the camera no
+     * longer writes into it; or null if there is nothing to tear down yet.
+     */
+    @MainThread
+    @Nullable
+    private Runnable stopFrameEffectLater() {
         LegacyEffect effect = mEffect;
         mEffect = null;
         if (Build.VERSION.SDK_INT >= 21 && effect != null) {
-            effect.stop();
+            return effect.stopDrawing();
         }
+        return null;
     }
 
     /**
@@ -2419,7 +2501,10 @@ public class LegacyCameraModule extends ICameraModule {
                 if (DEBUG) {
                     Log.d(TAG, "AutoFocus: " + success);
                 }
-                onFocusCompleted(success);
+                // Not for a camera closed since, which may still report while it is released.
+                if (camera == mCamera) {
+                    onFocusCompleted(success);
+                }
             });
         } catch (RuntimeException e) {
             // The camera service turns down parameters and autofocus while it is busy, as it can
@@ -3206,11 +3291,20 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
-     * Whether the camera is open, or is waiting to be tried again: either way the camera that
-     * replaces it opens in its place, and a busy one is not tried again once it is replaced.
+     * Whether the camera is open, is waiting to be tried again, or is waiting for the camera
+     * closed before it to be released: either way the camera that replaces it opens in its place,
+     * and a busy one is not tried again once it is replaced.
      */
     private boolean isOpenOrOpening() {
-        return getView().isOpen() || mBusyRetry.isPending();
+        return getView().isOpen() || mBusyRetry.isPending() || mOpenAfterRelease;
+    }
+
+    /** The camera draws into the view's texture until it is released, which is waited for. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    @Override
+    protected void runOnceClosed(@NonNull Runnable closed) {
+        LegacyCameraCloser.runOnceReleased(closed);
     }
 
     @Override

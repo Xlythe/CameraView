@@ -16,6 +16,7 @@ import android.os.Looper;
 import android.os.Parcelable;
 import android.os.SystemClock;
 import android.util.Log;
+import android.util.Size;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.IntRange;
@@ -1712,6 +1713,19 @@ public abstract class ICameraModule {
     }
 
     /**
+     * The size a recording at a quality would be made at on this camera now. See
+     * {@link CameraView#getVideoSize}.
+     *
+     * @return the size, or null where this camera would not record at that quality
+     */
+    @MainThread
+    @RequiresApi(21)
+    @Nullable
+    public Size getVideoSize(@NonNull CameraView.Quality quality) {
+        return null;
+    }
+
+    /**
      * Whether a recording on this camera can be paused and resumed into the same file. See
      * {@link CameraView#isRecordingPauseSupported}.
      */
@@ -3186,8 +3200,8 @@ public abstract class ICameraModule {
 
     /**
      * Whether the recording just made from the user-facing lens is written mirrored, as its
-     * preview shows it. False where its frames could not be flipped, which leaves the
-     * confirmation to flip it for display.
+     * preview shows it. False where its frames could not be flipped, and the file plays
+     * unmirrored.
      */
     public boolean isFrontVideoMirrored() {
         return false;

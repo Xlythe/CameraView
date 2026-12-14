@@ -797,7 +797,7 @@ public class Camera2Module extends ICameraModule {
 
     /**
      * True for a front recording that went through GL, which mirrors it as its preview is
-     * mirrored, and false for one that could not, which is left for the confirmation to flip.
+     * mirrored, and false for one that could not, which plays unmirrored.
      */
     @Override
     public boolean isFrontVideoMirrored() {
@@ -5104,12 +5104,16 @@ public class Camera2Module extends ICameraModule {
 
     /**
      * Rebuilds the session, for a setting the session itself carries, unless
-     * {@link #isRecordingSession}.
+     * {@link #isRecordingSession}. A session still on its way is rebuilt too: it was built from
+     * the settings before.
      */
     private void restartActiveSession() {
         mHandler.post(() -> {
-            if (mCameraDevice == null || mActiveSession == null || mIsPaused
-                    || isRecordingSession()) {
+            // One that follows a recording, say, built as the recording stopped, or one built for
+            // the change before this one, while the session before it lets go.
+            boolean sessionOnItsWay = mRegisteringSession != null || mNextSession != null;
+            if (mCameraDevice == null || (mActiveSession == null && !sessionOnItsWay)
+                    || mIsPaused || isRecordingSession()) {
                 // No session is coming, or none until the recording ends, so a capture waiting for
                 // one goes to the session there is.
                 if (mRetirement == null) {
@@ -5309,6 +5313,37 @@ public class Camera2Module extends ICameraModule {
      */
     @Nullable
     private VideoSession.HighSpeed highSpeedFor(int frameRate) {
+        return highSpeedFor(frameRate, getQuality());
+    }
+
+    /**
+     * The size the camera would write a recording's frames at, chosen as a recording chooses it:
+     * the high-speed size in slow motion, otherwise the size for the quality, the shape asked for
+     * and the preview beside it.
+     */
+    @Override
+    @MainThread
+    @Nullable
+    public Size getVideoSize(@NonNull CameraView.Quality quality) {
+        if (getSlowMotionFrameRate() > 0) {
+            // A recording refuses slow motion it cannot make, so there is no size to give.
+            if (Build.VERSION.SDK_INT < 23 || getEffect() != null || mBesideOthers) return null;
+            VideoSession.HighSpeed chosen = highSpeedFor(getSlowMotionFrameRate(), quality);
+            return chosen == null ? null : chosen.mSize;
+        }
+        CameraCharacteristics camera = getCameraCharacteristics();
+        if (camera == null || !(mActiveSession instanceof PreviewSession)) return null;
+        StreamConfigurationMap map =
+                camera.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        if (map == null) return null;
+        return VideoSession.VideoSurface.cameraSizeFor(this,
+                ((PreviewSession) mActiveSession).getPreviewSurface(), map, quality);
+    }
+
+    /** The high-speed size and range for a slow-motion rate at a quality, or null for none. */
+    @Nullable
+    private VideoSession.HighSpeed highSpeedFor(int frameRate,
+            @NonNull CameraView.Quality quality) {
         StreamConfigurationMap map = highSpeedConfigurations();
         if (map == null) {
             return null;
@@ -5320,7 +5355,7 @@ public class Camera2Module extends ICameraModule {
                 return null;
             }
             Size size = SlowMotion.sizeFor(
-                    Arrays.asList(map.getHighSpeedVideoSizesFor(range)), getQuality());
+                    Arrays.asList(map.getHighSpeedVideoSizesFor(range)), quality);
             return size == null ? null : new VideoSession.HighSpeed(size, range);
         } catch (IllegalArgumentException error) {
             Log.w(TAG, "The camera publishes no sizes for its own high-speed range", error);

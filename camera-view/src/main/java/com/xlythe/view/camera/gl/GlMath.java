@@ -1,9 +1,11 @@
 package com.xlythe.view.camera.gl;
 
+import android.graphics.Rect;
 import android.util.Size;
 
 import androidx.annotation.IntDef;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 
@@ -175,28 +177,36 @@ public final class GlMath {
     }
 
     /**
-     * The matrix that keeps the middle of a camera's buffer that has a recording's shape, for
-     * {@link #carriedRecordingMatrix}: applied before it, to the file's own sides. The buffer is
-     * measured as it lies in the file, so a camera turned a quarter turn from the file's has its
-     * sides swapped.
+     * The matrix that keeps what a camera's preview shows of its buffer, in a recording's shape,
+     * for {@link #carriedRecordingMatrix}: applied before it, to the file's own sides. The part
+     * the preview shows is cut further, about its centre, where its shape is not the file's, so
+     * the file is never squashed. The buffer is measured as it lies in the file, so a camera
+     * turned a quarter turn from the file's has its sides swapped.
      *
      * @param recorded the size the recorder writes
      * @param buffer the size the camera writes its frames at
+     * @param shown the centred part of the buffer the preview shows, in the buffer's pixels, or
+     *     null for all of it
      * @param fileRotation the turn the file is tagged with
      * @param cameraRotation how far the camera's buffer is turned clockwise to be shown
      */
     @RequiresApi(21)
     @NonNull
     public static float[] carriedCrop(@NonNull Size recorded, @NonNull Size buffer,
-            @Rotation int fileRotation, @Rotation int cameraRotation) {
+            @Nullable Rect shown, @Rotation int fileRotation, @Rotation int cameraRotation) {
         boolean quarterTurned = ((cameraRotation - fileRotation) / 90) % 2 != 0;
-        float bufferWidth = quarterTurned ? buffer.getHeight() : buffer.getWidth();
-        float bufferHeight = quarterTurned ? buffer.getWidth() : buffer.getHeight();
+        float shownWidth = shown == null ? buffer.getWidth() : shown.width();
+        float shownHeight = shown == null ? buffer.getHeight() : shown.height();
+        // The fractions of the buffer's sides the preview shows, and its shape, as the file lies.
+        float keptWidth = (quarterTurned ? shownHeight / buffer.getHeight()
+                : shownWidth / buffer.getWidth());
+        float keptHeight = (quarterTurned ? shownWidth / buffer.getWidth()
+                : shownHeight / buffer.getHeight());
+        float shownShape = quarterTurned ? shownHeight / shownWidth : shownWidth / shownHeight;
         float recordedShape = (float) recorded.getWidth() / recorded.getHeight();
-        float bufferShape = bufferWidth / bufferHeight;
-        return recordedShape > bufferShape
-                ? centerCrop(1f, bufferShape / recordedShape)
-                : centerCrop(recordedShape / bufferShape, 1f);
+        return recordedShape > shownShape
+                ? centerCrop(keptWidth, keptHeight * shownShape / recordedShape)
+                : centerCrop(keptWidth * recordedShape / shownShape, keptHeight);
     }
 
     /**
@@ -215,6 +225,28 @@ public final class GlMath {
         matrix[3 * MATRIX_SIDE] = 0.5f - 0.5f * keptWidth;
         matrix[3 * MATRIX_SIDE + 1] = 0.5f - 0.5f * keptHeight;
         return matrix;
+    }
+
+    /**
+     * Moves the part of a camera texture a matrix reads, without turning or resizing it, so that
+     * its middle is the middle of the camera's frame. The texture's own matrix says where the
+     * frame is, so a frame the camera has cut is centred on what it kept.
+     *
+     * @param matrix the matrix an output reads the texture with, changed in place
+     * @param surfaceTextureMatrix what the texture reported for the frame, which reads all of it
+     */
+    public static void centerOnFrame(@NonNull float[] matrix,
+            @NonNull float[] surfaceTextureMatrix) {
+        int u = 3 * MATRIX_SIDE;
+        int v = u + 1;
+        matrix[u] += middle(surfaceTextureMatrix, 0) - middle(matrix, 0);
+        matrix[v] += middle(surfaceTextureMatrix, 1) - middle(matrix, 1);
+    }
+
+    /** Where a texture matrix takes the middle of what it draws, along one texture axis. */
+    private static float middle(@NonNull float[] matrix, int axis) {
+        return 0.5f * matrix[axis] + 0.5f * matrix[MATRIX_SIDE + axis]
+                + matrix[3 * MATRIX_SIDE + axis];
     }
 
     /**

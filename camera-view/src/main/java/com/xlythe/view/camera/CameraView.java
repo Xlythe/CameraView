@@ -62,6 +62,7 @@ import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 import androidx.core.content.ContextCompat;
+import androidx.core.util.ObjectsCompat;
 
 import com.xlythe.view.camera.ar.ArSupport;
 import com.xlythe.view.camera.gl.BackgroundReplacer;
@@ -409,9 +410,6 @@ public class CameraView extends FrameLayout {
 
     /** How many seconds apart the count shows while more than ten are left. */
     private static final int COUNT_STEP_SECONDS = 5;
-
-    /** Saved-state key for whether the recording awaiting confirmation is shown mirrored. */
-    private static final String EXTRA_PENDING_VIDEO_MIRRORED = "pending_video_mirrored";
 
     /**
      * How loud a recording awaiting confirmation plays: quietly, since it starts on its own and
@@ -871,6 +869,14 @@ public class CameraView extends FrameLayout {
         @Override
         public void onSurfaceTextureUpdated(SurfaceTexture texture) {
             mCameraModule.dispatchPreviewFrameShown();
+            // Every way the preview is drawn, the camera's own frames, a renderer's, and the HDR
+            // and Ultra HDR paths, ends in this view, and only the current view has this listener.
+            if (mAwaitingPreview && isOpen()) {
+                mAwaitingPreview = false;
+                if (mOnCameraStateChangedListener != null) {
+                    mOnCameraStateChangedListener.onPreviewStarted();
+                }
+            }
             if (mExposureTools != null) {
                 mExposureTools.onPreviewFrame();
             }
@@ -1184,11 +1190,6 @@ public class CameraView extends FrameLayout {
      */
     private List<File> mImagePendingFiles = Collections.emptyList();
     private File mVideoPendingConfirmation;
-    /**
-     * Whether {@link #mVideoPendingConfirmation} is shown mirrored, because it came from the
-     * user-facing lens unmirrored while its preview was mirrored.
-     */
-    private boolean mVideoPendingMirrored;
 
     /** The pictures asked for and not yet reported, so each result reaches its own listener. */
     private final CaptureRequests mPictureRequests = new CaptureRequests();
@@ -1210,6 +1211,23 @@ public class CameraView extends FrameLayout {
      */
     @Nullable
     private LensFacing mAfterRecordingLens;
+
+    /**
+     * Whether the next frame the preview shows is the first since the camera opened or changed
+     * lens, and so is reported through {@link OnCameraStateChangedListener#onPreviewStarted}.
+     */
+    private boolean mAwaitingPreview;
+
+    /**
+     * The side the preview last started on, so a rebind on the same lens, for an effect or a
+     * format, is told apart from a switch to another.
+     */
+    @Nullable
+    private LensFacing mPreviewFacing;
+
+    /** The lens the preview last started on, or null for the side's default. */
+    @Nullable
+    private CameraLens mPreviewLens;
 
     private boolean mIsImageConfirmationEnabled;
     private boolean mIsVideoConfirmationEnabled;
@@ -1660,8 +1678,6 @@ public class CameraView extends FrameLayout {
         }
         if (mVideoPendingConfirmation != null) {
             state.putString(EXTRA_PENDING_VIDEO_FILE_PATH, mVideoPendingConfirmation.getAbsolutePath());
-            // The backend that knew whether the file is mirrored may not know after a restore.
-            state.putBoolean(EXTRA_PENDING_VIDEO_MIRRORED, mVideoPendingMirrored);
         }
         mHasSavedState = true;
         return state;
@@ -1760,11 +1776,6 @@ public class CameraView extends FrameLayout {
                 File file = new File(state.getString(EXTRA_PENDING_VIDEO_FILE_PATH));
                 if (file.exists()) {
                     showVideoConfirmation(file);
-                    if (mVideoPendingConfirmation != null) {
-                        mVideoPendingMirrored = state.getBoolean(EXTRA_PENDING_VIDEO_MIRRORED,
-                                mVideoPendingMirrored);
-                        showPendingConfirmation();
-                    }
                 }
             }
         } else {
@@ -1931,6 +1942,14 @@ public class CameraView extends FrameLayout {
      */
     void onCameraReady() {
         runOnMainThread(() -> {
+            // A rebind for a new effect on the same lens is not a new preview.
+            if (getStatus() == Status.OPENING || (isOpen()
+                    && (mPreviewFacing != getLensFacing()
+                    || !ObjectsCompat.equals(mPreviewLens, getLens())))) {
+                mPreviewFacing = getLensFacing();
+                mPreviewLens = getLens();
+                mAwaitingPreview = true;
+            }
             if (getStatus() != Status.OPENING) {
                 return;
             }
@@ -1987,9 +2006,15 @@ public class CameraView extends FrameLayout {
 
     void onCameraError(Throwable error) {
         runOnMainThread(() -> {
+            // A failure is told once. A backend can fail before the view is open, so the
+            // status it fails from can be any but ERROR, which only a failure already told sets.
+            if (getStatus() == Status.ERROR) return;
             Log.e(TAG, "Camera operation failed", error);
             mOpenError = CameraErrors.fromThrowable("The camera failed", error);
             setStatus(Status.ERROR);
+            if (mOnCameraStateChangedListener != null) {
+                mOnCameraStateChangedListener.onCameraError(mOpenError);
+            }
         });
     }
 
@@ -2262,10 +2287,9 @@ public class CameraView extends FrameLayout {
     @MainThread
     private void showPendingConfirmation() {
         if (mVideoPendingConfirmation != null) {
-            // A recording written unmirrored from the user-facing lens is turned round for
-            // display, so it shows as its preview did. Mirroring it in the file instead would
-            // take a track matrix Android's players read as no rotation at all.
-            mConfirmationView.setScaleX(mVideoPendingMirrored ? -1f : 1f);
+            // Shown as the file plays anywhere else. A front recording the backend couldn't
+            // mirror isn't flipped here, since no player would flip it after.
+            mConfirmationView.setScaleX(1f);
             mConfirmationView.setLooping(true);
             mConfirmationView.setVolume(CONFIRMATION_VOLUME);
             mConfirmationView.setFile(mVideoPendingConfirmation);
@@ -2403,10 +2427,6 @@ public class CameraView extends FrameLayout {
         Log.d(TAG, "Saved the video to " + file);
         if (isVideoConfirmationEnabled()) {
             mCameraModule.pause();
-            // Mirrored for display only where the file is not, so the confirmation looks like
-            // the preview either way.
-            mVideoPendingMirrored =
-                    isUsingFrontFacingCamera() && !mCameraModule.isFrontVideoMirrored();
             mVideoPendingConfirmation = file;
             CaptureRequests.Request request = mRecordingRequests.find(file);
             if (request != null) {
@@ -2645,6 +2665,32 @@ public class CameraView extends FrameLayout {
     @MainThread
     public Quality getQuality() {
         return mCameraModule.getQuality();
+    }
+
+    /**
+     * The size a recording at a quality would be made at on this camera now, for a settings
+     * sheet that names each quality by what it gives here, such as 4K or 1080p. Qualities that
+     * give the same size on this camera return equal sizes.
+     *
+     * <p>The width is the longer side, as the camera's sensor sees the frame, before the file is
+     * turned upright and before a recording that matches the view's shape is cropped to it. The
+     * size follows the lens, {@link #setAspectRatio}, HDR, slow motion and a camera streaming
+     * beside this one, so ask again after changing any of them.</p>
+     *
+     * @return the size, or null while the camera is not open, or where this camera would refuse
+     *     to record, such as at a slow-motion rate it does not have
+     */
+    @MainThread
+    @RequiresApi(21)
+    @Nullable
+    public Size getVideoSize(@NonNull Quality quality) {
+        if (!isOpen()) return null;
+        try {
+            return mCameraModule.getVideoSize(quality);
+        } catch (RuntimeException unavailable) {
+            Log.w(TAG, "Cannot resolve recording dimensions", unavailable);
+            return null;
+        }
     }
 
     /**
@@ -5839,7 +5885,8 @@ public class CameraView extends FrameLayout {
     }
 
     /**
-     * Whether this camera can write pictures in a given format.
+     * Whether this camera can write pictures in a given format. Ask again after switching
+     * lenses, since the new camera may not support the selected format.
      *
      * <p>While a renderer, filter or mask is drawing, a picture is drawn as the preview shows it
      * and written as a JPEG, so JPEG, and HEIF encoded from it, are the only formats supported.
@@ -5858,8 +5905,12 @@ public class CameraView extends FrameLayout {
     }
 
     /**
-     * The format pictures are written in, JPEG by default. A format this camera cannot write is
-     * logged and dropped.
+     * The format pictures are written in, JPEG by default. A format the current camera
+     * cannot write is logged and dropped when set.
+     *
+     * <p>Switching lenses keeps the selected format. If the new camera cannot write it,
+     * each picture fails with {@link CameraError.UnsupportedFeature} until the format
+     * is changed or a compatible lens is selected again.</p>
      */
     @MainThread
     public void setPictureFormat(PictureFormat format) {
@@ -9384,6 +9435,22 @@ public class CameraView extends FrameLayout {
     public interface OnCameraStateChangedListener {
         void onCameraOpened();
         void onCameraClosed();
+
+        /**
+         * The preview is showing frames: its first frame has reached the view, after
+         * {@link #onCameraOpened} and again after each switch of lens. Told once each time, and
+         * not for a rebind on the same lens.
+         */
+        @MainThread
+        default void onPreviewStarted() {}
+
+        /**
+         * The camera failed to open, or failed while open, and the library has stopped trying.
+         * Told once per failure; a retry that works tells nothing. A capture asked for afterwards
+         * fails with the same error, until {@link CameraView#open} is called again.
+         */
+        @MainThread
+        default void onCameraError(@NonNull CameraError error) {}
 
         /**
          * A camera was plugged in or out, such as a USB webcam, while this one was open, so a

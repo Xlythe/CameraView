@@ -200,7 +200,7 @@ public final class TimeLapseDeviceTest {
     @Test
     public void aFrontTimeLapseIsMirroredLikeItsPreview() throws Exception {
         // The old API hands its buffers straight to the encoder with nowhere to draw them, so its
-        // front recordings are unmirrored, time-lapse or not, and its confirmation flips them.
+        // front recordings are unmirrored, time-lapse or not.
         Assume.assumeTrue("the old API leaves front recordings unmirrored",
                 backend != CameraView.Backend.LEGACY);
         Plan plan = new Plan();
