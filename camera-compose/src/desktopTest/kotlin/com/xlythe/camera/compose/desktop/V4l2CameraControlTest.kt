@@ -154,6 +154,21 @@ class V4l2CameraControlTest {
             camera.values - EXPOSURE_TIME)
     }
 
+    @Test
+    fun aControlTheCameraRefusesToResetLeavesTheOthersReset() {
+        val camera = FakeV4l2(
+            ZOOM to V4l2Control(100, 500, 1),
+            BIAS to V4l2Control(-2000, 2000, 1),
+        ).apply {
+            values += mapOf(ZOOM to 300, BIAS to -1000)
+            refused += ZOOM
+        }
+
+        V4l2CameraControl(camera).reset()
+
+        assertEquals(mapOf(ZOOM to 300, BIAS to 0), camera.values)
+    }
+
     /** A V4L2 camera in memory with [offered] controls. */
     private class FakeV4l2(vararg offered: Pair<Int, V4l2Control>) : V4l2Controls {
         /** The controls the camera has. */
@@ -172,8 +187,12 @@ class V4l2CameraControlTest {
 
         override fun get(id: Int): Int = values[id] ?: 0
 
+        /** The controls the camera refuses to set, as one busy elsewhere does. */
+        val refused = mutableSetOf<Int>()
+
         override fun set(id: Int, value: Int) {
             check(id in controls) { "no control $id" }
+            if (id in refused) throw ControlException(ControlFailure.Unsupported)
             values[id] = value
             if (id == EXPOSURE_AUTO && value == V4L2_EXPOSURE_MANUAL) values[EXPOSURE_TIME] = manualTime
             if (id == EXPOSURE_TIME) manualTime = value

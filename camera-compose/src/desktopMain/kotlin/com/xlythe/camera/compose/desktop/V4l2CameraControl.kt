@@ -100,24 +100,46 @@ internal class V4l2CameraControl(
 
     /**
      * Returns the controls to the defaults a camera opens at: the widest zoom, no exposure bias,
-     * nothing held and the torch out.
+     * nothing held and the torch out. A control the camera refuses to reset is left as it is,
+     * rather than failing the open, and the rest are still reset.
      */
     fun reset() {
-        controls.query(V4L2_CID_ZOOM_ABSOLUTE)?.let {
-            controls.set(V4L2_CID_ZOOM_ABSOLUTE, it.minimum)
+        resetting {
+            controls.query(V4L2_CID_ZOOM_ABSOLUTE)?.let {
+                controls.set(V4L2_CID_ZOOM_ABSOLUTE, it.minimum)
+            }
         }
-        if (controls.query(V4L2_CID_AUTO_EXPOSURE_BIAS) != null) {
-            controls.set(V4L2_CID_AUTO_EXPOSURE_BIAS, 0)
+        resetting {
+            if (controls.query(V4L2_CID_AUTO_EXPOSURE_BIAS) != null) {
+                controls.set(V4L2_CID_AUTO_EXPOSURE_BIAS, 0)
+            }
         }
-        if (controls.query(V4L2_CID_3A_LOCK) != null) controls.set(V4L2_CID_3A_LOCK, 0)
-        if (controls.query(V4L2_CID_FOCUS_AUTO) != null) controls.set(V4L2_CID_FOCUS_AUTO, 1)
-        if (controls.holdsExposureByHand() &&
-            controls.get(V4L2_CID_EXPOSURE_AUTO) == V4L2_EXPOSURE_MANUAL) {
-            controls.set(V4L2_CID_EXPOSURE_AUTO, controls.automaticExposureMode())
+        resetting {
+            if (controls.query(V4L2_CID_3A_LOCK) != null) controls.set(V4L2_CID_3A_LOCK, 0)
+        }
+        resetting {
+            if (controls.query(V4L2_CID_FOCUS_AUTO) != null) controls.set(V4L2_CID_FOCUS_AUTO, 1)
+        }
+        resetting {
+            if (controls.holdsExposureByHand() &&
+                controls.get(V4L2_CID_EXPOSURE_AUTO) == V4L2_EXPOSURE_MANUAL) {
+                controls.set(V4L2_CID_EXPOSURE_AUTO, controls.automaticExposureMode())
+            }
         }
         heldFromMode = null
-        if (controls.torch() != null) {
-            controls.set(V4L2_CID_FLASH_LED_MODE, V4L2_FLASH_LED_MODE_NONE)
+        resetting {
+            if (controls.torch() != null) {
+                controls.set(V4L2_CID_FLASH_LED_MODE, V4L2_FLASH_LED_MODE_NONE)
+            }
+        }
+    }
+
+    /** Runs one step of [reset], going on past a control the camera refuses. */
+    private inline fun resetting(step: () -> Unit) {
+        try {
+            step()
+        } catch (_: ControlException) {
+            // The camera keeps that control as it was; the others are still reset.
         }
     }
 
