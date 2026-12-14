@@ -8,8 +8,10 @@ and what each platform is to support.
 
 - [The Android baseline](#the-android-baseline)
 - [The shared module](#the-shared-module)
+- [Desktop runtime](#desktop-runtime)
 - [Cameras and sessions](#cameras-and-sessions)
 - [The viewfinder](#the-viewfinder)
+- [Desktop cameras](#desktop-cameras)
 - [The Compose API today](#the-compose-api-today)
 - [Capability matrix](#capability-matrix)
 
@@ -72,6 +74,69 @@ too. Compose Multiplatform is pinned at 1.10.3, the newest whose iOS libraries t
 read: 1.11 needs Kotlin 2.3 for iOS, and 1.13 needs 2.4. A newer Compose Multiplatform needs a
 newer Kotlin on the root classpath, which recompiles camera-view and raises the Kotlin its users
 need.
+
+### The desktop media runtime
+On macOS, Windows and Linux, the camera captures, converts, encodes and muxes through
+[GStreamer](https://gstreamer.freedesktop.org) 1.x, which the module calls through JNA. GStreamer
+1.24 is the oldest it accepts; 1.28.9 is the release tested on macOS and Windows.
+[Desktop runtime](#desktop-runtime) says who provides it.
+
+It looks for the runtime in these places, in order:
+
+| OS | Where |
+|---|---|
+| Windows | `gstreamer\` in the app's resources (Compose's `appResourcesRootDir`); the folder in `GSTREAMER_1_0_ROOT_MSVC_ARM64` or `GSTREAMER_1_0_ROOT_MSVC_X86_64`, which GStreamer's installer sets; its per-user and then its per-machine install folder |
+| macOS | `GStreamer.framework` in the app's resources; `/Library/Frameworks/GStreamer.framework`, where GStreamer's package installs it |
+| Linux | The system's libraries: the distribution's packages, or the Flatpak runtime's |
+
+`-Dcom.xlythe.camera.gstreamer.root=<folder>` names a Windows or macOS runtime somewhere else, and
+then only that folder is looked at. When nothing usable is found, the error lists every place
+looked and what to install.
+
+Recording uses the OS's own encoders where it has them: Media Foundation's H.264 and AAC on
+Windows, and VideoToolbox and AudioToolbox on macOS. Linux has none, so it uses OpenH264 and
+FFmpeg's AAC encoder from gst-plugins-bad and gst-libav. GPL plugins such as x264enc are never
+picked.
+
+What a bundled runtime needs, with sizes measured on GStreamer 1.28.9's own builds:
+
+| OS and architecture | Files | Size |
+|---|---|---|
+| Windows arm64 | 34 | 16.5 MB |
+| Windows x86_64 | 35 | 17.4 MB |
+| macOS arm64, thinned to one architecture | 34 | 23.7 MB |
+| macOS x86_64, thinned to one architecture | 34 | 23.3 MB |
+| Linux arm64 and x86_64 | None: the distribution's `libgstreamer1.0-0`, `gstreamer1.0-plugins-base`, `-good`, `-bad` and `gstreamer1.0-libav`, or the Flatpak runtime | |
+
+- **Libraries:** GStreamer's core, base, app, video, audio, tag, pbutils, riff, rtp and
+  codecparsers libraries, with GLib, GObject, GModule, libffi, libintl, PCRE2, ORC and zlib. Windows
+  adds GStreamer's d3d11, d3dshader and winrt libraries, and macOS its GL and Vulkan libraries and
+  MoltenVK.
+- **Plugins:** coreelements, app, videoconvertscale, audioconvert, audioresample, isomp4,
+  audioparsers and videoparsersbad, plus each OS's capture and encoder plugins: mediafoundation and
+  wasapi2 on Windows, applemedia and osxaudio on macOS.
+- **The plugin scanner:** `libexec/gstreamer-1.0/gst-plugin-scanner`.
+
+GStreamer's Windows libraries also import the Visual C++ runtime: `vcruntime140.dll` and
+`msvcp140.dll`, and `vcruntime140_1.dll` on x86_64. Temurin's JDK 21 carries these in its `bin`
+folder, and Windows 10 and newer carry the universal C runtime they build on.
+
+A macOS app's `Info.plist` needs `NSCameraUsageDescription` and `NSMicrophoneUsageDescription`.
+macOS asks for access the first time GStreamer opens the camera or microphone, and it shows the
+app's own description. On JDK 24 and newer, JNA's native calls print a warning, which a later JDK
+turns into an error, unless the app's JVM arguments include `--enable-native-access=ALL-UNNAMED`.
+
+
+Desktop runtime
+---------------
+The library ships no GStreamer binaries and publishes none to Maven. The app provides GStreamer:
+
+- **Linux:** the distribution's GStreamer, or the Flatpak runtime's.
+- **macOS and Windows:** the app bundles GStreamer's own LGPL build and signs what it bundles.
+- **Encoders:** the app chooses the encoder plugins it ships or depends on, and is responsible
+  for the codec patent licensing they need. For example, H.264 on Linux: distributions build
+  OpenH264 themselves, and Cisco's H.264 patent licence covers only the binaries Cisco
+  distributes.
 
 
 Cameras and sessions
@@ -168,6 +233,37 @@ Android runs a camera only into a surface on screen, so an open waits for a `Vie
 session whose viewfinder leaves is `Interrupted(NOT_SHOWN)` until one shows it again. While the
 app is stopped it's `Interrupted(BACKGROUND)`, with the camera free for other apps. The module's
 manifest declares the camera permission.
+
+
+Desktop cameras
+---------------
+The desktop's `CameraProvider`, in `desktopMain` (#612 to #615), runs on the
+[desktop runtime](#desktop-runtime):
+
+- **Discovery.** GStreamer's device monitor lists `Video/Source` devices and follows them as they
+  come and go. Each OS opens cameras through its own source: `avfvideosrc` on macOS, whose
+  provider only lists devices when asked, so it's asked every 2 seconds and before each open;
+  `mfvideosrc` on Windows, then `ksvideosrc` and `dshowvideosrc` for a camera Media Foundation
+  can't stream; and `v4l2src` on Linux, then `pipewiresrc` for a camera only PipeWire reaches. A
+  camera listed by several APIs is one camera. Its `CameraId` is AVFoundation's unique ID, the
+  Windows device instance, or the V4L2 serial or USB port, so it survives reconnects and
+  reboots.
+- **Formats.** Each size the device's caps list in raw frames or JPEG is a `CameraFormat`, with
+  every frame rate it reaches. A camera that takes any size in a range lists the standard sizes
+  within it. An open streams the format at its fastest rate, in raw frames where they reach it
+  and JPEG otherwise; with no format, it picks the largest up to 1920x1080 that runs at 30.
+- **Preview.** Frames are converted to BGRA in the pipeline (by Direct3D 11 on Windows, whose
+  ARM build has no SIMD for the CPU's conversion) and copied once into a Skia image that
+  Compose draws through the shared transform. A screen that falls behind drops frames rather than
+  queueing them: one frame waits and one shows.
+- **Permissions.** macOS reports AVFoundation's authorization for the app, read without
+  prompting; Windows reports its privacy settings for desktop apps, with Group Policy's
+  `RESTRICTED`; Linux grants a camera whose device node the user can open. A sandboxed Linux app
+  reaches cameras through the camera portal, which is still to come.
+- **Capabilities and failures.** Capture, sound, zoom and exposure are `NotImplemented` (#616 to
+  #618). A camera another app holds is `InUse` as it opens and `Interrupted` while it streams,
+  until it's free again; one that's unplugged is `Disconnected`; a refusal is `PermissionDenied`,
+  as `RESTRICTED` where the settings read granted.
 
 
 The Compose API today

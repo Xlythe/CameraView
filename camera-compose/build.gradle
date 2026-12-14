@@ -99,11 +99,42 @@ kotlin {
                 implementation 'org.jetbrains.kotlin:kotlin-test'
             }
         }
+        desktopMain {
+            dependencies {
+                // Binds the desktop media runtime, GStreamer, which is a C library. JNA's one jar
+                // carries its native part for every desktop OS and architecture, and it works on
+                // the JDK 17 that Compose desktop apps may run on. Licensed Apache 2.0 or LGPL 2.1.
+                implementation 'net.java.dev.jna:jna:5.19.1'
+            }
+        }
         desktopTest {
             dependencies {
                 // Skia's native library for the machine running the tests.
                 implementation compose.desktop.currentOs
             }
+        }
+    }
+}
+
+tasks.named('desktopTest') {
+    // A GStreamer runtime unpacked outside the places apps look, such as on a test machine, is
+    // named with -Pcameraview.gstreamer.root=<folder>.
+    def gstreamerRoot = providers.gradleProperty('cameraview.gstreamer.root')
+    if (gstreamerRoot.isPresent()) {
+        systemProperty 'com.xlythe.camera.gstreamer.root', gstreamerRoot.get()
+    }
+    // The desktop camera tests' options, such as -Pcameraview.desktop.expectedCameras=0 on a
+    // machine known to have no camera, or the opt-in window benchmark.
+    project.properties.findAll { it.key.startsWith('cameraview.desktop.') }.each {
+        systemProperty it.key, it.value.toString()
+    }
+    if (project.hasProperty('cameraview.desktop.benchmark')) {
+        // The benchmark opens a window, on the X display named with
+        // -Pcameraview.desktop.display where the machine has none of its own, such as Xvfb's.
+        systemProperty 'java.awt.headless', 'false'
+        def display = providers.gradleProperty('cameraview.desktop.display')
+        if (display.isPresent()) {
+            environment 'DISPLAY', display.get()
         }
     }
 }
