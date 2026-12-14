@@ -403,6 +403,56 @@ class CaptureTest {
 
     // Recordings
 
+    /**
+     * A capture says where it was taken as camera-view tags it unless the app says otherwise: the
+     * device's location, which each platform reads, nowhere, or a place the app gives, which
+     * reaches the platform as given.
+     */
+    @Test
+    fun aCaptureSaysWhereItWasTakenAsTheAppAsks() = runTest {
+        assertEquals(CaptureLocation.Device, PictureOptions().location)
+        assertEquals(CaptureLocation.Device, RecordingOptions().location)
+
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val capture = FakeCapture()
+        openWith(session, provider, capture)
+        val place = GeoLocation(
+            -33.8568, 151.2153, altitude = 12.5, accuracy = 4f, speed = 1.5f, bearing = 270f,
+            time = 1_765_700_000_000L)
+        val given = CaptureLocation.Given(place)
+        assertEquals(given, CaptureLocation.Given(GeoLocation(
+            -33.8568, 151.2153, altitude = 12.5, accuracy = 4f, speed = 1.5f, bearing = 270f,
+            time = 1_765_700_000_000L)))
+
+        val taking = async {
+            session.takePicture(file("there.jpg"), PictureOptions(FlashMode.OFF, location = given))
+        }
+        runCurrent()
+        assertEquals(given, capture.pictures.single().options.location)
+        capture.pictures.single().succeed()
+        runCurrent()
+        taking.await()
+
+        val starting = async {
+            session.startRecording(
+                file("nowhere.mp4"), RecordingOptions(audio = false, location = CaptureLocation.None))
+        }
+        runCurrent()
+        assertEquals(CaptureLocation.None, capture.recordings.single().options.location)
+        capture.recordings.single().begin()
+        runCurrent()
+        starting.getCompleted().cancel()
+        runCurrent()
+
+        // A place off the globe, or a reading that can't be one, is the app's mistake.
+        assertFailsWith<IllegalArgumentException> { GeoLocation(90.5, 0.0) }
+        assertFailsWith<IllegalArgumentException> { GeoLocation(0.0, -180.5) }
+        assertFailsWith<IllegalArgumentException> { GeoLocation(0.0, 0.0, altitude = Double.NaN) }
+        assertFailsWith<IllegalArgumentException> { GeoLocation(0.0, 0.0, accuracy = -1f) }
+        assertFailsWith<IllegalArgumentException> { GeoLocation(0.0, 0.0, bearing = 360f) }
+    }
+
     @Test
     fun aRecordingCountsItsTimeAndBytesAndStopsIntoItsFile() = runTest {
         val provider = FakeCameraProvider()

@@ -9,6 +9,8 @@ public class PictureOptions(
     public val flash: FlashMode = FlashMode.AUTO,
     /** How large the picture is. */
     public val quality: CaptureQuality = CaptureQuality.HIGH,
+    /** Where the picture says it was taken: where the device is, by default. */
+    public val location: CaptureLocation = CaptureLocation.Device,
 )
 
 /** How [CameraSession.startRecording] records a video. */
@@ -30,6 +32,8 @@ public class RecordingOptions(
      * The recording ends by itself there, as [Recording.stop] ends it.
      */
     public val maxBytes: Long? = null,
+    /** Where the video says it was taken: where the device is, by default. */
+    public val location: CaptureLocation = CaptureLocation.Device,
 ) {
     init {
         require(maxDuration == null || maxDuration.isPositive()) { "A limit is longer than 0" }

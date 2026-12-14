@@ -299,6 +299,14 @@ What an app captures with, on `CameraSession`, in `commonMain` (#604):
 - **What's captured.** What the viewfinder shows: a front camera's capture is mirrored as its
   preview is, and every capture keeps to the part of the frame the viewfinder shows. There are no
   options for either.
+- **Where it was taken.** Both options take a `CaptureLocation`, camera-view's location tagging:
+  `Device` by default, where the device is while the app holds a location permission (never asked
+  for), as `setLocationTaggingEnabled(true)`; `None`, as `setLocationTaggingEnabled(false)`; or
+  `Given(GeoLocation)`, a place the app gives, whatever permission it holds. `GeoLocation` holds
+  what Android's `Location` gives a capture's tags: latitude and longitude in WGS 84, and altitude
+  above sea level, accuracy, speed, bearing and the fix's time where they're known. A picture keeps
+  it in its EXIF GPS tags and a video as its ISO 6709 location. A platform with no location service
+  the library reads tags nothing for `Device`.
 - **Capabilities.** `CameraCapabilities` gains `snapshot` (a picture while recording), `pause`,
   `burst` and `flash`, beside `photo`, `video` and `audio`. A capture checks what it needs first:
   sound needs `audio`, which is `Unavailable` without the microphone permission; a recording without
