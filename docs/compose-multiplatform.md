@@ -136,10 +136,12 @@ through `CameraView.setDefaultBackend`, lists a camera for each way a camera fac
 `FRONT`, `EXTERNAL`), opens it, and streams its frames through that backend's own surface and
 matrix. The viewfinder moves them from camera-view's centre crop to its own placement, so the
 default placement shows exactly what camera-view shows. The bridge sets camera-view's
-`AspectRatio.VIEW` while the viewfinder crops, so captures keep to it. That leaves the stream as
-it is on phones, while on the emulator's back camera camera-view then streams at the recording's
-size, since that camera crops each size differently. A camera lists its format and lenses once it
-has opened, since camera-view picks its stream itself.
+`AspectRatio.VIEW` while the viewfinder crops, and `AUTO` while it shows whole frames, so captures
+keep to what shows. Camera2 rebuilds its session when that changes, which briefly interrupts the
+preview. On the emulator's back camera, which crops each size differently, camera-view also streams
+at the recording's size while captures take the view's shape, so the preview's geometry changes
+with the placement there. A camera lists its format and lenses once it has opened, since
+camera-view picks its stream itself.
 
 Android runs a camera only into a surface on screen, so an open waits for a `Viewfinder`, and a
 session whose viewfinder leaves is `Interrupted(NOT_SHOWN)` until one shows it again. While the
