@@ -23,8 +23,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -79,6 +81,9 @@ internal class DesktopCameraProvider(
     private val permissions: Map<Permission, MutableStateFlow<PermissionStatus>> =
         Permission.entries.associateWith { MutableStateFlow(system.permission(it)) }
 
+    /** Reads the permissions again as soon as the OS says one changed, until [close]. */
+    private val permissionWatch: AutoCloseable = system.watchPermissions { refreshPermissions() }
+
     init {
         scope.launch {
             devices.records.collect { records ->
@@ -95,9 +100,8 @@ internal class DesktopCameraProvider(
     }
 
     override fun permissionStatus(permission: Permission): StateFlow<PermissionStatus> {
-        val status = permissions.getValue(permission)
-        status.value = system.permission(permission)
-        return status.asStateFlow()
+        update(permission, system.permission(permission))
+        return permissions.getValue(permission).asStateFlow()
     }
 
     override fun open(camera: CameraInfo, format: CameraFormat?, callback: CameraCallback): PendingOpen {
@@ -106,12 +110,24 @@ internal class DesktopCameraProvider(
         return open
     }
 
+    /**
+     * Shows the OS's prompt for [permission], where it has one an app can show, and once it's
+     * answered, reads the permissions again and lists the devices the answer opened up, as the
+     * portal's cameras in a Linux sandbox.
+     */
+    suspend fun request(permission: Permission) {
+        system.request(permission)
+        refreshPermissions()
+        withContext(Dispatchers.IO) { devices.refresh() }
+    }
+
     /** Stops every camera and stops following the devices and permissions, for good. */
     override fun close() {
         synchronized(this) {
             if (closed) return
             closed = true
         }
+        permissionWatch.close()
         scope.cancel()
         worker.submit {
             for (open in live.toList()) {
@@ -252,7 +268,30 @@ internal class DesktopCameraProvider(
 
     /** Reads every permission again. */
     private fun refreshPermissions() {
-        for ((permission, status) in permissions) status.value = system.permission(permission)
+        for (permission in permissions.keys) update(permission, system.permission(permission))
+    }
+
+    /**
+     * Notes that [permission] stands at [status] now. Where the camera's was granted and isn't
+     * any more, every camera open stops, as the user has taken it back.
+     */
+    private fun update(permission: Permission, status: PermissionStatus) {
+        val before = permissions.getValue(permission).getAndUpdate { status }
+        if (permission == Permission.CAMERA && before == PermissionStatus.GRANTED &&
+            status != PermissionStatus.GRANTED
+        ) {
+            post { withdraw() }
+        }
+    }
+
+    /**
+     * Stops every camera open, each failing with the camera's permission as it stands, unless it
+     * was granted again meanwhile. On [worker].
+     */
+    private fun withdraw() {
+        val status = permissions.getValue(Permission.CAMERA).value
+        if (status == PermissionStatus.GRANTED) return
+        for (open in live.toList()) open.fail(CameraFailure.PermissionDenied(status))
     }
 
     /** The cameras [records] describe. */

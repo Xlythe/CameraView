@@ -23,6 +23,24 @@ internal interface GstDeviceLibrary : Library {
 
     fun gst_device_monitor_get_bus(monitor: Pointer): Pointer?
 
+    fun gst_device_provider_factory_find(name: String): Pointer?
+
+    fun gst_device_provider_factory_get_device_provider_type(factory: Pointer): Long
+
+    fun gst_plugin_feature_load(feature: Pointer): Pointer?
+
+    fun gst_device_provider_start(provider: Pointer): Boolean
+
+    fun gst_device_provider_stop(provider: Pointer)
+
+    fun gst_device_provider_get_devices(provider: Pointer): Pointer?
+
+    fun gst_device_provider_get_bus(provider: Pointer): Pointer?
+
+    fun gst_object_ref_sink(instance: Pointer): Pointer?
+
+    fun gst_util_set_object_arg(instance: Pointer, name: String, value: String)
+
     fun gst_device_get_display_name(device: Pointer): Pointer?
 
     fun gst_device_get_device_class(device: Pointer): Pointer?

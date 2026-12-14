@@ -66,6 +66,12 @@ kotlin {
         freeCompilerArgs.add('-Xexpect-actual-classes')
     }
 
+    // The qualification suite (#630), which every platform's tests run and so does Android's
+    // device runner, whose tests don't build commonTest.
+    sourceSets.matching { it.name in ['commonTest', 'androidDeviceTest'] }.configureEach {
+        kotlin.srcDir('src/qualification/kotlin')
+    }
+
     sourceSets {
         commonMain {
             dependencies {
