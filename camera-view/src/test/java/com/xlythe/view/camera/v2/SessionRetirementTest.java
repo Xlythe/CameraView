@@ -8,6 +8,10 @@ import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import android.graphics.SurfaceTexture;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
 import android.net.Uri;
 import android.util.Log;
@@ -35,6 +39,8 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowCameraCharacteristics;
 import org.robolectric.shadows.ShadowLog;
 import org.robolectric.shadows.ShadowLooper;
 
@@ -61,9 +67,19 @@ public class SessionRetirementTest {
     /** Kept beside the session's steps where a swap starts, so only what follows is read. */
     private static final String SWAP = "swap";
 
+    /** Kept beside the session's steps where the camera is closed. */
+    private static final String CLOSE = "closing the camera";
+
     /** How a camera session is let go of, in order, all of it on the closing thread. */
     private static final List<String> STOPPED_OFF_MAIN = Arrays.asList(
             "stopRepeating off main", "abortCaptures off main", "close off main");
+
+    /**
+     * How a closing camera's session is let go of, on the closing thread: as it always was, its
+     * queued requests are left to finish.
+     */
+    private static final List<String> CLOSED_OFF_MAIN = Arrays.asList(
+            "stopRepeating off main", "close off main");
 
     private final Context context = RuntimeEnvironment.getApplication();
     private FakeCamera2.TestCameraView cameraView;
@@ -95,6 +111,7 @@ public class SessionRetirementTest {
     public void tearDown() {
         // Before anything waits on the closing thread, which a held abort would keep busy.
         ShadowRetiringCameraCaptureSession.releaseAborts();
+        ShadowRetiringCameraCaptureSession.releaseStops();
         module.close();
         FakeCamera2.idleMainLooper();
         cameraView.release();
@@ -263,6 +280,69 @@ public class SessionRetirementTest {
     }
 
     /**
+     * Closing the camera stops and closes its camera session on the closing thread, as a swap
+     * does: on a phone, stopping a camera that had only just started held the main thread for
+     * about a tenth of a second (#669).
+     */
+    @Test
+    public void closingStopsTheSessionOffTheMainThread() {
+        open();
+
+        ShadowRetiringCameraCaptureSession.record(CLOSE);
+        module.close();
+        FakeCamera2.idleMainLooper();
+
+        List<String> events = eventsSince(CLOSE);
+        assertEquals(CLOSED_OFF_MAIN, events.subList(0, Math.min(2, events.size())));
+    }
+
+    /**
+     * A LEGACY camera's session is aborted as well as stopped as the camera closes, still on the
+     * closing thread, so the shim draws nothing more into surfaces about to go.
+     */
+    @Test
+    public void aClosingLegacyCameraAbortsItsSessionOffTheMainThread() throws Exception {
+        givenBackCameraLevel(CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY);
+        open();
+
+        ShadowRetiringCameraCaptureSession.record(CLOSE);
+        module.close();
+        FakeCamera2.idleMainLooper();
+
+        List<String> events = eventsSince(CLOSE);
+        assertEquals(STOPPED_OFF_MAIN, events.subList(0, Math.min(3, events.size())));
+    }
+
+    /**
+     * Closed, the camera's sessions let go of their readers, and the view of its texture, only
+     * once its camera session has closed: until then the camera may still draw into them.
+     */
+    @Test
+    public void closingLetsTheSurfacesGoOnceTheSessionHasClosed() {
+        open();
+        assertTrue("the session has readers", ShadowInjectableImageReader.openReaderCount() > 0);
+        ShadowRetiringCameraCaptureSession.holdStops();
+
+        ShadowRetiringCameraCaptureSession.record(CLOSE);
+        module.close();
+        module.runOnceClosed(() -> ShadowRetiringCameraCaptureSession.record("texture"));
+        ShadowLooper.idleMainLooper();
+        assertFalse("the texture went while the camera still drew into it",
+                eventsSince(CLOSE).contains("texture on main"));
+        assertTrue("the readers closed while the camera still drew into them",
+                ShadowInjectableImageReader.openReaderCount() > 0);
+
+        ShadowRetiringCameraCaptureSession.releaseStops();
+        FakeCamera2.idleMainLooper();
+
+        List<String> events = eventsSince(CLOSE);
+        assertEquals(CLOSED_OFF_MAIN, events.subList(0, Math.min(2, events.size())));
+        assertEquals("texture on main", events.get(2));
+        assertEquals(ShadowInjectableImageReader.describeOpenReaders(), 0,
+                ShadowInjectableImageReader.openReaderCount());
+    }
+
+    /**
      * A HAL whose abort never returns doesn't leave the camera without a session: after the
      * wait gives up the next is built, with a warning, and the stopping session's late finish
      * changes nothing.
@@ -310,12 +390,25 @@ public class SessionRetirementTest {
         module.setQuality(CameraView.Quality.MEDIUM);
     }
 
+    /** Has the back camera report a hardware level other than the fake camera's FULL. */
+    private void givenBackCameraLevel(int level) throws CameraAccessException {
+        CameraManager manager = context.getSystemService(CameraManager.class);
+        ShadowCameraCharacteristics characteristics =
+                Shadow.extract(manager.getCameraCharacteristics(FakeCamera2.BACK_ID));
+        characteristics.set(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL, level);
+    }
+
     /** The session's steps since the last {@link #SWAP}, oldest first. */
     private static List<String> eventsSinceSwap() {
+        return eventsSince(SWAP);
+    }
+
+    /** The session's steps since {@code mark} was last kept, oldest first. */
+    private static List<String> eventsSince(String mark) {
         List<String> events = ShadowRetiringCameraCaptureSession.getEvents();
-        int swap = events.lastIndexOf(SWAP + " on main");
-        assertTrue("a swap was marked", swap >= 0);
-        return new ArrayList<>(events.subList(swap + 1, events.size()));
+        int marked = events.lastIndexOf(mark + " on main");
+        assertTrue(mark + " was marked", marked >= 0);
+        return new ArrayList<>(events.subList(marked + 1, events.size()));
     }
 
     /** The session the camera was asked for last. */
