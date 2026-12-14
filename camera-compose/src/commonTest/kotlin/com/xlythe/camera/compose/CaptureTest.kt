@@ -66,8 +66,8 @@ class CaptureTest {
      */
     private fun TestScope.sessionOn(provider: FakeCameraProvider): CameraSession =
         CameraSession(
-            provider, backgroundScope, testScheduler.timeSource,
-            MediaIo(
+            provider, backgroundScope, timeSource = testScheduler.timeSource,
+            io = MediaIo(
                 temporaryDirectory = temporary, library = library,
                 io = StandardTestDispatcher(testScheduler)),
         ).also { runCurrent() }
@@ -312,8 +312,8 @@ class CaptureTest {
     fun aLibraryThePlatformDoesNotReachFailsTheWrite() = runTest {
         val provider = FakeCameraProvider()
         val session = CameraSession(
-            provider, backgroundScope, testScheduler.timeSource,
-            MediaIo(temporaryDirectory = temporary, library = null,
+            provider, backgroundScope, timeSource = testScheduler.timeSource,
+            io = MediaIo(temporaryDirectory = temporary, library = null,
                 io = StandardTestDispatcher(testScheduler)))
         runCurrent()
         val capture = FakeCapture()
@@ -382,8 +382,8 @@ class CaptureTest {
         val provider = FakeCameraProvider()
         val sessionScope = CoroutineScope(backgroundScope.coroutineContext + Job())
         val session = CameraSession(
-            provider, sessionScope, testScheduler.timeSource,
-            MediaIo(temporaryDirectory = temporary, library = library,
+            provider, sessionScope, timeSource = testScheduler.timeSource,
+            io = MediaIo(temporaryDirectory = temporary, library = library,
                 io = StandardTestDispatcher(testScheduler)))
         runCurrent()
         val capture = FakeCapture()
@@ -846,8 +846,8 @@ class CaptureTest {
         val provider = FakeCameraProvider()
         val sessionScope = CoroutineScope(backgroundScope.coroutineContext + Job())
         val session = CameraSession(
-            provider, sessionScope, testScheduler.timeSource,
-            MediaIo(temporaryDirectory = temporary, library = library,
+            provider, sessionScope, timeSource = testScheduler.timeSource,
+            io = MediaIo(temporaryDirectory = temporary, library = library,
                 io = StandardTestDispatcher(testScheduler)))
         runCurrent()
         val capture = FakeCapture()
