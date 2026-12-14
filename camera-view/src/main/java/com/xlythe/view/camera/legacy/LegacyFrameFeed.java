@@ -288,52 +288,85 @@ final class LegacyFrameFeed {
     /**
      * Writes a {@code width} by {@code height} NV21 frame into {@code image}'s three planes,
      * whatever their strides, scaled to the image's size by taking the nearest pixel.
+     *
+     * <p>Rows go in whole wherever a plane's samples sit side by side, as a luma plane's do: a
+     * put per sample costs a call each, which at hundreds of thousands a frame is most of the
+     * work.</p>
      */
     @VisibleForTesting
     static void fill(@NonNull byte[] nv21, int width, int height, @NonNull Image image) {
         int targetWidth = image.getWidth();
         int targetHeight = image.getHeight();
         Image.Plane[] planes = image.getPlanes();
+        byte[] row = new byte[targetWidth];
 
-        ByteBuffer luma = planes[0].getBuffer();
+        int[] columns = new int[targetWidth];
+        for (int column = 0; column < targetWidth; column++) {
+            columns[column] = column * width / targetWidth;
+        }
+        ByteBuffer luma = planes[0].getBuffer().duplicate();
         int lumaRowStride = planes[0].getRowStride();
         int lumaPixelStride = planes[0].getPixelStride();
-        boolean rowsAsTheyAre = targetWidth == width && lumaPixelStride == 1;
-        for (int row = 0; row < targetHeight; row++) {
-            int from = (row * height / targetHeight) * width;
-            int to = row * lumaRowStride;
-            if (rowsAsTheyAre) {
-                ByteBuffer target = luma.duplicate();
-                target.position(to);
-                target.put(nv21, from, width);
-                continue;
-            }
-            for (int column = 0; column < targetWidth; column++) {
-                luma.put(to + column * lumaPixelStride, nv21[from + column * width / targetWidth]);
+        for (int y = 0; y < targetHeight; y++) {
+            int from = (y * height / targetHeight) * width;
+            int to = y * lumaRowStride;
+            if (lumaPixelStride == 1) {
+                if (targetWidth == width) {
+                    System.arraycopy(nv21, from, row, 0, width);
+                } else {
+                    for (int x = 0; x < targetWidth; x++) {
+                        row[x] = nv21[from + columns[x]];
+                    }
+                }
+                luma.position(to);
+                luma.put(row, 0, targetWidth);
+            } else {
+                for (int x = 0; x < targetWidth; x++) {
+                    luma.put(to + x * lumaPixelStride, nv21[from + columns[x]]);
+                }
             }
         }
 
         // NV21's chroma follows its luma: rows as wide as the frame, V then U for each pair of
         // pixels.
-        ByteBuffer u = planes[1].getBuffer();
-        ByteBuffer v = planes[2].getBuffer();
-        int uRowStride = planes[1].getRowStride();
-        int uPixelStride = planes[1].getPixelStride();
-        int vRowStride = planes[2].getRowStride();
-        int vPixelStride = planes[2].getPixelStride();
         int chromaWidth = (targetWidth + 1) / 2;
         int chromaHeight = (targetHeight + 1) / 2;
         int sourceChromaWidth = (width + 1) / 2;
         int sourceChromaHeight = (height + 1) / 2;
+        int[] chromaColumns = new int[chromaWidth];
+        for (int column = 0; column < chromaWidth; column++) {
+            chromaColumns[column] = 2 * (column * sourceChromaWidth / chromaWidth);
+        }
         int chroma = width * height;
-        for (int row = 0; row < chromaHeight; row++) {
-            int from = chroma + (row * sourceChromaHeight / chromaHeight) * width;
-            int uTo = row * uRowStride;
-            int vTo = row * vRowStride;
-            for (int column = 0; column < chromaWidth; column++) {
-                int at = from + 2 * (column * sourceChromaWidth / chromaWidth);
-                v.put(vTo + column * vPixelStride, nv21[at]);
-                u.put(uTo + column * uPixelStride, nv21[at + 1]);
+        writeChroma(nv21, chroma + 1, width, sourceChromaHeight, chromaColumns, chromaHeight,
+                planes[1], row);
+        writeChroma(nv21, chroma, width, sourceChromaHeight, chromaColumns, chromaHeight,
+                planes[2], row);
+    }
+
+    /**
+     * Writes one of NV21's chroma channels, which starts at {@code first} and takes every other
+     * byte of rows {@code width} long, into a plane.
+     */
+    private static void writeChroma(byte[] nv21, int first, int width, int sourceHeight,
+            int[] columns, int height, Image.Plane plane, byte[] row) {
+        ByteBuffer buffer = plane.getBuffer().duplicate();
+        int rowStride = plane.getRowStride();
+        int pixelStride = plane.getPixelStride();
+        int samples = columns.length;
+        for (int y = 0; y < height; y++) {
+            int from = first + (y * sourceHeight / height) * width;
+            int to = y * rowStride;
+            if (pixelStride == 1) {
+                for (int x = 0; x < samples; x++) {
+                    row[x] = nv21[from + columns[x]];
+                }
+                buffer.position(to);
+                buffer.put(row, 0, samples);
+            } else {
+                for (int x = 0; x < samples; x++) {
+                    buffer.put(to + x * pixelStride, nv21[from + columns[x]]);
+                }
             }
         }
     }
