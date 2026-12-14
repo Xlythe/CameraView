@@ -142,6 +142,9 @@ internal class CameraPortal private constructor(
         }
 
         fun start() {
+            // The request keeps the connection until its thread is done with it, since the
+            // portal may close while the thread still closes the dialog and unsubscribes.
+            dbus.gobject.g_object_ref(connection)
             Thread(::run, "camera-portal").apply {
                 isDaemon = true
                 start()
@@ -191,6 +194,7 @@ internal class CameraPortal private constructor(
                 while (glib.g_main_context_iteration(context, false)) Unit
                 glib.g_main_context_pop_thread_default(context)
                 glib.g_main_context_unref(context)
+                dbus.gobject.g_object_unref(connection)
             }
         }
 

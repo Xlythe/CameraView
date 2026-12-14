@@ -134,6 +134,8 @@ internal interface GObjectLibrary : Library {
         values: Pointer?,
     ): Pointer?
 
+    fun g_object_ref(instance: Pointer): Pointer
+
     fun g_object_unref(instance: Pointer)
 }
 

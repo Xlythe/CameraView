@@ -81,6 +81,26 @@ class CameraPortalTest {
     }
 
     @Test
+    fun aRequestOutlivesThePortalItWasMadeThrough() {
+        val bus = PrivateBus.start() ?: return
+        bus.use {
+            FakePortal(bus.address).use { portal ->
+                portal.response = null
+                val client = CameraPortal.connect(bus.address)!!
+                runBlocking {
+                    val request = async(Dispatchers.Default) { client.accessCamera() }
+                    assertTrue(portal.shown.await(5, TimeUnit.SECONDS))
+                    request.cancel()
+                }
+                // Closed at once, while the request's thread still closes the dialog over the
+                // same connection and then unsubscribes from it.
+                client.close()
+                assertTrue(portal.closed.await(5, TimeUnit.SECONDS), "the dialog is closed")
+            }
+        }
+    }
+
+    @Test
     fun theSandboxAsksOnlyWhenTheAppDoesAndThenListsPipeWiresCameras() {
         val bus = PrivateBus.start() ?: return
         val runtime = MediaRuntime.get()
