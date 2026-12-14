@@ -9,6 +9,7 @@ import static org.junit.Assert.assertTrue;
 import android.content.Context;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraMetadata;
@@ -43,11 +44,13 @@ import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowCameraCharacteristics;
 import org.robolectric.shadows.ShadowLog;
 import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.io.File;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -69,6 +72,9 @@ public class SessionRetirementTest {
 
     /** Kept beside the session's steps where the camera is closed. */
     private static final String CLOSE = "closing the camera";
+
+    /** Kept beside the session's steps where a session is finalized. */
+    private static final String FINALIZED = "finalizing a session";
 
     /** How a camera session is let go of, in order, all of it on the closing thread. */
     private static final List<String> STOPPED_OFF_MAIN = Arrays.asList(
@@ -311,6 +317,22 @@ public class SessionRetirementTest {
 
         List<String> events = eventsSince(CLOSE);
         assertEquals(STOPPED_OFF_MAIN, events.subList(0, Math.min(3, events.size())));
+    }
+
+    /**
+     * A session the garbage collector finalizes adds no step: the platform's finalizer closes it,
+     * on the collector's thread, whenever the collector reaches it.
+     */
+    @Test
+    public void aSessionTheCollectorFinalizesAddsNoStep() {
+        open();
+        CameraCaptureSession session = ShadowCallbackCameraCaptureSession.getLastSession();
+        assertNotNull(session);
+
+        ShadowRetiringCameraCaptureSession.record(FINALIZED);
+        ReflectionHelpers.callInstanceMethod(session, "finalize");
+
+        assertEquals(Collections.emptyList(), eventsSince(FINALIZED));
     }
 
     /**
