@@ -169,6 +169,35 @@ final class LegacyEffect {
         mRecording = true;
     }
 
+    /**
+     * Draws the recording from the camera a lens switch opened, into the same surface: each frame
+     * turned to the tag the file started with and mirrored as this camera's preview shows it, and
+     * its middle kept where this camera's frame is another shape.
+     *
+     * @param recorded the size the recorder was set to
+     * @param previewWidth this camera's buffer width
+     * @param previewHeight this camera's buffer height
+     * @param fileOrientation the turn the file is tagged with
+     * @param cameraOrientation the turn this camera's own recording would have been tagged with
+     * @param mirrored whether this camera's preview shows the frame mirrored
+     */
+    @MainThread
+    void carryRecording(@NonNull Size recorded, int previewWidth, int previewHeight,
+            @GlMath.Rotation int fileOrientation, @GlMath.Rotation int cameraOrientation,
+            boolean mirrored) {
+        if (!mRecording) {
+            return;
+        }
+        float[] crop = GlMath.carriedCrop(recorded, new Size(previewWidth, previewHeight),
+                fileOrientation, cameraOrientation);
+        mRenderer.carryEncoderOutput(mRecordingKey,
+                (surfaceTextureMatrix, into) -> System.arraycopy(GlMath.multiply(
+                        GlMath.carriedRecordingMatrix(surfaceTextureMatrix, fileOrientation,
+                                cameraOrientation, mirrored),
+                        crop), 0, into, 0, into.length),
+                cameraOrientation, mirrored);
+    }
+
     /** Stops drawing into the recording. */
     @MainThread
     void stopRecording() {

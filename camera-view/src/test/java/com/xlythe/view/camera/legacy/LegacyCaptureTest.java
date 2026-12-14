@@ -854,12 +854,15 @@ public class LegacyCaptureTest {
     }
 
     /**
-     * A recording turns the camera's preview callback off, and whatever reads preview frames gets
-     * them again once the recording is reported, without the camera being reopened.
+     * A recording the camera hands MediaRecorder itself, as a lone camera's is, turns the
+     * camera's preview callback off, and whatever reads preview frames gets them again once the
+     * recording is reported, without the camera being reopened.
      */
     @Test
     @Config(shadows = ShadowRecordingCamera.class)
     public void previewFramesCarryOnAfterARecording() throws IOException {
+        ShadowCamera.clearCameraInfo();
+        addCamera(0, Camera.CameraInfo.CAMERA_FACING_BACK, 90);
         AtomicInteger frames = new AtomicInteger();
         module.open();
         idle();
