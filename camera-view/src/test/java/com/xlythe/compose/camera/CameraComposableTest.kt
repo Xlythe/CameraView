@@ -219,6 +219,7 @@ class CameraComposableTest {
             Camera(controller = controller, onCameraOpened = { opened.add(label) })
         }
         compose.waitForIdle()
+        awaitUntil { opened.isNotEmpty() }
         assertEquals("the lifecycle opened it once", listOf("first"), opened)
 
         which.value = "second"
@@ -227,7 +228,9 @@ class CameraComposableTest {
         camera.close()
         compose.waitForIdle()
         camera.open()
-        compose.waitForIdle()
+        // The camera closed first is let go on a thread of its own, and the next one opens only
+        // once it is, so the main looper can be idle before the open is announced.
+        awaitUntil { opened.size >= 2 }
 
         assertEquals("the second composition's callback is the live one",
                 listOf("first", "second"), opened)
