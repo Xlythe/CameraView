@@ -22,6 +22,9 @@ dependencies {
     // Skia's native library for the machine the app runs on.
     implementation compose.desktop.currentOs
     testImplementation 'org.jetbrains.kotlin:kotlin-test-junit'
+    testImplementation 'org.jetbrains.compose.ui:ui-test:1.10.3'
+    // The tests list the machine's cameras as an app's session does, before the app opens one.
+    testImplementation project(':camera-compose')
 }
 
 compose.desktop {
@@ -32,7 +35,7 @@ compose.desktop {
 
 // The library's switches pass through to `run` and the tests as -P, such as
 // -Pcom.xlythe.camera.gstreamer.root=<folder> where GStreamer is unpacked outside the places an
-// app looks, or -Pcom.xlythe.camera.desktop.testPatterns=smpte,ball on a machine with no camera.
+// app looks.
 tasks.withType(JavaExec).configureEach {
     project.properties.findAll { it.key.startsWith('com.xlythe.camera.') }.each {
         systemProperty it.key, it.value.toString()

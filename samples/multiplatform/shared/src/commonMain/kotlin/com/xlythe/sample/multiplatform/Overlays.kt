@@ -202,6 +202,8 @@ private fun interruptionIcon(reason: InterruptionReason): ImageVector = when (re
     InterruptionReason.MULTITASKING -> SplitscreenIcon
     InterruptionReason.SYSTEM_PRESSURE -> DeviceThermostatIcon
     InterruptionReason.NOT_SHOWN -> VisibilityOffIcon
+    // A reason the library doesn't name: the camera is just paused.
+    InterruptionReason.OTHER -> PauseCircleIcon
 }
 
 /** The grid switch at the top, and the camera picker at the bottom where there's a choice. */
