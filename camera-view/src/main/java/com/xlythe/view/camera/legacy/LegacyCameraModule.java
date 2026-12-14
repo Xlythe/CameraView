@@ -41,6 +41,7 @@ import com.xlythe.view.camera.MeteringAreas;
 import com.xlythe.view.camera.MicrophoneDirections;
 import com.xlythe.view.camera.OpenCameras;
 import com.xlythe.view.camera.PermissionChecker;
+import com.xlythe.view.camera.PictureCrop;
 import com.xlythe.view.camera.PreviewBarcodeScanner;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.VideoFormats;
@@ -520,6 +521,8 @@ public class LegacyCameraModule extends ICameraModule {
         } catch (RuntimeException e) {
             Log.w(TAG, "Camera would not change its picture size", e);
         }
+        // The recording's size, and so whether it is drawn, follows this.
+        onMainThread(this::applyFrameEffect);
     }
 
     @Override
@@ -535,6 +538,15 @@ public class LegacyCameraModule extends ICameraModule {
         } catch (RuntimeException e) {
             Log.w(TAG, "Camera would not change its picture size", e);
         }
+        // The recording's size, and so whether it is drawn, follows this.
+        onMainThread(this::applyFrameEffect);
+    }
+
+    /** Moves an open camera's frames into or out of GL where that changes what a recording needs. */
+    @Override
+    public void setMatchPreviewAspectRatio(boolean enabled) {
+        super.setMatchPreviewAspectRatio(enabled);
+        onMainThread(this::applyFrameEffect);
     }
 
     /** Asks for the picture size the quality allows. */
@@ -1331,7 +1343,7 @@ public class LegacyCameraModule extends ICameraModule {
             holdFrameRate(frameRate);
             mHoldingFrameRate = true;
         }
-        List<Point> videoSizes = outputRatio() > 0 ? listedVideoSizes() : null;
+        List<Point> videoSizes = recordingSizes();
         // Through GL the camera keeps writing into the renderer, which draws into the recorder's
         // surface, so the camera stays this process's.
         boolean throughGl = Build.VERSION.SDK_INT >= 21 && mEffect != null;
@@ -1394,6 +1406,15 @@ public class LegacyCameraModule extends ICameraModule {
         }
         Point shapedVideoSize = videoSizes == null ? null
                 : shapedVideoSize(videoSizes, profile.videoFrameWidth, profile.videoFrameHeight);
+        if (throughGl) {
+            // Drawn, a recording takes any size, so one the camera would make in another shape
+            // than the view's is cut to the view's, as the preview is.
+            Point cut = viewShapedRecording(shapedVideoSize != null ? shapedVideoSize
+                    : new Point(profile.videoFrameWidth, profile.videoFrameHeight));
+            if (cut != null) {
+                shapedVideoSize = cut;
+            }
+        }
         if (shapedVideoSize != null) {
             mVideoRecorder.setVideoSize(shapedVideoSize.x, shapedVideoSize.y);
         }
@@ -1620,17 +1641,90 @@ public class LegacyCameraModule extends ICameraModule {
         }
     }
 
-    /** True where the latest recording was drawn through GL, as the preview shows it. */
+    /**
+     * True where the latest recording was drawn through GL, as the preview shows it: from API 21
+     * wherever GL runs, since a front camera's frames go through it. Below API 21 the recorder
+     * takes the camera's frames itself, unmirrored, and can tag the file only with a turn, so
+     * the file stays unmirrored.
+     */
     @Override
     public boolean isFrontVideoMirrored() {
         return mRecordingThroughGl;
     }
 
-    /** Whether the frames have to go through GL, which they do while anything draws them. */
+    /**
+     * Whether the frames have to go through GL: while anything draws them, and on a camera whose
+     * own recording wouldn't show what its preview does, so that a recording is drawn as the
+     * preview is. Moving the frames means opening the camera again, so it happens as the camera
+     * opens, or as a setting that changes the answer is set.
+     */
     @MainThread
     private boolean wantsEffect() {
         return isFrameEffectSupported()
-                && (getFrameRenderer() != null || getCameraTextureProvider() != null);
+                && (getFrameRenderer() != null || getCameraTextureProvider() != null
+                        || recordingMissesThePreview());
+    }
+
+    /**
+     * Whether a recording the camera wrote into the recorder itself would differ from the
+     * preview: a front camera's, which it writes unmirrored, or one whose size hasn't the view's
+     * shape where outputs take it.
+     */
+    @MainThread
+    private boolean recordingMissesThePreview() {
+        if (mCamera == null) {
+            return false;
+        }
+        if (isUsingFrontFacingCamera()) {
+            return true;
+        }
+        try {
+            return viewShapedRecording(cameraRecordingSize(chooseProfile())) != null;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not say what it records at", e);
+            return false;
+        }
+    }
+
+    /** The sizes a recording the camera writes itself may take, or null for its profile's. */
+    @MainThread
+    @Nullable
+    private List<Point> recordingSizes() {
+        return outputRatio() > 0 ? listedVideoSizes() : null;
+    }
+
+    /** The size the camera records at when it writes into the recorder itself. */
+    @MainThread
+    @NonNull
+    private Point cameraRecordingSize(@NonNull CamcorderProfile profile) {
+        List<Point> videoSizes = recordingSizes();
+        Point shaped = videoSizes == null ? null
+                : shapedVideoSize(videoSizes, profile.videoFrameWidth, profile.videoFrameHeight);
+        return shaped != null ? shaped
+                : new Point(profile.videoFrameWidth, profile.videoFrameHeight);
+    }
+
+    /**
+     * The middle of a recording, in the view's shape as the file is shown, where outputs take the
+     * view's shape and the recording hasn't it; null where it has, or outputs don't. Each side
+     * is even, which every encoder takes. Drawn through GL, the preview's frame is cut to it as
+     * the view cuts the preview, so the file shows what the preview did.
+     *
+     * @param recording the size the camera would record at, in the sensor's orientation
+     */
+    @MainThread
+    @Nullable
+    @VisibleForTesting
+    Point viewShapedRecording(@NonNull Point recording) {
+        if (!matchesViewShape()) {
+            return null;
+        }
+        Rect cut = PictureCrop.centerCrop(recording.x, recording.y,
+                getRelativeCameraOrientation(false /* isPreview */), getWidth(), getHeight());
+        if (cut == null || cut.width() < 2 || cut.height() < 2) {
+            return null;
+        }
+        return new Point(cut.width() / 2 * 2, cut.height() / 2 * 2);
     }
 
     /**
@@ -1656,8 +1750,9 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
-     * Points the camera through GL at the view while anything draws the frames, starting the
-     * renderer for it. Otherwise the camera writes into the view, as it was pointed as it opened.
+     * Points the camera through GL at the view where {@link #wantsEffect} says the frames go
+     * through it, starting the renderer for it. Otherwise the camera writes into the view, as it
+     * was pointed as it opened.
      */
     @MainThread
     private void routePreview() throws IOException {
@@ -1720,11 +1815,14 @@ public class LegacyCameraModule extends ICameraModule {
                 getRelativeCameraOrientation(false /* isPreview */), isUsingFrontFacingCamera());
     }
 
-    /** The renderer the frames are drawn through now, which draws pictures too; or null. */
+    /**
+     * The renderer the frames are drawn through now, which draws pictures too; or null where
+     * nothing draws on them, and a picture is the camera's own, as it is without GL.
+     */
     @RequiresApi(21)
     @Nullable
     LegacyEffect getEffect() {
-        return mEffect;
+        return getFrameRenderer() != null || getCameraTextureProvider() != null ? mEffect : null;
     }
 
     /** Stops drawing into the recorder's surface, if anything was. */
