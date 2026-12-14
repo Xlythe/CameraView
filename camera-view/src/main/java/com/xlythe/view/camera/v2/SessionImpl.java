@@ -980,6 +980,12 @@ abstract class SessionImpl implements Camera2Module.Session {
         }
 
         Size chooseSize(List<Size> choices, Size recommendedSize) {
+            return chooseSize(choices, recommendedSize, getQuality());
+        }
+
+        /** The size of the choices to stream at for a quality, as {@link #chooseSize} chooses. */
+        Size chooseSize(List<Size> choices, Size recommendedSize,
+                @NonNull CameraView.Quality quality) {
             if (choices == null || choices.isEmpty()) {
                 Log.e(TAG, "No available sizes to choose from");
                 throw new IllegalStateException("No available sizes to choose from");
@@ -995,7 +1001,7 @@ abstract class SessionImpl implements Camera2Module.Session {
             boolean strict = ratio > 0;
             Size shape = strict ? new Size(Math.round(ratio * 1000), 1000)
                     : mCameraView.matchesViewShape() ? recommendedSize : null;
-            switch (getQuality()) {
+            switch (quality) {
                 case LOW:
                     if (shape != null) {
                         availableSizes = getSizes(choices, CameraView.Quality.LOW, shape);

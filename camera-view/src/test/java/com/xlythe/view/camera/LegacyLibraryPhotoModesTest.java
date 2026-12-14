@@ -183,7 +183,7 @@ public class LegacyLibraryPhotoModesTest {
         assertEquals(List.of(CameraView.PhotoMode.FACE_RETOUCH,
                 CameraView.PhotoMode.BACKGROUND_BLUR), processor.processed);
         assertTrue(processor.merged.isEmpty());
-        assertFalse("the old API draws nothing live", cameraView.isFrameEffectSupported());
+        assertTrue("the old API draws frames from API 21", cameraView.isFrameEffectSupported());
     }
 
     /** A mode keeps the old API's flash off, and gives it back once the mode is off. */
