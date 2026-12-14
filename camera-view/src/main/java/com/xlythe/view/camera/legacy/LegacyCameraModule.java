@@ -311,6 +311,12 @@ public class LegacyCameraModule extends ICameraModule {
     @Nullable private PreviewFrameListener mPreviewFrameListener;
 
     /**
+     * The buffers the preview callback's frames are written into, or null while no callback is
+     * set. A new set is made each time the callback is.
+     */
+    @Nullable private LegacyCallbackBuffers mCallbackBuffers;
+
+    /**
      * Scans the preview frames for barcodes while the barcode scanner runs, or null. Typed as an
      * Object because its class needs ML Kit and API 21, neither of which an app on the core build
      * need have.
@@ -4182,9 +4188,21 @@ public class LegacyCameraModule extends ICameraModule {
         // A stream takes the clip's place, as it does on every other backend.
         Object motion = Build.VERSION.SDK_INT >= 21 && size != null && stream == null
                 ? getMotionPhotoRecorder() : null;
+        // Setting a callback without buffers empties the camera's queue of them, so each set of
+        // buffers starts from none: what a recording or a reconnect did to the last is not known.
+        LegacyCallbackBuffers previous = mCallbackBuffers;
+        mCallbackBuffers = null;
+        if (previous != null) {
+            previous.retire();
+        }
+        camera.setPreviewCallback(null);
         if (stream == null && (frames == null || size == null) && motion == null
                 && (feeds.isEmpty() || size == null)) {
-            camera.setPreviewCallback(null);
+            return;
+        }
+        int bytes = previewFrameBytes(camera, size);
+        if (bytes <= 0) {
+            Log.w(TAG, "The camera would not say how large its preview frames are");
             return;
         }
         int rotation = getSensorOrientation();
@@ -4192,28 +4210,61 @@ public class LegacyCameraModule extends ICameraModule {
         // to the display's, and not as the preview is drawn.
         int pictureRotation = getRelativeCameraOrientation(false /* isPreview */);
         boolean frontFacing = isUsingFrontFacingCamera();
-        camera.setPreviewCallback((data, source) -> {
-            if (frames != null && size != null && data != null) {
-                // NV21 is what every camera produces unless told otherwise, and nothing here
-                // tells it otherwise.
-                frames.onPreviewFrame(data, size.width, size.height, rotation, frontFacing);
-            }
-            if (motion != null && data != null && Build.VERSION.SDK_INT >= 21) {
-                // The camera hands every callback a buffer of its own, so this one can be kept
-                // until the encoder has copied it.
-                ((MotionPhotoRecorder) motion).queueFrame(data, size.width, size.height,
-                        pictureRotation, frontFacing);
-            }
-            if (stream != null) {
-                stream.onPreviewFrame(data, source);
-            }
-            if (size != null && data != null && Build.VERSION.SDK_INT >= 23) {
-                for (Object feed : feeds) {
-                    ((LegacyFrameFeed) feed).onPreviewFrame(
-                            data, size.width, size.height, rotation, frontFacing);
+        LegacyCallbackBuffers buffers =
+                new LegacyCallbackBuffers(camera, bytes, mHandler, owned -> mCamera == owned);
+        mCallbackBuffers = buffers;
+        camera.setPreviewCallbackWithBuffer((data, source) -> {
+            LegacyCallbackBuffers.Frame frame = buffers.onFrame(data);
+            // A frame smaller than the size the readers are told of is one from before the
+            // size changed, which they would read past the end of.
+            boolean whole = data != null
+                    && (size == null || data.length >= size.width * size.height * 3 / 2);
+            try {
+                if (frames != null && size != null && whole) {
+                    // NV21 is what every camera produces unless told otherwise, and nothing here
+                    // tells it otherwise.
+                    frames.onPreviewFrame(data, size.width, size.height, rotation, frontFacing,
+                            frame.hold());
                 }
+                if (motion != null && whole && Build.VERSION.SDK_INT >= 21) {
+                    ((MotionPhotoRecorder) motion).queueFrame(data, size.width, size.height,
+                            pictureRotation, frontFacing, frame.hold());
+                }
+                if (stream != null && data != null) {
+                    stream.onPreviewFrame(data, source);
+                }
+                if (size != null && whole && Build.VERSION.SDK_INT >= 23) {
+                    for (Object feed : feeds) {
+                        ((LegacyFrameFeed) feed).onPreviewFrame(data, size.width, size.height,
+                                rotation, frontFacing, frame.hold());
+                    }
+                }
+            } finally {
+                frame.release();
             }
         });
+        buffers.start();
+    }
+
+    /**
+     * How many bytes one preview frame takes, as {@link Camera#addCallbackBuffer} says to work it
+     * out: from the preview's size and format. The size the module set is used where there is one,
+     * which saves asking the camera.
+     *
+     * @return the bytes, or 0 where the camera would not say
+     */
+    private static int previewFrameBytes(@NonNull Camera camera, @Nullable Camera.Size size) {
+        if (size != null) {
+            return size.width * size.height * ImageFormat.getBitsPerPixel(ImageFormat.NV21) / 8;
+        }
+        try {
+            Camera.Parameters parameters = camera.getParameters();
+            Camera.Size preview = parameters.getPreviewSize();
+            return preview.width * preview.height
+                    * ImageFormat.getBitsPerPixel(parameters.getPreviewFormat()) / 8;
+        } catch (RuntimeException e) {
+            return 0;
+        }
     }
 
     /**
