@@ -26,8 +26,11 @@ class IosControlWiringTest {
     /** The session queue, run by hand. */
     private val queue = ManualQueue()
 
+    /** The main thread, run by hand. */
+    private val main = ManualQueue()
+
     /** The provider under test. */
-    private val provider = IosCameraProvider(system, queue).also { it.watch() }
+    private val provider = IosCameraProvider(system, queue, main).also { it.watch() }
 
     /** A session on the provider, with its loop running. */
     private fun TestScope.session(): CameraSession =
