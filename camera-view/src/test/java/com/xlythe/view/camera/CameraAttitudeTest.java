@@ -11,6 +11,7 @@ import android.graphics.Bitmap;
 import android.hardware.Camera;
 import android.hardware.GeomagneticField;
 import android.hardware.Sensor;
+import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
@@ -102,6 +103,7 @@ public class CameraAttitudeTest {
         attitude.stop();
         cameraView.getAmbientSensors().stop();
         ShadowCamera.clearCameraInfo();
+        Unregistrations.setExecutor(null);
     }
 
     @Test
@@ -256,8 +258,8 @@ public class CameraAttitudeTest {
         Sensor gravity = add(Sensor.TYPE_GRAVITY);
         Sensor magnetometer = add(Sensor.TYPE_MAGNETIC_FIELD);
         attitude.start();
-        assertTrue(sensors.hasListener(attitude, gravity));
-        assertTrue(sensors.hasListener(attitude, magnetometer));
+        assertTrue(sensors.hasListener(attitude.getSubscription(), gravity));
+        assertTrue(sensors.hasListener(attitude.getSubscription(), magnetometer));
         assertNull("nothing until gravity reports", attitude.read(false, 0, location));
 
         report(gravity, gravity(45, 15, 0), SensorManager.SENSOR_STATUS_ACCURACY_HIGH);
@@ -292,7 +294,7 @@ public class CameraAttitudeTest {
     public void anAccelerometerStandsInForAMissingGravitySensor() {
         Sensor accelerometer = add(Sensor.TYPE_ACCELEROMETER);
         attitude.start();
-        assertTrue(sensors.hasListener(attitude, accelerometer));
+        assertTrue(sensors.hasListener(attitude.getSubscription(), accelerometer));
 
         // A shake on top of gravity is smoothed away over the readings that follow.
         report(accelerometer, new float[] {6, 12, 3}, SensorManager.SENSOR_STATUS_ACCURACY_HIGH);
@@ -311,14 +313,43 @@ public class CameraAttitudeTest {
         attitude.start();
         report(gravity, gravity(0, 0, 0), SensorManager.SENSOR_STATUS_ACCURACY_HIGH);
         assertNotNull(attitude.read(false, 0, location));
+        SensorEventListener listener = attitude.getSubscription();
 
         attitude.stop();
-        assertFalse(sensors.hasListener(attitude));
+        Unregistrations.awaitIdleForTesting();
+        assertFalse(sensors.hasListener(listener));
         assertNull(attitude.read(false, 0, location));
 
         attitude.onSensorChanged(SensorEventBuilder.newBuilder().setSensor(gravity)
                 .setValues(gravity(0, 0, 0)).build());
         assertNull("a reading queued before the stop", attitude.read(false, 0, location));
+    }
+
+    /**
+     * Letting the sensors go runs off the thread that stops them, which closes the camera on the
+     * main thread, and a reading the sensor service delivers before it has let go is dropped.
+     * Started again meanwhile, the sensors are listened to by a new listener, which the old one's
+     * unregistration leaves alone.
+     */
+    @Test
+    public void aStopLetsTheSensorsGoOffTheCallersThread() {
+        List<Runnable> unregistrations = new ArrayList<>();
+        Unregistrations.setExecutor(unregistrations::add);
+        Sensor gravity = add(Sensor.TYPE_GRAVITY);
+        attitude.start();
+        SensorEventListener old = attitude.getSubscription();
+
+        attitude.stop();
+        assertTrue("let go on the caller's thread", sensors.hasListener(old, gravity));
+        report(gravity, gravity(0, 0, 0), SensorManager.SENSOR_STATUS_ACCURACY_HIGH);
+        assertNull("a reading delivered after the stop", attitude.read(false, 0, location));
+
+        attitude.start();
+        runAll(unregistrations);
+        assertFalse(sensors.hasListener(old));
+        assertTrue(sensors.hasListener(attitude.getSubscription(), gravity));
+        report(gravity, gravity(0, 20, 0), SensorManager.SENSOR_STATUS_ACCURACY_HIGH);
+        assertEquals(20, attitude.read(false, 0, location).elevation, DEGREES);
     }
 
     @Test
@@ -552,12 +583,14 @@ public class CameraAttitudeTest {
 
         cameraView.open();
         ShadowLooper.idleMainLooper();
-        assertTrue(sensors.hasListener(attitude, gravity));
-        assertTrue(sensors.hasListener(attitude, magnetometer));
+        SensorEventListener listener = attitude.getSubscription();
+        assertTrue(sensors.hasListener(listener, gravity));
+        assertTrue(sensors.hasListener(listener, magnetometer));
 
         cameraView.close();
         ShadowLooper.idleMainLooper();
-        assertFalse(sensors.hasListener(attitude));
+        Unregistrations.awaitIdleForTesting();
+        assertFalse(sensors.hasListener(listener));
     }
 
     @Test
@@ -660,6 +693,13 @@ public class CameraAttitudeTest {
         FakeLocation.addProviders(context);
         FakeLocation.grantFine(context);
         FakeLocation.setLastKnown(context, LocationManager.GPS_PROVIDER, location);
+    }
+
+    /** Runs the unregistrations held back so far, in the order asked. */
+    private static void runAll(List<Runnable> unregistrations) {
+        while (!unregistrations.isEmpty()) {
+            unregistrations.remove(0).run();
+        }
     }
 
     private Sensor add(int type) {

@@ -19,7 +19,6 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
-import org.robolectric.shadows.ShadowLooper;
 
 /**
  * What survives the app going to the background.
@@ -161,7 +160,11 @@ public class BackgroundStreamingTest {
                 .build();
     }
 
+    /**
+     * Runs the main looper, and waits for the camera's closing thread: a closed camera's session
+     * stops there, and its readers are let go once it has.
+     */
     private static void idle() {
-        ShadowLooper.idleMainLooper();
+        FakeCamera2.idleMainLooper();
     }
 }

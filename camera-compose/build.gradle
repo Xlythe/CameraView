@@ -1,0 +1,108 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    // AGP and the Kotlin Gradle plugin it depends on, 2.2.10, are on the root classpath, so these
+    // three take no version, and this module compiles with that Kotlin like every other.
+    id 'org.jetbrains.kotlin.multiplatform'
+    id 'com.android.kotlin.multiplatform.library'
+    // Lint for the Android target, which the multiplatform library plugin doesn't run itself.
+    id 'com.android.lint'
+    // The version the other modules ask for. The compiler plugin it adds is still 2.2.10's.
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.3.21'
+    id 'org.jetbrains.compose' version '1.10.3'
+}
+
+// The Compose API that every platform shares, published apart from camera-view, whose Android-only
+// Compose API stays as it is. Its Android target is built on camera-view.
+kotlin {
+    // A declaration is public only when it says so, so the shared API holds only what was meant
+    // to be in it.
+    explicitApi()
+
+    androidLibrary {
+        namespace = 'com.xlythe.camera.compose'
+        compileSdk = 37
+        minSdk = 21
+        compilerOptions {
+            jvmTarget = JvmTarget.JVM_17
+        }
+        withHostTestBuilder {}.configure {
+            includeAndroidResources = true
+        }
+    }
+    // Device and simulator, on Apple silicon: Compose Multiplatform has no x86_64 Apple targets.
+    iosArm64()
+    iosSimulatorArm64()
+    // macOS, Windows and Linux.
+    jvm('desktop') {
+        compilerOptions {
+            jvmTarget = JvmTarget.JVM_17
+        }
+    }
+
+    compilerOptions {
+        // The tests' runner differs by platform, which an expected class is the way to say.
+        freeCompilerArgs.add('-Xexpect-actual-classes')
+    }
+
+    sourceSets {
+        commonMain {
+            dependencies {
+                // Files on every platform, for the media the module writes and reads. Its types
+                // stay inside the module: no public signature names one.
+                implementation 'com.squareup.okio:okio:3.18.2'
+                // An exact version, unlike camera-view's floors: a Compose Multiplatform release
+                // states the Kotlin it needs on iOS, and a newer one would need a newer Kotlin than
+                // the build's.
+                implementation 'org.jetbrains.compose.runtime:runtime:1.10.3'
+                implementation 'org.jetbrains.compose.foundation:foundation:1.10.3'
+                // The version Compose Multiplatform 1.10.3 already brings, named because this
+                // module's own code uses it.
+                implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0'
+            }
+        }
+        commonTest {
+            dependencies {
+                implementation 'org.jetbrains.kotlin:kotlin-test'
+                implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0'
+                implementation 'org.jetbrains.compose.ui:ui-test:1.10.3'
+            }
+        }
+        androidMain {
+            dependencies {
+                implementation project(':camera-view')
+            }
+        }
+        androidHostTest {
+            dependencies {
+                implementation 'org.robolectric:robolectric:4.18.1'
+                implementation 'androidx.test.ext:junit:1.3.0'
+                // The activity the tests compose into.
+                implementation 'androidx.compose.ui:ui-test-manifest:1.10.5'
+            }
+        }
+        desktopMain {
+            dependencies {
+                // Binds the desktop media runtime, GStreamer, which is a C library. JNA's one jar
+                // carries its native part for every desktop OS and architecture, and it works on
+                // the JDK 17 that Compose desktop apps may run on. Licensed Apache 2.0 or LGPL 2.1.
+                implementation 'net.java.dev.jna:jna:5.19.1'
+            }
+        }
+        desktopTest {
+            dependencies {
+                // Skia's native library for the machine running the tests.
+                implementation compose.desktop.currentOs
+            }
+        }
+    }
+}
+
+tasks.named('desktopTest') {
+    // A GStreamer runtime unpacked outside the places apps look, such as on a test machine, is
+    // named with -Pcameraview.gstreamer.root=<folder>.
+    def gstreamerRoot = providers.gradleProperty('cameraview.gstreamer.root')
+    if (gstreamerRoot.isPresent()) {
+        systemProperty 'com.xlythe.camera.gstreamer.root', gstreamerRoot.get()
+    }
+}

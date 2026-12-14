@@ -3,10 +3,16 @@ CameraView Compose on Kotlin Multiplatform
 
 Kotlin Multiplatform support for the Compose API is tracked in
 [#632](https://github.com/Xlythe/CameraView/issues/632). This file holds what that work keeps fixed
-on Android, what the Compose API is built on today, and what each platform is to support.
+on Android, where the shared code lives and what builds it, what the Compose API is built on today,
+and what each platform is to support.
 
 - [The Android baseline](#the-android-baseline)
+- [The shared module](#the-shared-module)
+- [Desktop runtime](#desktop-runtime)
+- [Cameras and sessions](#cameras-and-sessions)
+- [The viewfinder](#the-viewfinder)
 - [The Compose API today](#the-compose-api-today)
+- [Media in and out](#media-in-and-out)
 - [Capability matrix](#capability-matrix)
 
 
@@ -41,6 +47,150 @@ member. It is compiled and never run.
 Neither covers the core build (`-Pcameraview.core=true`), which compiles a subset of the same
 sources and isn't published, or `com.xlythe:camera-view-jxl`, which builds only with the NDK. The
 View API's generic type arguments are held only as far as the samples in `app` use them.
+
+
+The shared module
+-----------------
+The Compose API every platform shares is `camera-compose`: artifact `com.xlythe:camera-compose`,
+package `com.xlythe.camera.compose`. The Android-only `com.xlythe.compose.camera` in camera-view
+stays as it is. The module's Android target depends on camera-view and nothing depends on the
+module, so an app that doesn't add it resolves exactly what it did before.
+
+| Target | Source set | Built and tested |
+|---|---|---|
+| Common | `commonMain` | On CI |
+| Android | `androidMain` | On CI, with the tests on Robolectric |
+| Desktop JVM, for macOS, Windows and Linux | `desktopMain` | On CI on Linux, and on a Mac and a Windows machine for each change |
+| iOS device and simulator, on Apple silicon | `iosMain` | On a Mac for each change, with the tests in the simulator |
+
+CI runs `:camera-compose:lint`, `:camera-compose:compileCommonMainKotlinMetadata`,
+`:camera-compose:testAndroidHostTest` and `:camera-compose:desktopTest`. A change also runs
+`:camera-compose:desktopTest`, `:camera-compose:iosSimulatorArm64Test` and
+`:camera-compose:linkDebugTestIosArm64` on a Mac and `:camera-compose:desktopTest` on Windows, and
+its PR gives the results.
+
+Every module compiles with the Kotlin that AGP puts on the root classpath, 2.2.10, so this one does
+too. Compose Multiplatform is pinned at 1.10.3, the newest whose iOS libraries that Kotlin can
+read: 1.11 needs Kotlin 2.3 for iOS, and 1.13 needs 2.4. A newer Compose Multiplatform needs a
+newer Kotlin on the root classpath, which recompiles camera-view and raises the Kotlin its users
+need.
+
+### The desktop media runtime
+On macOS, Windows and Linux, the camera captures, converts, encodes and muxes through
+[GStreamer](https://gstreamer.freedesktop.org) 1.x, which the module calls through JNA. GStreamer
+1.24 is the oldest it accepts; 1.28.9 is the release tested on macOS and Windows.
+[Desktop runtime](#desktop-runtime) says who provides it.
+
+It looks for the runtime in these places, in order:
+
+| OS | Where |
+|---|---|
+| Windows | `gstreamer\` in the app's resources (Compose's `appResourcesRootDir`); the folder in `GSTREAMER_1_0_ROOT_MSVC_ARM64` or `GSTREAMER_1_0_ROOT_MSVC_X86_64`, which GStreamer's installer sets; its per-user and then its per-machine install folder |
+| macOS | `GStreamer.framework` in the app's resources; `/Library/Frameworks/GStreamer.framework`, where GStreamer's package installs it |
+| Linux | The system's libraries: the distribution's packages, or the Flatpak runtime's |
+
+`-Dcom.xlythe.camera.gstreamer.root=<folder>` names a Windows or macOS runtime somewhere else, and
+then only that folder is looked at. When nothing usable is found, the error lists every place
+looked and what to install.
+
+Recording uses the OS's own encoders where it has them: Media Foundation's H.264 and AAC on
+Windows, and VideoToolbox and AudioToolbox on macOS. Linux has none, so it uses OpenH264 and
+FFmpeg's AAC encoder from gst-plugins-bad and gst-libav. GPL plugins such as x264enc are never
+picked.
+
+What a bundled runtime needs, with sizes measured on GStreamer 1.28.9's own builds:
+
+| OS and architecture | Files | Size |
+|---|---|---|
+| Windows arm64 | 34 | 16.5 MB |
+| Windows x86_64 | 35 | 17.4 MB |
+| macOS arm64, thinned to one architecture | 34 | 23.7 MB |
+| macOS x86_64, thinned to one architecture | 34 | 23.3 MB |
+| Linux arm64 and x86_64 | None: the distribution's `libgstreamer1.0-0`, `gstreamer1.0-plugins-base`, `-good`, `-bad` and `gstreamer1.0-libav`, or the Flatpak runtime | |
+
+- **Libraries:** GStreamer's core, base, app, video, audio, tag, pbutils, riff, rtp and
+  codecparsers libraries, with GLib, GObject, GModule, libffi, libintl, PCRE2, ORC and zlib. Windows
+  adds GStreamer's d3d11, d3dshader and winrt libraries, and macOS its GL and Vulkan libraries and
+  MoltenVK.
+- **Plugins:** coreelements, app, videoconvertscale, audioconvert, audioresample, isomp4,
+  audioparsers and videoparsersbad, plus each OS's capture and encoder plugins: mediafoundation and
+  wasapi2 on Windows, applemedia and osxaudio on macOS.
+- **The plugin scanner:** `libexec/gstreamer-1.0/gst-plugin-scanner`.
+
+GStreamer's Windows libraries also import the Visual C++ runtime: `vcruntime140.dll` and
+`msvcp140.dll`, and `vcruntime140_1.dll` on x86_64. Temurin's JDK 21 carries these in its `bin`
+folder, and Windows 10 and newer carry the universal C runtime they build on.
+
+A macOS app's `Info.plist` needs `NSCameraUsageDescription` and `NSMicrophoneUsageDescription`.
+macOS asks for access the first time GStreamer opens the camera or microphone, and it shows the
+app's own description. On JDK 24 and newer, JNA's native calls print a warning, which a later JDK
+turns into an error, unless the app's JVM arguments include `--enable-native-access=ALL-UNNAMED`.
+
+
+Desktop runtime
+---------------
+The library ships no GStreamer binaries and publishes none to Maven. The app provides GStreamer:
+
+- **Linux:** the distribution's GStreamer, or the Flatpak runtime's.
+- **macOS and Windows:** the app bundles GStreamer's own LGPL build and signs what it bundles.
+- **Encoders:** the app chooses the encoder plugins it ships or depends on, and is responsible
+  for the codec patent licensing they need. For example, H.264 on Linux: distributions build
+  OpenH264 themselves, and Cisco's H.264 patent licence covers only the binaries Cisco
+  distributes.
+
+
+Cameras and sessions
+--------------------
+What every platform reports about its cameras, in `commonMain` (#601):
+
+- **Discovery.** `CameraInfo` lists a camera's `CameraId`, which stays the same across launches
+  and reconnects, its facing, its lenses and its formats. A camera made of several lenses is one
+  camera; its lenses' zoom ratios count from its main lens, at 1, as Android's do.
+- **Capabilities.** `CameraCapabilities` belong to the open camera's combination: the camera, its
+  format and what runs beside it. Each is a `Capability`: `Supported`, with its range where it has
+  one; `Unsupported` where the device can't; `NotImplemented` where this library doesn't yet on
+  that platform; or `Unavailable`, for a permission, an interruption or the combination.
+- **Session state.** `CameraSessionState` is `Closed`, `Opening`, `Open`, `Interrupted` or
+  `Failed`, with a typed `CameraFailure`.
+
+Each platform implements the internal `CameraProvider`, which only reports: it lists cameras and
+permissions, and opens a camera with callbacks from any thread. The common `CameraSession` keeps
+the state. It gives up an open whose caller is cancelled, closes a camera that opens after it was
+given up, ignores callbacks for an open it has left, and releases each opened camera exactly once.
+It also fails a camera that leaves the system's list or loses its permission, and marks sound
+`Unavailable` without the microphone permission. A fake provider in `commonTest` holds every
+platform to that.
+
+
+The viewfinder
+--------------
+What an app shows a camera with, in `commonMain` (#603):
+
+- **Session.** `rememberCameraSession()` gives a `CameraSession` that lasts as long as the call
+  stays in the composition: the same session through every recomposition, and its camera closed
+  once as it leaves. `open` and `close` take and let go of a camera; `state` and `cameras` say
+  where the session stands and what there is to open.
+- **Viewfinder.** `Viewfinder(session)` shows the open camera's frames, scaled by a
+  `ContentScale` and placed by an `Alignment`, as Compose's `Image` places a picture.
+  `ContentScale.Crop` at `Alignment.Center`, the default, fills the viewfinder as camera-view's
+  preview does; `ContentScale.Fit` shows the whole frame. It only shows the camera: taking it
+  away leaves the camera open.
+- **Overlay.** Its `overlay` slot is a `ViewfinderScope`, a `BoxScope` that maps between the
+  viewfinder's pixels and frame coordinates, from (0, 0) at the top left of the frame as the
+  sensor reads it to (1, 1) at its bottom right. A tap becomes a point to focus on (#618), and a
+  face or focus area the camera reports lands on the part of the scene it means.
+
+Each platform's opened camera hands the viewfinder an internal `CameraPreview`: how its frames
+lie (their size, their turn to upright, whether they're mirrored, and the part of them to show)
+and a composable that draws them through the transform the common code works out. The turn is
+camera-view's `getRelativeImageOrientation`, and only a front camera's preview is mirrored, as in
+camera-view; captures (#604) take the same rule, so they show what the preview did. The transform is camera-view's `TransformMath`:
+`CameraViewNumbers` in `commonTest` records what camera-view gives for 256 placements, 96 taps
+and 48 turns, the Android host tests hold camera-view to those numbers, and every target holds
+the shared math to them.
+
+A platform whose provider hasn't landed yet (#605, #607, #613 to #615) lists no cameras, so
+opening one fails with `NotFound`.
 
 
 The Compose API today
@@ -98,6 +248,33 @@ Android-only overload beside the shared one.
 | Editing | `Bitmap`, `Canvas` and `BitmapRegionDecoder`; `MediaMetadataRetriever` for a video's frames |
 | Streaming | `MediaCodec` and `AudioRecord`, into `VideoStream`'s input streams |
 | Permissions | Runtime permissions, per API level |
+
+
+Media in and out
+----------------
+How pictures and videos are written and read, in `commonMain` (#602):
+
+- **Destinations.** `MediaDestination` is `File(path)`, `Memory`, `Temporary`, `Stream(sink)` or
+  `Library`. The app owns what's written, except a `Temporary` file, which the library deletes when
+  the `Media` it returns is closed. A file is written beside its path and moved into place, so the
+  path never holds a partial file.
+- **Sources.** `MediaSource` is `File(path)`, `Memory(bytes)`, `Stream(chunks)` or
+  `Library(reference)`. A `LibraryReference` is the platform's own name for an item: a content URI,
+  a Photos local identifier, or a path.
+- **What it is.** `Media` carries its `MimeType` and its `MediaOrientation`: EXIF's eight
+  orientations, each a clockwise rotation and a mirror.
+- **Seeking.** A stream can't be sought. A muxer, which seeks back through its file, writes a
+  temporary file that's streamed afterwards; a reader that seeks gets a stream copied to a
+  temporary file first.
+- **Failures.** A failed or cancelled write deletes the files it made and adds nothing to the
+  library. Errors come out as a `MediaException`, whose `MediaFailure` is `StorageFull`,
+  `AccessDenied`, `NotFound`, `NotImplemented` or `IoError`. Progress is `MediaProgress`, in bytes.
+
+The internal `MediaIo` does all of this the same way on every platform, with Okio for files. Each
+platform adds its encoders and a `MediaLibrary`: MediaStore on Android (#606) and Photos on iOS
+(#609). On macOS, Windows and Linux the library is the user's Pictures and Videos folders, through
+the common `FolderLibrary`, given the folders and item names by the desktop target. Until a
+platform has its library, a write to `Library` fails with `NotImplemented`.
 
 
 Capability matrix
