@@ -52,7 +52,8 @@ import kotlin.test.assertTrue
 /**
  * The bridge on a real camera, through the backend the run names with `-e backend CAMERA2`,
  * `CAMERA_X` or `LEGACY`: frames arriving, the transform against camera-view's own, the front
- * and back cameras, turning, the background, and what the shared viewfinder costs.
+ * and back cameras, switching, turning, the background, every camera released once the
+ * activity has gone, and what the shared viewfinder costs.
  *
  * Everything is measured on the device and reported as numbers, under the log tag [TAG]. No
  * picture of what the camera sees leaves the device.
@@ -61,8 +62,10 @@ import kotlin.test.assertTrue
 // PixelCopy of a window, which the fitted frames are measured from.
 @SdkSuppress(minSdkVersion = 26)
 class BridgeDeviceTest {
+    /** What runs the test, and the activity's main thread. */
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
 
+    /** The test package, whose camera permission the run grants or not. */
     private val context = instrumentation.targetContext
 
     /** The backend this run drives. */
@@ -111,7 +114,9 @@ class BridgeDeviceTest {
 
     /**
      * Each camera streams into the viewfinder through the backend asked for, cropped exactly as
-     * camera-view crops it, fitted where the shared transform says, and the right way round.
+     * camera-view crops it and fitted where the shared transform says. How alike its frames are
+     * to camera-view's, as they are and mirrored, is reported: a camera facing something plain
+     * can't tell them apart, so it isn't asserted.
      */
     @Test
     fun eachCameraStreamsWhereTheViewfinderPlacesIt() {
@@ -136,7 +141,8 @@ class BridgeDeviceTest {
 
                 // Then the session's viewfinder, cropping as camera-view does.
                 set { Scene.open(camera.id.value) }
-                val open = assertIs<CameraSessionState.Open>(await("the session opens") { Scene.opened })
+                val open = assertIs<CameraSessionState.Open>(
+                    await("the session opens") { Scene.opened })
                 val view = await("the viewfinder shows the camera") { bridged(scenario) }
                 assertEquals(backend, onMain { view.backend })
                 val fps = framesPerSecond(scenario) { view.asTextureView() }.camera
@@ -153,7 +159,9 @@ class BridgeDeviceTest {
                 set { Scene.contentScale = ContentScale.Fit }
                 val fitError = await("fitted") { fitError(scenario, view, geometry) }
                 set { Scene.contentScale = ContentScale.Crop }
-                awaitTrue("cropped again") { onMain { view.asTextureView().getTransform(null) } == transform }
+                awaitTrue("cropped again") {
+                    onMain { view.asTextureView().getTransform(null) } == transform
+                }
 
                 report(
                     "camera",
