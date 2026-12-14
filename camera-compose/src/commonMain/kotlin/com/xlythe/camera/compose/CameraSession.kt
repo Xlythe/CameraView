@@ -4,10 +4,12 @@ import androidx.compose.runtime.Stable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +20,8 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.time.TimeSource
 
 /**
@@ -45,12 +49,27 @@ import kotlin.time.TimeSource
 public class CameraSession internal constructor(
     /** The cameras the session opens: the platform's, or a test's. */
     internal val provider: CameraProvider,
-    scope: CoroutineScope,
+    /** Where the session runs, and where a prompt waits for its answer. */
+    private val scope: CoroutineScope,
+    /** The system's prompt, which only [requestPermission] shows. */
+    private val prompt: PermissionPrompt = PermissionPrompt.NONE,
     /** The clock a recording's duration is counted on: the system's, except in tests. */
     private val timeSource: TimeSource = TimeSource.Monotonic,
     /** Where captures are written, with the platform's shared library. */
     private val io: MediaIo = MediaIo(library = provider.library),
 ) {
+    /** Guards [prompts]. */
+    private val asking = Mutex()
+
+    /**
+     * The prompt for each permission that has been asked for, whose answer every request for it
+     * waits on while it shows. Guarded by [asking].
+     */
+    private val prompts = mutableMapOf<Permission, Deferred<PermissionStatus>>()
+
+    /** Lets one prompt show at a time, as the platforms show one at a time. */
+    private val showing = Mutex()
+
     /** What has happened, in the order the loop takes it. Unlimited, so a callback never waits. */
     private val events = Channel<Event>(Channel.UNLIMITED)
 
@@ -343,6 +362,42 @@ public class CameraSession internal constructor(
         } catch (e: MediaException) {
             throw CaptureException(CaptureFailure.WriteFailed(e.failure), e)
         }
+
+    /**
+     * Asks the user for [permission] with the system's prompt, and returns where it stands once
+     * they've answered. The prompt shows only while the permission is
+     * [PermissionStatus.REQUESTABLE]; otherwise this returns the status at once, so a refusal
+     * isn't asked again. Where the platform has no prompt, or none it can show from here, the
+     * status comes back unchanged. The session itself never asks: an open without permission
+     * fails as [CameraFailure.PermissionDenied], and the app decides whether to ask and then
+     * open again.
+     *
+     * A request made while the prompt for the same permission shows waits for that prompt's
+     * answer rather than showing another. Cancelling the caller stops its wait but can't take the
+     * prompt down; once the session has ended, this returns the status without asking.
+     */
+    public suspend fun requestPermission(permission: Permission): PermissionStatus {
+        val answer = asking.withLock {
+            val showingNow = prompts[permission]?.takeIf { it.isActive }
+            if (showingNow == null) {
+                val status = provider.permissionStatus(permission).value
+                if (status != PermissionStatus.REQUESTABLE) return status
+            }
+            // In the session's scope, not the caller's, so the answer reaches every request
+            // waiting on it even when the one that asked has been cancelled.
+            showingNow ?: scope.async {
+                showing.withLock { prompt.show(permission) }
+                provider.permissionStatus(permission).value
+            }.also { prompts[permission] = it }
+        }
+        return try {
+            answer.await()
+        } catch (e: CancellationException) {
+            // The caller's own cancellation goes on; the session's ending leaves the status.
+            currentCoroutineContext().ensureActive()
+            provider.permissionStatus(permission).value
+        }
+    }
 
     /** Queues [event] for the loop, or deals with it here once the session has ended. */
     private fun deliver(event: Event) {

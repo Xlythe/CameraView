@@ -6,6 +6,7 @@ import androidx.compose.runtime.remember
 import com.xlythe.camera.compose.CameraProvider
 import com.xlythe.camera.compose.NoCameras
 import com.xlythe.camera.compose.media.AudioInput
+import com.xlythe.camera.compose.media.DBusBindings
 import com.xlythe.camera.compose.media.DesktopLibrary
 import com.xlythe.camera.compose.media.DesktopOs
 import com.xlythe.camera.compose.media.EncoderCatalog
@@ -39,7 +40,7 @@ internal object DesktopCameras {
             return NoCameras
         }
         val system = DesktopSystem.of(runtime.platform.os)
-        val devices = try {
+        val monitor = try {
             GstDeviceSource(
                 runtime,
                 // macOS's provider lists devices only when asked.
@@ -48,6 +49,15 @@ internal object DesktopCameras {
             )
         } catch (e: IllegalStateException) {
             return NoCameras
+        }
+        val devices = if (system is LinuxSystem && system.sandboxed) {
+            PortalDeviceSource(monitor) {
+                system.pipeWireRemote()
+                    ?.let { ProviderWatch.pipeWire(runtime, it, DBusBindings.get()) }
+                    ?.let { GstDeviceSource(runtime, polling = false, system::facing, watch = it) }
+            }
+        } else {
+            monitor
         }
         val catalog = EncoderCatalog(runtime)
         return DesktopCameraProvider(
