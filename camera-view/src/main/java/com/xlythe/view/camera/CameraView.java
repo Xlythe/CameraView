@@ -12,6 +12,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.TypedArray;
 import android.graphics.Matrix;
+import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
@@ -2020,11 +2021,24 @@ public class CameraView extends FrameLayout {
             Log.e(TAG, "Camera operation failed", error);
             mOpenError = CameraErrors.fromThrowable("The camera failed", error);
             setStatus(Status.ERROR);
+            onCameraFailed(mOpenError);
             if (mOnCameraStateChangedListener != null) {
                 mOnCameraStateChangedListener.onCameraError(mOpenError);
             }
         });
     }
+
+    /**
+     * Called on the main thread once the camera has failed to open, or failed while open, and the
+     * backend has stopped trying: with what a capture is then told, such as
+     * {@link CameraError.CameraBusy} while another app holds the camera.
+     *
+     * <p>For camera-compose's Android bridge, which reports the failure through its shared camera
+     * session and has no other way to hear of it.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    protected void onCameraFailed(@NonNull CameraError error) {}
 
     /**
      * What a capture asked of a camera that is not open is told: that the camera permission is
@@ -2150,6 +2164,33 @@ public class CameraView extends FrameLayout {
         if (buffer != null && Build.VERSION.SDK_INT >= 15) {
             texture.setDefaultBufferSize(buffer.mWidth, buffer.mHeight);
         }
+    }
+
+    /**
+     * The size of the buffers the camera streams the preview at, as it writes them, in the
+     * sensor's orientation, or null while no camera stream has asked for one.
+     *
+     * <p>For camera-compose's Android bridge, which lays the preview's frames out itself from
+     * this, {@link #getPreviewTurn()} and whether the camera faces the user, and reads them again
+     * each time the backend calls {@link #setTransform}.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    @Nullable
+    protected Point getPreviewBufferSize() {
+        PreviewBuffer buffer = mPreviewBuffer;
+        return buffer == null ? null : new Point(buffer.mWidth, buffer.mHeight);
+    }
+
+    /**
+     * Degrees clockwise, in quarter turns, the preview's frames turn from the sensor's orientation
+     * to stand upright on the display: the turn focus areas are placed with, before a front
+     * camera's preview is mirrored. See {@link #getPreviewBufferSize()}.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    protected int getPreviewTurn() {
+        return mCameraModule.getAreaOrientation();
     }
 
     /** A size a camera stream writes the preview at, and the stream that asked for it. */

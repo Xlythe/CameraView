@@ -22,6 +22,7 @@ import android.location.Location;
 import android.media.AudioDeviceInfo;
 import android.media.CamcorderProfile;
 import android.media.MediaRecorder;
+import android.os.AsyncTask;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
@@ -35,6 +36,7 @@ import com.xlythe.view.camera.BusyCameraRetry;
 import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraErrors;
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.DrawnPictures;
 import com.xlythe.view.camera.ExifCaptureParameters;
 import com.xlythe.view.camera.Face;
 import com.xlythe.view.camera.ICameraModule;
@@ -74,6 +76,7 @@ import androidx.annotation.RequiresApi;
 import androidx.annotation.RequiresPermission;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
 import androidx.collection.ArrayMap;
 
 @RestrictTo(RestrictTo.Scope.LIBRARY)
@@ -138,6 +141,12 @@ public class LegacyCameraModule extends ICameraModule {
 
     /** Whether the shutter has fired for the picture being taken. */
     private boolean mPictureExposed;
+
+    /**
+     * Whether the open camera takes a picture during a recording it writes itself, without
+     * stopping it, as its parameters say. Main thread.
+     */
+    private boolean mVideoSnapshotSupported;
 
     /**
      * A camera closed while it finished a picture past its shutter, released once the picture is
@@ -404,6 +413,7 @@ public class LegacyCameraModule extends ICameraModule {
             mCamera.setPreviewTexture(getSurfaceTexture());
 
             Camera.Parameters parameters = mCamera.getParameters();
+            mVideoSnapshotSupported = parameters.isVideoSnapshotSupported();
             int cameraOrientation = getRelativeCameraOrientation();
             mCamera.setDisplayOrientation(cameraOrientation);
             mPreviewSizeBeforeRecording = null;
@@ -1326,10 +1336,30 @@ public class LegacyCameraModule extends ICameraModule {
             onImageFailed(new CameraError.Cancelled("Another picture is being taken"));
             return;
         }
+        boolean recording = isRecording();
+        if (recording && mRecordingThroughGl && Build.VERSION.SDK_INT >= 21 && mEffect != null) {
+            takeDrawnPicture(mEffect, file);
+            return;
+        }
+        if (recording && !mVideoSnapshotSupported) {
+            Log.w(TAG, "This camera cannot take a picture while it records");
+            onImageFailed(new CameraError.UnsupportedFeature(
+                    "This camera cannot take a picture while it records"));
+            return;
+        }
         LegacyPictureListener listener = new LegacyPictureListener(
                 file, getRelativeCameraOrientation(false /* isPreview */),
                 isUsingFrontFacingCamera(), exifCaptureParameters(), this);
         mPictureListener = listener;
+        // During a recording the camera keeps its preview running for the recorder, so the
+        // picture neither stops it nor needs it started again, and never fires the flash, which
+        // the recording would show.
+        String flashMode = null;
+        if (recording) {
+            listener.keepPreview();
+            flashMode = turnFlashOff(mCamera);
+        }
+        String restoredFlashMode = flashMode;
         mTakingPicture = true;
         mPictureExposed = false;
         // A camera closed before its shutter fires is released on a thread of its own, and may
@@ -1351,6 +1381,9 @@ public class LegacyCameraModule extends ICameraModule {
                 mTakingPicture = false;
                 mPictureExposed = false;
                 listener.onPictureTaken(data, camera);
+                if (restoredFlashMode != null && camera == mCamera) {
+                    setFlashMode(camera, restoredFlashMode);
+                }
                 if (camera == mClosingCamera) {
                     releaseClosingCamera();
                 }
@@ -1359,9 +1392,142 @@ public class LegacyCameraModule extends ICameraModule {
             // Thrown rather than reported, as for a picture asked for while the preview is
             // stopped.
             mTakingPicture = false;
+            if (restoredFlashMode != null) {
+                setFlashMode(mCamera, restoredFlashMode);
+            }
             listener.abandon();
             Log.w(TAG, "The camera refused to take a picture", e);
             onImageFailed(CameraErrors.fromThrowable("The camera refused to take a picture", e));
+        }
+    }
+
+    /**
+     * Takes a picture during a recording drawn through GL from the next frame drawn, as the
+     * recording holds it: upright and mirrored as the preview shows it, at the preview's size, and
+     * cut to the view's shape where pictures take it.
+     */
+    @RequiresApi(21)
+    @MainThread
+    private void takeDrawnPicture(@NonNull LegacyEffect effect, @NonNull File file) {
+        int orientation = getRelativeCameraOrientation(false /* isPreview */);
+        Size buffer = new Size(getPreviewWidth(), getPreviewHeight());
+        mTakingPicture = true;
+        new DrawnPicture(this, mCamera, effect, file, buffer,
+                drawnPictureSize(buffer, orientation), orientation, isUsingFrontFacingCamera(),
+                exifCaptureParameters()).executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR);
+    }
+
+    /**
+     * The size of a picture drawn from a preview frame of this size: the frame upright, cut to the
+     * view's shape where pictures take it.
+     */
+    @RequiresApi(21)
+    @MainThread
+    @NonNull
+    private Size drawnPictureSize(@NonNull Size buffer, int rotationDegrees) {
+        boolean quarterTurned = rotationDegrees % 180 != 0;
+        int width = quarterTurned ? buffer.getHeight() : buffer.getWidth();
+        int height = quarterTurned ? buffer.getWidth() : buffer.getHeight();
+        if (matchesViewShape() && getWidth() > 0 && getHeight() > 0) {
+            float view = (float) getWidth() / getHeight();
+            if ((float) width / height > view) {
+                width = Math.round(height * view);
+            } else {
+                height = Math.round(width / view);
+            }
+        }
+        return new Size(Math.max(1, width), Math.max(1, height));
+    }
+
+    /** A picture drawn from the next frame of a recording drawn through GL, on its way to disk. */
+    @RequiresApi(21)
+    private static final class DrawnPicture extends AsyncTask<Void, Void, IOException> {
+        /** The module the picture is reported to. */
+        private final LegacyCameraModule mModule;
+        /** The camera the picture is taken from, so a later one is not told of it. */
+        @Nullable private final Camera mCamera;
+        /** The renderer drawing the recording, held running until the picture is drawn. */
+        private final LegacyEffect mEffect;
+        /** Where the JPEG goes. */
+        private final File mFile;
+        /** The camera's preview size, in the sensor's orientation. */
+        private final Size mBuffer;
+        /** The picture's size, upright. */
+        private final Size mPicture;
+        /** How far the frame is turned clockwise to be shown. */
+        private final int mRotationDegrees;
+        /** Whether the preview shows the frame mirrored. */
+        private final boolean mMirrored;
+        /** How the picture was taken, for its Exif. */
+        private final ExifCaptureParameters mExifParameters;
+        /** The application, whose name and version the picture records as its software. */
+        private final Context mContext;
+        /** Where the picture was taken, or null to leave it untagged. */
+        @Nullable private final Location mLocation;
+        /** The JPEG quality, from 0 to 100. */
+        private final int mQuality;
+
+        @MainThread
+        DrawnPicture(@NonNull LegacyCameraModule module, @Nullable Camera camera,
+                @NonNull LegacyEffect effect, @NonNull File file, @NonNull Size buffer,
+                @NonNull Size picture, int rotationDegrees, boolean mirrored,
+                @NonNull ExifCaptureParameters exifParameters) {
+            mModule = module;
+            mCamera = camera;
+            mEffect = effect;
+            mFile = file;
+            mBuffer = buffer;
+            mPicture = picture;
+            mRotationDegrees = rotationDegrees;
+            mMirrored = mirrored;
+            mExifParameters = exifParameters;
+            mContext = module.getContext().getApplicationContext();
+            mLocation = module.getLocation();
+            mQuality = module.getPictureQuality();
+            effect.holdForPicture();
+        }
+
+        /** @return why the picture was not written, or null once it is */
+        @WorkerThread
+        @Override
+        protected IOException doInBackground(Void... params) {
+            try {
+                Bitmap drawn = mEffect.drawNextFrame(mBuffer, mPicture, mRotationDegrees,
+                        mMirrored, this::publishProgress);
+                return DrawnPictures.write(mContext, drawn, mFile, mQuality, mExifParameters,
+                        mLocation) ? null : new IOException("Failed to write the drawn picture");
+            } catch (IOException e) {
+                return e;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return new IOException("Interrupted while drawing the picture", e);
+            } finally {
+                mEffect.releasePicture();
+            }
+        }
+
+        /** The frame is drawn: the picture's shutter. */
+        @MainThread
+        @Override
+        protected void onProgressUpdate(Void... values) {
+            if (mModule.mCamera == mCamera) {
+                mModule.onShutter();
+            }
+        }
+
+        @MainThread
+        @Override
+        protected void onPostExecute(@Nullable IOException error) {
+            if (mModule.mCamera == mCamera) {
+                mModule.mTakingPicture = false;
+            }
+            if (error == null) {
+                mModule.showImageConfirmation(mFile);
+            } else {
+                Log.e(TAG, "Failed to draw a picture during the recording", error);
+                mModule.onImageFailed(CameraErrors.writeFailed(
+                        "Could not draw the picture", mFile, error));
+            }
         }
     }
 
@@ -2086,6 +2252,18 @@ public class LegacyCameraModule extends ICameraModule {
     @Override
     public boolean isFrontVideoMirrored() {
         return mRecordingThroughGl;
+    }
+
+    /**
+     * True where a recording is drawn through GL, from API 21 wherever GL runs for the open
+     * camera, and the picture is the next frame drawn: to the camera there is no recording, so
+     * a still of its own would stop the frames until it is taken. Otherwise where the camera's
+     * parameters say it takes a picture during a recording it writes itself.
+     */
+    @Override
+    public boolean isSnapshotWhileRecordingSupported() {
+        return mCamera != null
+                && ((Build.VERSION.SDK_INT >= 21 && mEffect != null) || mVideoSnapshotSupported);
     }
 
     /**
