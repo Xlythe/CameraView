@@ -271,10 +271,10 @@ public class LegacyCameraModule extends ICameraModule {
     @Nullable private Burst mBurst;
 
     /**
-     * Whether a recording holds the camera to a steady frame rate, which its end lets go of.
-     * Main thread.
+     * The preview frame rate range from before the recording, which its end puts back, or null
+     * when none was read. Main thread.
      */
-    private boolean mHoldingFrameRate;
+    @Nullable private int[] mFpsRangeBeforeRecording;
 
     /**
      * Where the burst picture the camera is taking goes, or null between pictures. A camera that
@@ -781,6 +781,53 @@ public class LegacyCameraModule extends ICameraModule {
             return floored;
         }
         return floored ? min < thanMin : min > thanMin;
+    }
+
+    /**
+     * The camera's preview frame rate range, or null for a camera that will not say.
+     */
+    @MainThread
+    @Nullable
+    private static int[] previewFpsRangeOf(@NonNull Camera camera) {
+        try {
+            int[] range = new int[2];
+            camera.getParameters().getPreviewFpsRange(range);
+            // A camera without a range leaves both bounds at 0.
+            return range[Camera.Parameters.PREVIEW_FPS_MAX_INDEX] > 0 ? range : null;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not give its preview frame rate range", e);
+            return null;
+        }
+    }
+
+    /**
+     * The fixed preview frame rate range a recording holds when no rate was asked for: 30 fps,
+     * or else the fastest fixed range the camera lists below it. The range MediaRecorder leaves
+     * would let a dim scene slow the recording to its floor, where Camera2's record template
+     * holds a fixed rate.
+     *
+     * @return the range, or null for a camera that lists no fixed range up to 30 fps
+     */
+    @AnyThread
+    @VisibleForTesting
+    @Nullable
+    static int[] recordingFpsRange(@Nullable List<int[]> supported) {
+        if (supported == null) {
+            return null;
+        }
+        int[] best = null;
+        for (int[] range : supported) {
+            if (range == null || range.length <= Camera.Parameters.PREVIEW_FPS_MAX_INDEX) {
+                continue;
+            }
+            int max = range[Camera.Parameters.PREVIEW_FPS_MAX_INDEX];
+            if (range[Camera.Parameters.PREVIEW_FPS_MIN_INDEX] == max && max > 0
+                    && max <= MAX_PREVIEW_FPS
+                    && (best == null || max > best[Camera.Parameters.PREVIEW_FPS_MAX_INDEX])) {
+                best = range;
+            }
+        }
+        return best;
     }
 
     /**
@@ -1354,11 +1401,7 @@ public class LegacyCameraModule extends ICameraModule {
         // camera service refuses its parameters. A time-lapse keeps its profile's frame rate,
         // which its capture rate is worked out from.
         int frameRate = timeLapseSpeed == 1 ? steadyFrameRate() : 0;
-        if (frameRate > 0) {
-            // Held steady, rather than slowed in the dark, to the rate the file is written at.
-            holdFrameRate(frameRate);
-            mHoldingFrameRate = true;
-        }
+        mFpsRangeBeforeRecording = previewFpsRangeOf(mCamera);
         List<Point> videoSizes = outputRatio() > 0 ? listedVideoSizes() : null;
         // Through GL the camera keeps writing into the renderer, which draws into the recorder's
         // surface, so the camera stays this process's.
@@ -1456,6 +1499,7 @@ public class LegacyCameraModule extends ICameraModule {
             // MediaRecorder takes the frames captured from when start() is called.
             onRecorderStarted();
             mVideoRecorder.start();
+            holdFrameRate(frameRate);
         } catch (IOException | RuntimeException e) {
             Log.e(TAG, "Could not start the recorder", e);
             abandonRecorder();
@@ -1596,24 +1640,59 @@ public class LegacyCameraModule extends ICameraModule {
         return VideoFormats.fixedFrameRates(bounds);
     }
 
-    /** Gives the camera back its own preview frame rate range once a recording has ended. */
+    /**
+     * Gives the camera back the preview frame rate range it had before a recording, once the
+     * recording has ended or failed to start. MediaRecorder leaves the camera at its widest
+     * range, which lets a dim scene's preview fall to 5 fps until the camera reopens, and the
+     * steady rate held for the recording goes too.
+     */
     @MainThread
     private void releaseFrameRate() {
-        if (mHoldingFrameRate && mCamera != null) {
-            applyPreviewFpsRange(mCamera);
+        int[] before = mFpsRangeBeforeRecording;
+        mFpsRangeBeforeRecording = null;
+        if (mCamera == null) {
+            return;
         }
-        mHoldingFrameRate = false;
+        if (before == null) {
+            applyPreviewFpsRange(mCamera);
+            return;
+        }
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            parameters.setPreviewFpsRange(before[Camera.Parameters.PREVIEW_FPS_MIN_INDEX],
+                    before[Camera.Parameters.PREVIEW_FPS_MAX_INDEX]);
+            mCamera.setParameters(parameters);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not take its preview frame rate range back", e);
+        }
     }
 
-    /** Holds the camera to a steady frame rate for a recording, where it lists that rate. */
+    /**
+     * Holds the camera to a steady frame rate for the recording just started, rather than letting
+     * a dim scene slow it: the rate asked for, or else {@link #recordingFpsRange}.
+     *
+     * <p>Only once the recorder has started: as it starts, MediaRecorder hands the camera its
+     * frame rate alone, which the camera service turns into the listed range with the lowest
+     * floor that reaches it, whatever range was set before (15 to 30 fps on a Galaxy S25 Ultra,
+     * 5 to 30 on the API 37 emulator).</p>
+     *
+     * @param framesPerSecond the steady rate asked for, or 0 for none
+     */
     @MainThread
     private void holdFrameRate(int framesPerSecond) {
         try {
             Camera.Parameters parameters = mCamera.getParameters();
-            parameters.setPreviewFpsRange(framesPerSecond * 1000, framesPerSecond * 1000);
+            int[] range = framesPerSecond > 0
+                    ? new int[] {framesPerSecond * 1000, framesPerSecond * 1000}
+                    : recordingFpsRange(parameters.getSupportedPreviewFpsRange());
+            if (range == null) {
+                return;
+            }
+            parameters.setPreviewFpsRange(range[Camera.Parameters.PREVIEW_FPS_MIN_INDEX],
+                    range[Camera.Parameters.PREVIEW_FPS_MAX_INDEX]);
             mCamera.setParameters(parameters);
         } catch (RuntimeException e) {
-            Log.w(TAG, "Camera would not hold " + framesPerSecond + " frames a second", e);
+            Log.w(TAG, "Camera would not hold a steady frame rate", e);
         }
     }
 
@@ -1853,13 +1932,7 @@ public class LegacyCameraModule extends ICameraModule {
             mVideoRecorder.release();
             mVideoRecorder = null;
             mRecordingPaused = false;
-            // MediaRecorder leaves the camera at its widest frame rate range, which lets a dim
-            // scene's preview fall to 5 fps until the camera reopens, and a steady rate held for
-            // the recording goes with it.
-            if (mCamera != null) {
-                applyPreviewFpsRange(mCamera);
-            }
-            mHoldingFrameRate = false;
+            releaseFrameRate();
             // A recording that couldn't be finished has nothing to report first.
             if (!mCallbackAfterRecording) {
                 installPreviewCallback();
