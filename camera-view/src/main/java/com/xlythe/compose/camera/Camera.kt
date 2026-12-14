@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Parcelable
 import android.util.Log
+import android.util.Size
 import android.util.SparseArray
 import android.view.KeyEvent
 import android.view.Menu
@@ -621,6 +622,13 @@ interface CameraController {
      * and 1440p pictures and recordings. Open the second before this one starts recording.
      */
     fun canStreamWith(other: LensFacing): Boolean = false
+
+    /**
+     * The size a recording at [quality] would be made at on this camera now, as
+     * [CameraView.getVideoSize] gives it: the longer side first, before the file is turned
+     * upright. Null while the camera is not open, or where it would refuse to record.
+     */
+    fun getVideoSize(quality: Quality): Size? = null
     fun confirmPicture()
     fun confirmVideo()
 
@@ -1149,6 +1157,10 @@ private class CameraControllerImpl(
 
     override fun canStreamWith(other: LensFacing): Boolean {
         return getView()?.canStreamWith(other.toCameraView()) ?: false
+    }
+
+    override fun getVideoSize(quality: Quality): Size? {
+        return getView()?.getVideoSize(quality.toCameraView())
     }
 
     override fun confirmPicture() {

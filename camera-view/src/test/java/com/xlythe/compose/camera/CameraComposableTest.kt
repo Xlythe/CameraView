@@ -11,6 +11,7 @@ import android.media.FakeImage
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.util.Size
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -372,6 +373,19 @@ class CameraComposableTest {
         compose.waitForIdle()
 
         assertEquals(CameraView.LensFacing.FRONT, requireCameraView().lensFacing)
+    }
+
+    /** The controller says what each quality records at, as the view does. */
+    @Test
+    fun theControllerSaysWhatEachQualityRecordsAt() {
+        val controller = mutableStateOf<CameraController?>(null)
+        compose.setContent { Camera(controller = controller) }
+        compose.waitForIdle()
+        val camera = requireNotNull(controller.value)
+
+        assertEquals(Size(1920, 1080), camera.getVideoSize(Quality.HIGH))
+        assertEquals(requireCameraView().getVideoSize(CameraView.Quality.LOW),
+            camera.getVideoSize(Quality.LOW))
     }
 
     /** A camera plugged into the device is a lens like the others. */

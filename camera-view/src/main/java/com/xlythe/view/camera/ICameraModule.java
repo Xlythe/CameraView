@@ -16,6 +16,7 @@ import android.os.Looper;
 import android.os.Parcelable;
 import android.os.SystemClock;
 import android.util.Log;
+import android.util.Size;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.IntRange;
@@ -1700,6 +1701,19 @@ public abstract class ICameraModule {
      * Returns true if recording.
      */
     public abstract boolean isRecording();
+
+    /**
+     * The size a recording at a quality would be made at on this camera now. See
+     * {@link CameraView#getVideoSize}.
+     *
+     * @return the size, or null where this camera would not record at that quality
+     */
+    @MainThread
+    @RequiresApi(21)
+    @Nullable
+    public Size getVideoSize(@NonNull CameraView.Quality quality) {
+        return null;
+    }
 
     /**
      * Whether a recording on this camera can be paused and resumed into the same file. See
