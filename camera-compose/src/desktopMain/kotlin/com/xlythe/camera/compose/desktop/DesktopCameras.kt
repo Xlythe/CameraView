@@ -27,8 +27,7 @@ internal object DesktopCameras {
     /**
      * A provider over the process's GStreamer runtime, or [NoCameras] where there's none, so an
      * app without the runtime lists no cameras rather than crashing; the runtime's lookup says
-     * where it looked and what to install ([MediaRuntime.get]). Test patterns are listed in place
-     * of the cameras where [PatternDevices.PROPERTY] names them.
+     * where it looked and what to install ([MediaRuntime.get]).
      */
     fun create(): CameraProvider {
         val runtime = try {
@@ -36,9 +35,8 @@ internal object DesktopCameras {
         } catch (e: MediaRuntimeException) {
             return NoCameras
         }
-        patterns(runtime)?.let { return it }
         val system = DesktopSystem.of(runtime.platform.os)
-        val monitor = try {
+        val devices = try {
             GstDeviceSource(
                 runtime,
                 // macOS's provider lists devices only when asked.
@@ -48,18 +46,6 @@ internal object DesktopCameras {
         } catch (e: IllegalStateException) {
             return NoCameras
         }
-        return DesktopCameraProvider(system, monitor, GstStreamFactory(runtime, monitor))
-    }
-
-    /**
-     * The test patterns [PatternDevices.PROPERTY] names as the cameras, in place of the
-     * machine's, or null where it names none.
-     */
-    private fun patterns(runtime: MediaRuntime): CameraProvider? {
-        val patterns = PatternDevices.patternsIn(System.getProperty(PatternDevices.PROPERTY))
-        if (patterns.isEmpty()) return null
-        val os = runtime.platform.os
-        val devices = PatternDevices(runtime, os, patterns)
-        return DesktopCameraProvider(GrantedSystem(os), devices, GstStreamFactory(runtime, devices))
+        return DesktopCameraProvider(system, devices, GstStreamFactory(runtime, devices))
     }
 }
