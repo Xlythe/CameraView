@@ -12,6 +12,7 @@ import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 
 /**
  * Follows which way the device points while the camera is open, from gravity and the earth's
@@ -88,6 +89,12 @@ final class CameraAttitude implements SensorEventListener {
     /** Whether the camera is open, so that a reading queued before a stop is dropped. */
     private boolean mStarted;
 
+    /**
+     * What the sensor service calls while the camera is open, handing each reading on to this.
+     * Null while it is closed. Main thread only.
+     */
+    @Nullable private SensorSubscription mSubscription;
+
     /** The way the device pointed at one moment, as a capture records it. */
     static final class Reading {
         /**
@@ -138,32 +145,48 @@ final class CameraAttitude implements SensorEventListener {
             return;
         }
         mStarted = true;
+        SensorSubscription subscription = new SensorSubscription(this);
+        mSubscription = subscription;
         Sensor gravity = mSensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY);
         if (gravity == null) {
             gravity = mSensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         }
         if (gravity != null) {
-            mSensorManager.registerListener(this, gravity, SensorManager.SENSOR_DELAY_UI);
+            subscription.register(mSensorManager, gravity, SensorManager.SENSOR_DELAY_UI);
         }
         Sensor field = mSensorManager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD);
         if (field != null) {
-            mSensorManager.registerListener(this, field, SensorManager.SENSOR_DELAY_UI);
+            subscription.register(mSensorManager, field, SensorManager.SENSOR_DELAY_UI);
         }
     }
 
-    /** Stops listening, and forgets what was read. */
+    /**
+     * Stops listening, and forgets what was read. The sensor service lets go of the listener off
+     * the main thread, and a reading it delivers meanwhile is dropped.
+     */
     @MainThread
     void stop() {
         if (mSensorManager == null || !mStarted) {
             return;
         }
         mStarted = false;
-        mSensorManager.unregisterListener(this);
+        if (mSubscription != null) {
+            mSubscription.cancel(mSensorManager);
+            mSubscription = null;
+        }
         synchronized (this) {
             mHasGravity = false;
             mHasField = false;
             mFieldAccuracy = SensorManager.SENSOR_STATUS_UNRELIABLE;
         }
+    }
+
+    /** What the sensor service calls while the camera is open, or null while it is closed. */
+    @VisibleForTesting
+    @MainThread
+    @Nullable
+    SensorEventListener getSubscription() {
+        return mSubscription;
     }
 
     /** Whether gravity has reported, without which there is no reading. */

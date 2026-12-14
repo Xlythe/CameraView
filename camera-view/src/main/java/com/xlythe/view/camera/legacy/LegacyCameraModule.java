@@ -122,6 +122,12 @@ public class LegacyCameraModule extends ICameraModule {
     @Nullable private Camera.Size mPreviewSize;
 
     /**
+     * The preview's own size while a recording runs at another, to go back to when it stops; null
+     * when no recording moved the preview.
+     */
+    @Nullable private Camera.Size mPreviewSizeBeforeRecording;
+
+    /**
      * Whether the open camera is taking a picture, from the call until its JPEG arrives. The
      * camera keeps one picture callback, which every call replaces, even one it then refuses: a
      * second picture asked for meanwhile takes the first one's JPEG, or leaves neither answered.
@@ -398,6 +404,7 @@ public class LegacyCameraModule extends ICameraModule {
             Camera.Parameters parameters = mCamera.getParameters();
             int cameraOrientation = getRelativeCameraOrientation();
             mCamera.setDisplayOrientation(cameraOrientation);
+            mPreviewSizeBeforeRecording = null;
             mPreviewSize = chooseOptimalPreviewSize(parameters.getSupportedPreviewSizes(),
                     parameters.getSupportedPictureSizes(), getWidth(), getHeight(),
                     cameraOrientation % 180 != 0);
@@ -1115,6 +1122,7 @@ public class LegacyCameraModule extends ICameraModule {
                 mCamera = null;
                 stopFrameEffect();
                 mPreviewSize = null;
+                mPreviewSizeBeforeRecording = null;
                 clearPreviewBufferSize(this);
                 mHandler.postDelayed(mFinishPictureTimeout, FINISH_PICTURE_TIMEOUT_MILLIS);
                 return;
@@ -1134,6 +1142,7 @@ public class LegacyCameraModule extends ICameraModule {
             // its GL thread can take as long to let go.
             LegacyCameraCloser.release(camera, stopFrameEffectLater());
             mPreviewSize = null;
+            mPreviewSizeBeforeRecording = null;
             clearPreviewBufferSize(this);
             // A released camera delivers no picture still being taken, so one that had not
             // reached its shutter fails now.
@@ -1580,6 +1589,9 @@ public class LegacyCameraModule extends ICameraModule {
         int frameRate = timeLapseSpeed == 1 ? steadyFrameRate() : 0;
         mFpsRangeBeforeRecording = previewFpsRangeOf(mCamera);
         List<Point> videoSizes = recordingSizes();
+        CamcorderProfile profile = chooseProfile();
+        Point shapedVideoSize = videoSizes == null ? null
+                : shapedVideoSize(videoSizes, profile.videoFrameWidth, profile.videoFrameHeight);
         // Through GL the camera keeps writing into the renderer, which draws into the recorder's
         // surface, so the camera stays this process's.
         boolean throughGl = Build.VERSION.SDK_INT >= 21 && mEffect != null;
@@ -1588,6 +1600,8 @@ public class LegacyCameraModule extends ICameraModule {
         mOwnDurationLimitMillis = throughGl
                 ? ownDurationLimitMillis(getMaxVideoDuration(), Build.VERSION.SDK_INT) : 0;
         if (!throughGl) {
+            previewAtRecordingSize(shapedVideoSize != null ? shapedVideoSize
+                    : new Point(profile.videoFrameWidth, profile.videoFrameHeight));
             mCamera.unlock();
             mVideoRecorder.setCamera(mCamera);
         }
@@ -1618,7 +1632,6 @@ public class LegacyCameraModule extends ICameraModule {
         }
         mVideoRecorder.setVideoSource(throughGl
                 ? MediaRecorder.VideoSource.SURFACE : MediaRecorder.VideoSource.DEFAULT);
-        CamcorderProfile profile = chooseProfile();
         CameraView.VideoCodec codec = videoCodec();
         int encoder = codec == CameraView.VideoCodec.AUTO
                 ? profile.videoCodec : VideoFormats.mediaRecorderEncoder(codec);
@@ -1650,8 +1663,6 @@ public class LegacyCameraModule extends ICameraModule {
             mVideoRecorder.setVideoEncodingBitRate((int) Math.min(Integer.MAX_VALUE,
                     (long) profile.videoBitRate * frameRate / profile.videoFrameRate));
         }
-        Point shapedVideoSize = videoSizes == null ? null
-                : shapedVideoSize(videoSizes, profile.videoFrameWidth, profile.videoFrameHeight);
         if (throughGl) {
             // Drawn, a recording takes any size, so one the camera would make in another shape
             // than the view's is cut to the view's, as the preview is.
@@ -1718,6 +1729,105 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
+     * Moves the preview to a recording's size on a camera with no video stream of its own, where
+     * the camera writes into the recorder itself: below API 21, where GL won't run, or for a back
+     * camera whose recording has the view's shape. A recording drawn through GL takes the
+     * preview's frames as they are, so the preview stays.
+     *
+     * <p>A camera that lists no video sizes records its preview frames, so MediaRecorder sets
+     * the preview to the recording's size. It does that with the preview running, which the old
+     * API doesn't allow, and a camera that carries on at the old size hands the encoder frames
+     * of the wrong size: on the API 21 and 22 emulators the recording gets no frames or the
+     * media server crashes copying one. So the preview stops while its size changes here, as
+     * Camera.Parameters asks, and the recorder finds it at the size it wants. It goes back to
+     * its own size when the recording stops.</p>
+     */
+    private void previewAtRecordingSize(@NonNull Point size) {
+        Camera camera = mCamera;
+        Camera.Size own = mPreviewSize;
+        try {
+            Camera.Parameters parameters = camera.getParameters();
+            if (own == null || parameters.getSupportedVideoSizes() != null
+                    || (own.width == size.x && own.height == size.y)) {
+                return;
+            }
+            Camera.Size listed = null;
+            for (Camera.Size preview : parameters.getSupportedPreviewSizes()) {
+                if (preview.width == size.x && preview.height == size.y) {
+                    listed = preview;
+                    break;
+                }
+            }
+            if (listed == null) {
+                // MediaRecorder refuses a size the camera can't preview at, and reports it.
+                return;
+            }
+            restartPreviewAt(camera, listed);
+            mPreviewSizeBeforeRecording = own;
+            installPreviewCallback();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not preview at the recording's size", e);
+        }
+    }
+
+    /**
+     * Puts the preview back at its own size, with the picture size that follows it, once a
+     * recording that moved it is over.
+     *
+     * @return whether the preview moved back, after which the preview callback has to be put on
+     *     again to read frames at its size
+     */
+    private boolean restorePreviewSize() {
+        Camera.Size own = mPreviewSizeBeforeRecording;
+        mPreviewSizeBeforeRecording = null;
+        Camera camera = mCamera;
+        if (own == null || camera == null) {
+            return false;
+        }
+        try {
+            restartPreviewAt(camera, own);
+            return true;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not go back to its preview size", e);
+            return false;
+        }
+    }
+
+    /**
+     * Stops the preview, sets it to one of the camera's sizes with the picture size that follows
+     * the preview's shape, as opening the camera does, and starts it again. Streams are rebuilt
+     * for the new size; the preview callback is left to the caller.
+     *
+     * @throws RuntimeException where the camera refuses the size, which leaves the preview
+     *     running at the size it had
+     */
+    private void restartPreviewAt(@NonNull Camera camera, @NonNull Camera.Size size) {
+        Camera.Parameters parameters = camera.getParameters();
+        Camera.Size previous = mPreviewSize;
+        camera.stopPreview();
+        try {
+            parameters.setPreviewSize(size.width, size.height);
+            mPreviewSize = size;
+            applyPictureSize(parameters);
+            try {
+                camera.setParameters(parameters);
+            } catch (RuntimeException e) {
+                mPreviewSize = previous;
+                throw e;
+            }
+            transformPreview(getWidth(), getHeight(), size.width, size.height,
+                    getRelativeCameraOrientation());
+            SurfaceTexture texture = getSurfaceTexture();
+            if (texture != null) {
+                setPreviewBufferSize(this, texture, size.width, size.height);
+            }
+        } finally {
+            camera.startPreview();
+        }
+        restartStreams();
+    }
+
+    /**
      * Lets go of a recorder that never started, and gives the camera back to this process, which
      * unlocking it for the recorder took away, with its own frame rates.
      */
@@ -1745,6 +1855,9 @@ public class LegacyCameraModule extends ICameraModule {
             Log.w(TAG, "Could not take the camera back from the recorder", e);
         }
         releaseFrameRate();
+        if (restorePreviewSize()) {
+            installPreviewCallback();
+        }
     }
 
     /**
@@ -1762,9 +1875,9 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
-     * The size a recording at the quality is set to, as {@link #startRecording} sets it: the
-     * camera's own size, cut to the view's shape where GL runs and it hasn't that shape, since
-     * such a recording is drawn through GL.
+     * The camera's own size for a recording at the quality, as {@link #startRecording} chooses
+     * it. A recording drawn through GL is then cut to the view's shape, which this leaves out, as
+     * the other backends do: the size names the quality, and the cut follows the view.
      */
     @Override
     @MainThread
@@ -1772,8 +1885,7 @@ public class LegacyCameraModule extends ICameraModule {
     @Nullable
     public Size getVideoSize(@NonNull CameraView.Quality quality) {
         Point size = cameraRecordingSize(chooseProfile(quality));
-        Point cut = isFrameEffectSupported() ? viewShapedRecording(size) : null;
-        return cut != null ? new Size(cut.x, cut.y) : new Size(size.x, size.y);
+        return new Size(size.x, size.y);
     }
 
     /**
@@ -2307,6 +2419,8 @@ public class LegacyCameraModule extends ICameraModule {
             mRecordingTimeLapse = null;
             mRecordingPaused = false;
             releaseFrameRate();
+            // Before the preview callback goes back on, so that it reads frames at that size.
+            restorePreviewSize();
             // A recording that couldn't be finished has nothing to report first.
             if (!mCallbackAfterRecording) {
                 installPreviewCallback();

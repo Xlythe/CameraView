@@ -32,7 +32,9 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
 /**
  * What a capture is tagged with: which fixes the tracker listens for, which one it keeps, and
@@ -57,6 +59,7 @@ public class LocationTrackerTest {
     @After
     public void tearDown() {
         tracker.stop();
+        Unregistrations.setExecutor(null);
     }
 
     @Test
@@ -112,6 +115,35 @@ public class LocationTrackerTest {
 
         tracker.start();
         assertEquals("and it can start again", 2, FakeLocation.listeners(context));
+    }
+
+    /**
+     * Letting the providers go is a call into the system server, so it runs off the thread that
+     * stops following them, which closes the camera on the main thread. Started again meanwhile,
+     * the tracker follows them with a new listener, which the old one's unregistration leaves
+     * alone, and a fix the old one still hears is dropped.
+     */
+    @Test
+    public void stoppingLetsTheProvidersGoOffTheCallersThread() {
+        List<Runnable> unregistrations = new ArrayList<>();
+        Unregistrations.setExecutor(unregistrations::add);
+        FakeLocation.grantFine(context);
+        FakeLocation.setLastKnown(context, LocationManager.GPS_PROVIDER,
+                FakeLocation.fix(LocationManager.GPS_PROVIDER, LATITUDE, LONGITUDE, 20));
+        tracker.start();
+        LocationListener old = tracker.getListener();
+
+        tracker.stop();
+        assertEquals("let go on the caller's thread", 2, FakeLocation.listenersNow(context));
+
+        tracker.start();
+        old.onLocationChanged(
+                FakeLocation.fix(LocationManager.GPS_PROVIDER, LATITUDE + A_STREET, LONGITUDE, 1));
+        runAll(unregistrations);
+
+        assertEquals("the new listener stays", 2, FakeLocation.listenersNow(context));
+        assertEquals("what the old one heard is dropped",
+                LATITUDE, tracker.getLocation().getLatitude(), 1e-6);
     }
 
     /** A capture straight after opening still has somewhere to be from. */
@@ -348,5 +380,12 @@ public class LocationTrackerTest {
 
         assertNull(refused.getLocation());
         refused.stop();
+    }
+
+    /** Runs the unregistrations held back so far, in the order asked. */
+    private static void runAll(List<Runnable> unregistrations) {
+        while (!unregistrations.isEmpty()) {
+            unregistrations.remove(0).run();
+        }
     }
 }

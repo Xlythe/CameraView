@@ -9,6 +9,8 @@ import android.hardware.Camera;
 import android.media.MediaActionSound;
 import android.media.SoundPool;
 
+import com.xlythe.view.camera.shadow.ShadowReleaseCountingMediaActionSound;
+
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -204,6 +206,28 @@ public class CameraSoundsTest {
         runAll(loads);
         assertEquals(1,
                 ShadowMediaActionSound.getPlayCount(MediaActionSound.START_VIDEO_RECORDING));
+    }
+
+    /**
+     * Letting the platform's sounds go waits for their sound pool's threads to stop, so they are
+     * let go on the loader, not on the thread that closes the camera, which is the main thread.
+     */
+    @Test
+    @Config(shadows = ShadowReleaseCountingMediaActionSound.class)
+    public void soundsAreLetGoOffTheCallersThread() {
+        ShadowReleaseCountingMediaActionSound.reset();
+        List<Runnable> loads = new ArrayList<>();
+        CameraSounds.setLoader(loads::add);
+        sounds.load(context);
+        runAll(loads);
+
+        sounds.release();
+
+        assertEquals("let go on the caller's thread", 0,
+                ShadowReleaseCountingMediaActionSound.getReleaseCount());
+        assertEquals("let go on the loader", 1, loads.size());
+        runAll(loads);
+        assertEquals(1, ShadowReleaseCountingMediaActionSound.getReleaseCount());
     }
 
     /** The app's sound is let go on the loader, after a load of it that is still running. */
