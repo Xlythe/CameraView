@@ -123,6 +123,20 @@ public class LegacyFrameEffectTest {
     private static final class CountingRenderer implements FrameRenderer {
         /** How many frames it drew. */
         final AtomicInteger frames = new AtomicInteger();
+        /** How many times it was started. */
+        final AtomicInteger started = new AtomicInteger();
+        /** How many times it was stopped. */
+        final AtomicInteger stopped = new AtomicInteger();
+
+        @Override
+        public void onRendererStarted() {
+            started.incrementAndGet();
+        }
+
+        @Override
+        public void onRendererStopped() {
+            stopped.incrementAndGet();
+        }
 
         @Override
         public boolean onDrawFrame(@NonNull GlFrame frame) {
@@ -233,6 +247,34 @@ public class LegacyFrameEffectTest {
         module.setFrameRenderer(null);
         ShadowLooper.shadowMainLooper().idle();
         assertSame(cameraView.getSurfaceTexture(), previewTexture());
+    }
+
+    /**
+     * A renderer set while the frames already go through GL, as a front camera's do with nothing
+     * to draw, is started before it draws, without a reopen; one swapped for it is stopped.
+     */
+    @Test
+    public void aRendererSetWhileFramesGoThroughGlIsStarted() {
+        module.setLensFacing(CameraView.LensFacing.FRONT);
+        open();
+        SurfaceTexture written = previewTexture();
+        assertNotSame("a front camera's frames go through GL", cameraView.getSurfaceTexture(),
+                written);
+
+        module.setFrameRenderer(renderer);
+        ShadowLooper.shadowMainLooper().idle();
+        assertSame("the camera stays open", written, previewTexture());
+        ShadowFrameSurfaceTexture.deliverFrame(written);
+        assertEquals(1, renderer.started.get());
+        assertEquals(1, renderer.frames.get());
+
+        CountingRenderer next = new CountingRenderer();
+        module.setFrameRenderer(next);
+        ShadowLooper.shadowMainLooper().idle();
+        ShadowFrameSurfaceTexture.deliverFrame(written);
+        assertEquals(1, renderer.stopped.get());
+        assertEquals(1, next.started.get());
+        assertEquals(1, next.frames.get());
     }
 
     /**
