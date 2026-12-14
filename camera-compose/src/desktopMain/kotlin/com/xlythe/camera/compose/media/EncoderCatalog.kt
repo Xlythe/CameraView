@@ -181,12 +181,13 @@ internal class EncoderCatalog(
          * The samples [encoder] puts before the sound it's given, which decoders play as the
          * file's first sound: AAC's one-frame overlap, and AudioToolbox's further priming. mp4mux
          * writes no edit list to skip them, so a recording starts its sound this much earlier.
-         * Media Foundation's encoder drops its own priming. Each encoder a test machine has is
-         * measured against this by decoding what it encodes.
+         * Media Foundation's encoder drops its own priming, and VisualOn's adds more. Each encoder
+         * a test machine has is measured against this by decoding what it encodes.
          */
         fun aacPrimingSamples(encoder: String): Int = when (encoder) {
             "atenc" -> 2112
             "mfaacenc" -> 0
+            "voaacenc" -> 1600
             else -> 1024
         }
 
