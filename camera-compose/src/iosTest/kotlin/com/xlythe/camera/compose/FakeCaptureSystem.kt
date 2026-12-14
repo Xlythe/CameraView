@@ -106,10 +106,10 @@ internal class FakeControl(
     /** Every preview layer made of it, in order. */
     val layers = mutableListOf<FakePreviewLayer>()
 
-    override fun previewLayer(mirrored: Boolean): PreviewLayer {
+    override fun previewLayer(mirrored: Boolean, turnsWithDevice: Boolean): PreviewLayer {
         val facing =
             if (device.position == DevicePosition.FRONT) CameraFacing.FRONT else CameraFacing.BACK
-        return FakePreviewLayer(facing, mirrored).also { layers += it }
+        return FakePreviewLayer(facing, mirrored, turnsWithDevice).also { layers += it }
     }
 
     override fun release() {

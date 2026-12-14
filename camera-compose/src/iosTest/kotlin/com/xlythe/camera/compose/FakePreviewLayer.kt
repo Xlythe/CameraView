@@ -19,6 +19,8 @@ internal class FakePreviewLayer(
     private val facing: CameraFacing,
     /** Whether it mirrors the frames, as it was made to. */
     val mirrored: Boolean,
+    /** Whether it was made to turn the frames with the device. */
+    val turnsWithDevice: Boolean = true,
 ) : PreviewLayer {
     override val layer = CALayer()
 
@@ -44,7 +46,7 @@ internal class FakePreviewLayer(
     /** What to tell when it turns, while followed. */
     private var onTurned: (() -> Unit)? = null
 
-    /** Turns the frames by [angle], as the coordinator would as the device turns. */
+    /** Turns the frames by [angle], as AVFoundation does as the interface turns. */
     fun turnTo(angle: Int) {
         this.angle = angle
         onTurned?.invoke()

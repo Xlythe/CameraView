@@ -31,8 +31,11 @@ internal class IosCameraPreview(
     private val buffer: Resolution,
     /** Which way the camera faces, which decides whether its frames are mirrored. */
     private val facing: CameraFacing,
-    /** Makes the camera's preview layer, mirrored or not, on the main thread. */
-    private val makeLayer: (mirrored: Boolean) -> PreviewLayer,
+    /**
+     * Makes the camera's preview layer on the main thread: mirrored or not, and turned with the
+     * device or not.
+     */
+    private val makeLayer: (mirrored: Boolean, turnsWithDevice: Boolean) -> PreviewLayer,
     /** Runs blocks on the main thread, where the layer lives. */
     private val main: SerialQueue,
 ) : CameraPreview {
@@ -119,7 +122,9 @@ internal class IosCameraPreview(
     /** Hosts the layer in [host], making it the first time, and follows the display from there. */
     private fun show(host: Host) {
         if (released) return
-        val layer = layer ?: makeLayer(mirrorsPreview(facing)).also {
+        // A camera plugged in from outside doesn't turn with the device.
+        val turns = facing != CameraFacing.EXTERNAL
+        val layer = layer ?: makeLayer(mirrorsPreview(facing), turns).also {
             // Some size of the frames' shape, for AVFoundation to map onto until it's placed.
             it.layer.frame =
                 CGRectMake(0.0, 0.0, buffer.width.toDouble(), buffer.height.toDouble())

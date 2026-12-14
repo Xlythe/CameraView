@@ -29,15 +29,15 @@ internal interface PreviewLayer {
     val layer: CALayer
 
     /**
-     * Degrees AVFoundation turns the frames now, as its connection's rotation angle says: 0, 90,
-     * 180 or 270.
+     * Degrees AVFoundation turns the frames now, as its connection's video orientation says: 0,
+     * 90, 180 or 270.
      */
     val angle: Int
 
     /**
      * Turns the frames upright for the display [host] is on, and keeps them so as the display
-     * turns, calling [onTurned] after each change, until [stopFollowing]: through the rotation
-     * coordinator from iOS 17, and the interface's orientation before.
+     * turns, calling [onTurned] after each change, until [stopFollowing]. A camera that doesn't
+     * turn with the device stays as it is.
      */
     fun follow(host: UIView, onTurned: () -> Unit)
 

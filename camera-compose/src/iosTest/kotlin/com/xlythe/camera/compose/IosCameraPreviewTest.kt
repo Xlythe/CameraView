@@ -40,7 +40,7 @@ class IosCameraPreviewTest {
 
     /** A preview of a camera facing [facing], whose layers start at AVFoundation's [angle]. */
     private fun preview(facing: CameraFacing, angle: Int = 90, frames: Resolution = buffer) =
-        IosCameraPreview(frames, facing, { mirrored ->
+        IosCameraPreview(frames, facing, { mirrored, _ ->
             FakePreviewLayer(facing, mirrored).also {
                 it.turnTo(angle)
                 made += it
@@ -218,7 +218,7 @@ class IosCameraPreviewTest {
     /** Where AVFoundation can't map the frame yet, the turn comes from its angle. */
     @Test
     fun withoutAMappingTheAngleSaysHowTheFramesLie() {
-        val preview = IosCameraPreview(buffer, CameraFacing.FRONT, { mirrored ->
+        val preview = IosCameraPreview(buffer, CameraFacing.FRONT, { mirrored, _ ->
             FakePreviewLayer(CameraFacing.FRONT, mirrored).also {
                 it.connected = false
                 it.turnTo(0)

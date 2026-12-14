@@ -5,8 +5,6 @@ package com.xlythe.camera.compose
 import androidx.compose.ui.geometry.Offset
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.useContents
-import platform.AVFoundation.AVCaptureDevice
-import platform.AVFoundation.AVCaptureDeviceRotationCoordinator
 import platform.AVFoundation.AVCaptureSession
 import platform.AVFoundation.AVCaptureVideoPreviewLayer
 import platform.AVFoundation.AVLayerVideoGravityResize
@@ -19,21 +17,27 @@ import platform.UIKit.UIDevice
 import platform.UIKit.UIDeviceOrientationDidChangeNotification
 import platform.UIKit.UIView
 import platform.darwin.NSObjectProtocol
-import kotlin.math.roundToInt
 
 /**
- * AVFoundation's preview layer over [session], which streams [device]: its frames stretched over
- * the layer's bounds, mirrored if [mirrored] says, and turned upright by the angle the device's
- * rotation coordinator gives from iOS 17, and the interface's orientation before.
+ * AVFoundation's preview layer over [session]: its frames stretched over the layer's bounds,
+ * mirrored if [mirrored] says, and, where [turnsWithDevice] says the camera is the device's own,
+ * turned upright as the interface stands.
  *
- * The angle is read again as the device turns and after every layout, rather than observed: the
- * interface turns a quarter only with a layout, and half round only with the device.
+ * The turn is AVFoundation's video orientation, on every iOS version. iOS 17's rotation
+ * coordinator would give the same angles for a built-in camera, but Kotlin/Native links every
+ * Objective-C class it names strongly, so naming that class at all stops an app from launching
+ * below iOS 17. A camera plugged in from outside stays at AVFoundation's own angle, as it doesn't
+ * turn with the device.
+ *
+ * The orientation is read again as the device turns and after every layout, rather than
+ * observed: the interface turns a quarter only with a layout, and half round only with the
+ * device.
  */
 internal class AvfPreviewLayer(
     session: AVCaptureSession,
-    /** The camera, whose rotation coordinator says how far to turn the frames from iOS 17. */
-    private val device: AVCaptureDevice,
     mirrored: Boolean,
+    /** Whether the camera is the device's own, and so turns with it. */
+    private val turnsWithDevice: Boolean,
 ) : PreviewLayer {
     /** The layer AVFoundation draws into. */
     private val preview = AVCaptureVideoPreviewLayer(session = session).apply {
@@ -47,11 +51,8 @@ internal class AvfPreviewLayer(
         }
     }
 
-    /** The view the layer is shown in, while followed, whose interface turns it before iOS 17. */
+    /** The view the layer is shown in, while followed, whose interface turns it. */
     private var host: UIView? = null
-
-    /** Says how far to turn the frames, from iOS 17, while followed. */
-    private var coordinator: AVCaptureDeviceRotationCoordinator? = null
 
     /** Hears the device turn, while followed. */
     private var observer: NSObjectProtocol? = null
@@ -63,23 +64,13 @@ internal class AvfPreviewLayer(
         get() = preview
 
     override val angle: Int
-        get() {
-            val connection = preview.connection ?: return 0
-            return if (atLeastIos(17)) {
-                within360((connection.videoRotationAngle / 90).roundToInt() * 90)
-            } else {
-                previewAngleOf(connection.videoOrientation)
-            }
-        }
+        get() = preview.connection?.let { previewAngleOf(it.videoOrientation) } ?: 0
 
     override fun follow(host: UIView, onTurned: () -> Unit) {
         stopFollowing()
         this.host = host
         this.onTurned = onTurned
-        if (atLeastIos(17)) {
-            coordinator =
-                AVCaptureDeviceRotationCoordinator(device = device, previewLayer = preview)
-        }
+        if (!turnsWithDevice) return
         UIDevice.currentDevice.beginGeneratingDeviceOrientationNotifications()
         observer = NSNotificationCenter.defaultCenter.addObserverForName(
             UIDeviceOrientationDidChangeNotification, null, NSOperationQueue.mainQueue,
@@ -92,22 +83,12 @@ internal class AvfPreviewLayer(
     }
 
     override fun refresh() {
+        if (!turnsWithDevice || host == null) return
         val connection = preview.connection ?: return
-        val coordinator = coordinator
-        if (coordinator != null) {
-            val angle = coordinator.videoRotationAngleForHorizonLevelPreview
-            if (connection.isVideoRotationAngleSupported(angle) &&
-                connection.videoRotationAngle != angle) {
-                connection.videoRotationAngle = angle
-                onTurned()
-            }
-        } else if (host != null) {
-            val orientation = interfaceOrientation() ?: return
-            if (connection.isVideoOrientationSupported() &&
-                connection.videoOrientation != orientation) {
-                connection.videoOrientation = orientation
-                onTurned()
-            }
+        val orientation = interfaceOrientation() ?: return
+        if (connection.isVideoOrientationSupported() && connection.videoOrientation != orientation) {
+            connection.videoOrientation = orientation
+            onTurned()
         }
     }
 
@@ -117,7 +98,6 @@ internal class AvfPreviewLayer(
             UIDevice.currentDevice.endGeneratingDeviceOrientationNotifications()
         }
         observer = null
-        coordinator = null
         host = null
         onTurned = {}
     }

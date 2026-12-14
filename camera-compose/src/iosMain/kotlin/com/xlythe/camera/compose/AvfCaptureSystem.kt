@@ -240,8 +240,8 @@ private class AvfCaptureControl(
     override val isInterrupted: Boolean
         get() = session.isInterrupted()
 
-    override fun previewLayer(mirrored: Boolean): PreviewLayer =
-        AvfPreviewLayer(session, device, mirrored)
+    override fun previewLayer(mirrored: Boolean, turnsWithDevice: Boolean): PreviewLayer =
+        AvfPreviewLayer(session, mirrored, turnsWithDevice)
 
     override fun release() {
         observers.close()

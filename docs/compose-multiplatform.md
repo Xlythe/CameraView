@@ -118,11 +118,11 @@ session hears the answer then.
 
 AVFoundation's preview layer draws an open camera's frames (#608), hosted in the viewfinder
 through Compose's UIKit interop, behind the overlay, and placed where the shared transform puts
-the frames. AVFoundation turns them upright, by the camera's rotation coordinator from iOS 17 and
-by the interface's orientation before, and mirrors a front camera's alone. How the frames lie is
-read back from where AVFoundation maps the frame's corners on the layer, so a tap the overlay maps
-to the frame is the point AVFoundation's own mapping gives. The first viewfinder showing a camera
-hosts its layer, and the next takes it over as the first leaves.
+the frames. AVFoundation turns them upright as the interface stands, and mirrors a front camera's
+alone; a camera plugged in from outside doesn't turn with the device, so it stays as it comes.
+How the frames lie is read back from where AVFoundation maps the frame's corners on the layer, so
+a tap the overlay maps to the frame is the point AVFoundation's own mapping gives. The first
+viewfinder showing a camera hosts its layer, and the next takes it over as the first leaves.
 
 
 The viewfinder

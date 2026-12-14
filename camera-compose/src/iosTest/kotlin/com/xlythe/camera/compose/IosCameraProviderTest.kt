@@ -103,8 +103,14 @@ class IosCameraProviderTest {
         assertTrue(layer.mirrored)
         assertEquals(Resolution(1920, 1080), preview.geometry.value?.buffer)
 
+        assertTrue(layer.turnsWithDevice)
         assertIs<IosCameraPreview>(openNow("triple").opened?.preview).host()
         assertFalse(system.sessions.last().layers.single().mirrored)
+        assertTrue(system.sessions.last().layers.single().turnsWithDevice)
+        // A camera plugged in doesn't turn with the device, nor is it mirrored.
+        assertIs<IosCameraPreview>(openNow("usb").opened?.preview).host()
+        assertFalse(system.sessions.last().layers.single().mirrored)
+        assertFalse(system.sessions.last().layers.single().turnsWithDevice)
 
         front.opened?.close()
         queue.runAll()
