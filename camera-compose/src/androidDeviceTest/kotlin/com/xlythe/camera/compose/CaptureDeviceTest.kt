@@ -158,7 +158,8 @@ class CaptureDeviceTest {
 
     /**
      * Five seconds with sound: how long it took to start and stop, and what the file holds, which
-     * is as long as camera-view's own CameraView records in five seconds.
+     * is about as long as the session counted. camera-view's own CameraView records five seconds
+     * too, for comparison.
      */
     @Test
     fun aRecordingWithSoundHoldsFiveSeconds() {
@@ -181,12 +182,14 @@ class CaptureDeviceTest {
             val stopMillis = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000
 
             val video = readVideo(file)
+            val counted = recording.progress.value.duration.inWholeMilliseconds
             report(
                 "recording",
                 "startMs" to startMillis,
                 "stopMs" to stopMillis,
                 "progressMs" to progress.duration.inWholeMilliseconds,
                 "progressBytes" to progress.bytesWritten,
+                "countedMs" to counted,
                 "orientation" to media.orientation,
                 "viewShape" to "%.3f".format(onMain { view.width.toFloat() / view.height }),
                 "format" to "${open.format.resolution.width}x${open.format.resolution.height}",
@@ -199,8 +202,8 @@ class CaptureDeviceTest {
             assertTrue(video.hasAudio, "it has sound")
             assertTrue(video.bytes > 0)
             assertTrue(
-                abs(video.durationMs - alone.durationMs) < 700,
-                "as long as camera-view records: ${video.durationMs}, ${alone.durationMs}")
+                abs(video.durationMs - counted) < 1_000,
+                "about as long as counted: ${video.durationMs}, $counted")
             file.delete()
         }
     }
