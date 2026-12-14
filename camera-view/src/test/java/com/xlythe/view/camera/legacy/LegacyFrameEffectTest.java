@@ -19,6 +19,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.FrameRenderer;
 import com.xlythe.view.camera.gl.GlFrame;
 import com.xlythe.view.camera.gl.TimeLapse;
@@ -31,6 +32,9 @@ import com.xlythe.view.camera.shadow.ShadowRecordingGles20;
 
 import java.io.File;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.After;
@@ -154,6 +158,42 @@ public class LegacyFrameEffectTest {
     @Test
     public void framesCanBeDrawn() {
         assertTrue(module.isFrameEffectSupported());
+    }
+
+    /**
+     * Closing hands the renderer's teardown to the thread the camera is released on, after the
+     * release: the main thread doesn't wait for the GL thread to let go, the renderer isn't torn
+     * down under a camera still writing into it, and the view's texture waits for both.
+     */
+    @Test
+    public void closingTearsTheRendererDownAfterTheCameraIsReleased() {
+        List<Runnable> held = new ArrayList<>();
+        LegacyCameraCloser.setReleaser(held::add);
+        try {
+            module.setFrameRenderer(renderer);
+            open();
+            FrameRenderThread thread = ReflectionHelpers.getField(module.getEffect(), "mRenderer");
+            AtomicBoolean textureFree = new AtomicBoolean();
+
+            module.close();
+            module.runOnceClosed(() -> textureFree.set(true));
+
+            assertNotNull("the renderer is up while the camera is released", thread.getHandler());
+            assertFalse(textureFree.get());
+            assertEquals("one release, the renderer's teardown with it", 1, held.size());
+
+            held.remove(0).run();
+            ShadowLooper.shadowMainLooper().idle();
+
+            assertNull("torn down once the camera is released", thread.getHandler());
+            assertTrue("the view's texture waits for both", textureFree.get());
+        } finally {
+            // A release left held would keep every later open waiting.
+            for (Runnable release : held) {
+                release.run();
+            }
+            LegacyCameraCloser.setReleaser(Runnable::run);
+        }
     }
 
     /** With a renderer, the camera writes into it and it draws each frame for the view. */
