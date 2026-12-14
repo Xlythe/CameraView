@@ -43,7 +43,8 @@ import java.util.concurrent.Executor;
  * never from anything worked out here. CameraX already knows the sensor orientation, the target
  * rotation, the view port and the mirror mode each use case was configured with - including the
  * front-camera mirroring this library's own settings drive - and it publishes the answer per
- * output. Recomputing any of it would be a second opinion that disagrees on some device.</p>
+ * output. Recomputing any of it would be a second opinion that disagrees on some device. The one
+ * correction is where a recording's crop sits: see {@link Processor#onOutputSurface}.</p>
  */
 final class FrameEffect extends CameraEffect {
     /** Log tag shared with the camera modules. */
@@ -460,8 +461,17 @@ final class FrameEffect extends CameraEffect {
             });
             mOutputs.add(output);
             Size size = output.getSize();
-            FrameRenderThread.TextureTransform transform = (surfaceTextureMatrix, into) ->
-                    output.updateTransformMatrix(into, surfaceTextureMatrix);
+            // A recording carried on to the other camera is cut from the corner of that camera's
+            // frame: CameraX keeps the recording's size there by putting its crop at the origin.
+            // The view port it was cut to is centred, as every one this library binds is, so
+            // the cut is moved back to the middle; elsewhere it is there already.
+            boolean recording = output.getTargets() == VIDEO_CAPTURE;
+            FrameRenderThread.TextureTransform transform = (surfaceTextureMatrix, into) -> {
+                output.updateTransformMatrix(into, surfaceTextureMatrix);
+                if (recording) {
+                    GlMath.centerOnFrame(into, surfaceTextureMatrix);
+                }
+            };
             if (mOwnStream) {
                 mRenderThread.addStreamOutput(output, this, surface, size, transform, mTimeLapse);
                 return;
