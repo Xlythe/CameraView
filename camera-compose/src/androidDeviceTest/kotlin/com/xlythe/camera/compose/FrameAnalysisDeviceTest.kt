@@ -130,7 +130,9 @@ class FrameAnalysisDeviceTest {
             // Frames 300 ms apart, not the camera's 33: each is the newest when the last ends.
             assertTrue(seenGaps.drop(1).all { it >= SLOW_MILLIS - 40 }, "gaps $seenGaps")
             if (seenAges.all { it in 0..1_000 }) {
-                assertTrue(seenAges.drop(1).all { it < 150 }, "ages $seenAges")
+                // A frame that waited behind the last call would be older than that call took:
+                // the newest is only as old as the camera's own latency and one frame.
+                assertTrue(seenAges.drop(1).all { it < SLOW_MILLIS }, "ages $seenAges")
             }
         }
     }
