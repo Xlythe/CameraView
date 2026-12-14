@@ -1,7 +1,9 @@
 package com.xlythe.camera.compose.media
 
+import com.sun.jna.Callback
 import com.sun.jna.Library
 import com.sun.jna.Native
+import com.sun.jna.NativeLong
 import com.sun.jna.Pointer
 import java.lang.reflect.Proxy
 
@@ -22,6 +24,45 @@ internal interface GstCaptureLibrary : Library {
 
     fun gst_mini_object_copy(target: Pointer): Pointer?
 
+    fun gst_element_get_static_pad(element: Pointer, name: String): Pointer?
+
+    fun gst_pad_add_probe(
+        pad: Pointer,
+        mask: Int,
+        callback: PadProbe,
+        userData: Pointer?,
+        destroy: Pointer?,
+    ): NativeLong
+
+    /** Returns a gsize, which is 64 bits on every desktop the runtime supports. */
+    fun gst_buffer_get_size(buffer: Pointer): Long
+}
+
+/** GStreamer's GstPadProbeCallback, which it calls on a streaming thread. */
+internal fun interface PadProbe : Callback {
+    /** Returns [PAD_PROBE_OK] to let the data through, or [PAD_PROBE_DROP] to drop it. */
+    fun invoke(pad: Pointer, info: Pointer, userData: Pointer?): Int
+}
+
+/** GST_PAD_PROBE_TYPE_BUFFER: a probe on the buffers through a pad. */
+internal const val PAD_PROBE_TYPE_BUFFER = 1 shl 4
+
+/** GST_PAD_PROBE_DROP: drops the buffer, as if it had gone downstream. */
+internal const val PAD_PROBE_DROP = 0
+
+/** GST_PAD_PROBE_OK: lets the buffer through. */
+internal const val PAD_PROBE_OK = 1
+
+/**
+ * Where a GstPadProbeInfo's data, the buffer, is: after its type, an enum, and its id, a gulong,
+ * which is 64 bits on macOS and Linux but 32 on Windows.
+ */
+private val PROBE_INFO_DATA_OFFSET = 2L * Native.LONG_SIZE
+
+/** The functions of libgstapp-1.0 that recording calls, beyond [GstAppLibrary]. */
+internal interface GstAppCaptureLibrary : Library {
+    /** Since GStreamer 1.20, below [MediaRuntime.MINIMUM_VERSION]. */
+    fun gst_app_src_get_current_level_buffers(source: Pointer): Long
 }
 
 /**
@@ -31,6 +72,8 @@ internal interface GstCaptureLibrary : Library {
 internal class CaptureBindings private constructor(
     /** libgstreamer-1.0's capture functions. */
     val gst: GstCaptureLibrary,
+    /** libgstapp-1.0's capture functions. */
+    val app: GstAppCaptureLibrary,
 ) {
     /**
      * GStreamer's monotonic system clock. Obtained once and never released, as the runtime itself
@@ -50,6 +93,7 @@ internal class CaptureBindings private constructor(
             bound.getOrPut(runtime) {
                 CaptureBindings(
                     Native.load(libraryOf(runtime.gst), GstCaptureLibrary::class.java, OPTIONS),
+                    Native.load(libraryOf(runtime.app), GstAppCaptureLibrary::class.java, OPTIONS),
                 )
             }
         }
@@ -133,3 +177,33 @@ internal fun MediaRuntime.pushRestamped(
     // The source takes the buffer's reference, whatever it returns.
     return app.gst_app_src_push_buffer(pipeline.element(source), buffer)
 }
+
+/**
+ * Asks [keep] about each buffer that leaves [element]'s src pad in [pipeline], with its size in
+ * bytes, on the streaming thread: true lets it through, false drops it. The probe lasts as long as
+ * the pipeline. GStreamer holds only the callback's address, so the caller keeps the returned
+ * callback reachable until the pipeline is closed.
+ */
+internal fun MediaRuntime.probeBuffers(
+    pipeline: MediaPipeline,
+    element: String,
+    keep: (bytes: Long) -> Boolean,
+): PadProbe {
+    val bindings = capture.gst
+    val pad = bindings.gst_element_get_static_pad(pipeline.element(element), "src")
+        ?: throw IllegalArgumentException("$element has no src pad")
+    val probe = PadProbe { _, info, _ ->
+        val buffer = info.getPointer(PROBE_INFO_DATA_OFFSET)
+        if (keep(bindings.gst_buffer_get_size(buffer))) PAD_PROBE_OK else PAD_PROBE_DROP
+    }
+    try {
+        bindings.gst_pad_add_probe(pad, PAD_PROBE_TYPE_BUFFER, probe, null, null)
+    } finally {
+        gst.gst_object_unref(pad)
+    }
+    return probe
+}
+
+/** How many buffers the appsrc [source] of [pipeline] holds that haven't gone downstream yet. */
+internal fun MediaRuntime.queuedBuffers(pipeline: MediaPipeline, source: String): Long =
+    capture.app.gst_app_src_get_current_level_buffers(pipeline.element(source))
