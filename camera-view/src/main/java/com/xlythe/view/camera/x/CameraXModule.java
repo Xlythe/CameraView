@@ -90,6 +90,7 @@ import androidx.camera.core.resolutionselector.ResolutionSelector;
 import androidx.camera.core.resolutionselector.ResolutionStrategy;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.camera.video.ExperimentalMimeTypeApi;
+import androidx.camera.video.ExperimentalPersistentRecording;
 import androidx.camera.video.FallbackStrategy;
 import androidx.camera.video.FileOutputOptions;
 import androidx.camera.video.PendingRecording;
@@ -112,6 +113,7 @@ import androidx.lifecycle.Observer;
 import androidx.lifecycle.ViewTreeLifecycleOwner;
 
 import com.google.common.util.concurrent.ListenableFuture;
+import com.xlythe.view.camera.BusyCameraRetry;
 import com.xlythe.view.camera.CameraError;
 import com.xlythe.view.camera.CameraErrors;
 import com.xlythe.view.camera.CameraLens;
@@ -348,6 +350,14 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * {@link CameraRecovery#DEADLINE_MILLIS}; null while no recovery is under way. Main thread.
      */
     @Nullable private Runnable mRecoveryDeadline;
+    /**
+     * Fails the observed camera as busy if it hasn't opened within
+     * {@link BusyCameraRetry#WINDOW_MILLIS} of CameraX first reporting another client holds it;
+     * null while it isn't reported busy. Main thread.
+     */
+    @Nullable private Runnable mBusyDeadline;
+    /** The last busy error the observed camera reported, while it is busy. Main thread. */
+    @Nullable private CameraState.StateError mBusyError;
     /** CameraX provider after its asynchronous initialization completes. */
     @Nullable private ProcessCameraProvider mCameraProvider;
     /** Whether CameraX has been asked for its extension manager. Main thread. */
@@ -395,6 +405,28 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable private File mVideoFile;
     /** Whether the active recording reached its Start event, so its end deserves a tone. */
     private boolean mVideoStarted;
+    /**
+     * Whether the active recording was started persistent, so CameraX carries it on while its
+     * VideoCapture is bound to another camera.
+     */
+    private boolean mPersistent;
+    /**
+     * The quality the active recording's Recorder was built for, which it keeps on the other
+     * camera, whatever the view's quality has moved on to since; null before the first recording.
+     * Read only while a recording runs. Main thread.
+     */
+    @Nullable private CameraView.Quality mRecordingQuality;
+    /**
+     * The shape the active recording's Recorder was built in: the one asked for, or AUTO where
+     * CameraX could record only in its own. Null before the first recording; read only while a
+     * recording runs. Main thread.
+     */
+    @Nullable private CameraView.AspectRatio mRecordingAspectRatio;
+    /**
+     * Whether a recording's lens switch is binding the other camera, which is the one bind a
+     * recording lets through.
+     */
+    private boolean mSwitchingRecordingLens;
     /** Latest CameraX preview transformation metadata. */
     @Nullable private SurfaceRequest.TransformationInfo mTransformationInfo;
     /** The largest still a camera streaming beside another is promised: s1440p. */
@@ -1151,7 +1183,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mHostLifecycleOwner = null;
         }
         getView().removeOnAttachStateChangeListener(mAttachStateListener);
-        releaseTimeLapseEffect();
+        releaseRecordingStreams();
         releaseRecordingHost();
         releaseFrameEffect();
         mLifecycleRegistry.setCurrentState(Lifecycle.State.DESTROYED);
@@ -1404,6 +1436,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mObservedCameraState.removeObserver(mCameraStateObserver);
         }
         cancelRecoveryDeadline();
+        cancelBusyDeadline();
         long generation = mGeneration;
         LiveData<CameraState> source = camera.getCameraInfo().getCameraState();
         CameraStateSinceBind sinceBind = new CameraStateSinceBind(source.getValue());
@@ -1420,6 +1453,18 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     + CameraRecovery.DEADLINE_MILLIS + " ms of camera error " + error.getCode());
             failOnCriticalError(error);
         };
+        Runnable busyDeadline = () -> {
+            CameraState.StateError error = mBusyError;
+            mBusyDeadline = null;
+            mBusyError = null;
+            if (generation != mGeneration || camera != mActiveCamera
+                    || source != mObservedCameraState || error == null) {
+                return;
+            }
+            Log.w(TAG, "CameraX didn't open the camera within " + BusyCameraRetry.WINDOW_MILLIS
+                    + " ms of camera error " + error.getCode());
+            failBusyCamera(error);
+        };
         Observer<CameraState> observer = cameraState -> {
             if (generation != mGeneration || camera != mActiveCamera
                     || source != mObservedCameraState) {
@@ -1432,7 +1477,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 }
                 return;
             }
-            onCameraStateChanged(cameraState, recovery, recoveryDeadline);
+            onCameraStateChanged(cameraState, recovery, recoveryDeadline, busyDeadline);
         };
         mObservedCameraState = source;
         mCameraStateObserver = observer;
@@ -1444,10 +1489,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      *
      * @param recovery the observed camera's recovery from a fatal error
      * @param recoveryDeadline what fails that recovery, posted as it starts
+     * @param busyDeadline what fails the camera as busy, posted when it is first reported busy
      */
     @MainThread
     private void onCameraStateChanged(@NonNull CameraState cameraState,
-            @NonNull CameraRecovery recovery, @NonNull Runnable recoveryDeadline) {
+            @NonNull CameraRecovery recovery, @NonNull Runnable recoveryDeadline,
+            @NonNull Runnable busyDeadline) {
         CameraState.StateError error = cameraState.getError();
         switch (recovery.onStateChanged(cameraState)) {
             case CameraRecovery.STARTED:
@@ -1473,10 +1520,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (error == null) {
             mLastCriticalCameraError = null;
             if (cameraState.getType() == CameraState.Type.OPEN) {
+                cancelBusyDeadline();
                 // The first moment the camera takes a zoom, so one asked for while it was opening
                 // is asked for again.
                 applyZoomOnMainThread();
             }
+            return;
+        }
+        if (isBusy(error)) {
+            onCameraBusy(error, busyDeadline);
             return;
         }
         if (error.getType() == CameraState.ErrorType.RECOVERABLE) {
@@ -1503,6 +1555,70 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (deadline != null) mMainHandler.removeCallbacks(deadline);
     }
 
+    /** Whether an error says another client holds the camera, or too many cameras are open. */
+    @AnyThread
+    static boolean isBusy(@NonNull CameraState.StateError error) {
+        return error.getCode() == CameraState.ERROR_CAMERA_IN_USE
+                || error.getCode() == CameraState.ERROR_MAX_CAMERAS_IN_USE;
+    }
+
+    /**
+     * Starts the busy window on the first report that another client holds the camera.
+     *
+     * <p>CameraX counts a busy camera as an error it recovers from, and waits for it with no end,
+     * opening it the moment the other client lets it go. A camera changing hands, as it does when
+     * the user switches apps, opens within the window, and nothing is reported. One held for
+     * longer fails when the window runs out, so the app is told what Camera2 and the old API tell
+     * it.</p>
+     *
+     * @param busyDeadline what fails the camera, posted unless the window has already started
+     */
+    @MainThread
+    private void onCameraBusy(@NonNull CameraState.StateError error,
+            @NonNull Runnable busyDeadline) {
+        mBusyError = error;
+        if (mBusyDeadline != null) return;
+        Log.w(TAG, "CameraX is waiting for a camera another client holds, camera error "
+                + error.getCode(), error.getCause());
+        mBusyDeadline = busyDeadline;
+        mMainHandler.postDelayed(busyDeadline, BusyCameraRetry.WINDOW_MILLIS);
+    }
+
+    /** Takes back the observed camera's busy deadline, if one is posted. */
+    @MainThread
+    private void cancelBusyDeadline() {
+        Runnable deadline = mBusyDeadline;
+        mBusyDeadline = null;
+        mBusyError = null;
+        if (deadline != null) mMainHandler.removeCallbacks(deadline);
+    }
+
+    /**
+     * Fails a camera another client has held for the whole busy window: closes it, which also
+     * stops CameraX waiting for it, and reports it busy. A failed view's camera has stopped, as it
+     * has on the other backends, and stays stopped until the view is opened again; left waiting,
+     * CameraX would open the camera behind a view that says it failed.
+     */
+    @MainThread
+    private void failBusyCamera(@NonNull CameraState.StateError error) {
+        CameraError busy = new CameraError.CameraBusy(
+                error.getCode() == CameraState.ERROR_MAX_CAMERAS_IN_USE
+                        ? "Too many cameras are open" : "Camera in use by another client",
+                error.getCause());
+        cancelRecoveryDeadline();
+        // Before the close, which would otherwise wait for a picture past its shutter that a
+        // camera held elsewhere won't deliver, or call it cancelled.
+        failPendingImage(busy);
+        // A recording the close stops lets the camera go as it finalizes, and stays failed.
+        mCriticalCameraFailure = true;
+        closeOnMainThread();
+        if (mVideoRecording == null) {
+            mState = State.ERROR;
+            publishSnapshot();
+        }
+        onCameraError(busy);
+    }
+
     /**
      * Fails the camera on a critical error: the view lets its camera go and reports the error,
      * and stays failed until it is opened again.
@@ -1510,6 +1626,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @MainThread
     private void failOnCriticalError(@NonNull CameraState.StateError error) {
         if (mLastCriticalCameraError != null && mLastCriticalCameraError.equals(error.getCode())) return;
+        cancelBusyDeadline();
         mLastCriticalCameraError = error.getCode();
         mCriticalCameraFailure = true;
         mState = State.ERROR;
@@ -1631,6 +1748,58 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return false;
     }
 
+    /**
+     * True where CameraX lists this view's camera and one facing the other way as a concurrent
+     * set. The two then bind together, each with its own effects, and only a second recording
+     * would end this one.
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @MainThread
+    @Override public boolean canPreviewBesideRecording(@NonNull CameraView.LensFacing other) {
+        ProcessCameraProvider provider = mCameraProvider;
+        Camera camera = mActiveCamera;
+        if (provider == null || camera == null || other == CameraView.LensFacing.EXTERNAL) {
+            return false;
+        }
+        try {
+            String mine = Camera2CameraInfo.from(camera.getCameraInfo()).getCameraId();
+            List<Map<String, Integer>> sets = new ArrayList<>();
+            for (List<CameraInfo> infos : provider.getAvailableConcurrentCameraInfos()) {
+                Map<String, Integer> set = new HashMap<>();
+                for (CameraInfo info : infos) {
+                    set.put(Camera2CameraInfo.from(info).getCameraId(), info.getLensFacing());
+                }
+                sets.add(set);
+            }
+            return holdsPair(sets, mine, other == CameraView.LensFacing.FRONT
+                    ? CameraSelector.LENS_FACING_FRONT : CameraSelector.LENS_FACING_BACK);
+        } catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "Unable to ask which cameras can stream together", error);
+            return false;
+        }
+    }
+
+    /**
+     * Whether one of the concurrent sets, each from camera2 id to CameraX lens facing, holds the
+     * camera {@code mine} and another facing {@code facing}.
+     */
+    @VisibleForTesting
+    static boolean holdsPair(@NonNull List<Map<String, Integer>> sets, @NonNull String mine,
+            int facing) {
+        for (Map<String, Integer> set : sets) {
+            Integer myFacing = set.get(mine);
+            if (myFacing == null || myFacing == facing) {
+                continue;
+            }
+            for (Map.Entry<String, Integer> camera : set.entrySet()) {
+                if (!camera.getKey().equals(mine) && camera.getValue() == facing) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     @SuppressLint("MissingPermission")
     @Override public void toggleCamera() {
         runOnMainThread(() -> {
@@ -1676,9 +1845,78 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
+    /**
+     * True where a persistent recording can move to the other built-in camera: both record SDR at
+     * the same size for the quality, nothing is drawn into the frames, and no lens, photo mode,
+     * time-lapse, slow motion or camera beside this one pins the bind. During a recording, only
+     * once it has started and until it is stopping, and for the quality and shape its Recorder
+     * was built for.
+     */
+    @Override
+    @MainThread
+    public boolean isLensSwitchWhileRecordingSupported() {
+        boolean recording = mVideoRecording != null && mRecordingQuality != null
+                && mRecordingAspectRatio != null;
+        return isLensSwitchWhileRecordingSupported(
+                recording ? mRecordingQuality : getQuality(),
+                recording ? mRecordingAspectRatio : getAspectRatio());
+    }
+
+    /**
+     * {@link #isLensSwitchWhileRecordingSupported()} for a Recorder built for this quality and
+     * shape. Both cameras' sizes are the ones {@link #getVideoSize} gives, so a 4:3 recording is
+     * compared at the 4:3 sizes CameraX binds, and a quality a camera lacks at the one its
+     * selector falls back to.
+     */
+    @MainThread
+    private boolean isLensSwitchWhileRecordingSupported(@NonNull CameraView.Quality quality,
+            @NonNull CameraView.AspectRatio aspectRatio) {
+        if (mCameraProvider == null || mActiveCamera == null || mBesideOthers
+                || getSlowMotionFrameRate() > 0 || getTimeLapseSpeed() > 1
+                || getLens() != null || isPhotoModeOn() || isDrawingFrames()
+                || mLensFacing == toCameraX(CameraView.LensFacing.EXTERNAL)
+                || (mVideoRecording != null && (!mPersistent || !mVideoStarted
+                || mState == State.STOPPING))) return false;
+        int opposite = mLensFacing == CameraSelector.LENS_FACING_BACK
+                ? CameraSelector.LENS_FACING_FRONT : CameraSelector.LENS_FACING_BACK;
+        try {
+            CameraInfo here = mActiveCamera.getCameraInfo();
+            CameraInfo there = mCameraProvider.getCameraInfo(selectorFor(opposite));
+            if (!DynamicRange.SDR.equals(recordingRange(here))
+                    || !DynamicRange.SDR.equals(recordingRange(there))) return false;
+            int ratio = recorderAspectRatio(aspectRatio);
+            Size size = videoSizeOn(here, quality, ratio);
+            return size != null && size.equals(videoSizeOn(there, quality, ratio));
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private void setLensFacingOnMainThread(int lensFacing) {
         if (!isLensAvailable(lensFacing)) return;
+        if (mVideoRecording != null && mPersistent && lensFacing != mLensFacing
+                && lensFacing != toCameraX(CameraView.LensFacing.EXTERNAL)
+                && isLensSwitchWhileRecordingSupported()) {
+            int old = mLensFacing;
+            mSwitchingRecordingLens = true;
+            try {
+                setRequestedLens(lensFacing);
+                if (!reconcileUseCases(false)) {
+                    setRequestedLens(old);
+                    mPendingLensFacing = lensFacing;
+                    if (!reconcileUseCases(false)) {
+                        stopRecordingOnMainThread();
+                        return;
+                    }
+                }
+                mState = State.RECORDING;
+                publishSnapshot();
+            } finally {
+                mSwitchingRecordingLens = false;
+            }
+            return;
+        }
         if (mVideoRecording != null) {
             mPendingLensFacing = lensFacing;
             Log.i(TAG, "Deferring CameraX lens switch until recording finalizes");
@@ -4299,6 +4537,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         } else {
             recorder = createRecorder(recorderAspectRatio(), cameraInfo);
             mVideoCapture = createVideoCapture(recorder, cameraInfo);
+            mRecordingQuality = getQuality();
+            mRecordingAspectRatio = getAspectRatio();
         }
         // The recording shares the preview's crop, which a 16:9 recording beside a 4:3 preview
         // narrows, so the preview is carried to the new crop rather than snapped to it.
@@ -4312,6 +4552,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     + " recording in its own shape");
             recorder = createRecorder(AspectRatio.RATIO_DEFAULT, cameraInfo);
             mVideoCapture = createVideoCapture(recorder, cameraInfo);
+            mRecordingAspectRatio = CameraView.AspectRatio.AUTO;
             bound = reconcileUseCases(false);
         }
         // GL has to run for a time-lapse, and a device that will not give us a context is found
@@ -4343,6 +4584,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                             getContext(), Manifest.permission.RECORD_AUDIO)) {
                 pending = pending.withAudioEnabled();
             }
+            // For the Recorder just built, which may be in CameraX's own shape rather than the
+            // one asked for.
+            mPersistent = slowMotion == null && isLensSwitchWhileRecordingSupported(
+                    mRecordingQuality, mRecordingAspectRatio);
+            if (mPersistent) pending = persistent(pending);
             mVideoFile = file;
             mVideoStarted = false;
             mState = State.RECORDING;
@@ -4475,6 +4721,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     @NonNull private static String describeFinalize(@NonNull VideoRecordEvent.Finalize event) {
         return String.format(Locale.US, "error=%d, stats=%s", event.getError(), event.getRecordingStats());
+    }
+
+    /** The recording, kept going when its VideoCapture is bound to another camera. */
+    @OptIn(markerClass = ExperimentalPersistentRecording.class)
+    @NonNull
+    private static PendingRecording persistent(@NonNull PendingRecording pending) {
+        return pending.asPersistentRecording();
     }
 
     @Override public void stopRecording() { runOnMainThread(this::stopRecordingOnMainThread); }
@@ -4767,6 +5020,121 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return DynamicRange.SDR;
     }
 
+    /**
+     * The size a recording's selector would settle on, as {@link #createRecorder} builds it: the
+     * first quality in its order that the camera records in the recording's dynamic range, no
+     * higher than FHD beside another camera. In 4:3, CameraX binds a 4:3 size of the camera's own
+     * whose height is in that quality's span, stepping down where the camera has none.
+     */
+    @Override
+    @MainThread
+    @Nullable
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    public Size getVideoSize(@NonNull CameraView.Quality quality) {
+        if (mActiveCamera == null) return null;
+        CameraInfo info = mActiveCamera.getCameraInfo();
+        if (Build.VERSION.SDK_INT >= 23 && getSlowMotionFrameRate() > 0) {
+            CameraXSlowMotion.Choice choice = CameraXSlowMotion.choose(
+                    slowMotionRanges(), getSlowMotionFrameRate(), quality);
+            return choice == null ? null : QualitySelector.getResolution(info, choice.mQuality);
+        }
+        return videoSizeOn(info, quality, recorderAspectRatio());
+    }
+
+    /**
+     * The size a Recorder built for a quality and shape settles on, on a camera: see
+     * {@link #getVideoSize}, which asks it of the active camera. A lens switch during a recording
+     * asks it of both cameras, since the recording keeps its Recorder.
+     *
+     * @param aspectRatio CameraX's name for the shape the Recorder is built in
+     */
+    @MainThread
+    @Nullable
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    private Size videoSizeOn(@NonNull CameraInfo info, @NonNull CameraView.Quality quality,
+            int aspectRatio) {
+        VideoCapabilities capabilities = Recorder.getVideoCapabilities(info);
+        DynamicRange range = getTimeLapseSpeed() > 1 ? DynamicRange.SDR : recordingRange(info);
+        List<Quality> supported = capabilities.getSupportedQualities(range);
+        List<Quality> order = selectorOrder(mBesideOthers
+                ? Collections.singletonList(Quality.FHD)
+                : videoQualityPriority(quality));
+        if (aspectRatio == AspectRatio.RATIO_4_3) {
+            StreamConfigurationMap map = Camera2CameraInfo.from(info).getCameraCharacteristic(
+                    CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            Size[] sizes = map == null ? null : map.getOutputSizes(SurfaceTexture.class);
+            for (Quality candidate : order) {
+                Size size = sizes == null || !supported.contains(candidate)
+                        ? null : largestFourByThree(sizes, candidate);
+                if (size != null) return size;
+            }
+            return null;
+        }
+        for (Quality candidate : order) {
+            if (supported.contains(candidate)) {
+                return QualitySelector.getResolution(info, candidate);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The qualities a selector from {@code priorities} tries, in order: those, then, as
+     * {@link FallbackStrategy#lowerQualityOrHigherThan} the last of them, each lower one and then
+     * each higher one.
+     */
+    @NonNull
+    @VisibleForTesting
+    static List<Quality> selectorOrder(@NonNull List<Quality> priorities) {
+        List<Quality> all =
+                Arrays.asList(Quality.UHD, Quality.QHD, Quality.FHD, Quality.HD, Quality.SD);
+        List<Quality> order = new ArrayList<>(priorities);
+        int lowest = all.indexOf(priorities.get(priorities.size() - 1));
+        for (int i = lowest + 1; i < all.size(); i++) {
+            if (!order.contains(all.get(i))) order.add(all.get(i));
+        }
+        for (int i = lowest - 1; i >= 0; i--) {
+            if (!order.contains(all.get(i))) order.add(all.get(i));
+        }
+        return order;
+    }
+
+    /**
+     * The camera's largest 4:3 size whose height is in a quality's span, as CameraX groups sizes
+     * by quality for each shape, or null where it has none.
+     */
+    @Nullable
+    private static Size largestFourByThree(@NonNull Size[] sizes, @NonNull Quality quality) {
+        int low;
+        int high;
+        if (quality == Quality.UHD) {
+            low = 2160;
+            high = 4319;
+        } else if (quality == Quality.QHD) {
+            low = 1440;
+            high = 2159;
+        } else if (quality == Quality.FHD) {
+            low = 1080;
+            high = 1439;
+        } else if (quality == Quality.HD) {
+            low = 720;
+            high = 1079;
+        } else {
+            low = 241;
+            high = 719;
+        }
+        Size best = null;
+        for (Size size : sizes) {
+            int longSide = Math.max(size.getWidth(), size.getHeight());
+            int shortSide = Math.min(size.getWidth(), size.getHeight());
+            if (shortSide < low || shortSide > high || longSide * 3 != shortSide * 4) continue;
+            if (best == null || longSide * shortSide > best.getWidth() * best.getHeight()) {
+                best = size;
+            }
+        }
+        return best;
+    }
+
     @NonNull private QualitySelector createQualitySelector() {
         List<Quality> priorities = videoQualityPriority(getQuality());
         Quality lowestPreference = priorities.get(priorities.size() - 1);
@@ -4811,7 +5179,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mState = State.WAITING_FOR_PROVIDER;
             return false;
         }
-        if (mVideoRecording != null) return true;
+        if (mVideoRecording != null && !mSwitchingRecordingLens) return true;
         // Before anything is let go, so a view that waits keeps streaming what it has.
         if (isHeldByRecordingBeside()) return holdBind(reportFailure);
         mBindHeld = false;
@@ -5451,11 +5819,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     /**
      * The effects to bind with, bringing them up or letting them go so that they match.
      *
-     * <p>Outside a time-lapse that is the caller's effect, if any. A time-lapse needs an effect on
+     * <p>Outside a recording that is the caller's effect, if any. A time-lapse needs an effect on
      * the recording alone, so that the preview keeps every frame while the recording keeps one in
      * many. With the caller's effect running, the recording is drawn on its thread and through its
      * renderer, and the caller's effect covers the preview alone; without it, the recording gets a
-     * render thread of its own with nothing to draw but the camera frame.</p>
+     * render thread of its own with nothing to draw but the camera frame. Any other recording
+     * through the caller's effect is drawn the same way: see
+     * {@link #drawsRecordingFromItsOwnStream}.</p>
      *
      * <p>Any other recording CameraX would draw through its own processor is drawn through a
      * render thread of ours instead: see {@link #routesRecordingThroughHost}.</p>
@@ -5464,9 +5834,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         CameraEffect pipeline = reconcileFrameEffect(drawing);
         TimeLapse timeLapse = mTimeLapse;
         if (!recordsTimeLapse() || timeLapse == null) {
-            releaseTimeLapseEffect();
-            if (pipeline != null) {
+            releaseTimeLapseHost();
+            FrameEffect pipelineEffect = pipeline != null ? mFrameEffect : null;
+            if (pipelineEffect != null) {
                 releaseRecordingHost();
+                if (drawsRecordingFromItsOwnStream()) {
+                    return Arrays.asList(pipelineEffect.forPreview(),
+                            pipelineEffect.startRecordingStream(null));
+                }
+                pipelineEffect.stopRecordingStream();
                 return Collections.singletonList(pipeline);
             }
             FrameEffect host = routesRecordingThroughHost() ? ensureRecordingHost() : null;
@@ -5481,13 +5857,48 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (pipelineEffect != null) {
             releaseTimeLapseHost();
             return Arrays.asList(pipelineEffect.forPreview(),
-                    pipelineEffect.startTimeLapse(timeLapse));
+                    pipelineEffect.startRecordingStream(timeLapse));
         }
         FrameEffect host = ensureTimeLapseHost();
         if (host == null) {
             return Collections.emptyList();
         }
-        return Collections.singletonList(host.startTimeLapse(timeLapse));
+        return Collections.singletonList(host.startRecordingStream(timeLapse));
+    }
+
+    /**
+     * Whether the recording being bound is drawn through the caller's renderer from a stream of
+     * its own, beside the caller's effect on the preview, rather than through one effect on both.
+     *
+     * <p>CameraX shares one stream between the use cases one effect covers, and copies the effect's
+     * output into each of them through a processor of its own. For a recording that processor
+     * writes the encoder, and it closes the encoder's surface on its GL thread, which can stick
+     * for good. The encoder and the microphone are then never let go, and later recordings in the
+     * process get no sound or fail (#521, #635). Drawn from a stream of its own, the recording is
+     * written by our processor, whose outputs are closed from the main thread. The renderer draws
+     * the recording's frames as it draws the preview's, as it draws each output on the other
+     * backends.</p>
+     *
+     * <p>An HDR recording stays on the shared output, which the caller's effect draws in HLG where
+     * a stream of its own is drawn in SDR. So does one beside another camera, which binds the way
+     * it always has.</p>
+     */
+    @MainThread
+    private boolean drawsRecordingFromItsOwnStream() {
+        VideoCapture<Recorder> videoCapture = mVideoCapture;
+        return videoCapture != null && drawsRecordingFromItsOwnStream(mBesideOthers,
+                videoCapture.getDynamicRange().getEncoding() == DynamicRange.ENCODING_SDR);
+    }
+
+    /**
+     * {@link #drawsRecordingFromItsOwnStream()}, from what it rests on.
+     *
+     * @param besideOthers whether the camera is bound beside another one
+     * @param sdr whether the recording is made in SDR
+     */
+    @VisibleForTesting
+    static boolean drawsRecordingFromItsOwnStream(boolean besideOthers, boolean sdr) {
+        return !besideOthers && sdr;
     }
 
     /**
@@ -5507,11 +5918,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return mTimeLapseHost;
     }
 
-    /** Lets go of whatever is drawing a time-lapse, once the recording no longer needs it. */
-    private void releaseTimeLapseEffect() {
+    /** Lets go of whatever draws a recording from a stream of its own, once none is bound. */
+    private void releaseRecordingStreams() {
         FrameEffect effect = mFrameEffect;
         if (effect != null) {
-            effect.stopTimeLapse();
+            effect.stopRecordingStream();
         }
         releaseTimeLapseHost();
     }
@@ -7040,6 +7451,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mObservedCameraState = null;
         mCameraStateObserver = null;
         cancelRecoveryDeadline();
+        cancelBusyDeadline();
         mActiveCamera = null;
         mPreview = null;
         mImageCapture = null;
@@ -7064,7 +7476,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         // GL context does not survive the camera being let go: a renderer kept running against no
         // camera holds a thread and a context for as long as the view exists.
         mTimeLapse = null;
-        releaseTimeLapseEffect();
+        releaseRecordingStreams();
         releaseRecordingHost();
         releaseFrameEffect();
         mShownPreviewResolution = null;

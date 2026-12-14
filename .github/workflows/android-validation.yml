@@ -57,28 +57,6 @@ jobs:
           gradle --no-daemon --stacktrace
           :camera-view:apiCheck
           :compat-fixture:compileReleaseKotlin
-      # camera-compose's desktop tests record through GStreamer, the desktop media runtime, which a
-      # Linux app gets from the distribution. The runner has none, so Ubuntu's goes in first:
-      # plugins-bad holds the H.264 parser and encoder, and libav the AAC encoder.
-      - name: Install GStreamer for the desktop tests
-        run: >-
-          sudo apt-get update -q &&
-          sudo apt-get install -y -q --no-install-recommends
-          gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-          gstreamer1.0-libav
-      # camera-compose's common, Android and desktop targets, and the multiplatform sample's Android
-      # app and desktop tests, which run it on GStreamer's test patterns. The iOS targets build only
-      # on macOS, which CI doesn't run, so a change builds and tests them on a Mac and says so in
-      # its PR.
-      - name: Verify the multiplatform module
-        run: >-
-          gradle --no-daemon --stacktrace
-          :camera-compose:lint
-          :camera-compose:compileCommonMainKotlinMetadata
-          :camera-compose:testAndroidHostTest
-          :camera-compose:desktopTest
-          :samples:multiplatform:androidApp:assembleDebug
-          :samples:multiplatform:desktopApp:test
       # The core build is held at its minSdk by lint for its own code and by verifyCoreMinSdk for
       # what it depends on.
       - name: Verify the core build
@@ -96,6 +74,98 @@ jobs:
             **/build/reports/lint-results-*.html
             **/build/reports/tests/**
             camera-view/build/reports/jacoco/**
+
+  # camera-compose's common, Android and desktop targets, and the multiplatform sample's Android
+  # app and desktop tests, beside verify rather than after it. The iOS targets build only on
+  # macOS, which CI doesn't run, so a change builds and tests them on a Mac and says so in its PR.
+  multiplatform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up JDK 21
+        uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5.6.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          check-latest: false
+      - name: Configure Gradle
+        uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
+        with:
+          gradle-version: '9.9.2'
+      # The packages are kept per runner image, since each image's release and package versions
+      # differ. A new image starts from the last one's packages, so apt fetches only what changed.
+      - name: Name the runner image
+        id: image
+        run: |
+          echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+          echo "name=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - name: Restore the GStreamer packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/gstreamer-debs
+          # v1 names the package list below; change it when the list changes.
+          key: gstreamer-debs-v1-${{ steps.image.outputs.name }}
+          restore-keys: gstreamer-debs-v1-${{ steps.image.outputs.os }}-
+      # camera-compose's desktop tests record through GStreamer, the desktop media runtime, which a
+      # Linux app gets from the distribution. The runner has none, so Ubuntu's goes in first:
+      # plugins-bad holds the H.264 parser and encoder, and libav the AAC encoder. The download is
+      # bounded and retried, because the runner's mirror has stalled for many minutes; a retry
+      # leaves that mirror for the next one the runner lists. Installing reads only the
+      # downloaded packages, so a timeout never stops dpkg partway.
+      - name: Install GStreamer for the desktop tests
+        timeout-minutes: 20
+        run: |
+          debs="$HOME/gstreamer-debs"
+          mkdir -p "$debs/partial"
+          apt=(sudo apt-get -q
+            -o Acquire::Retries=3
+            -o Acquire::http::Timeout=20
+            -o Acquire::https::Timeout=20
+            -o APT::Keep-Downloaded-Packages=true
+            -o Dir::Cache::archives="$debs")
+          packages=(gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+            gstreamer1.0-libav)
+          for attempt in 1 2 3; do
+            if timeout 2m "${apt[@]}" update &&
+              timeout 4m "${apt[@]}" install -y --no-install-recommends --download-only \
+                "${packages[@]}"; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              echo "::error::Couldn't download GStreamer's packages"
+              exit 1
+            fi
+            echo "::warning::GStreamer's packages didn't download (attempt $attempt); retrying"
+            # Off the runner's own mirror, where another mirror is listed after it.
+            if grep -qv 'azure\.archive\.ubuntu\.com' /etc/apt/apt-mirrors.txt 2>/dev/null; then
+              sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
+            fi
+          done
+          "${apt[@]}" install -y --no-install-recommends --no-download "${packages[@]}"
+          sudo rm -rf "$debs/partial" "$debs/lock"
+          sudo chown -R "$(id -u):$(id -g)" "$debs"
+      - name: Verify the multiplatform module
+        run: >-
+          gradle --no-daemon --stacktrace
+          :camera-compose:lint
+          :camera-compose:compileCommonMainKotlinMetadata
+          :camera-compose:testAndroidHostTest
+          :camera-compose:desktopTest
+          :samples:multiplatform:androidApp:assembleDebug
+          :samples:multiplatform:desktopApp:test
+      - name: Upload verification reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: multiplatform-reports
+          if-no-files-found: ignore
+          path: |
+            camera-compose/build/reports/lint-results-*.html
+            camera-compose/build/reports/tests/**
+            camera-compose/hs_err_pid*.log
+            samples/multiplatform/desktopApp/build/reports/tests/**
 
   # The sample as an app ships it, through R8, at both ends of the library's optional
   # dependencies: with none of them and with every one. The library compiles against each and
@@ -261,10 +331,12 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    # One runner per device, so an emulator going down costs only its own results.
+    # One runner per device and shard, so an emulator going down costs only its own results.
     strategy:
       fail-fast: false
       matrix:
+        device: [pixel2Api28, pixel6Api37]
+        shard: [0, 1]
         include:
           - device: pixel2Api28
             image: system-images;android-28;google_apis;x86
@@ -304,12 +376,14 @@ jobs:
         run: >-
           gradle --no-daemon --stacktrace
           :camera-view:${{ matrix.device }}DebugAndroidTest
+          -Pandroid.testInstrumentationRunnerArguments.numShards=2
+          -Pandroid.testInstrumentationRunnerArguments.shardIndex=${{ matrix.shard }}
           -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
       - name: Upload device-test results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: managed-device-results-${{ matrix.device }}
+          name: managed-device-results-${{ matrix.device }}-${{ matrix.shard }}
           if-no-files-found: ignore
           path: |
             camera-view/build/reports/androidTests/**

@@ -1,6 +1,7 @@
 package com.xlythe.camera.compose.desktop
 
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -12,12 +13,14 @@ import androidx.compose.ui.unit.Density
 import com.xlythe.camera.compose.CameraFacing
 import com.xlythe.camera.compose.CameraSession
 import com.xlythe.camera.compose.CameraSessionState
+import com.xlythe.camera.compose.LocalCameraProvider
 import com.xlythe.camera.compose.Viewfinder
+import com.xlythe.camera.compose.media.DesktopOs
+import com.xlythe.camera.compose.media.MediaRuntime
 import com.xlythe.camera.compose.rememberCameraSession
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.skia.Image
 import java.util.concurrent.TimeUnit
-import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -28,14 +31,13 @@ import kotlin.test.fail
 
 /**
  * [rememberCameraSession] with no provider given, as an app calls it: the session runs on the
- * desktop provider over this machine's GStreamer, with test patterns standing in for cameras
- * where a test names them. No camera is opened.
+ * desktop provider over this machine's GStreamer device monitor, which lists only the machine's
+ * own cameras. A test pattern reaches a session only through the internal provider seam. No
+ * camera is opened.
  */
 class PlatformCameraProviderDesktopTest {
-    @AfterTest
-    fun clearPatterns() {
-        System.clearProperty(PatternDevices.PROPERTY)
-    }
+    /** The runtime. */
+    private val runtime = MediaRuntime.get()
 
     @Test
     fun aRememberedSessionRunsOnTheDesktopProviderAndKeepsIt() {
@@ -63,29 +65,65 @@ class PlatformCameraProviderDesktopTest {
     }
 
     @Test
-    fun aTestPatternStreamsThroughARememberedSessionIntoTheViewfinder() {
-        System.setProperty(PatternDevices.PROPERTY, "smpte")
+    fun theDesktopProviderListsOnlyTheMachinesOwnCameras() {
+        var session: CameraSession? = null
+        val scene = ImageComposeScene(64, 64, Density(1f)) {
+            val remembered = rememberCameraSession()
+            SideEffect { session = remembered }
+        }
+        val os = runtime.platform.os
+        val system = DesktopSystem.of(os)
+        // A monitor of the test's own, made as the provider makes its.
+        val monitor = GstDeviceSource(
+            runtime, polling = os == DesktopOs.MACOS, facingOf = system::facing)
+        try {
+            scene.render()
+            val remembered = assertNotNull(session)
+            val provider = assertIs<DesktopCameraProvider>(remembered.provider)
+            // Every camera it lists is a device the OS's device monitor reports.
+            assertIs<GstDeviceSource>(provider.devices)
+
+            val machines = CameraSelection.select(os, system.sandboxed, monitor.records.value)
+                .map { it.info }
+            awaitTrue { remembered.cameras.value == machines }
+            println("$os: rememberCameraSession() lists ${remembered.cameras.value.size} cameras " +
+                "${remembered.cameras.value.map { it.name }}, the device monitor " +
+                "${monitor.records.value.size} video sources")
+            System.getProperty(EXPECTED_CAMERAS)?.toInt()?.let {
+                assertEquals(it, remembered.cameras.value.size, "${remembered.cameras.value}")
+            }
+        } finally {
+            monitor.close()
+            scene.close()
+        }
+    }
+
+    @Test
+    fun aTestPatternReachesARememberedSessionOnlyThroughTheProviderSeam() {
+        val os = runtime.platform.os
+        val record = TestPatternDevices.record(
+            os, 1, TestPatternDevices.rawCaps(1280 to 720, format = "BGRA"),
+            facing = CameraFacing.FRONT)
+        // SMPTE bars: white at the left of the frame, blue at the right.
+        val devices = TestPatternDevices(runtime, mapOf(record to "videotestsrc is-live=true pattern=smpte"))
+        val patterns = DesktopCameraProvider(GrantedSystem(os), devices, GstStreamFactory(runtime, devices))
         var session: CameraSession? = null
         // The frame's shape, 16:9, so none of it is cropped.
         val scene = ImageComposeScene(320, 180, Density(1f)) {
-            val remembered = rememberCameraSession()
-            SideEffect { session = remembered }
-            Viewfinder(remembered, Modifier.fillMaxSize())
+            CompositionLocalProvider(LocalCameraProvider provides patterns) {
+                val remembered = rememberCameraSession()
+                SideEffect { session = remembered }
+                Viewfinder(remembered, Modifier.fillMaxSize())
+            }
         }
         try {
             scene.render()
             val remembered = assertNotNull(session)
-            // The pattern in place of the machine's cameras, which aren't listed.
+            assertSame(patterns, remembered.provider)
             val camera = remembered.cameras.value.single()
-            assertEquals("Test pattern (smpte)", camera.name)
-            assertEquals(CameraFacing.FRONT, camera.facing)
+            assertIs<CameraSessionState.Open>(runBlocking { remembered.open(camera.id) })
 
-            val opened = runBlocking { remembered.open(camera.id) }
-            assertIs<CameraSessionState.Open>(opened)
-            assertEquals(1920, opened.format.resolution.width)
-
-            // SMPTE bars: white at the left of the frame and blue at the right, mirrored for a
-            // camera facing the user.
+            // Mirrored, for a camera facing the user.
             val shown = renderUntil(scene) { it.pixel(10, 60) != 0 }
             val left = shown.pixel(10, 60)
             val right = shown.pixel(310, 60)
@@ -94,9 +132,19 @@ class PlatformCameraProviderDesktopTest {
             assertTrue(isWhite(right), "right ${argb(right)}")
         } finally {
             scene.close()
+            patterns.close()
         }
         // The call has left, and the session with it.
         assertIs<CameraSessionState.Closed>(assertNotNull(session).state.value)
+    }
+
+    /** Waits up to 10 seconds for [condition]. */
+    private fun awaitTrue(condition: () -> Boolean) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (!condition()) {
+            if (System.nanoTime() > deadline) fail("Timed out")
+            Thread.sleep(20)
+        }
     }
 
     /** Renders [scene] until [done] says what it drew is ready, and returns that image. */
@@ -113,6 +161,9 @@ class PlatformCameraProviderDesktopTest {
     }
 
     private companion object {
+        /** How many cameras a machine expects to list, where its run names it. */
+        const val EXPECTED_CAMERAS = "cameraview.desktop.expectedCameras"
+
         /** Whether ARGB [color] is SMPTE's white bar, 75% or full. */
         fun isWhite(color: Int): Boolean =
             listOf(16, 8, 0).all { (color ushr it and 0xff) > 0xb0 } && color ushr 24 == 0xff

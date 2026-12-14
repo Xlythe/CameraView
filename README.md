@@ -650,6 +650,14 @@ val settings = rememberCameraSettings {
 ```
 `CameraState.supportedVideoFrameRates` and `supportedVideoCodecs` say what the camera offers.
 
+getVideoSize says what each quality records at on the open camera, so a quality picker can name
+it (4K, 1080p) and show one chip for qualities that give the same size. Its width is the longer
+side; ask again after a lens switch or a new aspect ratio.
+```java
+Size high = mCameraView.getVideoSize(CameraView.Quality.HIGH); // 1920x1080, or null if closed
+```
+In Compose, `controller.getVideoSize(Quality.HIGH)`.
+
 ### Sound
 Recordings take their sound from the microphone facing the camera unless you pick another input:
 getAudioInputs lists the built-in microphones and whatever is plugged in or paired, such as a USB
@@ -710,6 +718,13 @@ Toggles between the various cameras on the device (typically the front and back 
 ```java
 mCameraView.toggleCamera();
 ```
+During a recording, a switch carries the recording on into the same file where
+isLensSwitchWhileRecordingSupported says so; elsewhere it waits for the recording to end, and the
+recording is never cut for it.
+```java
+mFlipButton.setEnabled(!mCameraView.isRecording()
+        || mCameraView.isLensSwitchWhileRecordingSupported());
+```
 Picks a camera plugged into the device, such as a USB webcam, where the device offers one to
 apps. hasCamera says whether one is plugged in now. One unplugged while in use gives way to the
 back camera, and the camera goes back to it when it is plugged in again.
@@ -725,11 +740,27 @@ it before the first starts recording.
 frontCameraView.setVisibility(
         mCameraView.canStreamWith(CameraView.LensFacing.FRONT) ? View.VISIBLE : View.GONE);
 ```
+Draws the other view's camera into a corner of this one's frames, so a recording holds both
+cameras picture in picture. Bounds are fractions of the upright frame from its top left. Set it
+while both are open and before recording; null for both takes it off.
+```java
+if (mCameraView.isRecordingInsetSupported(frontCameraView)) {
+  mCameraView.setRecordingInset(frontCameraView, new RectF(0.65f, 0.05f, 0.95f, 0.35f));
+}
+```
 Reports when the camera opens and closes, and when a camera is plugged in or out. CameraFragment
 already implements this.
 ```java
 mCameraView.setOnCameraStateChangedListener(listener);
 ```
+onPreviewStarted says the preview's first frame is on screen, after each open and lens switch.
+onCameraError says the camera failed and the library stopped trying, with the CameraError a
+capture would get, such as CameraBusy while another app holds the camera.
+```java
+@Override public void onPreviewStarted() { mSpinner.setVisibility(View.GONE); }
+@Override public void onCameraError(CameraError error) { showRetry(error); }
+```
+In Compose, pass onPreviewStarted and onCameraError to Camera.
 
 ### Aspect ratio
 setAspectRatio(AspectRatio) sets the shape of pictures and recordings, apart from the preview,

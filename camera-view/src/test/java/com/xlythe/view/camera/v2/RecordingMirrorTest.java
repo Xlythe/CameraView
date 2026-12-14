@@ -35,15 +35,14 @@ import java.lang.reflect.Field;
 @Config(sdk = {29, 37}, shadows = {ShadowCallbackCameraCaptureSession.class},
         qualifiers = "w360dp-h800dp-xxxhdpi")
 public class RecordingMirrorTest {
-    /** The name Camera2Module gives the render thread a recording has to itself. */
-    private static final String RECORDING_RENDERER = "CameraViewCamera2Recorder";
-
-    /** How long a stopped render thread is given to finish, since it quits rather than dies. */
-    private static final long THREAD_EXIT_MILLIS = 2_000;
-
+    /** The view the module draws into. */
     private FakeCamera2.TestCameraView cameraView;
+    /** The Camera2 module under test. */
     private Camera2Module module;
+    /** The file the recordings write. */
     private File output;
+    /** The recordings' own render threads this test starts, apart from earlier tests' ones. */
+    private final RecordingRenderers renderers = new RecordingRenderers();
 
     @Before
     public void setUp() {
@@ -55,10 +54,11 @@ public class RecordingMirrorTest {
     }
 
     @After
-    public void tearDown() {
+    public void tearDown() throws Exception {
         module.close();
         FakeCamera2.idleMainLooper();
         cameraView.release();
+        assertFalse("a recording's renderer outlives the test", renderers.awaitGone());
         if (output.exists() && !output.delete()) {
             output.deleteOnExit();
         }
@@ -104,7 +104,7 @@ public class RecordingMirrorTest {
 
         assertTrue("the recording should have started", module.isRecording());
         assertEquals(RecordingPath.CAMERA, recordingSession().getRecordingPath());
-        assertFalse("a back recording should not start a renderer", recordingRendererIsRunning());
+        assertFalse("a back recording should not start a renderer", renderers.isRunning());
         assertFalse(module.isFrontVideoMirrored());
     }
 
@@ -125,13 +125,13 @@ public class RecordingMirrorTest {
         assertTrue("the recording should have started", module.isRecording());
         assertEquals(RecordingPath.RECORDING_RENDERER, recordingSession().getRecordingPath());
         assertTrue("a front recording should be drawn by its own renderer",
-                recordingRendererIsRunning());
+                renderers.isRunning());
         assertTrue(module.isFrontVideoMirrored());
 
         module.stopRecording();
         FakeCamera2.idleMainLooper();
 
-        assertFalse("the renderer should go with the recording", awaitRecordingRendererGone());
+        assertFalse("the renderer should go with the recording", renderers.awaitGone());
         assertTrue("the answer has to outlive the recording, for the confirmation",
                 module.isFrontVideoMirrored());
         assertTrue("a recording that ran through GL leaves effects on offer",
@@ -170,23 +170,5 @@ public class RecordingMirrorTest {
         } catch (ReflectiveOperationException error) {
             throw new AssertionError(error);
         }
-    }
-
-    private static boolean recordingRendererIsRunning() {
-        for (Thread thread : Thread.getAllStackTraces().keySet()) {
-            if (RECORDING_RENDERER.equals(thread.getName()) && thread.isAlive()) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** @return whether the renderer is still running once it has had time to finish */
-    private static boolean awaitRecordingRendererGone() throws InterruptedException {
-        long deadline = System.currentTimeMillis() + THREAD_EXIT_MILLIS;
-        while (recordingRendererIsRunning() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(20);
-        }
-        return recordingRendererIsRunning();
     }
 }

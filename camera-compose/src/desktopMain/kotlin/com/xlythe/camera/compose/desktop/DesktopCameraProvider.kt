@@ -41,7 +41,7 @@ internal class DesktopCameraProvider(
     /** What the OS says outside GStreamer. */
     private val system: DesktopSystem,
     /** The video sources the OS lists. */
-    private val devices: DeviceSource,
+    internal val devices: DeviceSource,
     /** Starts each open camera's stream. */
     private val streams: StreamFactory,
     /** How often the permissions are read again, since no OS says when they change. */
