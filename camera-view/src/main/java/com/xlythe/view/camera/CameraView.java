@@ -789,7 +789,8 @@ public class CameraView extends FrameLayout {
      * shape the quality allows, on every backend.</p>
      *
      * <p>{@link #RATIO_1_1} takes a picture at 4:3 and crops it to its centre square, on every
-     * backend. A recording is taken at 4:3: no backend can crop one without drawing every frame.
+     * backend, HEIF included. A recording is taken at 4:3: no backend can crop one without
+     * drawing every frame.
      * An Ultra HDR picture or a motion photo also keeps 4:3, since a crop would lose its gain map
      * or its clip, and so does the DNG of a RAW picture.</p>
      */
