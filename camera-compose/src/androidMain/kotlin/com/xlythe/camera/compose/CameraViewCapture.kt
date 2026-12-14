@@ -48,6 +48,14 @@ internal class CameraViewCapture(
      */
     private val main = Handler(Looper.getMainLooper())
 
+    /**
+     * A recording given up whose file camera-view may still be finishing, which the camera can
+     * take nothing else beside until it has. Set on any thread as it's given up, and cleared on
+     * the main thread.
+     */
+    @Volatile
+    private var finishing: Recording? = null
+
     override val pictureType: MimeType
         get() = MimeType.JPEG
 
@@ -57,6 +65,7 @@ internal class CameraViewCapture(
     override suspend fun takePicture(path: String, options: PictureOptions): MediaOrientation {
         val file = File(path)
         val result = withContext(Dispatchers.Main.immediate) {
+            awaitFinishing()
             requireOpen()
             if (view.isRecording) {
                 // A picture beside a recording is a still of it, in the recording's settings,
@@ -85,6 +94,7 @@ internal class CameraViewCapture(
 
     override fun takeBurst(directory: String, count: Int, options: PictureOptions): Flow<BurstPicture> =
         callbackFlow {
+            awaitFinishing()
             requireOpen()
             // camera-view never fires the flash in a burst, so automatic flash takes each picture
             // without, and a flash that must fire can't.
@@ -125,6 +135,7 @@ internal class CameraViewCapture(
 
     override suspend fun startRecording(path: String, options: RecordingOptions): PlatformRecording {
         val recording = withContext(Dispatchers.Main.immediate) {
+            awaitFinishing()
             requireOpen()
             setQuality(options.quality)
             view.maxVideoDuration =
@@ -145,6 +156,18 @@ internal class CameraViewCapture(
         // its recorder takes frames.
         recording.awaitStart()
         return recording
+    }
+
+    /**
+     * Waits, on the main thread, for a recording given up to finish: the session counts it ended
+     * once it's given up, but camera-view refuses another recording until its file is finished.
+     */
+    private suspend fun awaitFinishing() {
+        while (true) {
+            val recording = finishing ?: return
+            recording.awaitEnd()
+            if (finishing === recording) finishing = null
+        }
     }
 
     /** Throws [CaptureFailure.CameraClosed] unless the camera is open and this open's. */
@@ -216,6 +239,11 @@ internal class CameraViewCapture(
             this.result.complete(result)
         }
 
+        /** Waits for camera-view to say how it ended, without giving it up. */
+        suspend fun awaitEnd() {
+            result.join()
+        }
+
         /** Records that the recorder takes frames. */
         fun started() {
             start.complete(Unit)
@@ -267,6 +295,8 @@ internal class CameraViewCapture(
         /** Gives the recording up: stops it, and deletes what it wrote as that lands. */
         private fun abandon() {
             abandoned = true
+            // Before the session lets the next capture ask for the camera.
+            if (!result.isCompleted) finishing = this
             stop()
         }
 
