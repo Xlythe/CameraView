@@ -929,7 +929,7 @@ public final class FrameRenderThread {
             GLES20.glClearColor(0f, 0f, 0f, 1f);
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
             int[] viewport = GlMath.viewport(still.mScaleType, still.mSize, still.mSize);
-            FrameRenderer renderer = mRenderer;
+            FrameRenderer renderer = mRenderer instanceof RecordingInset ? null : mRenderer;
             // Only the still input's own frame can be an HLG still. A still drawn from the next
             // frame of the camera's input, as in AR, is drawn as that frame is.
             int hlgStill = Build.VERSION.SDK_INT >= 34 && textureName == mStillTextureName
