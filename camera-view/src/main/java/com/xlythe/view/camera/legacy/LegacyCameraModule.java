@@ -1729,7 +1729,10 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
-     * Moves the preview to a recording's size on a camera with no video stream of its own.
+     * Moves the preview to a recording's size on a camera with no video stream of its own, where
+     * the camera writes into the recorder itself: below API 21, where GL won't run, or for a back
+     * camera whose recording has the view's shape. A recording drawn through GL takes the
+     * preview's frames as they are, so the preview stays.
      *
      * <p>A camera that lists no video sizes records its preview frames, so MediaRecorder sets
      * the preview to the recording's size. It does that with the preview running, which the old
