@@ -1,0 +1,195 @@
+package com.xlythe.camera.compose.desktop
+
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ImageComposeScene
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Density
+import com.xlythe.camera.compose.CameraFacing
+import com.xlythe.camera.compose.CameraSession
+import com.xlythe.camera.compose.CameraSessionState
+import com.xlythe.camera.compose.Capability
+import com.xlythe.camera.compose.MediaDestination
+import com.xlythe.camera.compose.MediaIo
+import com.xlythe.camera.compose.MediaOrientation
+import com.xlythe.camera.compose.RecordingOptions
+import com.xlythe.camera.compose.Viewfinder
+import com.xlythe.camera.compose.media.AudioInput
+import com.xlythe.camera.compose.media.MediaRuntime
+import com.xlythe.camera.compose.media.Mp4Reader
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import okio.Path.Companion.toOkioPath
+import org.jetbrains.skia.Image
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.TimeUnit
+import javax.imageio.ImageIO
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
+import kotlin.test.fail
+
+/**
+ * The desktop's own side of the shared commands, through the real session and a viewfinder
+ * composed over it: what an open camera says it captures, and pictures and recordings that keep
+ * to what the viewfinder shows, mirrored as it mirrors and cut to what it shows. The cameras are
+ * GStreamer's SMPTE bars and the microphone a test tone, so nothing opens a camera or microphone.
+ */
+class DesktopCaptureSessionTest {
+    /** The runtime. */
+    private val runtime = MediaRuntime.get()
+
+    /** Each camera's capabilities say what it captures, sound only where there's a microphone. */
+    @Test
+    fun anOpenCameraSaysWhatItCaptures() = runBlocking {
+        for (microphone in listOf(TONE, null)) {
+            withCamera(CameraFacing.EXTERNAL, microphone) { _, open, _ ->
+                with(open.capabilities) {
+                    for (capability in listOf(photo, video, snapshot, pause, burst)) {
+                        assertEquals(Capability.Supported(Unit), capability)
+                    }
+                    assertEquals(
+                        if (microphone == null) Capability.Unsupported else Capability.Supported(Unit),
+                        audio)
+                    // No desktop camera API drives a flash.
+                    assertEquals(Capability.Unsupported, flash)
+                }
+            }
+        }
+    }
+
+    /** A camera with no capture wired in says it isn't built, rather than failing at the first. */
+    @Test
+    fun aCameraWithoutCaptureSaysItIsNotBuilt() = runBlocking {
+        val record = TestPatternDevices.record(
+            runtime.platform.os, 1, TestPatternDevices.rawCaps(640 to 480, format = "BGRA"))
+        val devices = TestPatternDevices(runtime, mapOf(record to "videotestsrc is-live=true"))
+        val provider = DesktopCameraProvider(
+            GrantedSystem(runtime.platform.os), devices, GstStreamFactory(runtime, devices))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val session = CameraSession(provider, scope)
+        try {
+            val open = assertIs<CameraSessionState.Open>(
+                session.open(provider.cameras.value.single().id))
+            assertEquals(Capability.NotImplemented, open.capabilities.photo)
+            assertEquals(Capability.NotImplemented, open.capabilities.video)
+        } finally {
+            session.close()
+            scope.cancel()
+            provider.close()
+        }
+    }
+
+    /**
+     * A picture is what a square viewfinder shows of the bars: their middle, cut square, and for a
+     * front camera mirrored as the viewfinder mirrors them, the pixels turned rather than tagged.
+     */
+    @Test
+    fun aPictureKeepsToWhatTheViewfinderShows() = runBlocking {
+        for (facing in listOf(CameraFacing.EXTERNAL, CameraFacing.FRONT)) {
+            withCamera(facing, TONE) { session, _, folder ->
+                val path = folder.resolve("picture.jpg").toString()
+                val media = session.takePicture(MediaDestination.File(path))
+
+                assertEquals(MediaOrientation.NORMAL, media.orientation)
+                val image = ImageIO.read(File(path))
+                assertEquals(480 to 480, image.width to image.height, "$facing: the middle square")
+                val left = image.getRGB(2, 60)
+                val right = image.getRGB(477, 60)
+                val mirrored = facing == CameraFacing.FRONT
+                assertTrue(if (mirrored) isBlue(left) else isWhite(left), "$facing left ${argb(left)}")
+                assertTrue(if (mirrored) isWhite(right) else isBlue(right), "$facing right ${argb(right)}")
+            }
+        }
+    }
+
+    /** A recording is what a square viewfinder shows too, with the sound beside it. */
+    @Test
+    fun aRecordingKeepsToWhatTheViewfinderShows() = runBlocking {
+        withCamera(CameraFacing.FRONT, TONE) { session, _, folder ->
+            val path = folder.resolve("recording.mp4").toString()
+            val recording = session.startRecording(
+                MediaDestination.File(path), RecordingOptions(audio = true))
+            delay(1_000)
+            recording.stop()
+
+            val tracks = Mp4Reader(File(path)).tracks
+            val video = tracks.single { it.handler == "vide" }
+            assertEquals(480 to 480, video.width to video.height)
+            assertTrue(video.decodeTimes.size >= 20, "${video.decodeTimes.size} frames in a second")
+            assertEquals("mp4a", tracks.single { it.handler == "soun" }.codec)
+        }
+    }
+
+    /**
+     * Opens a SMPTE-bar camera facing [facing] on a session in a square viewfinder, with
+     * [microphone] for sound, and runs [test] once the viewfinder shows it.
+     */
+    private suspend fun withCamera(
+        facing: CameraFacing,
+        microphone: AudioInput?,
+        test: suspend (CameraSession, CameraSessionState.Open, Path) -> Unit,
+    ) {
+        val folder = Files.createTempDirectory("capture")
+        val os = runtime.platform.os
+        val record = TestPatternDevices.record(
+            os, 1, TestPatternDevices.rawCaps(640 to 480, format = "BGRA"), facing = facing)
+        // SMPTE bars: white at the left of the frame, blue at the right.
+        val devices =
+            TestPatternDevices(runtime, mapOf(record to "videotestsrc is-live=true pattern=smpte"))
+        val io = MediaIo(temporaryDirectory = folder.toOkioPath())
+        val provider = DesktopCameraProvider(
+            GrantedSystem(os), devices, GstStreamFactory(runtime, devices),
+            captures = { preview -> DesktopCameraCapture(runtime, preview, { microphone }, io) },
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val session = CameraSession(provider, scope, io = io)
+        val scene = ImageComposeScene(320, 320, Density(1f)) {
+            Viewfinder(session, Modifier.fillMaxSize())
+        }
+        try {
+            val open = assertIs<CameraSessionState.Open>(
+                session.open(provider.cameras.value.single().id))
+            renderUntil(scene) { it.pixel(10, 60) != 0 }.close()
+            test(session, open, folder)
+        } finally {
+            scene.close()
+            session.close()
+            scope.cancel()
+            provider.close()
+            folder.toFile().deleteRecursively()
+        }
+    }
+
+    /** Renders [scene] until [done] says what it drew is ready, and returns that image. */
+    private fun renderUntil(scene: ImageComposeScene, done: (Image) -> Boolean): Image {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (System.nanoTime() < deadline) {
+            Snapshot.sendApplyNotifications()
+            val image = scene.render(System.nanoTime())
+            if (done(image)) return image
+            image.close()
+            Thread.sleep(20)
+        }
+        fail("Nothing was drawn")
+    }
+
+    private companion object {
+        /** A test tone in place of a microphone. */
+        val TONE = AudioInput("audiotestsrc is-live=true wave=sine samplesperbuffer=480")
+
+        /** Whether RGB [color] is SMPTE's white bar, 75% or full, give or take JPEG's loss. */
+        fun isWhite(color: Int): Boolean = listOf(16, 8, 0).all { (color ushr it and 0xff) > 0xa0 }
+
+        /** Whether RGB [color] is SMPTE's blue bar, give or take JPEG's loss. */
+        fun isBlue(color: Int): Boolean =
+            (color and 0xff) > 0xa0 && (color ushr 16 and 0xff) < 0x40 && (color ushr 8 and 0xff) < 0x40
+    }
+}
