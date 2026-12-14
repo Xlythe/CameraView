@@ -184,6 +184,33 @@ public class LegacyCameraModule extends ICameraModule {
      * one is recording; null otherwise. Main thread.
      */
     @Nullable private TimeLapse mRecordingTimeLapse;
+    /**
+     * The maximum duration, in milliseconds of video, where this module ends the recording at it
+     * rather than the recorder; 0 where the recorder does, or there is none. Main thread.
+     */
+    private long mOwnDurationLimitMillis;
+    /**
+     * How long is left, in milliseconds of recording, until {@link #mOwnDurationLimitReached}
+     * ends the recording, as of {@link #mLimitCountedFrom}. The time paused does not count. Main
+     * thread.
+     */
+    private long mLimitRemainingMillis;
+    /**
+     * When the recording last started or resumed, in milliseconds on the uptime clock, from which
+     * the time left until the limit is counted down. Main thread.
+     */
+    private long mLimitCountedFrom;
+    /** Ends a recording whose maximum duration this module keeps, once it is reached. */
+    private final Runnable mOwnDurationLimitReached = () -> {
+        Log.w(TAG, "Max duration for recording reached");
+        if (mRecordingTimeLapse != null) {
+            // The renderer kept no frame past the limit, so the stop comes after the last.
+            finishLimitedRecording();
+        } else if (isRecording()) {
+            // The recorder still runs, so this is an ordinary stop, at the video's last frame.
+            stopRecording();
+        }
+    };
 
     /** Whether {@link #mVideoRecorder} is paused. */
     private boolean mRecordingPaused;
@@ -371,6 +398,11 @@ public class LegacyCameraModule extends ICameraModule {
                         break;
                     }
                 }
+            }
+            if (wantsEffect()) {
+                // Drawn through GL, a recording is cut from the preview's frames.
+                mPreviewSize = previewSizeForRecording(parameters.getSupportedPreviewSizes(),
+                        mPreviewSize);
             }
             parameters.setPreviewSize(getPreviewWidth(), getPreviewHeight());
             parameters.setPictureFormat(ImageFormat.JPEG);
@@ -821,6 +853,26 @@ public class LegacyCameraModule extends ICameraModule {
             }
         }
         return best;
+    }
+
+    /**
+     * The maximum duration, in milliseconds of video, at which this module ends a recording drawn
+     * through GL itself rather than telling the recorder, or 0 to tell the recorder.
+     *
+     * <p>Android 8 to 11, as Camera2 does. There, a surface recording that reaches its limit can
+     * crash mediaserver: the recorder stops its encoder, and the stop() that has to follow to
+     * finish the file hands that encoder a stop time, dereferencing it if it has already drained
+     * and been released. The file is left without its movie header. A recording the camera writes
+     * into the recorder itself has no surface, and keeps the recorder's limit.</p>
+     *
+     * @param maxDurationMillis the recording's maximum duration, 0 or less for none
+     */
+    @VisibleForTesting
+    static long ownDurationLimitMillis(long maxDurationMillis, int sdkInt) {
+        if (sdkInt < 26 || sdkInt >= 31) {
+            return 0;
+        }
+        return Math.max(maxDurationMillis, 0);
     }
 
     /**
@@ -1486,6 +1538,8 @@ public class LegacyCameraModule extends ICameraModule {
         boolean throughGl = Build.VERSION.SDK_INT >= 21 && mEffect != null;
         mRecordingThroughGl = throughGl;
         mRecordingTimeLapse = null;
+        mOwnDurationLimitMillis = throughGl
+                ? ownDurationLimitMillis(getMaxVideoDuration(), Build.VERSION.SDK_INT) : 0;
         if (!throughGl) {
             mCamera.unlock();
             mVideoRecorder.setCamera(mCamera);
@@ -1526,7 +1580,8 @@ public class LegacyCameraModule extends ICameraModule {
             // apart, so the recorder writes every frame it is given. Told a capture rate, a
             // recorder fed through its surface keeps them all, a few milliseconds apart.
             TimeLapse.setUpRecorder(mVideoRecorder, profile, 1, encoder);
-            mRecordingTimeLapse = new TimeLapse(timeLapseSpeed, profile.videoFrameRate);
+            mRecordingTimeLapse = new TimeLapse(timeLapseSpeed, profile.videoFrameRate,
+                    mOwnDurationLimitMillis);
         } else if (timeLapseSpeed > 1) {
             // The camera hands its frames straight to the recorder, which keeps one in every
             // timeLapseSpeed of them itself.
@@ -1563,7 +1618,9 @@ public class LegacyCameraModule extends ICameraModule {
             mVideoRecorder.setVideoSize(shapedVideoSize.x, shapedVideoSize.y);
         }
         mVideoRecorder.setOutputFile(file.getAbsolutePath());
-        mVideoRecorder.setMaxDuration((int) getMaxVideoDuration());
+        if (mOwnDurationLimitMillis == 0) {
+            mVideoRecorder.setMaxDuration((int) getMaxVideoDuration());
+        }
         mVideoRecorder.setMaxFileSize(getMaxVideoSize());
         mVideoRecorder.setOrientationHint(getRelativeCameraOrientation(false /* isPreview */));
         mVideoRecorder.setOnInfoListener((mr, what, extra) -> {
@@ -1597,6 +1654,14 @@ public class LegacyCameraModule extends ICameraModule {
                 // Only now: the encoder drops frames stamped before it started.
                 mRecordingTimeLapse.start();
             }
+            if (mOwnDurationLimitMillis > 0) {
+                // How long it takes to record that much video: a time-lapse's plays faster than
+                // it was taken. Its renderer keeps no frame past the limit, so a late stop adds
+                // none.
+                mLimitRemainingMillis = mOwnDurationLimitMillis * timeLapseSpeed;
+                mLimitCountedFrom = SystemClock.uptimeMillis();
+                mHandler.postDelayed(mOwnDurationLimitReached, mLimitRemainingMillis);
+            }
             holdFrameRate(frameRate);
         } catch (IOException | RuntimeException e) {
             Log.e(TAG, "Could not start the recorder", e);
@@ -1614,6 +1679,7 @@ public class LegacyCameraModule extends ICameraModule {
         mVideoRecorder = null;
         stopDrawingRecording();
         mRecordingTimeLapse = null;
+        mHandler.removeCallbacks(mOwnDurationLimitReached);
         if (recorder != null) {
             recorder.release();
         }
@@ -1918,6 +1984,93 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
+     * The preview size for frames drawn through GL, which a recording is cut from: the size
+     * chosen for the view, or a larger one where the middle of that, in the recording's shape, is
+     * smaller than the recording, which would be scaled up from it.
+     *
+     * @param chosen the size chosen for the view
+     */
+    @MainThread
+    @NonNull
+    private Camera.Size previewSizeForRecording(@NonNull List<Camera.Size> choices,
+            @NonNull Camera.Size chosen) {
+        Point recorded;
+        try {
+            Point written = cameraRecordingSize(chooseProfile());
+            // Cut to the view's shape where it is drawn so.
+            Point cut = viewShapedRecording(written);
+            recorded = cut != null ? cut : written;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not say what it records at", e);
+            return chosen;
+        }
+        Point preview = previewForRecording(toPoints(choices), new Point(chosen.width,
+                chosen.height), recorded);
+        if (middleWidth(preview, recorded) < recorded.x) {
+            Log.w(TAG, "No preview size holds a " + recorded.x + "x" + recorded.y
+                    + " recording; it is drawn scaled up from " + preview.x + "x" + preview.y);
+        }
+        for (Camera.Size size : choices) {
+            if (size.width == preview.x && size.height == preview.y) {
+                return size;
+            }
+        }
+        return chosen;
+    }
+
+    /**
+     * The preview size a recording drawn through GL is cut from, in the sensor's orientation.
+     * Drawn from the preview's frames, a recording holds no more detail than their middle in its
+     * shape, so the preview is the smallest listed size whose middle is at least the recording's
+     * size: one in the shape already chosen, or in the recording's. Either shows the same field
+     * of view in that middle, since a camera fills each stream with the largest middle of its
+     * sensor in the stream's shape. Where none is that large, the one whose middle is largest.
+     *
+     * @param chosen the size chosen for the view, which is kept where its middle holds the
+     *     recording
+     * @param recorded the recording's size
+     */
+    @VisibleForTesting
+    @NonNull
+    static Point previewForRecording(@NonNull List<Point> choices, @NonNull Point chosen,
+            @NonNull Point recorded) {
+        if (middleWidth(chosen, recorded) >= recorded.x) {
+            return chosen;
+        }
+        Point smallestHolding = null;
+        Point largestMiddle = chosen;
+        for (Point option : choices) {
+            if (!sameShape(option, chosen) && !sameShape(option, recorded)) {
+                continue;
+            }
+            long middle = middleWidth(option, recorded);
+            if (middle >= recorded.x && (smallestHolding == null
+                    || (long) option.x * option.y < (long) smallestHolding.x * smallestHolding.y)) {
+                smallestHolding = option;
+            }
+            if (middle > middleWidth(largestMiddle, recorded)) {
+                largestMiddle = option;
+            }
+        }
+        return smallestHolding != null ? smallestHolding : largestMiddle;
+    }
+
+    /** The width of the middle of a frame in a recording's shape. */
+    private static long middleWidth(@NonNull Point frame, @NonNull Point recorded) {
+        // Where the recording is the wider of the two, its middle is the frame's full width.
+        if ((long) recorded.x * frame.y >= (long) frame.x * recorded.y) {
+            return frame.x;
+        }
+        return (long) frame.y * recorded.x / recorded.y;
+    }
+
+    /** Whether two sizes have the same shape, to within 1%. */
+    private static boolean sameShape(@NonNull Point a, @NonNull Point b) {
+        // |a.x / a.y - b.x / b.y| <= 0.01, multiplied through by 100 * a.y * b.y.
+        return 100 * Math.abs((long) a.x * b.y - (long) a.y * b.x) <= (long) a.y * b.y;
+    }
+
+    /**
      * Takes on a new renderer or texture provider. A renderer swapped for another is drawn from
      * the next frame; anything that changes whether the camera writes into GL, or into which
      * texture, reopens an open camera, as a lens switch does, since the camera's preview has to
@@ -2042,6 +2195,7 @@ public class LegacyCameraModule extends ICameraModule {
 
     @Override
     public void stopRecording() {
+        mHandler.removeCallbacks(mOwnDurationLimitReached);
         if (mVideoRecorder != null) {
             try {
                 // MediaRecorder keeps the frames captured until stop() is called.
@@ -2154,6 +2308,10 @@ public class LegacyCameraModule extends ICameraModule {
                 mVideoRecorder.pause();
             }
             mRecordingPaused = true;
+            if (mOwnDurationLimitMillis > 0) {
+                mHandler.removeCallbacks(mOwnDurationLimitReached);
+                mLimitRemainingMillis -= SystemClock.uptimeMillis() - mLimitCountedFrom;
+            }
             onRecorderPaused(pausedNs);
         } catch (IllegalStateException e) {
             Log.e(TAG, "Unable to pause the recording", e);
@@ -2168,16 +2326,21 @@ public class LegacyCameraModule extends ICameraModule {
         }
         try {
             long resumedNs = SystemClock.elapsedRealtimeNanos();
+            long keptNs;
             if (mRecordingTimeLapse != null) {
                 // The schedule carries on as though the pause had not happened, keeping none of it.
                 mRecordingTimeLapse.resume();
-                mRecordingPaused = false;
-                onRecorderResumed(resumedNs, 0);
-                return;
+                keptNs = 0;
+            } else {
+                mVideoRecorder.resume();
+                keptNs = MEDIA_RECORDER_PAUSE_KEPT_NS;
             }
-            mVideoRecorder.resume();
             mRecordingPaused = false;
-            onRecorderResumed(resumedNs, MEDIA_RECORDER_PAUSE_KEPT_NS);
+            onRecorderResumed(resumedNs, keptNs);
+            if (mOwnDurationLimitMillis > 0) {
+                mLimitCountedFrom = SystemClock.uptimeMillis();
+                mHandler.postDelayed(mOwnDurationLimitReached, Math.max(0, mLimitRemainingMillis));
+            }
         } catch (IllegalStateException e) {
             Log.e(TAG, "Unable to resume the recording", e);
         }
