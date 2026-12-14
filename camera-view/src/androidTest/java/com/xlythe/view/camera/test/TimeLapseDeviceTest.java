@@ -10,6 +10,7 @@ import android.graphics.Bitmap;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMetadataRetriever;
+import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 
@@ -186,7 +187,8 @@ public final class TimeLapseDeviceTest {
      */
     @Test
     public void aTimeLapseThroughARendererPlaysFasterToo() throws Exception {
-        Assume.assumeTrue("the old API draws no frames", backend != CameraView.Backend.LEGACY);
+        Assume.assumeTrue("the old API draws no frames before API 21",
+                backend != CameraView.Backend.LEGACY || Build.VERSION.SDK_INT >= 21);
         Plan plan = new Plan();
         plan.renderer = frame -> false;
         Recording recording = record(plan);
@@ -197,10 +199,10 @@ public final class TimeLapseDeviceTest {
     /** A front time-lapse is mirrored as its preview was, like any front recording. */
     @Test
     public void aFrontTimeLapseIsMirroredLikeItsPreview() throws Exception {
-        // The old API hands its buffers straight to the encoder with nowhere to draw them, so its
-        // front recordings are unmirrored, time-lapse or not, and its confirmation flips them.
-        Assume.assumeTrue("the old API leaves front recordings unmirrored",
-                backend != CameraView.Backend.LEGACY);
+        // Below API 21 the old API hands its buffers straight to the encoder with nowhere to draw
+        // them, so its front recordings are unmirrored there, time-lapse or not.
+        Assume.assumeTrue("the old API leaves front recordings unmirrored below API 21",
+                backend != CameraView.Backend.LEGACY || Build.VERSION.SDK_INT >= 21);
         Plan plan = new Plan();
         plan.lensFacing = CameraView.LensFacing.FRONT;
         Recording recording = record(plan);
