@@ -154,6 +154,16 @@ internal class IosCameraProvider(
         override val preview: CameraPreview?
             get() = null
 
+        /** Whether the camera faces the user, once [start] has found it. */
+        private var front = false
+
+        /** Its frames for analysis, through its session. */
+        private val frameSource =
+            IosFrames(queue, { control?.frameOutput }, { front }, UiInterfaceOrientation)
+
+        override val frames: FrameSource
+            get() = frameSource
+
         /** Configures and starts the session for [id] in [requested]. On the queue. */
         fun start(id: CameraId, requested: CameraFormat?) {
             if (givenUp) return
@@ -163,6 +173,7 @@ internal class IosCameraProvider(
                 fail(CameraFailure.Disconnected)
                 return
             }
+            front = camera.device.position == DevicePosition.FRONT
             val deviceFormat = if (requested == null) {
                 null
             } else {

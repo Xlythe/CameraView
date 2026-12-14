@@ -67,6 +67,10 @@ internal interface CaptureControl {
 
     /** Stops the session, stops listening to it and lets go of the camera. */
     fun release()
+
+    /** Where the session's frames come out for analysis, or null where it gives none. */
+    val frameOutput: FrameOutput?
+        get() = null
 }
 
 /** How adding a camera to a session went. */

@@ -9,7 +9,6 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.util.Size
-import androidx.annotation.AnyThread
 import androidx.annotation.MainThread
 import androidx.annotation.WorkerThread
 import androidx.core.content.ContextCompat
@@ -72,7 +71,7 @@ internal class CameraViewFrames(
         view.stopFrameAnalysis()
     }
 
-    @AnyThread
+    /** Runs [action] on the main thread: now, from there, or posted, from elsewhere. */
     private fun onMain(action: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) action() else main.post(action)
     }
