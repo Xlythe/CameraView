@@ -16,6 +16,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.hardware.display.DisplayManager;
 import android.media.MediaMetadataRetriever;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
@@ -161,8 +162,8 @@ public final class PresentationDeviceTest {
     /**
      * Matching the preview's shape, a recording through the TV's landscape view while the device
      * is held upright is that landscape shape too, cut from the middle of the frame as a picture
-     * is. The old camera API feeds the recorder straight from the camera, so there the recording
-     * stays the camera's whole frame, which stands portrait.
+     * is. Below API 21 the old camera API feeds the recorder straight from the camera, so there the
+     * recording stays the camera's whole frame, which stands portrait.
      */
     @Test
     public void heldUprightARecordingOnTheTvIsTheViewsShape() throws Exception {
@@ -239,7 +240,8 @@ public final class PresentationDeviceTest {
             String made = record ? "recording" : "picture";
             int[] upright = record ? recordVideo(camera, label) : takePicture(camera, label);
             Log.i(TAG, label + ": " + made + " upright " + upright[0] + "x" + upright[1]);
-            if (matchView && record && mBackend == CameraView.Backend.LEGACY) {
+            if (matchView && record && mBackend == CameraView.Backend.LEGACY
+                    && Build.VERSION.SDK_INT < 21) {
                 assertTrue("the old API's recording is the camera's whole frame, portrait",
                         upright[1] > upright[0]);
             } else if (matchView) {

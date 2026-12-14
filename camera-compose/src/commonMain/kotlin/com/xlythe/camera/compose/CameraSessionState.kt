@@ -101,4 +101,7 @@ public enum class InterruptionReason {
 
     /** The device is too hot, or short of power, to run the camera. */
     SYSTEM_PRESSURE,
+
+    /** The system stopped the camera for a reason this library doesn't name. */
+    OTHER,
 }

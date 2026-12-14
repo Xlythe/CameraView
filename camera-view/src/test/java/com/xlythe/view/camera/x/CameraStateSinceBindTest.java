@@ -86,6 +86,28 @@ public class CameraStateSinceBindTest {
                 CameraState.StateError.create(CameraState.ERROR_OTHER_RECOVERABLE_ERROR))));
     }
 
+    /**
+     * A camera another client holds counts as soon as CameraX says so (#634). CameraX posts its
+     * states, so the refusal can take the place of the opening before it, and be the first state
+     * the bind hears.
+     */
+    @Test
+    public void aBusyCameraCountsWithoutAnOpeningBeforeIt() {
+        CameraStateSinceBind sinceBind =
+                new CameraStateSinceBind(CameraState.create(CameraState.Type.CLOSED));
+
+        assertTrue(sinceBind.isAboutTheBind(CameraState.create(
+                CameraState.Type.OPENING,
+                CameraState.StateError.create(CameraState.ERROR_CAMERA_IN_USE))));
+        assertTrue(sinceBind.isAboutTheBind(CameraState.create(
+                CameraState.Type.PENDING_OPEN,
+                CameraState.StateError.create(CameraState.ERROR_MAX_CAMERAS_IN_USE))));
+        assertFalse("nor does it make an earlier session's error count",
+                sinceBind.isAboutTheBind(CameraState.create(
+                        CameraState.Type.CLOSING,
+                        CameraState.StateError.create(CameraState.ERROR_STREAM_CONFIG))));
+    }
+
     /** A camera already open and well at bind needs no new open, so what follows is about it. */
     @Test
     public void aCameraAlreadyOpenAtBindReportsFromTheStart() {
