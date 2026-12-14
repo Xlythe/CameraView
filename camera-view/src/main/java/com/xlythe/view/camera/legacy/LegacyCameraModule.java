@@ -3,6 +3,7 @@ package com.xlythe.view.camera.legacy;
 import android.Manifest;
 import android.app.admin.DevicePolicyManager;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -78,6 +79,7 @@ import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 import androidx.collection.ArrayMap;
+import androidx.core.content.ContextCompat;
 
 @RestrictTo(RestrictTo.Scope.LIBRARY)
 public class LegacyCameraModule extends ICameraModule {
@@ -163,6 +165,27 @@ public class LegacyCameraModule extends ICameraModule {
      * camera. See {@link LegacyCameraCloser}.
      */
     private boolean mOpenAfterRelease;
+
+    /**
+     * The pictures and recordings asked for while the camera reopens, oldest first, each taken
+     * once it is open again. A renderer that moves the camera's frames and a lens switch both
+     * reopen it while the view stays open, so a caller has nothing to wait for (#696). Main thread.
+     */
+    private final List<HeldCapture> mHeldCaptures = new ArrayList<>();
+
+    /** A picture or recording asked for while the camera reopens. */
+    private static final class HeldCapture {
+        /** Whether it is a recording rather than a picture. */
+        final boolean mVideo;
+
+        /** Asks the reopened camera for it, as the caller asked. Main thread. */
+        @NonNull final Runnable mTake;
+
+        HeldCapture(boolean video, @NonNull Runnable take) {
+            mVideo = video;
+            mTake = take;
+        }
+    }
 
     /** Opens the camera an open was waiting to, once the cameras closed before it are released. */
     private final Runnable mOpenOnceReleased = () -> {
@@ -362,6 +385,50 @@ public class LegacyCameraModule extends ICameraModule {
         super(view);
     }
 
+    /**
+     * Whether a camera opens once something already under way finishes: the release of the camera
+     * closed before it, a picture that camera is still finishing, or another try at a busy camera.
+     */
+    @MainThread
+    private boolean isReopening() {
+        return mOpenAfterRelease || mOpenAfterPicture || mBusyRetry.isPending();
+    }
+
+    /** Whether a recording asked for while the camera reopens is waiting for it. */
+    @MainThread
+    private boolean holdsRecording() {
+        for (HeldCapture capture : mHeldCaptures) {
+            if (capture.mVideo) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Takes what was asked for while the camera reopened, in the order it was asked for. */
+    @MainThread
+    private void takeHeldCaptures() {
+        List<HeldCapture> held = new ArrayList<>(mHeldCaptures);
+        mHeldCaptures.clear();
+        for (HeldCapture capture : held) {
+            capture.mTake.run();
+        }
+    }
+
+    /** Fails what was asked for while the camera reopened, for a camera that won't open now. */
+    @MainThread
+    private void failHeldCaptures(@NonNull String reason) {
+        List<HeldCapture> held = new ArrayList<>(mHeldCaptures);
+        mHeldCaptures.clear();
+        for (HeldCapture capture : held) {
+            if (capture.mVideo) {
+                onVideoFailed(new CameraError.Cancelled(reason));
+            } else {
+                onImageFailed(new CameraError.Cancelled(reason));
+            }
+        }
+    }
+
     @Override
     public void open() {
         Log.d(TAG, "onOpen() activeCamera="+getActiveCamera());
@@ -401,6 +468,7 @@ public class LegacyCameraModule extends ICameraModule {
             Log.e(TAG, "Failed to open camera", e);
             mBusyRetry.cancel();
             OpenCameras.release(mHolder);
+            failHeldCaptures("The camera did not open again");
             // Still refused once the retries run out, a camera that might be busy is held by an
             // app that is keeping it.
             onCameraError(mightBeBusy(cameraId)
@@ -481,6 +549,7 @@ public class LegacyCameraModule extends ICameraModule {
             // The view only waits on the first try, so a camera that opens on a later one, or in
             // place of one swapped out while it was being tried again, is announced from here.
             onCameraReady();
+            takeHeldCaptures();
         } catch (IOException | RuntimeException e) {
             // A camera opened but never started is worse than no camera: close() would release
             // it, but takePicture() and startRecording() would both act on one configured by
@@ -498,6 +567,7 @@ public class LegacyCameraModule extends ICameraModule {
             mPreviewSize = null;
             clearPreviewBufferSize(this);
             OpenCameras.release(mHolder);
+            failHeldCaptures("The camera did not open again");
             onCameraError(e);
         }
     }
@@ -1108,6 +1178,8 @@ public class LegacyCameraModule extends ICameraModule {
                 burst.end();
             }
         }
+        // Whatever reopens the camera next, it is a camera this asked nothing of.
+        failHeldCaptures("The camera closed before it was open again");
         if (isRecording()) {
             // The recorder holds the camera, so releasing the camera under a running recording
             // leaves an encoder writing to a file nothing will ever finish, and isRecording()
@@ -1318,6 +1390,10 @@ public class LegacyCameraModule extends ICameraModule {
 
     @Override
     public void takePicture(File file) {
+        if (mCamera == null && isReopening()) {
+            mHeldCaptures.add(new HeldCapture(false, () -> takePicture(file)));
+            return;
+        }
         if (mCamera == null) {
             // Nothing is holding a caller to the camera's lifecycle - a button is pressed when it
             // is pressed - so this is a state an app reaches rather than a programming error, and
@@ -1723,6 +1799,21 @@ public class LegacyCameraModule extends ICameraModule {
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     @Override
     public void startRecording(File file) {
+        if (mCamera == null && isReopening()) {
+            // Made here, under this method's microphone requirement, so the later start needs no
+            // other. Should the permission be gone by the time the camera is back, the recording
+            // fails as one asked for without it does.
+            mHeldCaptures.add(new HeldCapture(true, () -> {
+                if (ContextCompat.checkSelfPermission(getContext(),
+                        Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    onVideoFailed(new CameraError.PermissionDenied(
+                            Manifest.permission.RECORD_AUDIO));
+                    return;
+                }
+                startRecording(file);
+            }));
+            return;
+        }
         if (mCamera == null) {
             Log.w(TAG, "Cannot record before the camera is open");
             onVideoFailed(notOpenError("The camera is not open"));
@@ -2573,6 +2664,16 @@ public class LegacyCameraModule extends ICameraModule {
     @Override
     public void stopRecording() {
         mHandler.removeCallbacks(mOwnDurationLimitReached);
+        if (mVideoRecorder == null && holdsRecording()) {
+            for (int i = mHeldCaptures.size() - 1; i >= 0; i--) {
+                if (mHeldCaptures.get(i).mVideo) {
+                    mHeldCaptures.remove(i);
+                }
+            }
+            onVideoFailed(new CameraError.Cancelled(
+                    "The recording was stopped before the camera was open again"));
+            return;
+        }
         if (mVideoRecorder != null) {
             try {
                 // MediaRecorder keeps the frames captured until stop() is called.
@@ -2612,9 +2713,13 @@ public class LegacyCameraModule extends ICameraModule {
         }
     }
 
+    /**
+     * Whether a recording runs, or waits for the camera to reopen, as one asked of the other
+     * backends counts from when it is asked for.
+     */
     @Override
     public boolean isRecording() {
-        return mVideoRecorder != null;
+        return mVideoRecorder != null || holdsRecording();
     }
 
     /**

@@ -624,6 +624,13 @@ interface CameraController {
     fun canStreamWith(other: LensFacing): Boolean = false
 
     /**
+     * Whether [toggleCamera] during a recording switches lens and carries the recording on into
+     * the same file. Where it is false, the switch waits for the recording to end. See
+     * [CameraView.isLensSwitchWhileRecordingSupported].
+     */
+    fun isLensSwitchWhileRecordingSupported(): Boolean = false
+
+    /**
      * Whether [setRecordingInset] can draw [other]'s camera into this camera's recordings now,
      * with both cameras open side by side. See [CameraView.isRecordingInsetSupported].
      */
@@ -1186,6 +1193,10 @@ private class CameraControllerImpl(
 
     override fun canStreamWith(other: LensFacing): Boolean {
         return getView()?.canStreamWith(other.toCameraView()) ?: false
+    }
+
+    override fun isLensSwitchWhileRecordingSupported(): Boolean {
+        return getView()?.isLensSwitchWhileRecordingSupported ?: false
     }
 
     override fun isRecordingInsetSupported(other: CameraController): Boolean {

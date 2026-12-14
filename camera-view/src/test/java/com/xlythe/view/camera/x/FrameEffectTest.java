@@ -164,6 +164,36 @@ public class FrameEffectTest {
     }
 
     /**
+     * A recording carried on to the other camera is cut, by CameraX, from the corner of that
+     * camera's frame: here the top 80% of it. The cut is moved to the middle of the frame, where
+     * the view port it was made for is, and keeps its size; a preview's crop is left as CameraX
+     * publishes it.
+     */
+    @Test
+    public void aRecordingCutFromTheCornerIsDrawnFromTheMiddle() throws ProcessingException {
+        RecordingRenderer renderer = new RecordingRenderer();
+        FrameEffect effect = create(renderer, null);
+        float[] topOfTheFrame = {
+                1, 0, 0, 0,
+                0, -0.8f, 0, 0,
+                0, 0, 1, 0,
+                0, 1, 0, 1,
+        };
+        processor(effect).onOutputSurface(new FakeSurfaceOutput(PORTRAIT, topOfTheFrame,
+                CameraEffect.VIDEO_CAPTURE));
+        processor(effect).onOutputSurface(new FakeSurfaceOutput(LANDSCAPE, topOfTheFrame));
+
+        ShadowFrameSurfaceTexture.deliverFrame(input());
+
+        float[] middleOfTheFrame = topOfTheFrame.clone();
+        middleOfTheFrame[13] = 0.9f;
+        assertArrayEquals("the recording", middleOfTheFrame,
+                frameDrawnAt(renderer, PORTRAIT).textureMatrix, TOLERANCE);
+        assertArrayEquals("the preview", topOfTheFrame,
+                frameDrawnAt(renderer, LANDSCAPE).textureMatrix, TOLERANCE);
+    }
+
+    /**
      * How the frames are shown turns the renderer's drawing to match, for the one shared output
      * CameraX turns again for each use case afterwards.
      */
@@ -484,6 +514,16 @@ public class FrameEffectTest {
         }
     }
 
+    /** The frame the renderer was handed for the output of this size. */
+    private static DrawnFrame frameDrawnAt(RecordingRenderer renderer, Size size) {
+        for (DrawnFrame frame : renderer.frames()) {
+            if (frame.size.equals(size)) {
+                return frame;
+            }
+        }
+        throw new AssertionError("nothing was drawn at " + size);
+    }
+
     /** What a renderer was handed for one frame, copied, since the frame is reused. */
     private static final class DrawnFrame {
         final Size size;
@@ -548,6 +588,8 @@ public class FrameEffectTest {
     private static final class FakeSurfaceOutput implements SurfaceOutput {
         private final Size mSize;
         private final float[] mMatrix;
+        /** The use cases CameraX draws this output for. */
+        private final int mTargets;
         private final Surface mSurface = new Surface(new SurfaceTexture(0));
 
         /** Where CameraX's request for the output back is delivered. */
@@ -557,8 +599,13 @@ public class FrameEffectTest {
         boolean closed;
 
         FakeSurfaceOutput(Size size, float[] matrix) {
+            this(size, matrix, CameraEffect.PREVIEW);
+        }
+
+        FakeSurfaceOutput(Size size, float[] matrix, int targets) {
             mSize = size;
             mMatrix = matrix;
+            mTargets = targets;
         }
 
         /** Asks for the output back, as CameraX does when its use case is unbound. */
@@ -576,7 +623,7 @@ public class FrameEffectTest {
 
         @Override
         public int getTargets() {
-            return CameraEffect.PREVIEW;
+            return mTargets;
         }
 
         @NonNull
