@@ -267,9 +267,11 @@ public final class LensSwitchRecordingDeviceTest {
                     onMain(() -> session.camera.hasCamera(to)));
             onMain(() -> session.camera.setLensFacing(from));
             awaitLens(session.camera, from);
+            // A lens set reopens the camera, and a camera still reopening has nothing to carry
+            // a recording on from, so it is asked once settled.
+            SystemClock.sleep(SETTLE_MILLIS);
             Assume.assumeTrue(mBackend + " cannot carry a recording through a switch here",
                     onMain(session.camera::isLensSwitchWhileRecordingSupported));
-            SystemClock.sleep(SETTLE_MILLIS);
             Rect uncovered = ShownFrames.uncovered(session.camera);
 
             startRecording(session);
