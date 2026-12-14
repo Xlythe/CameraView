@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!--
+          Recreated as the display turns, as an activity is by default. Nothing of the system's
+          is drawn over the window, so the whole viewfinder can be measured.
+        -->
+        <activity
+            android:name="com.xlythe.camera.compose.ViewfinderActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
+        <!-- Kept as the display turns, as a camera app's activity often is. -->
+        <activity
+            android:name="com.xlythe.camera.compose.KeptViewfinderActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
+    </application>
+</manifest>

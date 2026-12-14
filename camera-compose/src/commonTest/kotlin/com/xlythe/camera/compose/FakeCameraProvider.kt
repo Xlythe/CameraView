@@ -24,6 +24,12 @@ internal class FakeCameraProvider(
     /** Every open asked for, in order. */
     val opens = mutableListOf<FakeOpen>()
 
+    /**
+     * What each open shows from its start, as a platform that needs its preview on screen to open
+     * does; null, the default, for one that hands its preview over once open.
+     */
+    var pendingPreview: CameraPreview? = null
+
     override val cameras: StateFlow<List<CameraInfo>> = cameraList
 
     override fun permissionStatus(permission: Permission): StateFlow<PermissionStatus> =
@@ -33,7 +39,7 @@ internal class FakeCameraProvider(
         camera: CameraInfo,
         format: CameraFormat?,
         callback: CameraCallback,
-    ): PendingOpen = FakeOpen(camera, format, callback).also { opens += it }
+    ): PendingOpen = FakeOpen(camera, format, callback, pendingPreview).also { opens += it }
 
     /** Unplugs [camera]. */
     fun unplug(camera: CameraInfo) {
@@ -107,6 +113,8 @@ internal class FakeOpen(
     val format: CameraFormat?,
     /** Where the test's answers go. */
     val callback: CameraCallback,
+    /** What the open shows from its start, or null for nothing until it opens. */
+    override val preview: CameraPreview? = null,
 ) : PendingOpen {
     /** How many times the session gave up on this open. */
     var cancels = 0

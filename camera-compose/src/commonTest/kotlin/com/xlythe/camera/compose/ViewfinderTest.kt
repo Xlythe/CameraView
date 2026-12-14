@@ -374,16 +374,21 @@ class ViewfinderTest : PlatformTest() {
         assertNear(2400f, shown.right)
     }
 
-    /** Until a platform's cameras are reached, a session lists none and finds none. */
+    /**
+     * On a platform whose cameras this library doesn't reach yet, a session lists none and finds
+     * none. Provided here, since Android's own are camera-view's.
+     */
     @Test
     fun aPlatformThisLibraryDoesNotReachYetHasNoCameras() = runComposeUiTest {
         var session: CameraSession? = null
         var opened: CameraSessionState? = null
         setContent {
-            val remembered = rememberCameraSession()
-            SideEffect { session = remembered }
-            LaunchedEffect(Unit) { opened = remembered.open(CameraId("0")) }
-            Viewfinder(remembered, Modifier.pixels(IntSize(300, 400)))
+            CompositionLocalProvider(LocalCameraProvider provides NoCameras) {
+                val remembered = rememberCameraSession()
+                SideEffect { session = remembered }
+                LaunchedEffect(Unit) { opened = remembered.open(CameraId("0")) }
+                Viewfinder(remembered, Modifier.pixels(IntSize(300, 400)))
+            }
         }
         waitForIdle()
 

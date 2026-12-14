@@ -85,6 +85,11 @@ class LegacyPictureListener implements Camera.PictureCallback {
     private final AtomicBoolean mHolding = new AtomicBoolean();
     /** Whether the camera handed the picture over, after which it is written. Main thread. */
     private boolean mTaken;
+    /**
+     * Whether the camera keeps its preview running through the picture, as it does during a
+     * recording, so it is not started again. Main thread.
+     */
+    private boolean mKeepsPreview;
 
     /** Saves a picture from takePicture, which the module shows for confirmation or fails. */
     LegacyPictureListener(File file, int orientation, boolean mirrored,
@@ -127,6 +132,15 @@ class LegacyPictureListener implements Camera.PictureCallback {
             mEffect.holdForPicture();
             mHolding.set(true);
         }
+    }
+
+    /**
+     * Says the camera keeps its preview running through this picture, as it does for a picture
+     * taken during a recording, so it is not started again once the picture is in.
+     */
+    @MainThread
+    void keepPreview() {
+        mKeepsPreview = true;
     }
 
     /** Lets the renderer go for a picture the camera will never hand over. */
@@ -237,14 +251,15 @@ class LegacyPictureListener implements Camera.PictureCallback {
                 }
             }
         }.executeOnExecutor(mExecutor);
-        boolean restarted;
-        try {
-            camera.startPreview();
-            restarted = true;
-        } catch (RuntimeException e) {
-            // The camera was released while the picture was on its way back.
-            Log.w(TAG, "Failed to restart the preview", e);
-            restarted = false;
+        boolean restarted = true;
+        if (!mKeepsPreview) {
+            try {
+                camera.startPreview();
+            } catch (RuntimeException e) {
+                // The camera was released while the picture was on its way back.
+                Log.w(TAG, "Failed to restart the preview", e);
+                restarted = false;
+            }
         }
         mCallback.onPreviewRestarted(restarted);
     }
