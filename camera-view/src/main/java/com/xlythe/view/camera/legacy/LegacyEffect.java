@@ -294,6 +294,70 @@ final class LegacyEffect {
         }
     }
 
+    /**
+     * Draws the next frame the camera writes into a picture, and reads it back: upright and
+     * mirrored as the preview shows it, with its middle kept where the picture is another shape.
+     *
+     * <p>For a picture taken during a recording drawn here. To the camera there is no recording,
+     * so a still of its own would stop the frames, and the recording with them, until it is
+     * taken.</p>
+     *
+     * @param buffer the camera's preview size, in the sensor's orientation
+     * @param picture the picture's size, upright
+     * @param rotationDegrees how far the frame is turned clockwise to be shown
+     * @param mirrored whether it is then shown mirrored, as a front camera's preview is
+     * @param onDrawn run on the render thread once the frame is drawn, which is the shutter
+     * @return the drawing, upright
+     */
+    @WorkerThread
+    @NonNull
+    Bitmap drawNextFrame(@NonNull Size buffer, @NonNull Size picture,
+            @GlMath.Rotation int rotationDegrees, boolean mirrored, @NonNull Runnable onDrawn)
+            throws IOException, InterruptedException {
+        boolean quarterTurned = rotationDegrees % 180 != 0;
+        float[] crop = crop(picture.getWidth(), picture.getHeight(),
+                quarterTurned ? buffer.getHeight() : buffer.getWidth(),
+                quarterTurned ? buffer.getWidth() : buffer.getHeight());
+        ImageReader reader = ImageReader.newInstance(
+                picture.getWidth(), picture.getHeight(), PixelFormat.RGBA_8888, 1);
+        try {
+            // Heard on the main thread, because this one has no looper to hear it on.
+            CountDownLatch readable = new CountDownLatch(1);
+            reader.setOnImageAvailableListener(available -> readable.countDown(),
+                    new Handler(Looper.getMainLooper()));
+            CountDownLatch drawn = new CountDownLatch(1);
+            if (!mRenderer.drawNextFrameInto(reader.getSurface(), picture,
+                    GlMath.ScaleType.FILL_CENTER,
+                    (surfaceTextureMatrix, matrix) -> System.arraycopy(GlMath.multiply(
+                            GlMath.uprightMatrix(surfaceTextureMatrix, rotationDegrees, mirrored),
+                            crop), 0, matrix, 0, matrix.length),
+                    () -> {
+                        drawn.countDown();
+                        onDrawn.run();
+                    })) {
+                throw new IOException("The renderer has stopped");
+            }
+            if (!drawn.await(DRAW_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+                mRenderer.cancelStill();
+                throw new IOException("The renderer never drew the picture");
+            }
+            if (!readable.await(READBACK_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
+                throw new IOException("The drawing never reached its reader");
+            }
+            Image image = reader.acquireLatestImage();
+            if (image == null) {
+                throw new IOException("The drawing never reached its reader");
+            }
+            try {
+                return DrawnPictures.toBitmap(image);
+            } finally {
+                image.close();
+            }
+        } finally {
+            reader.close();
+        }
+    }
+
     /** Arms the renderer to draw its next still into {@code into}, then hands it the frame. */
     @WorkerThread
     private void putStill(@NonNull Bitmap frame, @NonNull Size size, @NonNull Size shown,
