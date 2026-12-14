@@ -87,6 +87,8 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
         setMatchPreviewAspectRatio(false)
         setOnCameraStateChangedListener(object : OnCameraStateChangedListener {
             override fun onCameraOpened() {
+                // The legacy backend asks for its transform before it sizes the frames.
+                if (hasAsked && readGeometry()) show()
                 events?.onOpened()
             }
 
@@ -113,11 +115,19 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
         }
         asked.set(matrix)
         hasAsked = true
-        mutableGeometry.value = previewBufferSize?.let { buffer ->
-            PreviewGeometry(Resolution(buffer.x, buffer.y), previewTurn, isUsingFrontFacingCamera)
-        }
+        readGeometry()
         show()
         events?.onPreviewChanged()
+    }
+
+    /** Reads how the frames lie now into [geometry], and says whether that changed it. */
+    private fun readGeometry(): Boolean {
+        val geometry = previewBufferSize?.let { buffer ->
+            PreviewGeometry(Resolution(buffer.x, buffer.y), previewTurn, isUsingFrontFacingCamera)
+        }
+        if (geometry == mutableGeometry.value) return false
+        mutableGeometry.value = geometry
+        return true
     }
 
     /** Places the frames where [transform] says, once it's for the frames the view streams. */

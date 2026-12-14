@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Matrix
+import android.hardware.Camera
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
@@ -48,6 +49,7 @@ import org.mockito.Mockito
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowCamera
 import org.robolectric.shadows.ShadowLooper
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -132,6 +134,32 @@ class CameraViewBridgeTest {
             harness.session.close()
             harness.openAndWait("BACK", open.format)
         }
+
+    /**
+     * The old camera API's backend sizes its frames only after it asks for their transform, and
+     * the camera still opens with them known.
+     */
+    @Test
+    fun aCameraOpensThroughTheOldCameraApiToo() = runAndroidComposeUiTest<ComponentActivity> {
+        CameraView.setDefaultBackend(CameraView.Backend.LEGACY)
+        ShadowCamera.addCameraInfo(0, Camera.CameraInfo().apply {
+            facing = Camera.CameraInfo.CAMERA_FACING_BACK
+            orientation = 90
+        })
+        try {
+            val harness = compose()
+
+            val open = harness.openAndWait("BACK")
+
+            val view = assertNotNull(cameraView())
+            assertEquals(CameraView.Backend.LEGACY, view.backend)
+            assertTrue(view.isOpen, "camera-view's own camera is open")
+            val geometry = assertNotNull(harness.geometry())
+            assertEquals(PreviewGeometry(open.format.resolution, 90, false), geometry)
+        } finally {
+            ShadowCamera.clearCameraInfo()
+        }
+    }
 
     @Test
     fun theFrontCameraIsMirroredAndTurnedTheOtherWay() = runAndroidComposeUiTest<ComponentActivity> {
