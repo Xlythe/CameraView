@@ -9,6 +9,7 @@ import static org.robolectric.Shadows.shadowOf;
 
 import android.Manifest;
 import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraManager;
 import android.util.Size;
 
@@ -160,7 +161,8 @@ public class CameraXLensSwitchRecordingTest {
 
     /**
      * Moving the recording to the front camera tells the front lens's first frame once, as a
-     * switch without a recording does.
+     * switch without a recording does. CameraX binds the front camera while the back one streams
+     * on into the view until it closes, and those frames are not the front lens's.
      */
     @Test
     public void aCarriedSwitchTellsTheNextPreviewOnce() throws Exception {
@@ -174,13 +176,27 @@ public class CameraXLensSwitchRecordingTest {
         ReflectionHelpers.setField(module, "mVideoStarted", true);
         CameraStateRecorder.showFrame(view);
         assertEquals("the back lens, told once", 1, states.previewStarts());
+        CameraCaptureSession backSession = ShadowCallbackCameraCaptureSession.getLastSession();
+        // The front camera reports no capture until the test lets it, as one still opening does.
+        ShadowCallbackCameraCaptureSession.setDeliverCallbacks(false);
 
         view.toggleCamera();
 
         assertEquals(CameraView.LensFacing.FRONT, view.getLensFacing());
         assertTrue("the recording carries on", view.isRecording());
-        assertEquals("the front lens has shown nothing yet", 1, states.previewStarts());
+        // The back camera's last frames, still reaching the view.
         CameraStateRecorder.showFrame(view);
+        CameraStateRecorder.showFrame(view);
+        assertEquals("the back camera's frames are not the front's", 1, states.previewStarts());
+
+        assertTrue("the front camera's session starts", FakeCameraXHost.await(() ->
+                ShadowCallbackCameraCaptureSession.getLastSession() != backSession));
+        ShadowCallbackCameraCaptureSession.setDeliverCallbacks(true);
+        ShadowCallbackCameraCaptureSession.deliverRepeatingFrame();
+        assertTrue("the front lens is told", FakeCameraXHost.await(() -> {
+            CameraStateRecorder.showFrame(view);
+            return states.previewStarts() == 2;
+        }));
         CameraStateRecorder.showFrame(view);
         assertEquals("the front lens, told once", 2, states.previewStarts());
     }

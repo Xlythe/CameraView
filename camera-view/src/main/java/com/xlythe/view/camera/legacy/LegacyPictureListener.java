@@ -127,7 +127,7 @@ class LegacyPictureListener implements Camera.PictureCallback {
         mShapeWidth = shaped ? module.getWidth() : 0;
         mShapeHeight = shaped ? module.getHeight() : 0;
         mQuality = module.getPictureQuality();
-        mEffect = Build.VERSION.SDK_INT >= 21 ? module.getEffect() : null;
+        mEffect = Build.VERSION.SDK_INT >= 21 ? module.getDrawingEffect() : null;
         if (Build.VERSION.SDK_INT >= 21 && mEffect != null) {
             mEffect.holdForPicture();
             mHolding.set(true);
