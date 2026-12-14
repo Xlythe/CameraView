@@ -11,6 +11,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -65,6 +66,9 @@ object Scene {
     /** The camera to open, or null for none. */
     var camera by mutableStateOf<CameraId?>(null)
 
+    /** How many opens have been asked for, so that asking for the same camera again opens it. */
+    private var attempts by mutableIntStateOf(0)
+
     /** How the viewfinder places the frames. */
     var contentScale by mutableStateOf(ContentScale.Crop)
 
@@ -87,6 +91,7 @@ object Scene {
     fun open(id: String) {
         opened = null
         camera = CameraId(id)
+        attempts++
         mode = Mode.VIEWFINDER
     }
 
@@ -115,7 +120,7 @@ object Scene {
         val session = rememberCameraSession()
         SideEffect { Scene.session = session }
         val camera = camera
-        LaunchedEffect(session, camera) {
+        LaunchedEffect(session, camera, attempts) {
             if (camera == null) session.close() else opened = session.open(camera)
         }
         Viewfinder(session, Modifier.fillMaxSize(), contentScale = contentScale)

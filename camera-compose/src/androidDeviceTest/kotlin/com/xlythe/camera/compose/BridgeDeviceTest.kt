@@ -12,6 +12,7 @@ import android.hardware.camera2.CameraManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import android.view.Choreographer
@@ -97,18 +98,73 @@ class BridgeDeviceTest {
         }
     }
 
-    /** Run before the permission is granted: the open says asking can still help. */
+    /**
+     * Run without the permission, as after it was revoked, which ends the app's process: the open
+     * says asking can still help, and the session never opens, until the permission is granted
+     * again, when the same session opens the camera into the one surface.
+     */
     @Test
-    fun withoutPermissionTheOpenFails() {
+    fun withoutPermissionTheOpenFailsUntilItIsGranted() {
         assumeFalse("the permission is granted", hasCameraPermission())
-        ActivityScenario.launch(ViewfinderActivity::class.java).use {
+        ActivityScenario.launch(ViewfinderActivity::class.java).use { scenario ->
+            val session = await("the session") { Scene.session }
+            val states = watch(session)
+            try {
+                set { Scene.open("BACK") }
+                val state = await("the open answers") { Scene.opened }
+                assertEquals(
+                    CameraSessionState.Failed(
+                        CameraId("BACK"),
+                        CameraFailure.PermissionDenied(PermissionStatus.REQUESTABLE)),
+                    state)
+                Thread.sleep(WARM_MILLIS)
+                val withoutPermission = states.seen()
+
+                // pm grant, through the instrumentation's own shell.
+                instrumentation.uiAutomation.grantRuntimePermission(
+                    context.packageName, Manifest.permission.CAMERA)
+                val start = SystemClock.elapsedRealtime()
+                set { Scene.open("BACK") }
+                assertIs<CameraSessionState.Open>(await("open once granted") { Scene.opened })
+                val openMillis = SystemClock.elapsedRealtime() - start
+                val view = await("shown") { bridged(scenario) }
+                val fps = framesPerSecond(scenario) { view.asTextureView() }.camera
+                val textures = textureViews(scenario)
+                report(
+                    "permission", "state" to state,
+                    "statesWithout" to withoutPermission.map { it::class.simpleName },
+                    "openMillisOnceGranted" to openMillis, "fps" to fps,
+                    "textureViews" to textures)
+                assertTrue(
+                    withoutPermission.none { it is CameraSessionState.Open },
+                    "never open without the permission: $withoutPermission")
+                assertTrue(fps >= MIN_FPS, "frames arrive once granted: $fps fps")
+                assertEquals(1, textures, "one surface")
+            } finally {
+                states.stop()
+            }
+        }
+    }
+
+    /**
+     * Holds the camera open until the run's host revokes the permission, which ends this
+     * process. Only with `-e permissionLoss hold`: the host then checks that the camera service
+     * holds nothing of the app's, and relaunches without the permission.
+     */
+    @Test
+    fun holdsTheCameraUntilThePermissionIsRevoked() {
+        assumeTrue(
+            "asked for", InstrumentationRegistry.getArguments().getString("permissionLoss") == "hold")
+        assumeTrue("the permission is granted", hasCameraPermission())
+        ActivityScenario.launch(ViewfinderActivity::class.java).use { scenario ->
             set { Scene.open("BACK") }
-            val state = await("the open answers") { Scene.opened }
-            assertEquals(
-                CameraSessionState.Failed(
-                    CameraId("BACK"), CameraFailure.PermissionDenied(PermissionStatus.REQUESTABLE)),
-                state)
-            report("permission", "state" to state)
+            assertIs<CameraSessionState.Open>(await("open") { Scene.opened })
+            val view = await("shown") { bridged(scenario) }
+            val fps = framesPerSecond(scenario) { view.asTextureView() }.camera
+            // The host revokes the permission once it reads this.
+            report("holding", "fps" to fps, "pid" to Process.myPid())
+            Thread.sleep(HOLD_MILLIS)
+            error("The permission was never revoked")
         }
     }
 
@@ -202,16 +258,7 @@ class BridgeDeviceTest {
             assertIs<CameraSessionState.Open>(await("open") { Scene.opened })
             val session = assertNotNull(Scene.session)
             val before = assertNotNull(session.preview.value?.geometry?.value)
-            val states = mutableListOf<CameraSessionState>()
-            val watching = Thread {
-                var last: CameraSessionState? = null
-                while (!Thread.currentThread().isInterrupted) {
-                    val now = session.state.value
-                    if (now != last) synchronized(states) { states += now }
-                    last = now
-                    try { Thread.sleep(5) } catch (e: InterruptedException) { break }
-                }
-            }.apply { start() }
+            val states = watch(session)
             val start = SystemClock.elapsedRealtime()
             scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
             val after = await("turned") {
@@ -224,10 +271,9 @@ class BridgeDeviceTest {
                 set { Scene.contentScale = ContentScale.Fit }
                 await("fitted") { fitError(scenario, view, after) }
             }
-            watching.interrupt()
-            watching.join()
+            states.stop()
             scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
-            val seen = synchronized(states) { states.toList() }
+            val seen = states.seen()
             report(
                 "turnKept", "turnBefore" to before.rotationDegrees, "turnAfter" to after.rotationDegrees,
                 "turnMillis" to turnMillis, "fpsAfter" to fps, "fitEdgeErrorPx" to fitError,
@@ -545,6 +591,42 @@ class BridgeDeviceTest {
         else -> null
     }
 
+    /** The distinct states a session goes through, as a thread watching it saw them. */
+    private class Watched(
+        /** The thread watching. */
+        private val thread: Thread,
+        /** What it has seen, guarded by itself. */
+        private val states: MutableList<CameraSessionState>,
+    ) {
+        /** What the session has been so far. */
+        fun seen(): List<CameraSessionState> = synchronized(states) { states.toList() }
+
+        /** Stops watching. */
+        fun stop() {
+            thread.interrupt()
+            thread.join()
+        }
+    }
+
+    /** Watches [session]'s state change from now on. */
+    private fun watch(session: CameraSession): Watched {
+        val states = mutableListOf<CameraSessionState>()
+        val thread = Thread {
+            var last: CameraSessionState? = null
+            while (!Thread.currentThread().isInterrupted) {
+                val now = session.state.value
+                if (now != last) synchronized(states) { states += now }
+                last = now
+                try {
+                    Thread.sleep(5)
+                } catch (e: InterruptedException) {
+                    break
+                }
+            }
+        }.apply { start() }
+        return Watched(thread, states)
+    }
+
     /** How many TextureViews the activity's window holds. */
     private fun textureViews(scenario: ActivityScenario<out Activity>): Int {
         var count = 0
@@ -640,6 +722,9 @@ class BridgeDeviceTest {
 
         /** How long frames are counted to compare costs. */
         const val MEASURE_MILLIS = 5_000L
+
+        /** How long the camera is held for the host to revoke the permission. */
+        const val HOLD_MILLIS = 60_000L
 
         /** How many times the app leaves for the background and comes back. */
         const val BACKGROUND_ROUNDS = 3
