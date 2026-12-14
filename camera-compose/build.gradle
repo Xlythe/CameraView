@@ -207,18 +207,32 @@ nmcp {
     }
 }
 
-tasks.named("publish") {
-    dependsOn("nmcpPublishAllPublicationsToCentralPortal")
-}
-
 // Only macOS builds the iOS targets, yet every host writes the Gradle module that names them, so a
-// release from another host would send iOS apps to artifacts it never made. It stops before
-// anything is built or sent.
-def centralPublishing = "${project.path}:nmcpPublishAllPublicationsToCentralPortal"
-gradle.taskGraph.whenReady { graph ->
-    if (graph.hasTask(centralPublishing) && !System.getProperty('os.name').startsWith('Mac')) {
-        throw new GradleException(
-                'Release camera-compose from macOS, the one host that builds its iOS targets.')
+// release from another host would send iOS apps to artifacts it never made. There the release
+// leaves this module out, says so, and goes ahead with the others; this one is released from a Mac.
+def releasesHere = System.getProperty('os.name').startsWith('Mac')
+if (releasesHere) {
+    tasks.named("publish") {
+        dependsOn("nmcpPublishAllPublicationsToCentralPortal")
+    }
+} else {
+    // publish otherwise builds and signs each publication into nmcp's staging repository first.
+    afterEvaluate {
+        tasks.named("publish") {
+            setDependsOn([])
+        }
+    }
+    tasks.matching { it.name.startsWith('nmcp') }.configureEach {
+        enabled = false
+    }
+    def releaseTasks = ['publish', 'nmcpPublishAllPublicationsToCentralPortal']
+            .collect { "${project.path}:${it}".toString() }
+    gradle.taskGraph.whenReady { graph ->
+        if (releaseTasks.any { graph.hasTask(it) }) {
+            logger.warn("Skipping camera-compose's Maven Central release on " +
+                    "${System.getProperty('os.name')}: release it from macOS, the one host that " +
+                    "builds its iOS targets, with gradle :camera-compose:publish.")
+        }
     }
 }
 
