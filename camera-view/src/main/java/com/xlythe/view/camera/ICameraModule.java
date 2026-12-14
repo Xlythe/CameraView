@@ -655,13 +655,16 @@ public abstract class ICameraModule {
         /**
          * Called on the main thread with each preview frame.
          *
-         * @param nv21 the frame, which the listener may keep
+         * @param nv21 the frame, which the listener may read until it runs {@code release}
          * @param rotationDegrees the clockwise turn that stands the frame upright
          * @param frontFacing whether the frame came from a lens facing the user
+         * @param release run once, on any thread, when the listener no longer reads
+         *     {@code nv21}: straight away for a frame it skips. The camera writes later frames
+         *     into the same bytes after that.
          */
         @UiThread
         void onPreviewFrame(@NonNull byte[] nv21, int width, int height, int rotationDegrees,
-                boolean frontFacing);
+                boolean frontFacing, @NonNull Runnable release);
     }
 
     /**

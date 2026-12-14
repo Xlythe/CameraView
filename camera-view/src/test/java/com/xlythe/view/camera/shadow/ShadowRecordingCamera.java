@@ -29,6 +29,13 @@ public class ShadowRecordingCamera extends ShadowCamera {
 
     @Implementation
     @Override
+    protected void setPreviewCallbackWithBuffer(Camera.PreviewCallback cb) {
+        super.setPreviewCallbackWithBuffer(cb);
+        mCallbackOn = cb != null;
+    }
+
+    @Implementation
+    @Override
     protected void unlock() {
         super.unlock();
         mCallbackOn = false;
