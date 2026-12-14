@@ -407,14 +407,9 @@ public final class BackgroundBlur implements FrameRenderer {
         if (mask == null || mMaskTexture == 0) {
             return;
         }
-        byte[] alpha = mask.toAlpha();
-        ByteBuffer buffer = ByteBuffer.allocateDirect(alpha.length);
-        buffer.put(alpha).position(0);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE2);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, mMaskTexture);
-        // One channel, read as .a, as BackgroundReplacer reads its mask.
-        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_ALPHA, mask.getWidth(),
-                mask.getHeight(), 0, GLES20.GL_ALPHA, GLES20.GL_UNSIGNED_BYTE, buffer);
+        MaskTexture.upload(mask);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
         mHasMask = true;
         mMaskMirrored = mask.isMirrored();
