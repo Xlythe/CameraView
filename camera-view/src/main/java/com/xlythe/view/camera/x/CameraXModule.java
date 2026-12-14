@@ -215,6 +215,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     /** Delay allowing a removed stream surface to settle before restoring stabilization. */
     private static final long STREAM_RECONFIGURE_DELAY_MILLIS = 500;
     /**
+     * How long after the last layout pass a waiting aspect ratio binds without a settle. Longer
+     * than CameraView's settle delay, so a resize that does change the bounds settles first.
+     */
+    private static final long RATIO_FALLBACK_MILLIS = 200;
+    /**
      * How long a bound camera's auto-exposure and white balance run before a hold keeps them,
      * since CameraX says nothing of when they settle.
      */
@@ -740,6 +745,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private int mLastHeight;
     /** Set when a layout settles during a capture, so the rebind it asks for is owed, not lost. */
     private boolean mSizeRebindPending;
+    /**
+     * Set while a new aspect ratio waits for a resize to settle, which binds it; any bind clears
+     * it. Main thread only.
+     */
+    private boolean mRatioPending;
+    /** Binds a waiting ratio when the layout it waited for left the view's bounds as they were. */
+    private final Runnable mRatioFallback = () -> {
+        if (mRatioPending) onLayoutSettled();
+    };
     /** Monotonic token invalidating stale provider, surface, and binding callbacks. */
     private long mGeneration;
     /** Monotonic token ensuring an image request reports at most one terminal result. */
@@ -1315,8 +1329,42 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 Log.w(TAG, "The phone maker's photo modes are unavailable", error);
                 return;
             }
-            future.addListener(() -> onExtensionsManagerReady(future), mMainExecutor);
+            future.addListener(() -> {
+                askForPhotoModes(future);
+                mMainExecutor.execute(() -> onExtensionsManagerReady(future));
+            }, CHARACTERISTICS_EXECUTOR);
         });
+    }
+
+    /**
+     * Asks which photo modes each lens has, as publishSnapshot does, so CameraX reads each
+     * camera's extension characteristics here and keeps them. Starting up, CameraX stops reading
+     * at the first camera that has a mode, and publishSnapshot runs on the main thread, where a
+     * camera it hadn't read yet costs a call to the camera service.
+     */
+    @WorkerThread
+    private static void askForPhotoModes(@NonNull ListenableFuture<ExtensionsManager> future) {
+        ExtensionsManager extensionsManager;
+        try {
+            extensionsManager = future.get();
+        } catch (ExecutionException | RuntimeException error) {
+            // onExtensionsManagerReady reports it.
+            return;
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        for (int lensFacing : new int[] {
+                CameraSelector.LENS_FACING_BACK, CameraSelector.LENS_FACING_FRONT}) {
+            for (int photoMode : OWN_PHOTO_MODES) {
+                try {
+                    extensionsManager.isExtensionAvailable(
+                            selectorFor(lensFacing), toExtensionMode(photoMode));
+                } catch (RuntimeException error) {
+                    if (DEBUG) Log.d(TAG, "Camera cannot list its photo modes", error);
+                }
+            }
+        }
     }
 
     /** Puts the phone maker's photo modes to use, once CameraX has said which there are. */
@@ -3257,8 +3305,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         // Unchanged, a rebind would only stall the preview.
         if (aspectRatio == getAspectRatio()) return;
         super.setAspectRatio(aspectRatio);
-        runOnMainThread(() -> {
-            if (mOpenRequested && mVideoRecording == null && !mPaused) reconcileUseCases(true);
+        // Decided a message later, so a resize the app asks for right after the ratio, to shape
+        // its viewfinder to it, is pending by then and binds the ratio when it settles.
+        mMainHandler.post(() -> {
+            if (!mOpenRequested || mVideoRecording != null || mPaused) return;
+            if (getView().isLayoutRequested() || getWidth() != mLastWidth
+                    || getHeight() != mLastHeight) {
+                mRatioPending = true;
+                // A request need not change the bounds. In that case the view never calls
+                // onLayoutSettled, so allow a traversal and then check the bounds again.
+                mMainHandler.removeCallbacks(mRatioFallback);
+                mMainHandler.postDelayed(mRatioFallback, RATIO_FALLBACK_MILLIS);
+                return;
+            }
+            reconcileUseCases(true);
         });
     }
 
@@ -4970,6 +5030,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // The size the use cases were resolved for, so a layout that settles at it doesn't
             // bind them again, handing the camera to any view beside this one in between.
             if (getWidth() > 0 && getHeight() > 0) {
+                mRatioPending = false;
+                mMainHandler.removeCallbacks(mRatioFallback);
                 mLastWidth = getWidth();
                 mLastHeight = getHeight();
             }
@@ -7709,6 +7771,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     @Override public void onLayoutChanged() {
         runOnMainThread(() -> {
+            if (mRatioPending) {
+                mMainHandler.removeCallbacks(mRatioFallback);
+                mMainHandler.postDelayed(mRatioFallback, RATIO_FALLBACK_MILLIS);
+            }
             applyPreviewTransform();
             updateFrameEffectOrientation();
             if (mPreview != null) mPreview.setTargetRotation(getTargetRotation());
@@ -7735,7 +7801,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         runOnMainThread(() -> {
             int width = getWidth();
             int height = getHeight();
-            if (width <= 0 || height <= 0 || (width == mLastWidth && height == mLastHeight)) return;
+            if (width <= 0 || height <= 0
+                    || (!mRatioPending && width == mLastWidth && height == mLastHeight)) return;
+            mRatioPending = false;
+            mMainHandler.removeCallbacks(mRatioFallback);
             mLastWidth = width;
             mLastHeight = height;
             if (!mOpenRequested || mPaused || mVideoRecording != null) return;
