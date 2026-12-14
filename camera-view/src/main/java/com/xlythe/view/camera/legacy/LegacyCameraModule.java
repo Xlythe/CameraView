@@ -737,6 +737,53 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
+     * The camera's preview frame rate range, or null for a camera that will not say.
+     */
+    @MainThread
+    @Nullable
+    private static int[] previewFpsRangeOf(@NonNull Camera camera) {
+        try {
+            int[] range = new int[2];
+            camera.getParameters().getPreviewFpsRange(range);
+            // A camera without a range leaves both bounds at 0.
+            return range[Camera.Parameters.PREVIEW_FPS_MAX_INDEX] > 0 ? range : null;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Camera would not give its preview frame rate range", e);
+            return null;
+        }
+    }
+
+    /**
+     * The fixed preview frame rate range a recording holds when no rate was asked for: 30 fps,
+     * or else the fastest fixed range the camera lists below it. The range MediaRecorder leaves
+     * would let a dim scene slow the recording to its floor, where Camera2's record template
+     * holds a fixed rate.
+     *
+     * @return the range, or null for a camera that lists no fixed range up to 30 fps
+     */
+    @AnyThread
+    @VisibleForTesting
+    @Nullable
+    static int[] recordingFpsRange(@Nullable List<int[]> supported) {
+        if (supported == null) {
+            return null;
+        }
+        int[] best = null;
+        for (int[] range : supported) {
+            if (range == null || range.length <= Camera.Parameters.PREVIEW_FPS_MAX_INDEX) {
+                continue;
+            }
+            int max = range[Camera.Parameters.PREVIEW_FPS_MAX_INDEX];
+            if (range[Camera.Parameters.PREVIEW_FPS_MIN_INDEX] == max && max > 0
+                    && max <= MAX_PREVIEW_FPS
+                    && (best == null || max > best[Camera.Parameters.PREVIEW_FPS_MAX_INDEX])) {
+                best = range;
+            }
+        }
+        return best;
+    }
+
+    /**
      * The flash mode for a strategy and the torch: the torch when it is on and the camera has
      * one, the strategy where the camera offers it, and off otherwise.
      *
@@ -1561,53 +1608,6 @@ public class LegacyCameraModule extends ICameraModule {
         } catch (RuntimeException e) {
             Log.w(TAG, "Camera would not hold a steady frame rate", e);
         }
-    }
-
-    /**
-     * The camera's preview frame rate range, or null for a camera that will not say.
-     */
-    @MainThread
-    @Nullable
-    private static int[] previewFpsRangeOf(@NonNull Camera camera) {
-        try {
-            int[] range = new int[2];
-            camera.getParameters().getPreviewFpsRange(range);
-            // A camera without a range leaves both bounds at 0.
-            return range[Camera.Parameters.PREVIEW_FPS_MAX_INDEX] > 0 ? range : null;
-        } catch (RuntimeException e) {
-            Log.w(TAG, "Camera would not give its preview frame rate range", e);
-            return null;
-        }
-    }
-
-    /**
-     * The fixed preview frame rate range a recording holds when no rate was asked for: 30 fps,
-     * or else the fastest fixed range the camera lists below it. The range MediaRecorder leaves
-     * would let a dim scene slow the recording to its floor, where Camera2's record template
-     * holds a fixed rate.
-     *
-     * @return the range, or null for a camera that lists no fixed range up to 30 fps
-     */
-    @AnyThread
-    @VisibleForTesting
-    @Nullable
-    static int[] recordingFpsRange(@Nullable List<int[]> supported) {
-        if (supported == null) {
-            return null;
-        }
-        int[] best = null;
-        for (int[] range : supported) {
-            if (range == null || range.length <= Camera.Parameters.PREVIEW_FPS_MAX_INDEX) {
-                continue;
-            }
-            int max = range[Camera.Parameters.PREVIEW_FPS_MAX_INDEX];
-            if (range[Camera.Parameters.PREVIEW_FPS_MIN_INDEX] == max && max > 0
-                    && max <= MAX_PREVIEW_FPS
-                    && (best == null || max > best[Camera.Parameters.PREVIEW_FPS_MAX_INDEX])) {
-                best = range;
-            }
-        }
-        return best;
     }
 
     /**
