@@ -4479,6 +4479,20 @@ public abstract class ICameraModule {
         onPreviewFrameShown();
     }
 
+    /**
+     * Whether the frames reaching the preview come from the camera as it was last configured, so
+     * the next one shown can be told as the preview starting.
+     *
+     * <p>A backend that closes one camera before it configures the next has nothing else streaming
+     * into the view, and says yes. One that binds the next while the last streams on into the view
+     * until it closes says no until the next has begun capturing.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public boolean isPreviewStreaming() {
+        return true;
+    }
+
     public void setOnImageCapturedListener(CameraView.OnImageCapturedListener l) {
         mOnImageCapturedListener = l;
     }
