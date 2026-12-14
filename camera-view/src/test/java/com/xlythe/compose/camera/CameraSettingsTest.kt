@@ -22,6 +22,7 @@ import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraLens
 import com.xlythe.view.camera.CameraReadings
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.CaptureResultsAccess
 import com.xlythe.view.camera.CaptureResult
 import com.xlythe.view.camera.Histogram
 import com.xlythe.view.camera.Waveform
@@ -1026,6 +1027,39 @@ class CameraSettingsTest {
         compose.waitForIdle()
 
         assertEquals("the fake camera does not focus by hand, and says so", 0, finished)
+    }
+
+    /**
+     * The hoisted controller promises no lens switch during a recording before a camera shows it,
+     * and defers a toggle during one to the camera showing it.
+     */
+    @Test
+    fun theHoistedControllerDefersAToggleDuringARecording() {
+        lateinit var controller: CameraController
+        val shown = mutableStateOf(false)
+        compose.setContent {
+            controller = rememberCameraController()
+            if (shown.value) Camera(controller = controller)
+        }
+        compose.waitForIdle()
+        assertFalse(controller.isLensSwitchWhileRecordingSupported())
+
+        shown.value = true
+        compose.waitForIdle()
+        controller.startRecording()
+        compose.waitForIdle()
+        assertFalse(controller.isLensSwitchWhileRecordingSupported())
+        controller.toggleCamera()
+        compose.waitForIdle()
+        assertTrue(requireCameraView().isRecording)
+        assertEquals(CameraView.LensFacing.BACK, requireCameraView().lensFacing)
+
+        controller.stopRecording()
+        // The recording is filed and reported off the main thread before the switch.
+        CaptureResultsAccess.idleUntil({ compose.waitForIdle() }) {
+            requireCameraView().lensFacing == CameraView.LensFacing.FRONT
+        }
+        assertEquals(CameraView.LensFacing.FRONT, requireCameraView().lensFacing)
     }
 
     /** The controller answers for the camera showing it, and promises nothing before one does. */

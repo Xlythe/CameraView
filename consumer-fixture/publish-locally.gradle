@@ -1,0 +1,30 @@
+// An init script for the library's build, not this one's: it publishes camera-view and
+// camera-compose unsigned, at the version -Pcameraview.localVersion names, for this fixture to
+// resolve from Maven Local. Every task that would upload to Maven Central is off, and it reads no
+// credentials.
+//
+//   gradle --init-script consumer-fixture/publish-locally.gradle -Pcameraview.localVersion=V \
+//       -Dmaven.repo.local=DIR :camera-view:publishToMavenLocal :camera-compose:publishToMavenLocal
+gradle.projectsEvaluated {
+    def localVersion = gradle.startParameter.projectProperties['cameraview.localVersion']
+    if (localVersion == null) {
+        throw new GradleException('publish-locally.gradle needs -Pcameraview.localVersion')
+    }
+    gradle.rootProject.allprojects { p ->
+        p.plugins.withId('signing') {
+            // With no keys, an optional signature is skipped rather than failing the build.
+            p.extensions.getByName('signing').required = false
+        }
+        p.plugins.withId('maven-publish') {
+            p.extensions.getByName('publishing').publications
+                    .withType(org.gradle.api.publish.maven.MavenPublication).configureEach {
+                version = localVersion
+            }
+        }
+        p.tasks.configureEach { t ->
+            if (t.name.toLowerCase().startsWith('nmcp')) {
+                t.enabled = false
+            }
+        }
+    }
+}
