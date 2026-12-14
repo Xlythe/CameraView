@@ -25,11 +25,17 @@ internal interface LinuxLibC : Library {
 /**
  * A V4L2 camera's controls through its device node, opened apart from the stream: V4L2 lets
  * several opens of one node share its controls, so this works beside GStreamer's v4l2src.
+ *
+ * A control may be set on the session's thread while the provider closes the camera on its own,
+ * so the node is used and closed under one lock: once closed, its number may name another file.
  */
 internal class LinuxV4l2Controls private constructor(
     /** The device node, open until [close]. */
     private val fd: Int,
 ) : V4l2Controls, AutoCloseable {
+    /** Whether [fd] is closed. Guarded by this object. */
+    private var closed = false
+
     override fun query(id: Int): V4l2Control? {
         val query = Memory(QUERYCTRL_SIZE.toLong()).apply { clear() }
         query.setInt(0, id)
@@ -59,7 +65,10 @@ internal class LinuxV4l2Controls private constructor(
         call(VIDIOC_S_CTRL, control)
     }
 
+    @Synchronized
     override fun close() {
+        if (closed) return
+        closed = true
         libc.close(fd)
     }
 
@@ -76,11 +85,15 @@ internal class LinuxV4l2Controls private constructor(
      * the driver's EINVAL means there's no such control or item, and gives false; any other
      * refusal throws [ControlException].
      */
-    private fun call(request: Long, argument: Pointer, missing: Boolean = false): Boolean = try {
-        libc.ioctl(fd, NativeLong(request), argument)
-        true
-    } catch (error: LastErrorException) {
-        if (missing && error.errorCode == EINVAL) false else throw failureOf(error)
+    @Synchronized
+    private fun call(request: Long, argument: Pointer, missing: Boolean = false): Boolean {
+        if (closed) throw ControlException(ControlFailure.CameraClosed)
+        return try {
+            libc.ioctl(fd, NativeLong(request), argument)
+            true
+        } catch (error: LastErrorException) {
+            if (missing && error.errorCode == EINVAL) false else throw failureOf(error)
+        }
     }
 
     companion object {
