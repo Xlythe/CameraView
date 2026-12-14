@@ -326,6 +326,12 @@ public final class FakeCameraXHost {
         ExtendedCameraConfigProviderStore.clear();
     }
 
+    /** Waits for what the modules have handed their characteristics thread so far. */
+    public static void awaitCharacteristics() {
+        awaitQueued(
+                ReflectionHelpers.getStaticField(CameraXModule.class, "CHARACTERISTICS_EXECUTOR"));
+    }
+
     /** Waits for what an executor that runs one task at a time has been handed so far. */
     private static void awaitQueued(@NonNull Executor executor) {
         CountDownLatch done = new CountDownLatch(1);

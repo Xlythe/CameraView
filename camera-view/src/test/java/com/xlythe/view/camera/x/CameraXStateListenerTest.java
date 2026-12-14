@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.Manifest;
+import android.hardware.camera2.CameraCaptureSession;
 
 import androidx.camera.core.CameraState;
 import androidx.lifecycle.LiveData;
@@ -36,8 +37,9 @@ import java.util.Arrays;
 /**
  * When a CameraX view tells its listener that the preview started, and that the camera failed.
  *
- * <p>The back camera is bound against the shadowed camera service. Frames are handed to the
- * view's TextureView, and camera states to the module's own observer, as CameraX hands them.</p>
+ * <p>The back camera is bound against the shadowed camera service, whose session reports each
+ * capture. Frames are handed to the view's TextureView, and camera states to the module's own
+ * observer, as CameraX hands them.</p>
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37}, qualifiers = "w360dp-h800dp-xxxhdpi",
@@ -109,7 +111,43 @@ public class CameraXStateListenerTest {
                 module.bindGenerationForTesting() > before && module.isCameraBoundForTesting()));
         assertEquals(CameraView.LensFacing.FRONT, view.getLensFacing());
         assertEquals("the front lens has shown nothing yet", 1, states.previewStarts());
+        awaitStreaming();
         CameraStateRecorder.showFrame(view);
+        CameraStateRecorder.showFrame(view);
+
+        assertEquals(2, states.previewStarts());
+    }
+
+    /**
+     * CameraX binds the other camera while the last one streams on into the view until it closes.
+     * Those frames are not the new lens's, so the switch is told with the first frame shown once
+     * the new camera captures.
+     */
+    @Test
+    public void theLastLensFramesAfterASwitchAreNotTold() {
+        open();
+        CameraStateRecorder.showFrame(view);
+        long before = module.bindGenerationForTesting();
+        CameraCaptureSession backSession = ShadowCallbackCameraCaptureSession.getLastSession();
+        // The front camera reports no capture until the test lets it, as one still opening does.
+        ShadowCallbackCameraCaptureSession.setDeliverCallbacks(false);
+
+        view.toggleCamera();
+        assertTrue("the front camera binds", FakeCameraXHost.await(() ->
+                module.bindGenerationForTesting() > before && module.isCameraBoundForTesting()));
+        assertTrue("the front camera's session starts", FakeCameraXHost.await(() ->
+                ShadowCallbackCameraCaptureSession.getLastSession() != backSession));
+        // The back camera's last frames, still reaching the view.
+        CameraStateRecorder.showFrame(view);
+        CameraStateRecorder.showFrame(view);
+        assertEquals("the back camera's frames are not the front's", 1, states.previewStarts());
+
+        ShadowCallbackCameraCaptureSession.setDeliverCallbacks(true);
+        ShadowCallbackCameraCaptureSession.deliverRepeatingFrame();
+        assertTrue("the front camera's frames are told", FakeCameraXHost.await(() -> {
+            CameraStateRecorder.showFrame(view);
+            return states.previewStarts() == 2;
+        }));
         CameraStateRecorder.showFrame(view);
 
         assertEquals(2, states.previewStarts());
@@ -178,6 +216,16 @@ public class CameraXStateListenerTest {
             return state != null && state.getType() == CameraState.Type.OPEN;
         }));
         assertTrue(view.isOpen());
+        awaitStreaming();
+    }
+
+    /**
+     * Waits for the bound camera's first capture to reach the module, from which on the frames
+     * shown are that camera's.
+     */
+    private void awaitStreaming() {
+        assertTrue("the camera captures for the preview",
+                FakeCameraXHost.await(module::isPreviewStreaming));
     }
 
     /** The bound camera's state, as CameraX last reported it. */

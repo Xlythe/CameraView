@@ -1,9 +1,11 @@
 package com.xlythe.view.camera.gl;
 
+import android.graphics.Rect;
 import android.util.Size;
 
 import androidx.annotation.IntDef;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 
@@ -154,6 +156,60 @@ public final class GlMath {
     }
 
     /**
+     * The matrix to draw a recording with once its frames come from a camera other than the one
+     * it started on, through a lens switch. The file keeps the turn it was tagged with, so the
+     * new camera's frame is turned into the file's orientation, mirrored as that camera's preview
+     * shows it, and the file then shows it as the preview does. On the camera the recording
+     * started on, this is {@link #recordingMatrix}.
+     *
+     * @param fileRotation the turn the file is tagged with
+     * @param cameraRotation how far this camera's buffer is turned clockwise to be shown, for the
+     *     display as it was when the recording started, which the file's tag was worked out for
+     * @param mirrored whether this camera's frame is then shown mirrored left to right
+     */
+    @NonNull
+    public static float[] carriedRecordingMatrix(@NonNull float[] surfaceTextureMatrix,
+            @Rotation int fileRotation, @Rotation int cameraRotation, boolean mirrored) {
+        // From the file's frame to the picture as shown, then back to this camera's buffer.
+        float[] fileToBuffer = multiply(invertAffine(asShown(cameraRotation, mirrored)),
+                asShown(fileRotation, false));
+        return multiply(withoutCameraTransform(surfaceTextureMatrix), fileToBuffer);
+    }
+
+    /**
+     * The matrix that keeps what a camera's preview shows of its buffer, in a recording's shape,
+     * for {@link #carriedRecordingMatrix}: applied before it, to the file's own sides. The part
+     * the preview shows is cut further, about its centre, where its shape is not the file's, so
+     * the file is never squashed. The buffer is measured as it lies in the file, so a camera
+     * turned a quarter turn from the file's has its sides swapped.
+     *
+     * @param recorded the size the recorder writes
+     * @param buffer the size the camera writes its frames at
+     * @param shown the centred part of the buffer the preview shows, in the buffer's pixels, or
+     *     null for all of it
+     * @param fileRotation the turn the file is tagged with
+     * @param cameraRotation how far the camera's buffer is turned clockwise to be shown
+     */
+    @RequiresApi(21)
+    @NonNull
+    public static float[] carriedCrop(@NonNull Size recorded, @NonNull Size buffer,
+            @Nullable Rect shown, @Rotation int fileRotation, @Rotation int cameraRotation) {
+        boolean quarterTurned = ((cameraRotation - fileRotation) / 90) % 2 != 0;
+        float shownWidth = shown == null ? buffer.getWidth() : shown.width();
+        float shownHeight = shown == null ? buffer.getHeight() : shown.height();
+        // The fractions of the buffer's sides the preview shows, and its shape, as the file lies.
+        float keptWidth = (quarterTurned ? shownHeight / buffer.getHeight()
+                : shownWidth / buffer.getWidth());
+        float keptHeight = (quarterTurned ? shownWidth / buffer.getWidth()
+                : shownHeight / buffer.getHeight());
+        float shownShape = quarterTurned ? shownHeight / shownWidth : shownWidth / shownHeight;
+        float recordedShape = (float) recorded.getWidth() / recorded.getHeight();
+        return recordedShape > shownShape
+                ? centerCrop(keptWidth, keptHeight * shownShape / recordedShape)
+                : centerCrop(keptWidth * recordedShape / shownShape, keptHeight);
+    }
+
+    /**
      * The matrix that reads the centred part of a frame into the whole of an output, keeping a
      * fraction of its width and of its height. Applied before the matrix that reads the camera
      * texture, so the fractions are of the output's own sides, however the frame is turned.
@@ -169,6 +225,28 @@ public final class GlMath {
         matrix[3 * MATRIX_SIDE] = 0.5f - 0.5f * keptWidth;
         matrix[3 * MATRIX_SIDE + 1] = 0.5f - 0.5f * keptHeight;
         return matrix;
+    }
+
+    /**
+     * Moves the part of a camera texture a matrix reads, without turning or resizing it, so that
+     * its middle is the middle of the camera's frame. The texture's own matrix says where the
+     * frame is, so a frame the camera has cut is centred on what it kept.
+     *
+     * @param matrix the matrix an output reads the texture with, changed in place
+     * @param surfaceTextureMatrix what the texture reported for the frame, which reads all of it
+     */
+    public static void centerOnFrame(@NonNull float[] matrix,
+            @NonNull float[] surfaceTextureMatrix) {
+        int u = 3 * MATRIX_SIDE;
+        int v = u + 1;
+        matrix[u] += middle(surfaceTextureMatrix, 0) - middle(matrix, 0);
+        matrix[v] += middle(surfaceTextureMatrix, 1) - middle(matrix, 1);
+    }
+
+    /** Where a texture matrix takes the middle of what it draws, along one texture axis. */
+    private static float middle(@NonNull float[] matrix, int axis) {
+        return 0.5f * matrix[axis] + 0.5f * matrix[MATRIX_SIDE + axis]
+                + matrix[3 * MATRIX_SIDE + axis];
     }
 
     /**

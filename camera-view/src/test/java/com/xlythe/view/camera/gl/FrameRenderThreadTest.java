@@ -521,6 +521,98 @@ public class FrameRenderThreadTest {
                 ShadowRecordingEglExt.presentationTimes());
     }
 
+    /**
+     * A recording carried on to another camera keeps its surface and size, and draws that
+     * camera's frames through the transform and turn it was handed.
+     */
+    @Test
+    public void aCarriedRecordingIsDrawnTheNextCamerasWay() {
+        RecordingRenderer renderer = new RecordingRenderer();
+        FrameRenderThread thread = started(renderer);
+        thread.setInputBufferSize(LANDSCAPE);
+        thread.addEncoderOutput("recording", newSurface(), LANDSCAPE, copying(CAMERA_FLIP),
+                90, false);
+        ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+        AtomicInteger carriedTransforms = new AtomicInteger();
+
+        thread.carryEncoderOutput("recording", (surfaceTextureMatrix, into) -> {
+            carriedTransforms.incrementAndGet();
+            System.arraycopy(MIRROR, 0, into, 0, MIRROR.length);
+        }, 0, true);
+        ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+
+        assertEquals("drawn turned, as the first camera was", PORTRAIT,
+                renderer.frames().get(0).size);
+        assertEquals("drawn as the next camera is shown", LANDSCAPE,
+                renderer.frames().get(1).size);
+        assertEquals("through the transform it was handed", 1, carriedTransforms.get());
+        assertEquals("into the same surface, once a frame", 2,
+                ShadowRecordingEglExt.presentationTimes().size());
+    }
+
+    /** Carrying a recording a renderer has no output for changes nothing. */
+    @Test
+    public void carryingAnOutputThatIsNotThereChangesNothing() {
+        RecordingRenderer renderer = new RecordingRenderer();
+        FrameRenderThread thread = started(renderer);
+        thread.addOutput("preview", newSurface(), LANDSCAPE, LANDSCAPE,
+                GlMath.ScaleType.FILL_CENTER, copying(CAMERA_FLIP));
+
+        thread.carryEncoderOutput("preview", copying(MIRROR), 90, true);
+        thread.carryEncoderOutput("recording", copying(MIRROR), 90, true);
+        ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+
+        assertEquals("the preview is drawn as it was", LANDSCAPE, renderer.frames().get(0).size);
+    }
+
+    /**
+     * An encoder takes its frames in time order, and a muxer ends the file at one stamped before
+     * the last, so such a frame is not given to it; one stamped the same is.
+     */
+    @Test
+    public void aFrameStampedBeforeTheLastIsNotGivenToTheEncoder() {
+        long now = System.nanoTime();
+        FrameRenderThread thread = started(new RecordingRenderer());
+        thread.addEncoderOutput("recording", newSurface(), LANDSCAPE, copying(CAMERA_FLIP),
+                0, false);
+
+        for (long stamp : new long[] {now, now - 1_000_000L, now, now + 1_000_000L}) {
+            ShadowFrameSurfaceTexture.setFrameTimestamp(stamp);
+            ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+        }
+
+        assertEquals(Arrays.asList(now, now, now + 1_000_000L),
+                ShadowRecordingEglExt.presentationTimes());
+    }
+
+    /**
+     * Two cameras can stamp on different clocks, so a recording carried on to another camera
+     * decides from that camera's frames which clock they are on.
+     */
+    @Test
+    public void aCarriedRecordingDecidesTheNextCamerasClock() {
+        long realtimeNanos = SystemClock.elapsedRealtimeNanos();
+        long monotonicNanos = System.nanoTime();
+        assumeTrue("the two clocks have to be told apart",
+                Math.abs(monotonicNanos - realtimeNanos) > TimeUnit.SECONDS.toNanos(10));
+        FrameRenderThread thread = started(new RecordingRenderer());
+        thread.addEncoderOutput("recording", newSurface(), LANDSCAPE, copying(CAMERA_FLIP),
+                0, false);
+        ShadowFrameSurfaceTexture.setFrameTimestamp(monotonicNanos);
+        ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+
+        thread.carryEncoderOutput("recording", copying(CAMERA_FLIP), 0, true);
+        ShadowFrameSurfaceTexture.setFrameTimestamp(realtimeNanos);
+        ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+
+        List<Long> stamps = ShadowRecordingEglExt.presentationTimes();
+        assertEquals(2, stamps.size());
+        assertEquals(monotonicNanos, (long) stamps.get(0));
+        assertTrue("the next camera's frame is moved onto the encoder's clock, not "
+                        + stamps.get(1),
+                Math.abs(stamps.get(1) - System.nanoTime()) < TimeUnit.SECONDS.toNanos(5));
+    }
+
     /** A still input is made at the size the camera will write the photograph at. */
     @Test
     public void aStillInputIsMadeAtTheSizeOfThePhotograph() {
@@ -872,7 +964,7 @@ public class FrameRenderThreadTest {
         thread.addOutput("preview", newSurface(), PORTRAIT, PORTRAIT,
                 GlMath.ScaleType.FILL_CENTER, copying(MIRROR));
         SurfaceTexture recordingInput = thread.addInput("video", uhd);
-        thread.addTimeLapseOutput("recording", "video", newSurface(), LANDSCAPE,
+        thread.addStreamOutput("recording", "video", newSurface(), LANDSCAPE,
                 copying(CAMERA_FLIP), timeLapse);
         long now = System.nanoTime();
         ShadowFrameSurfaceTexture.setFrameTimestamp(now);
