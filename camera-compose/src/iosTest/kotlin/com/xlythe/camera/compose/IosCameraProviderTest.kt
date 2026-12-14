@@ -233,9 +233,9 @@ class IosCameraProviderTest {
                 InterruptionReason.IN_USE_BY_ANOTHER_APP, INTERRUPTION_ENDED,
                 InterruptionReason.MULTITASKING, INTERRUPTION_ENDED,
                 InterruptionReason.SYSTEM_PRESSURE, INTERRUPTION_ENDED,
-                InterruptionReason.IN_USE_BY_ANOTHER_APP, INTERRUPTION_ENDED,
-                InterruptionReason.IN_USE_BY_ANOTHER_APP, INTERRUPTION_ENDED,
-                InterruptionReason.IN_USE_BY_ANOTHER_APP,
+                InterruptionReason.OTHER, INTERRUPTION_ENDED,
+                InterruptionReason.OTHER, INTERRUPTION_ENDED,
+                InterruptionReason.OTHER,
             ),
             callback.reports)
     }
