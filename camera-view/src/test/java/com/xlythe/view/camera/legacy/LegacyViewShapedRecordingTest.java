@@ -38,9 +38,9 @@ import org.robolectric.util.ReflectionHelpers;
 
 /**
  * The shape of a recording on the old camera API when it matches the view's, as it does unless
- * told otherwise. The camera feeds the recorder itself, so nothing can cut the frames to the view
- * as the other backends cut theirs: the camera has to write the view's shape, at a size it lists
- * for recording. A tall phone's camera lists sizes in its full-screen shape, 2336x1080 for a
+ * told otherwise. Where the camera feeds the recorder itself, below API 21 or wherever GL won't
+ * run, nothing can cut the frames to the view as the other backends cut theirs: the camera has to
+ * write the view's shape, at a size it lists for recording. A tall phone's camera lists sizes in its full-screen shape, 2336x1080 for a
  * 1080x2340 view on one, and recording at the profile's 16:9 instead gave a file of another
  * shape than the preview showed and than the other backends recorded.
  */
@@ -114,6 +114,10 @@ public class LegacyViewShapedRecordingTest {
         cameraView = new TestCameraView(context);
         cameraView.layout(0, 0, TALL_WIDTH, TALL_HEIGHT);
         module = new LegacyCameraModule(cameraView);
+        // The camera's own route, which records below API 21 and wherever GL won't run. Where GL
+        // runs, a recording the camera would make in another shape is drawn through it and cut
+        // to the view instead, as the last tests here show.
+        ReflectionHelpers.setField(module, "mGlUnavailable", true);
     }
 
     @After
@@ -260,6 +264,35 @@ public class LegacyViewShapedRecordingTest {
         Camera.Size preview = open.getParameters().getPreviewSize();
         assertEquals("2400x1080", recorded);
         assertEquals(recorded, preview.width + "x" + preview.height);
+    }
+
+    /**
+     * Where GL runs, a camera that lists a size of the view's shape still writes the recording
+     * itself, at that size: there is nothing to cut.
+     */
+    @Test
+    public void whereGlRunsACameraListingTheShapeStillWritesIt() throws Exception {
+        ReflectionHelpers.setField(module, "mGlUnavailable", false);
+        listVideoSizes(BACK, TALL_PHONE_VIDEO_SIZES);
+
+        assertEquals("2400x1080", record());
+        assertEquals(MediaRecorder.VideoSource.DEFAULT, Shadows.shadowOf(
+                ShadowGeotaggingMediaRecorder.getLastRecorder()).getVideoSource());
+    }
+
+    /**
+     * Where GL runs, a camera that lists no size of the view's shape has its profile's frames
+     * drawn through GL and cut to the view, rather than writing a recording of another shape.
+     */
+    @Test
+    public void whereGlRunsAProfileOfAnotherShapeIsCutToTheView() throws Exception {
+        ReflectionHelpers.setField(module, "mGlUnavailable", false);
+        listVideoSizes(BACK, null);
+        listPreviewSizes(BACK, 1920, 1080, 2400, 1080, 1280, 720);
+
+        assertEquals("1920x864", record());
+        assertEquals(MediaRecorder.VideoSource.SURFACE, Shadows.shadowOf(
+                ShadowGeotaggingMediaRecorder.getLastRecorder()).getVideoSource());
     }
 
     /** Opens the camera, starts a recording, and returns the size the recorder was set to. */
