@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose.media
 
+import com.xlythe.camera.compose.GeoLocation
 import com.xlythe.camera.compose.MediaOrientation
 import com.xlythe.camera.compose.MimeType
 import okio.Path.Companion.toPath
@@ -14,11 +15,55 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** What capture decides without the media runtime: EXIF, timestamps, geometry and support. */
 class CaptureLogicTest {
+    /**
+     * A picture's location is EXIF's GPS IFD as camera-view writes an Android fix's: degrees,
+     * minutes and seconds, the hemispheres, and what else is known; nothing of it where none.
+     */
+    @Test
+    fun exifSaysWhereThePictureWasTaken() {
+        val place = GeoLocation(
+            -33.8568, 151.2153, altitude = -12.5, accuracy = 4f, speed = 2.5f, bearing = 271f,
+            time = 1_765_700_000_123L)
+        val tiff = ExifWriter.tiff(
+            ExifMetadata(MediaOrientation.NORMAL, 4, 4, Instant.EPOCH, location = place))
+
+        val gps = assertNotNull(ExifReader.gps(tiff))
+        assertEquals("02030000", gps[0x0000])
+        assertEquals("S", gps[0x0001])
+        // 33.8568 degrees: 33 degrees, 51 minutes, 24.48 seconds.
+        assertEquals("33/1 51/1 244800/10000", gps[0x0002])
+        assertEquals("E", gps[0x0003])
+        // 151.2153 degrees: 151 degrees, 12 minutes, 55.08 seconds.
+        assertEquals("151/1 12/1 550800/10000", gps[0x0004])
+        assertEquals("01", gps[0x0005], "below sea level")
+        assertEquals("12500/1000", gps[0x0006])
+        assertEquals("8/1 13/1 20123/1000", gps[0x0007])
+        assertEquals("K", gps[0x000C])
+        assertEquals("9000/1000", gps[0x000D], "2.5 m/s in km/h")
+        assertEquals("T", gps[0x000E])
+        assertEquals("271000/1000", gps[0x000F])
+        assertEquals("WGS-84", gps[0x0012])
+        assertEquals("2025:12:14", gps[0x001D])
+        assertEquals("4000/1000", gps[0x001F])
+        // The Exif IFD is where it was.
+        assertEquals("0232".toByteArray().joinToString("") { "%02x".format(it) }, ExifReader.read(tiff)[0x9000])
+
+        val bare = ExifReader.gps(
+            ExifWriter.tiff(
+                ExifMetadata(MediaOrientation.NORMAL, 4, 4, Instant.EPOCH, location = GeoLocation(1.0, -2.0))))
+        assertEquals(setOf(0x0000, 0x0001, 0x0002, 0x0003, 0x0004, 0x0012), assertNotNull(bare).keys)
+        assertEquals("N", bare[0x0001])
+        assertEquals("W", bare[0x0003])
+
+        assertNull(ExifReader.gps(ExifWriter.tiff(ExifMetadata(MediaOrientation.NORMAL, 4, 4, Instant.EPOCH))))
+    }
+
     @Test
     fun exifHoldsEveryFieldThereIsDataForAndWhatTheStandardRequires() {
         val taken = Instant.parse("2026-12-14T06:30:15.042Z")

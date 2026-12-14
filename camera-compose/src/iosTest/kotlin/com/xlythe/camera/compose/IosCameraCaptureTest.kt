@@ -16,8 +16,13 @@ import platform.AVFoundation.AVMediaTypeVideo
 import platform.AVFoundation.AVURLAsset
 import platform.AVFoundation.loadTracksWithMediaType
 import platform.AVFoundation.naturalSize
+import platform.CoreLocation.CLLocation
+import platform.CoreLocation.CLLocationCoordinate2DMake
+import platform.Foundation.NSDate
+import platform.Foundation.NSNumber
 import platform.Foundation.NSURL
 import platform.Foundation.NSUUID
+import platform.Foundation.dateWithTimeIntervalSince1970
 import platform.darwin.DISPATCH_TIME_FOREVER
 import platform.darwin.dispatch_semaphore_create
 import platform.darwin.dispatch_semaphore_signal
@@ -26,6 +31,8 @@ import kotlin.concurrent.Volatile
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 /**
  * iOS's own side of the shared commands: what the viewfinder shows reaching the photo pipeline
@@ -81,6 +88,92 @@ class IosCameraCaptureTest {
         capture.takePicture((folder / "auto.jpg").toString(), PictureOptions(flash = FlashMode.AUTO))
         assertEquals(PhotoFlash.OFF, photos.requests.single().flash)
         assertEquals(false, capture.canFlash)
+    }
+
+    /**
+     * A picture says where it was taken as asked: where the device is, by default, nowhere, or
+     * where the app says. Closing the camera stops following the device.
+     */
+    @Test
+    fun aPictureSaysWhereItWasTakenAsAsked() = runBlocking {
+        val device = object : DeviceLocation {
+            /** Whether the camera closed it. */
+            var closed = false
+
+            override fun current(): GeoLocation = GeoLocation(48.8584, 2.2945, time = 0)
+
+            override fun close() {
+                closed = true
+            }
+        }
+        val capture = IosCameraCapture(
+            FakePhotoOutput(), { null }, { upright() },
+            io = MediaIo(temporaryDirectory = folder), deviceLocation = device)
+
+        fun latitudeOf(location: CaptureLocation): Double? {
+            val path = (folder / "${location::class.simpleName}.jpg").toString()
+            runBlocking { capture.takePicture(path, PictureOptions(FlashMode.OFF, location = location)) }
+            val image = readImage(FileSystem.SYSTEM.read(path.toPath()) { readByteArray() })
+            val gps = image.properties[PhotoKeys.gps] as Map<*, *>? ?: return null
+            return (gps[PhotoKeys.latitude] as NSNumber).doubleValue
+        }
+        assertEquals(48.8584, latitudeOf(CaptureLocation.Device)!!, 1e-5)
+        assertEquals(null, latitudeOf(CaptureLocation.None))
+        assertEquals(
+            35.6586, latitudeOf(CaptureLocation.Given(GeoLocation(35.6586, 139.7454)))!!, 1e-5)
+
+        capture.close()
+        assertTrue(device.closed)
+    }
+
+    /**
+     * Core Location's fix is the shared location, with what it doesn't know, marked negative,
+     * left unknown, and nothing where it has no position.
+     */
+    @Test
+    fun aCoreLocationFixIsTheSharedLocation() {
+        val fix = CLLocation(
+            coordinate = CLLocationCoordinate2DMake(-33.8568, 151.2153),
+            altitude = 12.5,
+            horizontalAccuracy = 5.0,
+            verticalAccuracy = 3.0,
+            course = 90.0,
+            speed = 1.5,
+            timestamp = NSDate.dateWithTimeIntervalSince1970(1_765_700_000.0),
+        )
+        val location = assertNotNull(geoLocationOf(fix))
+        assertEquals(-33.8568, location.latitude, 1e-9)
+        assertEquals(151.2153, location.longitude, 1e-9)
+        assertEquals(12.5, location.altitude)
+        assertEquals(5f, location.accuracy)
+        assertEquals(1.5f, location.speed)
+        assertEquals(90f, location.bearing)
+        assertEquals(1_765_700_000_000L, location.time)
+
+        val unknowns = CLLocation(
+            coordinate = CLLocationCoordinate2DMake(1.0, 2.0),
+            altitude = 7.0,
+            horizontalAccuracy = 5.0,
+            verticalAccuracy = -1.0,
+            course = -1.0,
+            speed = -1.0,
+            timestamp = NSDate(),
+        )
+        val partial = assertNotNull(geoLocationOf(unknowns))
+        assertEquals(null, partial.altitude)
+        assertEquals(null, partial.speed)
+        assertEquals(null, partial.bearing)
+
+        val nowhere = CLLocation(
+            coordinate = CLLocationCoordinate2DMake(1.0, 2.0),
+            altitude = 0.0,
+            horizontalAccuracy = -1.0,
+            verticalAccuracy = -1.0,
+            course = -1.0,
+            speed = -1.0,
+            timestamp = NSDate(),
+        )
+        assertEquals(null, geoLocationOf(nowhere))
     }
 
     /** A recording keeps to what the viewfinder shows, shrunk to its quality's lines. */

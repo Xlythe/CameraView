@@ -37,7 +37,7 @@ internal class MovieFormat(
     /** The sound track, or null for a video without one. */
     val audio: AudioTrackFormat?,
     /** Where it was recorded, written as the file's location, or null. */
-    val location: CaptureLocation?,
+    val location: GeoLocation?,
     /**
      * Whether buffers come live from a camera, which drops what the encoder isn't ready for,
      * rather than from a source that waits for it, as the tests' does.

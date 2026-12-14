@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose.media
 
+import com.xlythe.camera.compose.GeoLocation
 import com.xlythe.camera.compose.Media
 import com.xlythe.camera.compose.MediaDestination
 import com.xlythe.camera.compose.MediaIo
@@ -71,6 +72,8 @@ internal data class StillMetadata(
     val make: String? = null,
     /** The camera's name, where the system names one. */
     val model: String? = null,
+    /** Where it was taken, or null to say nothing of it. */
+    val location: GeoLocation? = null,
 )
 
 /**
@@ -166,6 +169,7 @@ internal class StillEncoder(
                 make = metadata.make,
                 model = metadata.model,
                 compressedYCbCr = format == StillFormat.JPEG,
+                location = metadata.location,
             ),
         )
         val bytes = when (format) {
@@ -245,6 +249,8 @@ internal data class StillRequest(
     val make: String? = null,
     /** The camera's name, for EXIF. */
     val model: String? = null,
+    /** Where the picture was taken, for EXIF's GPS fields, or null to say nothing of it. */
+    val location: GeoLocation? = null,
 )
 
 /** A picture taken and encoded, not yet written. */
@@ -309,7 +315,8 @@ internal class StillCapture(
     private suspend fun take(frame: CameraFrame, request: StillRequest): TakenStill {
         return frame.use {
             val takenAt = Instant.now().minusNanos(runtime.clockNanos() - it.captureNanos)
-            val metadata = StillMetadata(takenAt, make = request.make, model = request.model)
+            val metadata = StillMetadata(
+                takenAt, make = request.make, model = request.model, location = request.location)
             val still = withContext(Dispatchers.IO) {
                 encoder.encode(
                     it, request.format, request.geometry, request.orientation, metadata,

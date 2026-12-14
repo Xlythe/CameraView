@@ -13,13 +13,16 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 /**
  * An open camera of one platform's, on the shared session, for [CaptureContract] to capture with.
- * The platform's test makes it from its own cameras: camera-view's on Android, synthetic frames
- * through AVFoundation's writer on iOS, GStreamer's test patterns on the desktop.
+ * The platform's test makes it from its own cameras: camera-view's on Android, on the JVM or a
+ * device, synthetic frames through AVFoundation's writer on iOS, GStreamer's test patterns on the
+ * desktop.
  */
 internal interface CaptureScene {
     /** The session, with the camera open. */
@@ -37,8 +40,9 @@ internal interface CaptureScene {
 
 /**
  * What every platform's captures do through the shared session, the same on each: a test per
- * platform runs these on its own cameras, with Android's camera-view as the reference. Each
- * capture is checked as a file an app would get, never through the platform's own types.
+ * platform runs these on its own cameras, with Android's camera-view as the reference, on each of
+ * its backends. Each capture is checked as a file an app would get, never through the platform's
+ * own types. No picture fires the flash.
  */
 abstract class CaptureContract {
     /** Opens a camera on this platform's session, runs [test] on it, and closes everything. */
@@ -49,7 +53,7 @@ abstract class CaptureContract {
     fun aPictureIsAWholeFileWhereTheAppSays() = withCamera {
         assertIs<Capability.Supported<Unit>>(capabilities.photo)
         val path = file("picture.jpg")
-        val media = session.takePicture(MediaDestination.File(path))
+        val media = session.takePicture(MediaDestination.File(path), NO_FLASH)
         assertEquals(MimeType.JPEG, media.mimeType)
         assertEquals(path, assertIs<MediaSource.File>(media.source).path)
         val bytes = read(path)
@@ -65,7 +69,7 @@ abstract class CaptureContract {
         val path = file("given-up.jpg")
         coroutineScope {
             val taking = async(start = CoroutineStart.UNDISPATCHED) {
-                session.takePicture(MediaDestination.File(path))
+                session.takePicture(MediaDestination.File(path), NO_FLASH)
             }
             taking.cancel()
             runCatching { taking.await() }
@@ -78,7 +82,7 @@ abstract class CaptureContract {
     @Test
     fun aBurstWritesEachPicture() = withCamera {
         if (capabilities.burst !is Capability.Supported) return@withCamera
-        val pictures = session.takeBurst(3, { MediaDestination.File(file("burst-$it.jpg")) })
+        val pictures = session.takeBurst(3, { MediaDestination.File(file("burst-$it.jpg")) }, NO_FLASH)
             .toList()
         assertEquals(3, pictures.size)
         val paths = pictures.map { assertIs<MediaSource.File>(it.source).path }
@@ -145,6 +149,42 @@ abstract class CaptureContract {
         assertFalse(exists(path), "a file at $path")
     }
 
+    /**
+     * A picture says where it was taken in its EXIF GPS fields where the app gives the place, and
+     * nothing of it where the app says nowhere.
+     */
+    @Test
+    fun aPictureSaysWhereItWasTaken() = withCamera {
+        val there = file("there.jpg")
+        session.takePicture(
+            MediaDestination.File(there),
+            PictureOptions(FlashMode.OFF, location = CaptureLocation.Given(PLACE)))
+        val (latitude, longitude) = assertNotNull(gpsOf(read(there)), "GPS fields in $there")
+        assertEquals(PLACE.latitude, latitude, DEGREES)
+        assertEquals(PLACE.longitude, longitude, DEGREES)
+
+        val nowhere = file("nowhere.jpg")
+        session.takePicture(
+            MediaDestination.File(nowhere),
+            PictureOptions(FlashMode.OFF, location = CaptureLocation.None))
+        assertNull(gpsOf(read(nowhere)), "GPS fields in $nowhere")
+    }
+
+    /** A recording says where it was recorded, as ISO 6709, where the app gives the place. */
+    @Test
+    fun aRecordingSaysWhereItWasRecorded() = withCamera {
+        val path = file("there.video")
+        val recording = session.startRecording(
+            MediaDestination.File(path),
+            RecordingOptions(audio = false, location = CaptureLocation.Given(PLACE)))
+        stream(RECORD_MILLIS)
+        recording.stop()
+        assertMovie(path)
+        val (latitude, longitude) = assertNotNull(iso6709Of(read(path)), "a location in $path")
+        assertEquals(PLACE.latitude, latitude, DEGREES)
+        assertEquals(PLACE.longitude, longitude, DEGREES)
+    }
+
     /** A recording ends by itself at its limit, keeping what it recorded. */
     @Test
     fun aRecordingEndsByItselfAtItsLimit() = withCamera {
@@ -165,6 +205,19 @@ abstract class CaptureContract {
     }
 
     private companion object {
+        /** Every picture's options: none fires the flash. */
+        val NO_FLASH = PictureOptions(FlashMode.OFF)
+
+        /** Where the tagged captures were taken: south and east, so the signs are checked. */
+        val PLACE = GeoLocation(
+            -33.8568, 151.2153, altitude = 12.5, accuracy = 4f, time = 1_765_700_000_000L)
+
+        /**
+         * How near the read place must be, in degrees: about 10 m, more than any container
+         * rounds it by. ISO 6709 is written to a ten-thousandth of a degree.
+         */
+        const val DEGREES = 1e-4
+
         /** How long a recording records before it's stopped. */
         const val RECORD_MILLIS = 1_500L
 
@@ -190,6 +243,80 @@ abstract class CaptureContract {
             assertEquals("ftyp", bytes.copyOfRange(4, 8).decodeToString(), "a movie's first box")
             assertTrue(bytes.contains("moov"), "a movie's index at $path")
         }
+
+        /**
+         * The latitude and longitude [jpeg]'s EXIF GPS fields give, or null where it has none:
+         * the APP1 segment's TIFF, either byte order, IFD0's GPS pointer, and its degrees,
+         * minutes and seconds.
+         */
+        fun gpsOf(jpeg: ByteArray): Pair<Double, Double>? {
+            val tiff = exifOf(jpeg) ?: return null
+            val little = tiff[0] == 'I'.code.toByte()
+            fun u8(at: Int) = tiff[at].toInt() and 0xFF
+            fun u16(at: Int) = if (little) u8(at) or (u8(at + 1) shl 8) else (u8(at) shl 8) or u8(at + 1)
+            fun u32(at: Int): Long = if (little) {
+                u16(at).toLong() or (u16(at + 2).toLong() shl 16)
+            } else {
+                (u16(at).toLong() shl 16) or u16(at + 2).toLong()
+            }
+            // Where the entry for [tag] is in the IFD at [ifd], or null.
+            fun entry(ifd: Int, tag: Int): Int? =
+                (0 until u16(ifd)).map { ifd + 2 + it * 12 }.firstOrNull { u16(it) == tag }
+            fun rational(at: Int): Double = u32(at).toDouble() / u32(at + 4).toDouble()
+            fun degrees(gps: Int, refTag: Int, tag: Int, negative: Char): Double? {
+                val ref = entry(gps, refTag) ?: return null
+                val value = entry(gps, tag) ?: return null
+                val at = u32(value + 8).toInt()
+                val magnitude = rational(at) + rational(at + 8) / 60 + rational(at + 16) / 3600
+                return if (u8(ref + 8).toChar() == negative) -magnitude else magnitude
+            }
+            val pointer = entry(u32(4).toInt(), GPS_IFD) ?: return null
+            val gps = u32(pointer + 8).toInt()
+            val latitude = degrees(gps, 1, 2, 'S') ?: return null
+            val longitude = degrees(gps, 3, 4, 'W') ?: return null
+            return latitude to longitude
+        }
+
+        /** The TIFF structure of [jpeg]'s EXIF, or null where it has none. */
+        fun exifOf(jpeg: ByteArray): ByteArray? {
+            var at = 2
+            while (at + 4 <= jpeg.size && jpeg[at] == 0xFF.toByte()) {
+                val marker = jpeg[at + 1].toInt() and 0xFF
+                // The image data starts here, after every metadata segment.
+                if (marker == START_OF_SCAN) return null
+                val length = ((jpeg[at + 2].toInt() and 0xFF) shl 8) or (jpeg[at + 3].toInt() and 0xFF)
+                if (marker == APP1 && jpeg.copyOfRange(at + 4, at + 10).contentEquals(EXIF_HEADER)) {
+                    return jpeg.copyOfRange(at + 10, at + 2 + length)
+                }
+                at += 2 + length
+            }
+            return null
+        }
+
+        /**
+         * The latitude and longitude of the ISO 6709 location in [movie], however its container
+         * keeps it (QuickTime user data or metadata), or null where it has none.
+         */
+        fun iso6709Of(movie: ByteArray): Pair<Double, Double>? {
+            val text = CharArray(movie.size) { (movie[it].toInt() and 0xFF).toChar() }.concatToString()
+            val match = ISO_6709.find(text) ?: return null
+            return match.groupValues[1].toDouble() to match.groupValues[2].toDouble()
+        }
+
+        /** ISO 6709's degrees: latitude, longitude, an altitude perhaps, and a slash. */
+        val ISO_6709 = Regex("""([+-]\d{2}\.\d+)([+-]\d{3}\.\d+)(?:[+-]\d+(?:\.\d+)?)?/""")
+
+        /** EXIF's GPSInfo tag, in IFD0: where the GPS IFD is. */
+        const val GPS_IFD = 0x8825
+
+        /** JPEG's APP1 marker, which EXIF uses. */
+        const val APP1 = 0xE1
+
+        /** JPEG's start of scan marker. */
+        const val START_OF_SCAN = 0xDA
+
+        /** What starts an APP1 segment's EXIF. */
+        val EXIF_HEADER = byteArrayOf(0x45, 0x78, 0x69, 0x66, 0, 0)
 
         /** Whether these bytes hold [text], as ASCII. */
         fun ByteArray.contains(text: String): Boolean {

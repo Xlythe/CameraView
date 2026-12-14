@@ -4,7 +4,9 @@ import com.xlythe.camera.compose.BurstPicture
 import com.xlythe.camera.compose.CameraCapture
 import com.xlythe.camera.compose.CaptureException
 import com.xlythe.camera.compose.CaptureFailure
+import com.xlythe.camera.compose.CaptureLocation
 import com.xlythe.camera.compose.CaptureQuality
+import com.xlythe.camera.compose.GeoLocation
 import com.xlythe.camera.compose.MediaException
 import com.xlythe.camera.compose.MediaIo
 import com.xlythe.camera.compose.MediaOrientation
@@ -85,7 +87,7 @@ internal class DesktopCameraCapture(
     override val videoType: MimeType = MimeType.MP4
 
     override suspend fun takePicture(path: String, options: PictureOptions): MediaOrientation =
-        captureFailures { stills.captureTo(path, stillRequest(options.quality)).still.orientation }
+        captureFailures { stills.captureTo(path, stillRequest(options)).still.orientation }
 
     override fun takeBurst(
         directory: String,
@@ -93,7 +95,7 @@ internal class DesktopCameraCapture(
         options: PictureOptions,
     ): Flow<BurstPicture> {
         var index = 0
-        return stills.burst(count, stillRequest(options.quality))
+        return stills.burst(count, stillRequest(options))
             .map { taken ->
                 val path = File(directory, "burst-${index++}.jpg").path
                 writeNew(path, taken.still.bytes)
@@ -116,6 +118,7 @@ internal class DesktopCameraCapture(
             audio = audio,
             maxDurationNanos = options.maxDuration?.inWholeNanoseconds,
             maxBytes = options.maxBytes,
+            location = placeOf(options.location),
         )
         val recording = captureFailures { recorder.record(path, request, recordings) }
         try {
@@ -135,9 +138,16 @@ internal class DesktopCameraCapture(
         encoder.close()
     }
 
-    /** A picture's request: the preview's shape, upright as it shows it, at [quality]. */
-    private fun stillRequest(quality: CaptureQuality): StillRequest =
-        StillRequest(geometry = geometry(quality))
+    /** A picture's request: the preview's shape, upright as it shows it, as [options] ask. */
+    private fun stillRequest(options: PictureOptions): StillRequest =
+        StillRequest(geometry = geometry(options.quality), location = placeOf(options.location))
+
+    /**
+     * Where a capture tagged as [location] says it was taken, or null to say nothing. The
+     * desktop reads no location service, so the device's own location is never known.
+     */
+    private fun placeOf(location: CaptureLocation): GeoLocation? =
+        (location as? CaptureLocation.Given)?.location
 
     /**
      * How the preview shows the frames, mirrored as it mirrors them and cut to what it shows, at

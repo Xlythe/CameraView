@@ -351,7 +351,7 @@ public abstract class ICameraModule {
     @AnyThread
     @Nullable
     public final Location getLocation() {
-        return mView.getLocationTracker().getLocation();
+        return mView.getCaptureLocation();
     }
 
     /**

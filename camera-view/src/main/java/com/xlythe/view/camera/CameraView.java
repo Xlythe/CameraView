@@ -2796,10 +2796,20 @@ public class CameraView extends FrameLayout {
         return mCameraModule.getMaxVideoSize();
     }
 
-    /** Read by {@link ICameraModule#getLocation}, for whichever backend is tagging a capture. */
-    @NonNull
-    LocationTracker getLocationTracker() {
-        return mLocationTracker;
+    /**
+     * Where a capture is tagged as taken, as {@link ICameraModule#getLocation} hands it to every
+     * backend's writer: the device's location while tagging is on and the app holds a location
+     * permission, and otherwise null. Asked on whichever thread a capture is written on, so it
+     * never waits for a fix.
+     *
+     * <p>For camera-compose's Android bridge, whose shared API tags a capture with a place the app
+     * gives, whatever permission it holds, through the same writers.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @AnyThread
+    @Nullable
+    protected Location getCaptureLocation() {
+        return mLocationTracker.getLocation();
     }
 
     /**

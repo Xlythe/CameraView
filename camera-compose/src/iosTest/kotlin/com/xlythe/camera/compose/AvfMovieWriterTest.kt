@@ -86,7 +86,7 @@ class AvfMovieWriterTest {
     }
 
     /** Where the app says the recording was made. */
-    private val location = CaptureLocation(-33.856785, 151.215302, altitudeMeters = 12.5, timestampMillis = 0)
+    private val location = GeoLocation(-33.856785, 151.215302, altitude = 12.5, time = 0)
 
     @Test
     fun tenSecondsWithAPauseKeepPictureAndSoundTogether() = runBlocking {
@@ -263,10 +263,10 @@ class AvfMovieWriterTest {
     @Test
     fun locationsAreWrittenAsIso6709() {
         assertEquals("-33.8568+151.2153+012.500/", iso6709(location))
-        assertEquals("+00.0000-000.1200/", iso6709(CaptureLocation(0.0, -0.12, timestampMillis = 0)))
+        assertEquals("+00.0000-000.1200/", iso6709(GeoLocation(0.0, -0.12)))
         assertEquals(
             "+51.5000+000.0000-001.000/",
-            iso6709(CaptureLocation(51.5, 0.0, altitudeMeters = -1.0, timestampMillis = 0)),
+            iso6709(GeoLocation(51.5, 0.0, altitude = -1.0)),
         )
     }
 

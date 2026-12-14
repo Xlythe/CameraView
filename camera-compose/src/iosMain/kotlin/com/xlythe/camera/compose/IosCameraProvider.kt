@@ -37,7 +37,12 @@ internal class IosCameraProvider(
     private val newCapture: (CaptureControl, () -> CaptureView) -> IosCameraCapture =
         { control, view ->
             IosCameraCapture(
-                control.photos, control::recordingOutputs, view, control.hasMicrophone)
+                control.photos,
+                control::recordingOutputs,
+                view,
+                control.hasMicrophone,
+                deviceLocation = CoreLocationSource(main),
+            )
         },
 ) : CameraProvider {
     /** The cameras as last listed, by identifier, for an open to find its device. */

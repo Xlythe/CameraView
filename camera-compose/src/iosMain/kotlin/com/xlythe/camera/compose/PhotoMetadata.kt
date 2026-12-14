@@ -62,28 +62,10 @@ import platform.ImageIO.kCGImagePropertyOrientation
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Where a picture or video was taken, as the app gives it. */
-internal class CaptureLocation(
-    /** Degrees north of the equator; negative to the south. */
-    val latitude: Double,
-    /** Degrees east of Greenwich; negative to the west. */
-    val longitude: Double,
-    /** Metres above sea level, or null where it isn't known. */
-    val altitudeMeters: Double? = null,
-    /** How far off the position may be, in metres, or null where it isn't known. */
-    val horizontalAccuracyMeters: Double? = null,
-    /** Metres a second over the ground, or null where it isn't known. */
-    val speedMetersPerSecond: Double? = null,
-    /** Degrees clockwise from true north the device was moving, or null where it isn't known. */
-    val courseDegrees: Double? = null,
-    /** When the position was fixed, in milliseconds since 1970 in UTC. */
-    val timestampMillis: Long,
-)
-
 /** What the app adds to a picture's or video's metadata beyond the camera's own. */
 internal class CaptureMetadata(
     /** Where it was taken, or null to say nothing of it. */
-    val location: CaptureLocation? = null,
+    val location: GeoLocation? = null,
 )
 
 /**
@@ -98,28 +80,30 @@ internal fun photoMetadata(camera: Map<Any?, Any?>, metadata: CaptureMetadata): 
 }
 
 /** [location] as ImageIO's GPS dictionary, which it writes as EXIF's GPS IFD. */
-internal fun gpsProperties(location: CaptureLocation): Map<Any?, Any?> {
+internal fun gpsProperties(location: GeoLocation): Map<Any?, Any?> {
     val gps = mutableMapOf<Any?, Any?>(
         PhotoKeys.latitude to NSNumber(double = abs(location.latitude)),
         PhotoKeys.latitudeRef to if (location.latitude < 0) "S" else "N",
         PhotoKeys.longitude to NSNumber(double = abs(location.longitude)),
         PhotoKeys.longitudeRef to if (location.longitude < 0) "W" else "E",
-        PhotoKeys.timeStamp to utcTime(location.timestampMillis),
-        PhotoKeys.dateStamp to utcDate(location.timestampMillis),
     )
-    location.altitudeMeters?.let {
+    location.time?.let {
+        gps[PhotoKeys.timeStamp] = utcTime(it)
+        gps[PhotoKeys.dateStamp] = utcDate(it)
+    }
+    location.altitude?.let {
         gps[PhotoKeys.altitude] = NSNumber(double = abs(it))
         // 0 above sea level, 1 below.
         gps[PhotoKeys.altitudeRef] = NSNumber(int = if (it < 0) 1 else 0)
     }
-    location.horizontalAccuracyMeters?.let { gps[PhotoKeys.positioningError] = NSNumber(double = it) }
-    location.speedMetersPerSecond?.let {
+    location.accuracy?.let { gps[PhotoKeys.positioningError] = NSNumber(double = it.toDouble()) }
+    location.speed?.let {
         // EXIF's speed is in kilometres an hour for the reference K.
-        gps[PhotoKeys.speed] = NSNumber(double = it * 3.6)
+        gps[PhotoKeys.speed] = NSNumber(double = it.toDouble() * 3.6)
         gps[PhotoKeys.speedRef] = "K"
     }
-    location.courseDegrees?.let {
-        gps[PhotoKeys.track] = NSNumber(double = it)
+    location.bearing?.let {
+        gps[PhotoKeys.track] = NSNumber(double = it.toDouble())
         // Measured from true north.
         gps[PhotoKeys.trackRef] = "T"
     }

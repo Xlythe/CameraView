@@ -44,14 +44,14 @@ class IosStillCaptureTest {
     private var preview = CaptureOrientation(videoOrientation = 1, mirrored = false)
 
     /** A location the app gives, in the southern and western hemispheres and below sea level. */
-    private val location = CaptureLocation(
+    private val location = GeoLocation(
         latitude = -33.856785,
         longitude = -151.215302,
-        altitudeMeters = -12.5,
-        horizontalAccuracyMeters = 4.0,
-        speedMetersPerSecond = 2.5,
-        courseDegrees = 271.0,
-        timestampMillis = 1_765_700_000_123,
+        altitude = -12.5,
+        accuracy = 4f,
+        speed = 2.5f,
+        bearing = 271f,
+        time = 1_765_700_000_123,
     )
 
     @Test
@@ -301,10 +301,11 @@ class IosStillCaptureTest {
         assertEquals("23:59:59.99", utcTime(-31_536_000_001))
         assertEquals("1968:12:31", utcDate(-31_536_000_001))
         assertEquals("2000:02:29", utcDate(951_868_799_990))
-        val north = gpsProperties(CaptureLocation(51.5, 0.12, timestampMillis = 0))
+        val north = gpsProperties(GeoLocation(51.5, 0.12))
         assertEquals("N", north[PhotoKeys.latitudeRef])
         assertEquals("E", north[PhotoKeys.longitudeRef])
         assertFalse(PhotoKeys.altitude in north, "no altitude where it isn't known")
+        assertFalse(PhotoKeys.timeStamp in north, "no time where it isn't known")
     }
 
     @Test

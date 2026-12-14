@@ -75,6 +75,8 @@ internal class IosCameraCapture(
     background: BackgroundTasks = UiKitBackgroundTasks,
     /** Writes the files. */
     io: MediaIo = MediaIo(),
+    /** Where the device is, for captures tagged with it, which closing the camera stops. */
+    private val deviceLocation: DeviceLocation = NoDeviceLocation,
 ) : CameraCapture, AutoCloseable {
     /** Takes the pictures, or null without a photo pipeline. */
     private val stills = photos?.let { output -> IosStillCapture(output, { view().orientation }, io) }
@@ -144,6 +146,7 @@ internal class IosCameraCapture(
                     uprightRect(it, shown.rotationDegrees, shown.mirrored)
                 },
                 lines = linesOf(options.quality),
+                metadata = CaptureMetadata(placeOf(options.location)),
             )
             val recording = captureFailures {
                 recorder.startRecording(path, request, recordings) { added.send(it) }
@@ -164,6 +167,14 @@ internal class IosCameraCapture(
         val recording = active
         lock.unlock()
         recording?.stop()
+        deviceLocation.close()
+    }
+
+    /** Where a capture tagged as [location] says it was taken, or null to say nothing. */
+    private fun placeOf(location: CaptureLocation): GeoLocation? = when (location) {
+        CaptureLocation.Device -> deviceLocation.current()
+        CaptureLocation.None -> null
+        is CaptureLocation.Given -> location.location
     }
 
     /** A picture's request for [options], on [stills]' camera. */
@@ -178,6 +189,7 @@ internal class IosCameraCapture(
             flash = flash,
             crop = view().visibleFrame,
             lines = linesOf(options.quality),
+            metadata = CaptureMetadata(placeOf(options.location)),
         )
     }
 

@@ -3,6 +3,7 @@ package com.xlythe.camera.compose
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Matrix
+import android.location.Location
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -85,6 +86,13 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
     /** Told on the main thread once a recording's recorder starts taking frames. */
     var recordingStarted: (() -> Unit)? = null
 
+    /**
+     * The place the next captures are tagged with, given by the app, or null for camera-view's
+     * own tagging. Read on whichever thread a capture is written on.
+     */
+    @Volatile
+    var givenLocation: Location? = null
+
     init {
         // What shows beside frames the viewfinder fits inside it is the app's.
         setBackgroundColor(Color.TRANSPARENT)
@@ -121,6 +129,10 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
     }
 
     override fun recordsSound(): Boolean = soundWanted
+
+    // A copy, as camera-view's writers may change what they're handed.
+    override fun getCaptureLocation(): Location? =
+        givenLocation?.let(::Location) ?: super.getCaptureLocation()
 
     override fun onRecordingStarted() {
         recordingStarted?.invoke()
