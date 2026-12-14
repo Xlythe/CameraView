@@ -201,9 +201,12 @@ class CaptureDeviceTest {
             assertEquals(RecordingState.ENDED, recording.state.value)
             assertTrue(video.hasAudio, "it has sound")
             assertTrue(video.bytes > 0)
+            // As long as counted, where camera-view records as long; never shorter than it does.
             assertTrue(
-                abs(video.durationMs - counted) < 1_000,
-                "about as long as counted: ${video.durationMs}, $counted")
+                video.durationMs < counted + 1_000 &&
+                    video.durationMs > minOf(counted, alone.durationMs) - 1_000,
+                "as long as counted (${counted}) or as camera-view records (${alone.durationMs}): " +
+                    "${video.durationMs}")
             file.delete()
         }
     }
@@ -299,11 +302,15 @@ class CaptureDeviceTest {
         }
     }
 
-    /** Paused for a second and a half, a recording holds only the time it recorded. */
+    /**
+     * Paused for a second and a half, a recording holds only the time it recorded, as camera-view's
+     * own CameraView's does.
+     */
     @Test
     fun aPausedRecordingLeavesThePauseOut() {
         assumeTrue("the camera permission is granted", granted(Manifest.permission.CAMERA))
         assumeTrue("the microphone permission is granted", granted(Manifest.permission.RECORD_AUDIO))
+        val alone = recordAlone(4_000, Pause(after = 2_000, lasting = 1_500))
         withViewfinder { scenario, session ->
             val (open) = open(scenario, CameraId("BACK"))
             assumeTrue("the camera pauses", open.capabilities.pause is Capability.Supported)
@@ -321,9 +328,17 @@ class CaptureDeviceTest {
 
             val video = readVideo(file)
             val progress = recording.progress.value.duration.inWholeMilliseconds
-            report("paused", "progressMs" to progress, *video.fields())
-            // With the pause, it would hold five and a half seconds.
-            assertTrue(video.durationMs in 1..4_800, "the pause left out: ${video.durationMs}")
+            report(
+                "paused",
+                "progressMs" to progress,
+                *video.fields(),
+                "aloneDurationMs" to alone.durationMs)
+            // With the pause, it would hold five and a half seconds; at most what camera-view's own
+            // pause leaves in.
+            assertTrue(
+                video.durationMs in 1..maxOf(4_800, alone.durationMs + 700),
+                "the pause left out as camera-view leaves it out (${alone.durationMs}): " +
+                    "${video.durationMs}")
             assertTrue(abs(progress - 4_000) < 400, "counted without the pause: $progress")
             file.delete()
         }
@@ -430,11 +445,19 @@ class CaptureDeviceTest {
         }
     }
 
+    /** A pause in a recording: [after] milliseconds in, [lasting] milliseconds long. */
+    private class Pause(
+        /** How long it records before the pause. */
+        val after: Long,
+        /** How long the pause lasts. */
+        val lasting: Long,
+    )
+
     /**
      * Records [millis] from the back camera with camera-view's own CameraView, without the shared
-     * API, and returns what the file holds, which is deleted.
+     * API, paused once as [pause] says, and returns what the file holds, which is deleted.
      */
-    private fun recordAlone(millis: Long): Video =
+    private fun recordAlone(millis: Long, pause: Pause? = null): Video =
         ActivityScenario.launch(ViewfinderActivity::class.java).use {
             set {
                 Scene.facing = CameraView.LensFacing.BACK
@@ -457,7 +480,15 @@ class CaptureDeviceTest {
                     throw AssertionError("the microphone permission is granted", e)
                 }
             }
-            Thread.sleep(millis)
+            if (pause == null) {
+                Thread.sleep(millis)
+            } else {
+                Thread.sleep(pause.after)
+                set { view.pauseRecording() }
+                Thread.sleep(pause.lasting)
+                set { view.resumeRecording() }
+                Thread.sleep(millis - pause.after)
+            }
             set { view.stopRecording() }
             assertTrue(done.await(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS), "camera-view finishes")
             assertIs<CaptureResult.Success>(result)

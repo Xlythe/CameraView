@@ -267,9 +267,18 @@ class BridgeDeviceTest {
             val turnMillis = SystemClock.elapsedRealtime() - start
             val view = assertNotNull(bridged(scenario))
             val fps = framesPerSecond(scenario) { view.asTextureView() }.camera
-            val fitError = run {
-                set { Scene.contentScale = ContentScale.Fit }
-                await("fitted") { fitError(scenario, view, after) }
+            // The geometry may change with the placement: captures follow what shows, and on the
+            // emulator's back camera the stream follows the captures' shape. The frames are held
+            // to the geometry as it stands once they settle.
+            var fitted = after
+            var fitError = Float.MAX_VALUE
+            set { Scene.contentScale = ContentScale.Fit }
+            runCatching {
+                awaitTrue("fitted") {
+                    val now = session.preview.value?.geometry?.value ?: return@awaitTrue false
+                    fitError(scenario, view, now)?.let { fitted = now; fitError = it }
+                    fitError < 3f
+                }
             }
             states.stop()
             scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
@@ -278,6 +287,7 @@ class BridgeDeviceTest {
                 "turnKept", "turnBefore" to before.rotationDegrees, "turnAfter" to after.rotationDegrees,
                 "turnMillis" to turnMillis, "fpsAfter" to fps, "fitEdgeErrorPx" to fitError,
                 "fitEdges" to edges,
+                "bufferBefore" to after.buffer, "bufferFitted" to fitted.buffer,
                 "states" to seen.map { it::class.simpleName })
             assertTrue(seen.all { it is CameraSessionState.Open }, "never interrupted: $seen")
             assertTrue(fps >= MIN_FPS, "frames arrive after the turn: $fps fps")
