@@ -6,6 +6,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import android.graphics.Rect;
 import android.util.Size;
 
 import androidx.annotation.NonNull;
@@ -320,6 +321,140 @@ public final class GlMathTest {
         float[] reported = surfaceTextureMatrix(cameraRequest(270, false));
         assertArrayEquals(GlMath.withoutCameraTransform(reported),
                 GlMath.recordingMatrix(reported, 90, false), 0f);
+    }
+
+    /**
+     * A recording carried on to another camera keeps the tag it started with, so that camera's
+     * frames are turned to it: every point is shown where that camera's own recording would have
+     * shown it, mirrored at the front as its preview is - for every tag, every way the next
+     * camera's sensor can be mounted, and every display rotation the tag was worked out at.
+     */
+    @Test
+    public void aCarriedRecordingShowsTheNextCameraAsItsOwnRecordingWould() {
+        int[] angles = {0, 90, 180, 270};
+        for (int fileTag : angles) {
+            for (boolean front : new boolean[] {false, true}) {
+                for (int sensor : angles) {
+                    for (int display : angles) {
+                        int cameraTag = ICameraModule.getRelativeImageOrientation(
+                                display, sensor, front, false);
+                        float[] drawn = GlMath.carriedRecordingMatrix(
+                                surfaceTextureMatrix(cameraRequest(sensor, front)),
+                                fileTag, cameraTag, front);
+                        for (float[] shown : SHOWN_POINTS) {
+                            float[] expected = unturn(front ? mirror(shown) : shown, cameraTag);
+                            float[] actual = readThrough(drawn, unturn(shown, fileTag));
+                            String where = "tag " + fileTag + (front ? " front" : " back")
+                                    + " sensor " + sensor + " display " + display + " at "
+                                    + shown[0] + "," + shown[1];
+                            assertEquals(where, expected[0], actual[0], CROP_TOLERANCE);
+                            assertEquals(where, expected[1], actual[1], CROP_TOLERANCE);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Carried on to a camera that would have tagged it the same, a recording is drawn as one. */
+    @Test
+    public void aRecordingCarriedAtItsOwnTagIsDrawnAsItWasStarted() {
+        int[] angles = {0, 90, 180, 270};
+        for (boolean front : new boolean[] {false, true}) {
+            for (int sensor : angles) {
+                float[] reported = surfaceTextureMatrix(cameraRequest(sensor, front));
+                for (int tag : angles) {
+                    assertArrayEquals((front ? "front" : "back") + " sensor " + sensor
+                                    + " tag " + tag,
+                            GlMath.recordingMatrix(reported, tag, front),
+                            GlMath.carriedRecordingMatrix(reported, tag, tag, front), 1e-6f);
+                }
+            }
+        }
+    }
+
+    /**
+     * The next camera's frame is cut to the file's shape as the file shows it: nothing where the
+     * shapes match, and the middle of it where the camera writes another shape or the turn
+     * between the two tags stands it on end.
+     */
+    @Test
+    public void aCarriedRecordingKeepsTheMiddleOfAFrameOfAnotherShape() {
+        Size wide = new Size(1920, 1080);
+        assertTrue("the same shape at a tag half a turn away",
+                GlMath.isIdentity(GlMath.carriedCrop(wide, wide, null, 90, 270)));
+        assertTrue("the same shape at a smaller size",
+                GlMath.isIdentity(GlMath.carriedCrop(wide, new Size(1280, 720), null, 90, 90)));
+        assertArrayEquals("a 4:3 frame loses its top and bottom",
+                GlMath.centerCrop(1f, 0.75f),
+                GlMath.carriedCrop(wide, new Size(1440, 1080), null, 90, 270), 1e-6f);
+        assertArrayEquals("a frame stood on end by a quarter turn keeps its middle band",
+                GlMath.centerCrop(1f, (9f / 16f) / (16f / 9f)),
+                GlMath.carriedCrop(wide, wide, null, 90, 180), 1e-6f);
+        assertArrayEquals("counted the other way round, the same",
+                GlMath.centerCrop(1f, (9f / 16f) / (16f / 9f)),
+                GlMath.carriedCrop(wide, wide, null, 180, 90), 1e-6f);
+        assertArrayEquals("a file taller than the frame loses the frame's sides",
+                GlMath.centerCrop((9f / 16f) / (16f / 9f), 1f),
+                GlMath.carriedCrop(new Size(1080, 1920), wide, null, 0, 0), 1e-6f);
+    }
+
+    /**
+     * A cut taken from the corner of a camera's frame is moved to the middle of what the camera
+     * kept, unturned and unresized, and a cut already there stays put, whichever way it is turned.
+     */
+    @Test
+    public void aCutIsMovedToTheMiddleOfTheFrame() {
+        float[] flip = {1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1};
+        float[] top = {1, 0, 0, 0, 0, -0.8f, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1};
+        GlMath.centerOnFrame(top, flip);
+        assertArrayEquals(new float[] {1, 0, 0, 0, 0, -0.8f, 0, 0, 0, 0, 1, 0, 0, 0.9f, 0, 1},
+                top, 1e-6f);
+
+        float[] middle = {1, 0, 0, 0, 0, -0.8f, 0, 0, 0, 0, 1, 0, 0, 0.9f, 0, 1};
+        GlMath.centerOnFrame(middle, flip);
+        assertArrayEquals(new float[] {1, 0, 0, 0, 0, -0.8f, 0, 0, 0, 0, 1, 0, 0, 0.9f, 0, 1},
+                middle, 1e-6f);
+
+        float[] turned = {0, 0.8f, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1};
+        GlMath.centerOnFrame(turned, flip);
+        assertArrayEquals(new float[] {0, 0.8f, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 1, 0.1f, 0, 1},
+                turned, 1e-6f);
+
+        // A camera that kept the middle 90% of its buffer, and a cut from that part's corner.
+        float[] kept = {0.9f, 0, 0, 0, 0, -0.9f, 0, 0, 0, 0, 1, 0, 0.05f, 0.95f, 0, 1};
+        float[] cornerOfKept = {0.9f, 0, 0, 0, 0, -0.72f, 0, 0, 0, 0, 1, 0, 0.05f, 0.95f, 0, 1};
+        GlMath.centerOnFrame(cornerOfKept, kept);
+        assertArrayEquals(new float[] {0.9f, 0, 0, 0, 0, -0.72f, 0, 0, 0, 0, 1, 0, 0.05f, 0.86f,
+                0, 1}, cornerOfKept, 1e-6f);
+    }
+
+    /**
+     * Where the preview shows only part of the next camera's frame, that part is drawn, as on the
+     * camera the recording started on, and cut further about its centre only where its shape is
+     * not the file's.
+     */
+    @Test
+    public void aCarriedRecordingKeepsWhatThePreviewShows() {
+        Size wide = new Size(1920, 1080);
+        Rect shown = new Rect(24, 108, 1896, 972);
+        assertArrayEquals("1872x864 of a 1920x1080 frame, into a file of that shape",
+                GlMath.centerCrop(1872f / 1920, 864f / 1080),
+                GlMath.carriedCrop(new Size(1872, 864), wide, shown, 90, 270), 1e-6f);
+        assertArrayEquals("a smaller file of that shape scales the same part",
+                GlMath.centerCrop(1872f / 1920, 864f / 1080),
+                GlMath.carriedCrop(new Size(936, 432), wide, shown, 90, 90), 1e-6f);
+        assertArrayEquals("stood on end by a quarter turn, its sides swap as the file lies",
+                GlMath.centerCrop(864f / 1080, 1872f / 1920),
+                GlMath.carriedCrop(new Size(864, 1872), wide, shown, 90, 180), 1e-6f);
+        Size screen = new Size(2400, 1080);
+        Rect shownOfScreen = new Rect(30, 0, 2370, 1080);
+        assertArrayEquals("2340x1080 of a 20:9 frame, into a 16:9 file, keeps its middle 1920",
+                GlMath.centerCrop(1920f / 2400, 1f),
+                GlMath.carriedCrop(wide, screen, shownOfScreen, 90, 270), 1e-6f);
+        assertArrayEquals("and into a 5:2 file, all of the part's width and 936 of its rows",
+                GlMath.centerCrop(2340f / 2400, 936f / 1080),
+                GlMath.carriedCrop(new Size(2500, 1000), screen, shownOfScreen, 90, 270), 1e-6f);
     }
 
     /** A frame a moment old on a phone that has slept for fifteen minutes since it booted. */

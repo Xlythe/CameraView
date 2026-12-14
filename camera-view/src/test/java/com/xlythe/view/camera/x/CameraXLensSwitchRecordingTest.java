@@ -1,0 +1,277 @@
+package com.xlythe.view.camera.x;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
+
+import android.Manifest;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraManager;
+import android.util.Size;
+
+import androidx.camera.core.CameraState;
+import androidx.lifecycle.LiveData;
+
+import com.xlythe.view.camera.CameraStateRecorder;
+import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.shadow.ShadowAnnouncingCameraManager;
+import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
+import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
+import com.xlythe.view.camera.shadow.ShadowConfigurableCameraDevice;
+import com.xlythe.view.camera.shadow.ShadowFrameSurfaceTexture;
+import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
+import com.xlythe.view.camera.shadow.ShadowListingCamcorderProfile;
+import com.xlythe.view.camera.v2.FakeCamera2;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowCameraManager;
+import org.robolectric.util.ReflectionHelpers;
+
+import java.util.List;
+
+/**
+ * A lens switch asked of a CameraX view during a recording. Where both cameras record alike, the
+ * recording is persistent and moves to the other camera; otherwise the switch waits for it.
+ *
+ * <p>The fake back and front cameras have the same sizes and record SDR, so a plain recording
+ * can move between them, and a time-lapse, drawn through GL, cannot.</p>
+ */
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = {29, 37}, qualifiers = "w360dp-h800dp-xxxhdpi",
+        shadows = {ShadowAnnouncingCameraManager.class, ShadowListingCamcorderProfile.class,
+                ShadowCallbackCameraCaptureSession.class, ShadowConfigurableCameraDevice.class,
+                ShadowInjectableImageReader.class, ShadowFrameSurfaceTexture.class,
+                ShadowAvailableTextureView.class})
+public class CameraXLensSwitchRecordingTest {
+    @Rule
+    public final TemporaryFolder folder = new TemporaryFolder();
+
+    /** The host the view is attached to. */
+    private FakeCameraXHost host;
+    /** The view under test. */
+    private CameraView view;
+    /** The view's CameraX module. */
+    private CameraXModule module;
+
+    @Before
+    public void setUp() {
+        // Robolectric runs no resetter for a shadow named in a test's own @Config.
+        ShadowCallbackCameraCaptureSession.reset();
+        ShadowConfigurableCameraDevice.reset();
+        ShadowInjectableImageReader.reset();
+        ShadowFrameSurfaceTexture.reset();
+        // A provider left by an earlier test class describes that test's cameras and display.
+        FakeCameraXHost.shutDownCameraX();
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(
+                Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO);
+        CameraView.setDefaultBackend(CameraView.Backend.CAMERA_X);
+        host = new FakeCameraXHost();
+        view = host.getCameraView();
+        assertEquals(CameraView.Backend.CAMERA_X, view.getBackend());
+        module = ReflectionHelpers.getField(view, "mCameraModule");
+        view.open();
+        assertTrue("CameraX should bind against the shadowed camera service",
+                FakeCameraXHost.awaitBind(module));
+        assertTrue("the shadowed camera opens", FakeCameraXHost.await(() -> {
+            LiveData<CameraState> state =
+                    ReflectionHelpers.getField(module, "mObservedCameraState");
+            return state != null && state.getValue() != null
+                    && state.getValue().getType() == CameraState.Type.OPEN;
+        }));
+    }
+
+    @After
+    public void tearDown() {
+        if (host != null) {
+            view.close();
+            FakeCameraXHost.idle();
+            host.release();
+        }
+        // So no later test, in this class or another, binds against cameras from this one.
+        FakeCameraXHost.shutDownCameraX();
+        CameraView.setDefaultBackend(CameraView.Backend.AUTO);
+    }
+
+    /** Two cameras that record alike can carry a recording; a time-lapse cannot. */
+    @Test
+    public void camerasThatRecordAlikeCanSwitch() {
+        assertTrue(view.isLensSwitchWhileRecordingSupported());
+
+        view.setTimeLapseSpeed(8);
+
+        assertFalse("a time-lapse is drawn through GL",
+                view.isLensSwitchWhileRecordingSupported());
+    }
+
+    /**
+     * A switch once the recording has started binds the same recording's VideoCapture to the
+     * front camera, and the recording carries on.
+     *
+     * <p>The switch rebinds on the main thread, within the call. What it did is read straight
+     * after, before the main looper runs again: the fake camera feeds no encoder, so the
+     * Recorder can end the recording on its own threads at any moment after, which a device
+     * does not (LensSwitchRecordingDeviceTest).</p>
+     */
+    @Test
+    public void aRecordingMovesToTheOtherCamera() throws Exception {
+        view.startRecording(folder.newFile("a.mp4"));
+        assertTrue("the recording starts", FakeCameraXHost.await(
+                () -> ReflectionHelpers.getField(module, "mVideoRecording") != null));
+        assertTrue(view.isRecording());
+        assertFalse("not until the recorder says it started",
+                view.isLensSwitchWhileRecordingSupported());
+        // The fake camera feeds no encoder, so the Recorder never says it started; this is what
+        // its Start event leaves behind.
+        ReflectionHelpers.setField(module, "mVideoStarted", true);
+        assertTrue("the recording is persistent",
+                ReflectionHelpers.<Boolean>getField(module, "mPersistent"));
+        assertTrue(view.isLensSwitchWhileRecordingSupported());
+        Object recording = ReflectionHelpers.getField(module, "mVideoRecording");
+        Object capture = ReflectionHelpers.getField(module, "mVideoCapture");
+        Object backCamera = ReflectionHelpers.getField(module, "mActiveCamera");
+
+        view.toggleCamera();
+
+        String state = "state " + ReflectionHelpers.getField(module, "mState")
+                + ", pending lens " + ReflectionHelpers.getField(module, "mPendingLensFacing");
+        assertEquals(state, CameraView.LensFacing.FRONT, view.getLensFacing());
+        assertTrue("the recording carries on: " + state, view.isRecording());
+        assertSame(state, recording, ReflectionHelpers.getField(module, "mVideoRecording"));
+        assertSame("the same VideoCapture is kept: " + state,
+                capture, ReflectionHelpers.getField(module, "mVideoCapture"));
+        assertTrue("a camera is bound: " + state, module.isCameraBoundForTesting());
+        assertNotSame("the front camera is bound: " + state,
+                backCamera, ReflectionHelpers.getField(module, "mActiveCamera"));
+        assertTrue("the VideoCapture is bound to it: " + state, ReflectionHelpers
+                .<List<?>>getField(module, "mBoundUseCases").contains(capture));
+    }
+
+    /**
+     * Moving the recording to the front camera tells the front lens's first frame once, as a
+     * switch without a recording does.
+     */
+    @Test
+    public void aCarriedSwitchTellsTheNextPreviewOnce() throws Exception {
+        CameraStateRecorder states = new CameraStateRecorder();
+        view.setOnCameraStateChangedListener(states);
+        CameraStateRecorder.showFrame(view);
+        view.startRecording(folder.newFile("a.mp4"));
+        assertTrue("the recording starts", FakeCameraXHost.await(
+                () -> ReflectionHelpers.getField(module, "mVideoRecording") != null));
+        // What the Recorder's Start event leaves behind, which the fake camera never sends.
+        ReflectionHelpers.setField(module, "mVideoStarted", true);
+        CameraStateRecorder.showFrame(view);
+        assertEquals("the back lens, told once", 1, states.previewStarts());
+
+        view.toggleCamera();
+
+        assertEquals(CameraView.LensFacing.FRONT, view.getLensFacing());
+        assertTrue("the recording carries on", view.isRecording());
+        assertEquals("the front lens has shown nothing yet", 1, states.previewStarts());
+        CameraStateRecorder.showFrame(view);
+        CameraStateRecorder.showFrame(view);
+        assertEquals("the front lens, told once", 2, states.previewStarts());
+    }
+
+    /**
+     * A 4:3 recording is bound at each camera's own 4:3 size, so the switch is judged at those:
+     * the back camera lists 1440x1080 and the front only 640x480, though both record 1920x1080
+     * at 16:9.
+     */
+    @Test
+    public void camerasThatRecordAlikeOnlyAt16By9CannotSwitchA4By3Recording() throws Exception {
+        reopenWithA4By3SizeOnTheBackOnly();
+        assertTrue("16:9 records alike", view.isLensSwitchWhileRecordingSupported());
+
+        view.setAspectRatio(CameraView.AspectRatio.RATIO_4_3);
+        FakeCameraXHost.idle();
+
+        assertFalse("4:3 does not", view.isLensSwitchWhileRecordingSupported());
+    }
+
+    /**
+     * A shape and quality asked for during a recording are for the next one: whether this one
+     * can move is judged for the Recorder it has, here a 16:9 one, which binds alike on both.
+     */
+    @Test
+    public void aShapeAskedForDuringTheRecordingDoesNotDecideTheSwitch() throws Exception {
+        reopenWithA4By3SizeOnTheBackOnly();
+        view.startRecording(folder.newFile("a.mp4"));
+        assertTrue("the recording starts", FakeCameraXHost.await(
+                () -> ReflectionHelpers.getField(module, "mVideoRecording") != null));
+        ReflectionHelpers.setField(module, "mVideoStarted", true);
+        assertTrue(view.isLensSwitchWhileRecordingSupported());
+
+        view.setAspectRatio(CameraView.AspectRatio.RATIO_4_3);
+        view.setQuality(CameraView.Quality.LOW);
+        FakeCameraXHost.idle();
+
+        assertTrue("the 16:9 recording still moves", view.isLensSwitchWhileRecordingSupported());
+    }
+
+    /**
+     * Closes the view and opens a new one on cameras where only the back lists 1440x1080, which
+     * CameraX reads as it starts.
+     */
+    private void reopenWithA4By3SizeOnTheBackOnly() {
+        view.close();
+        FakeCameraXHost.idle();
+        host.release();
+        FakeCameraXHost.shutDownCameraX();
+        // The new host registers both cameras again, with the back's extra size.
+        ShadowCameraManager cameras = Shadow.extract(
+                RuntimeEnvironment.getApplication().getSystemService(CameraManager.class));
+        cameras.removeCamera(FakeCamera2.BACK_ID);
+        cameras.removeCamera(FakeCamera2.FRONT_ID);
+        host = new FakeCameraXHost(() -> {
+            try {
+                FakeCamera2.addOutputSize(RuntimeEnvironment.getApplication(),
+                        FakeCamera2.BACK_ID, new Size(1440, 1080));
+            } catch (CameraAccessException e) {
+                throw new AssertionError(e);
+            }
+        });
+        view = host.getCameraView();
+        module = ReflectionHelpers.getField(view, "mCameraModule");
+        view.open();
+        assertTrue("CameraX should bind against the shadowed camera service",
+                FakeCameraXHost.awaitBind(module));
+        assertTrue("the shadowed camera opens", FakeCameraXHost.await(() -> {
+            LiveData<CameraState> state =
+                    ReflectionHelpers.getField(module, "mObservedCameraState");
+            return state != null && state.getValue() != null
+                    && state.getValue().getType() == CameraState.Type.OPEN;
+        }));
+    }
+
+    /** A switch during a time-lapse waits for it, and happens once it is reported. */
+    @Test
+    public void aTimeLapseSwitchWaitsForTheRecording() throws Exception {
+        view.setTimeLapseSpeed(8);
+        view.startRecording(folder.newFile("a.mp4"));
+        assertTrue("the time-lapse starts", FakeCameraXHost.await(
+                () -> ReflectionHelpers.getField(module, "mVideoRecording") != null));
+
+        // The view keeps the switch for later within the call.
+        view.toggleCamera();
+        assertTrue("the time-lapse runs on", view.isRecording());
+        assertEquals(CameraView.LensFacing.BACK, view.getLensFacing());
+
+        view.stopRecording();
+        assertTrue("the time-lapse is reported", FakeCameraXHost.await(() -> !view.isRecording()));
+        assertTrue("the front camera binds", FakeCameraXHost.await(
+                () -> view.getLensFacing() == CameraView.LensFacing.FRONT));
+    }
+}

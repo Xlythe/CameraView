@@ -33,7 +33,8 @@ import kotlinx.coroutines.launch
  */
 @Stable
 public class CameraSession internal constructor(
-    private val provider: CameraProvider,
+    /** The cameras the session opens: the platform's, or a test's. */
+    internal val provider: CameraProvider,
     scope: CoroutineScope,
 ) {
     /** What has happened, in the order the loop takes it. Unlimited, so a callback never waits. */

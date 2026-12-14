@@ -199,6 +199,8 @@ class ComposeControllersTest {
 
         // A controller written before the query existed promises no second camera.
         assertFalse(controller.canStreamWith(LensFacing.FRONT))
+        // Nor a recording carried through a lens switch.
+        assertFalse(controller.isLensSwitchWhileRecordingSupported())
 
         // Nor did one written before subject tracking follow anything, so it calls neither.
         val heard = mutableListOf<String>()

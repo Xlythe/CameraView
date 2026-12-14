@@ -178,6 +178,24 @@ internal class HoistedCameraController : CameraController {
     override fun canStreamWith(other: LensFacing): Boolean =
         bound.value?.canStreamWith(other) ?: false
 
+    /** Promises no switch while no camera shows this controller. */
+    override fun isLensSwitchWhileRecordingSupported(): Boolean =
+        bound.value?.isLensSwitchWhileRecordingSupported() ?: false
+
+    /** Promises no inset while no camera shows this controller. */
+    override fun isRecordingInsetSupported(other: CameraController): Boolean =
+        bound.value?.isRecordingInsetSupported(other) ?: false
+
+    override fun setRecordingInset(other: CameraController?, bounds: RectF?) {
+        val target = bound.value
+        if (target == null) {
+            // Nothing is drawn without a camera, so there is nothing to take off.
+            if (other != null) throw IllegalStateException("No camera shows this controller")
+            return
+        }
+        target.setRecordingInset(other, bounds)
+    }
+
     /** Knows of no size while no camera shows this controller. */
     override fun getVideoSize(quality: Quality): Size? = bound.value?.getVideoSize(quality)
 

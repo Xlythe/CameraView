@@ -1703,6 +1703,16 @@ public abstract class ICameraModule {
     public abstract boolean isRecording();
 
     /**
+     * Whether a lens switch during a recording carries it on into the same file. See
+     * {@link CameraView#isLensSwitchWhileRecordingSupported}. A backend that says no is never
+     * asked to switch during a recording: the view waits for the recording to be reported.
+     */
+    @MainThread
+    public boolean isLensSwitchWhileRecordingSupported() {
+        return false;
+    }
+
+    /**
      * The size a recording at a quality would be made at on this camera now. See
      * {@link CameraView#getVideoSize}.
      *
@@ -2650,6 +2660,16 @@ public abstract class ICameraModule {
     @MainThread
     public boolean canStreamWith(@NonNull CameraView.LensFacing other) {
         return false;
+    }
+
+    /**
+     * Whether a second view on the other lens can preview beside this one while this one
+     * records, which is all a recording inset asks of the other camera. Where both can record,
+     * one can; a backend that can preview two cameras but record only one says so here.
+     */
+    @MainThread
+    public boolean canPreviewBesideRecording(@NonNull CameraView.LensFacing other) {
+        return canStreamWith(other);
     }
 
     public abstract boolean isUsingFrontFacingCamera();
