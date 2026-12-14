@@ -134,8 +134,9 @@ public final class ViewShapedRecordingDeviceTest {
     /**
      * Whether the old API's back camera records the upright view's shape, by the rule the library
      * documents for a HIGH recording: the profile it records at has that shape, or the camera
-     * lists a size of it to record at, in the shape the camera sees the view in, with no more
-     * lines than that profile and within the camera's largest.
+     * lists a size of it to record at, in the shape the camera sees the view in, at that
+     * profile's resolution (no more lines than it, more than the next profile down) and within
+     * the camera's largest profile.
      */
     private boolean legacyCameraRecordsTheShape(int viewWidth, int viewHeight) {
         if (mLegacyCamera < 0) {
@@ -162,14 +163,24 @@ public final class ViewShapedRecordingDeviceTest {
         }
         int lines = Math.min(profile.videoFrameWidth, profile.videoFrameHeight);
         int longest = Math.max(profile.videoFrameWidth, profile.videoFrameHeight);
-        if (CamcorderProfile.hasProfile(mLegacyCamera, CamcorderProfile.QUALITY_HIGH)) {
-            CamcorderProfile high = CamcorderProfile.get(mLegacyCamera,
-                    CamcorderProfile.QUALITY_HIGH);
-            longest = Math.max(longest, Math.max(high.videoFrameWidth, high.videoFrameHeight));
+        int fewerLines = 0;
+        for (int quality : new int[] {CamcorderProfile.QUALITY_HIGH,
+                CamcorderProfile.QUALITY_1080P, CamcorderProfile.QUALITY_720P,
+                CamcorderProfile.QUALITY_480P, CamcorderProfile.QUALITY_LOW}) {
+            if (!CamcorderProfile.hasProfile(mLegacyCamera, quality)) {
+                continue;
+            }
+            CamcorderProfile other = CamcorderProfile.get(mLegacyCamera, quality);
+            int otherLines = Math.min(other.videoFrameWidth, other.videoFrameHeight);
+            longest = Math.max(longest, Math.max(other.videoFrameWidth, other.videoFrameHeight));
+            if (otherLines < lines) {
+                fewerLines = Math.max(fewerLines, otherLines);
+            }
         }
         for (Camera.Size size : mLegacyVideoSizes) {
+            int sizeLines = Math.min(size.width, size.height);
             if (Math.abs((float) size.width / size.height - shape) < 0.01f
-                    && Math.min(size.width, size.height) <= lines
+                    && sizeLines <= lines && sizeLines > fewerLines
                     && Math.max(size.width, size.height) <= longest) {
                 Log.i(TAG, "LEGACY: the camera lists " + size.width + "x" + size.height
                         + " in the view's shape");

@@ -170,15 +170,26 @@ public class LegacyViewShapedRecordingTest {
 
     /**
      * A size of the view's shape longer than the camera's largest profile is left, since the
-     * encoder may not take it; the largest that fits is recorded instead, though it has fewer
-     * lines than the profile.
+     * encoder may not take it; the largest at the quality's resolution that fits is recorded.
      */
     @Test
     public void aSizePastTheLargestProfileIsLeft() throws Exception {
-        listVideoSizes(BACK, "4800x2160,3840x2160,2400x1080,1920x1080");
+        listVideoSizes(BACK, "4800x2160,3840x2160,3840x1728,2400x1080,1920x1080");
         module.setQuality(CameraView.Quality.MAX);
 
-        assertEquals("2400x1080", record());
+        assertEquals("3840x1728", record());
+    }
+
+    /**
+     * A size of the view's shape at a lower quality's resolution is left: a 4K recording stays
+     * 4K rather than dropping to 1080 lines for its shape.
+     */
+    @Test
+    public void aSizeAtALowerQualitysResolutionIsLeft() throws Exception {
+        listVideoSizes(BACK, TALL_PHONE_VIDEO_SIZES);
+        module.setQuality(CameraView.Quality.MAX);
+
+        assertEquals("3840x2160", record());
     }
 
     /**
@@ -189,6 +200,7 @@ public class LegacyViewShapedRecordingTest {
     @Test
     public void aCameraListingNoVideoSizesKeepsTheProfiles() throws Exception {
         listVideoSizes(BACK, null);
+        listPreviewSizes(BACK, 1920, 1080, 2400, 1080, 1280, 720);
 
         assertEquals("1920x1080", record());
     }
@@ -220,18 +232,8 @@ public class LegacyViewShapedRecordingTest {
     public void onTheEmulatorThePreviewIsAtTheRecordingsSize() throws Exception {
         ReflectionHelpers.setStaticField(Build.class, "HARDWARE", "ranchu");
         listVideoSizes(BACK, TALL_PHONE_VIDEO_SIZES);
-        Camera camera = Camera.open(BACK);
-        Camera.Parameters parameters = camera.getParameters();
-        ShadowCamera.ShadowParameters shadow = Shadow.extract(parameters);
-        // A 4:3 sensor, whose shape the view's preview would otherwise take.
-        shadow.initSupportedPreviewSizes();
-        shadow.addSupportedPreviewSize(1280, 960);
-        shadow.addSupportedPreviewSize(1920, 1080);
-        shadow.addSupportedPreviewSize(2400, 1080);
-        shadow.addSupportedPreviewSize(1280, 720);
-        parameters.set("picture-size-values", "2560x1920,1280x960");
-        camera.setParameters(parameters);
-        camera.release();
+        // With a 4:3 sensor, whose shape the view's preview would otherwise take.
+        listPreviewSizes(BACK, 1280, 960, 1920, 1080, 2400, 1080, 1280, 720);
 
         String recorded = record();
 
@@ -282,6 +284,24 @@ public class LegacyViewShapedRecordingTest {
                             8_000_000, 30, profile[1], profile[2],
                             MediaRecorder.AudioEncoder.AAC, 96_000, 44_100, 1));
         }
+    }
+
+    /**
+     * Lists a camera's preview sizes, as width and height pairs, with pictures of a 4:3 sensor.
+     * Robolectric keeps one set of parameters for each camera id, so the module's camera opens
+     * with them.
+     */
+    private static void listPreviewSizes(int id, int... sizes) {
+        Camera camera = Camera.open(id);
+        Camera.Parameters parameters = camera.getParameters();
+        ShadowCamera.ShadowParameters shadow = Shadow.extract(parameters);
+        shadow.initSupportedPreviewSizes();
+        for (int i = 0; i + 1 < sizes.length; i += 2) {
+            shadow.addSupportedPreviewSize(sizes[i], sizes[i + 1]);
+        }
+        parameters.set("picture-size-values", "2560x1920,1280x960");
+        camera.setParameters(parameters);
+        camera.release();
     }
 
     /**

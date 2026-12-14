@@ -2037,7 +2037,7 @@ fun Camera(
  * @param matchPreviewAspectRatioEnabled Attempts to match image and video outputs to the preview aspect ratio,
  *  cutting each to the part of the camera's frame the view shows. On the old camera API the camera
  *  feeds the recorder directly, so a recording takes the view's shape only where the camera records
- *  a size of that shape, with no more lines than the quality's.
+ *  a size of that shape at the quality's resolution.
  * @param zoomRatio The zoom in the camera's own terms, where 1 is the main lens, from
  *  [CameraState.minZoomRatio] to [CameraState.maxZoomRatio]. Null leaves the zoom to the camera,
  *  which is what [pinchToZoom] drives. A ratio reaches the camera when it changes, so an
