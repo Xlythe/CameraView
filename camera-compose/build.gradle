@@ -34,6 +34,10 @@ kotlin {
         withHostTestBuilder {}.configure {
             includeAndroidResources = true
         }
+        // The bridge on a real camera: each of camera-view's backends, on a device or emulator.
+        withDeviceTestBuilder {}.configure {
+            instrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
+        }
     }
     // Device and simulator, on Apple silicon: Compose Multiplatform has no x86_64 Apple targets.
     iosArm64()
@@ -86,6 +90,15 @@ kotlin {
                 implementation 'org.mockito:mockito-core:5.24.0'
             }
         }
+        androidDeviceTest {
+            dependencies {
+                // The instrumentation runner, ActivityScenario and the JUnit4 runner on a device.
+                implementation 'androidx.test:runner:1.7.0'
+                implementation 'androidx.test:core:1.7.0'
+                implementation 'androidx.test.ext:junit:1.3.0'
+                implementation 'org.jetbrains.kotlin:kotlin-test'
+            }
+        }
         desktopTest {
             dependencies {
                 // Skia's native library for the machine running the tests.
@@ -93,4 +106,11 @@ kotlin {
             }
         }
     }
+}
+
+// Compose Multiplatform 1.10.3 gives the device tests' resource copy no destination when the
+// Android target comes from the multiplatform library plugin, and the build refuses the task. This
+// module has no Compose resources, so the copy has nothing to put there.
+tasks.matching { it.name == 'copyAndroidDeviceTestComposeResourcesToAndroidAssets' }.configureEach {
+    outputDirectory.set(layout.buildDirectory.dir('generated/compose/androidDeviceTestAssets'))
 }
