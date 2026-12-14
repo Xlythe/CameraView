@@ -372,12 +372,16 @@ public final class PanoramaSession implements GuideState.Source {
 
     /**
      * Takes a frame that may be processed later, on this session's own thread, or dropped if the
-     * last one is still being processed. For frames that arrive on the main thread and own their
-     * bytes, which is how the legacy camera delivers them.
+     * last one is still being processed. For frames that arrive on the main thread and whose bytes
+     * may be read after, which is how the legacy camera delivers them.
+     *
+     * @param release run once the frame's bytes are no longer read: after it is processed, or
+     *     as it is dropped
      */
     @AnyThread
-    public void offerFrame(@NonNull PanoramaFrame frame) {
+    public void offerFrame(@NonNull PanoramaFrame frame, @NonNull Runnable release) {
         if (mState.get() != RUNNING || !mBusy.compareAndSet(false, true)) {
+            release.run();
             return;
         }
         try {
@@ -386,11 +390,13 @@ public final class PanoramaSession implements GuideState.Source {
                     onFrame(frame);
                 } finally {
                     mBusy.set(false);
+                    release.run();
                 }
             });
         } catch (RejectedExecutionException ended) {
             // The sweep ended between the check above and now; the frame is not wanted.
             mBusy.set(false);
+            release.run();
         }
     }
 

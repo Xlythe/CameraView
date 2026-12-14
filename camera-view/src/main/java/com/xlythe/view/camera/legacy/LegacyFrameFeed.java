@@ -85,7 +85,7 @@ final class LegacyFrameFeed {
 
     /** One preview frame, as the camera's callback handed it over. */
     private static final class Preview {
-        /** The NV21 bytes, which the camera gave this callback alone. */
+        /** The NV21 bytes, which the camera writes nothing else into until {@link #release} runs. */
         final byte[] data;
         /** The frame's width, in the sensor's orientation. */
         final int width;
@@ -97,15 +97,18 @@ final class LegacyFrameFeed {
         final boolean front;
         /** When the callback received it, on {@link SystemClock#elapsedRealtimeNanos}'s clock. */
         final long timestampNanos;
+        /** Gives the bytes back to the camera, once they are written or the frame is dropped. */
+        final Runnable release;
 
         Preview(byte[] data, int width, int height, int orientation, boolean front,
-                long timestampNanos) {
+                long timestampNanos, Runnable release) {
             this.data = data;
             this.width = width;
             this.height = height;
             this.orientation = orientation;
             this.front = front;
             this.timestampNanos = timestampNanos;
+            this.release = release;
         }
 
         /** Whether {@code other} is a frame of the same camera, as the surface was asked for. */
@@ -159,20 +162,26 @@ final class LegacyFrameFeed {
     }
 
     /**
-     * Takes one NV21 preview frame from the camera's callback, which gave it this buffer alone.
-     * Returns at once.
+     * Takes one NV21 preview frame from the camera's callback. Returns at once; {@code release}
+     * runs once the frame is written, or dropped for a newer one.
      */
     @AnyThread
     void onPreviewFrame(@NonNull byte[] data, int width, int height, int orientation,
-            boolean front) {
+            boolean front, @NonNull Runnable release) {
         Preview frame = new Preview(data, width, height, orientation, front,
-                SystemClock.elapsedRealtimeNanos());
+                SystemClock.elapsedRealtimeNanos(), release);
+        Preview dropped;
         synchronized (mLock) {
             if (mClosed) {
-                return;
+                dropped = frame;
+            } else {
+                dropped = mPending;
+                mPending = frame;
+                mLock.notifyAll();
             }
-            mPending = frame;
-            mLock.notifyAll();
+        }
+        if (dropped != null) {
+            dropped.release.run();
         }
     }
 
@@ -183,12 +192,17 @@ final class LegacyFrameFeed {
     @AnyThread
     void close(@NonNull Runnable released) {
         boolean finished;
+        Preview dropped;
         synchronized (mLock) {
             mClosed = true;
+            dropped = mPending;
             mPending = null;
             mReleased = released;
             finished = mFinished;
             mLock.notifyAll();
+        }
+        if (dropped != null) {
+            dropped.release.run();
         }
         if (finished) {
             released.run();
@@ -210,7 +224,11 @@ final class LegacyFrameFeed {
                     frame = mPending;
                     mPending = null;
                 }
-                write(frame);
+                try {
+                    write(frame);
+                } finally {
+                    frame.release.run();
+                }
             }
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
