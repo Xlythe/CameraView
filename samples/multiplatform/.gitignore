@@ -1,0 +1,5 @@
+# Build output of the sample's modules and of Xcode, and Xcode's per-user state.
+build/
+.kotlin/
+xcuserdata/
+DerivedData/

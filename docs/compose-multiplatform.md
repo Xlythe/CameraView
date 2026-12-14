@@ -292,6 +292,28 @@ The desktop's `CameraProvider`, in `desktopMain` (#612 to #615), runs on the
   nothing reaches a camera or asks for a permission. It's for tests and development only.
 
 
+The sample
+----------
+`samples/multiplatform` is a camera app on the shared API alone (#629): `shared` holds its one
+screen, which `androidApp`, `desktopApp` and the Xcode project in `iosApp` each run.
+
+- **What it does.** It asks for the camera as it starts, as a camera app does, then opens the back
+  camera, else the front one, else any. The camera fills the screen, with a grid of thirds over
+  the frames to switch on, and a picker for the cameras the system lists, by which way each faces.
+  The session's state shows as icons, with no text: a spinner while the camera opens, and for a
+  camera that's paused, failed, refused or missing, an icon and what the user can do about it,
+  such as asking again, opening the system's settings or trying again.
+- **Android.** `gradle :samples:multiplatform:androidApp:installDebug`.
+- **Desktop.** `gradle :samples:multiplatform:desktopApp:run`, on a machine with the
+  [desktop runtime](#desktop-runtime). `-Pcom.xlythe.camera.desktop.testPatterns=smpte,ball` runs
+  it on test patterns, and `-Pcom.xlythe.camera.gstreamer.root=<folder>` names a GStreamer
+  unpacked outside the places an app looks. `gradle :samples:multiplatform:desktopApp:test` runs
+  it on test patterns offscreen, and with `-Psample.window=true` in a window too.
+- **iOS.** Open `samples/multiplatform/iosApp/iosApp.xcodeproj` in Xcode and run it. Its build
+  runs Gradle for the shared framework: the `GRADLE` environment variable, else a wrapper at the
+  repository's root, else the `gradle` on the path.
+
+
 The Compose API today
 ---------------------
 The Compose API is `com.xlythe.compose.camera` and `CameraView.suggestionFlow()`, all in
