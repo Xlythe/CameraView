@@ -1,0 +1,304 @@
+@file:OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
+
+package com.xlythe.camera.compose
+
+import kotlinx.cinterop.BetaInteropApi
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.ObjCObjectVar
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.cValue
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.ptr
+import kotlinx.cinterop.useContents
+import kotlinx.cinterop.value
+import platform.AVFoundation.AVCaptureDevice
+import platform.AVFoundation.AVCaptureDeviceDiscoverySession
+import platform.AVFoundation.AVCaptureDeviceFormat
+import platform.AVFoundation.AVCaptureDeviceInput
+import platform.AVFoundation.AVCaptureDevicePositionBack
+import platform.AVFoundation.AVCaptureDevicePositionFront
+import platform.AVFoundation.AVCaptureDevicePositionUnspecified
+import platform.AVFoundation.AVCaptureDeviceTypeBuiltInDualCamera
+import platform.AVFoundation.AVCaptureDeviceTypeBuiltInDualWideCamera
+import platform.AVFoundation.AVCaptureDeviceTypeBuiltInTelephotoCamera
+import platform.AVFoundation.AVCaptureDeviceTypeBuiltInTripleCamera
+import platform.AVFoundation.AVCaptureDeviceTypeBuiltInUltraWideCamera
+import platform.AVFoundation.AVCaptureDeviceTypeBuiltInWideAngleCamera
+import platform.AVFoundation.AVCaptureDeviceTypeContinuityCamera
+import platform.AVFoundation.AVCaptureDeviceTypeExternal
+import platform.AVFoundation.AVCaptureDeviceWasConnectedNotification
+import platform.AVFoundation.AVCaptureDeviceWasDisconnectedNotification
+import platform.AVFoundation.AVCaptureInput
+import platform.AVFoundation.AVCaptureSession
+import platform.AVFoundation.AVCaptureSessionErrorKey
+import platform.AVFoundation.AVCaptureSessionInterruptionEndedNotification
+import platform.AVFoundation.AVCaptureSessionInterruptionReasonKey
+import platform.AVFoundation.AVCaptureSessionRuntimeErrorNotification
+import platform.AVFoundation.AVCaptureSessionWasInterruptedNotification
+import platform.AVFoundation.AVErrorUnknown
+import platform.AVFoundation.AVFrameRateRange
+import platform.AVFoundation.AVMediaTypeAudio
+import platform.AVFoundation.AVMediaTypeVideo
+import platform.AVFoundation.authorizationStatusForMediaType
+import platform.AVFoundation.constituentDevices
+import platform.AVFoundation.deviceType
+import platform.AVFoundation.isVirtualDevice
+import platform.AVFoundation.maxAvailableVideoZoomFactor
+import platform.AVFoundation.maxExposureTargetBias
+import platform.AVFoundation.minAvailableVideoZoomFactor
+import platform.AVFoundation.minExposureTargetBias
+import platform.AVFoundation.position
+import platform.AVFoundation.virtualDeviceSwitchOverVideoZoomFactors
+import platform.CoreMedia.CMFormatDescriptionGetMediaSubType
+import platform.CoreMedia.CMVideoFormatDescriptionGetDimensions
+import platform.Foundation.NSError
+import platform.Foundation.NSNotification
+import platform.Foundation.NSNotificationCenter
+import platform.Foundation.NSNumber
+import platform.Foundation.NSOperatingSystemVersion
+import platform.Foundation.NSProcessInfo
+import platform.UIKit.UIApplicationDidBecomeActiveNotification
+import platform.UIKit.UIApplicationWillEnterForegroundNotification
+import platform.darwin.NSObjectProtocol
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_queue_create
+
+/** AVFoundation itself, behind the calls the iOS cameras make. */
+internal object AvfCaptureSystem : CaptureSystem {
+    override fun devices(): List<CaptureDevice> =
+        AVCaptureDeviceDiscoverySession.discoverySessionWithDeviceTypes(
+            deviceTypes(), AVMediaTypeVideo, AVCaptureDevicePositionUnspecified)
+            .devices
+            .filterIsInstance<AVCaptureDevice>()
+            .map { describe(it) }
+
+    override fun authorizationStatus(permission: Permission): Long =
+        AVCaptureDevice.authorizationStatusForMediaType(
+            when (permission) {
+                Permission.CAMERA -> AVMediaTypeVideo
+                Permission.MICROPHONE -> AVMediaTypeAudio
+            })
+
+    override fun watch(listener: SystemListener): AutoCloseable {
+        val observers = Observers()
+        observers.on(AVCaptureDeviceWasConnectedNotification, null) {
+            listener.onDevicesChanged(gone = null)
+        }
+        observers.on(AVCaptureDeviceWasDisconnectedNotification, null) {
+            listener.onDevicesChanged(gone = (it?.`object` as? AVCaptureDevice)?.uniqueID)
+        }
+        observers.on(UIApplicationDidBecomeActiveNotification, null) { listener.onActive() }
+        observers.on(UIApplicationWillEnterForegroundNotification, null) { listener.onActive() }
+        return observers
+    }
+
+    override fun newSession(
+        uniqueId: String,
+        format: DeviceFormat?,
+        events: SessionEvents,
+    ): CaptureControl? {
+        val device = AVCaptureDevice.deviceWithUniqueID(uniqueId) ?: return null
+        // A device's list of formats is its own and doesn't change, so a format is where
+        // discovery saw it.
+        val avFormat = if (format == null) {
+            null
+        } else {
+            device.formats.getOrNull(format.index) as? AVCaptureDeviceFormat ?: return null
+        }
+        return AvfCaptureControl(device, avFormat, events)
+    }
+
+    /**
+     * The device types discovery looks for on this version of iOS: the built-in lenses and
+     * their groups, and cameras plugged in or used through Continuity Camera. Groups are left
+     * out before iOS 13, which can't say what lenses a group has; their lenses are listed alone.
+     */
+    private fun deviceTypes(): List<String> = buildList {
+        add(AVCaptureDeviceTypeBuiltInWideAngleCamera)
+        add(AVCaptureDeviceTypeBuiltInTelephotoCamera)
+        if (atLeastIos(13)) {
+            add(AVCaptureDeviceTypeBuiltInUltraWideCamera)
+            add(AVCaptureDeviceTypeBuiltInDualCamera)
+            add(AVCaptureDeviceTypeBuiltInDualWideCamera)
+            add(AVCaptureDeviceTypeBuiltInTripleCamera)
+        }
+        if (atLeastIos(17)) {
+            add(AVCaptureDeviceTypeExternal)
+            add(AVCaptureDeviceTypeContinuityCamera)
+        }
+    }.filterNotNull()
+
+    /** [device] in plain values. */
+    private fun describe(device: AVCaptureDevice): CaptureDevice {
+        val grouped = atLeastIos(13) && device.isVirtualDevice()
+        return CaptureDevice(
+            uniqueId = device.uniqueID,
+            kind = kindOf(device.deviceType),
+            position = when (device.position) {
+                AVCaptureDevicePositionBack -> DevicePosition.BACK
+                AVCaptureDevicePositionFront -> DevicePosition.FRONT
+                else -> DevicePosition.UNSPECIFIED
+            },
+            name = device.localizedName,
+            constituents = if (grouped) {
+                device.constituentDevices.filterIsInstance<AVCaptureDevice>()
+                    .map { Constituent(it.uniqueID, kindOf(it.deviceType)) }
+            } else {
+                emptyList()
+            },
+            switchOverZoomFactors = if (grouped) {
+                device.virtualDeviceSwitchOverVideoZoomFactors.filterIsInstance<NSNumber>()
+                    .map { it.doubleValue }
+            } else {
+                emptyList()
+            },
+            formats = device.formats.filterIsInstance<AVCaptureDeviceFormat>()
+                .mapIndexed { index, format -> describe(index, format) },
+        )
+    }
+
+    /** What kind of camera AVFoundation's device type [type] is. */
+    private fun kindOf(type: String?): DeviceKind = when {
+        type == null -> DeviceKind.OTHER
+        type == AVCaptureDeviceTypeBuiltInWideAngleCamera -> DeviceKind.WIDE_ANGLE
+        type == AVCaptureDeviceTypeBuiltInTelephotoCamera -> DeviceKind.TELEPHOTO
+        // Read only where they exist, as they're missing from older versions of iOS.
+        !atLeastIos(13) -> DeviceKind.OTHER
+        type == AVCaptureDeviceTypeBuiltInUltraWideCamera -> DeviceKind.ULTRA_WIDE
+        type == AVCaptureDeviceTypeBuiltInDualCamera -> DeviceKind.DUAL
+        type == AVCaptureDeviceTypeBuiltInDualWideCamera -> DeviceKind.DUAL_WIDE
+        type == AVCaptureDeviceTypeBuiltInTripleCamera -> DeviceKind.TRIPLE
+        !atLeastIos(17) -> DeviceKind.OTHER
+        type == AVCaptureDeviceTypeExternal -> DeviceKind.EXTERNAL
+        type == AVCaptureDeviceTypeContinuityCamera -> DeviceKind.CONTINUITY
+        else -> DeviceKind.OTHER
+    }
+}
+
+/** [format], at [index] in its device's list, in plain values. */
+internal fun describe(index: Int, format: AVCaptureDeviceFormat): DeviceFormat {
+    val description = format.formatDescription
+    val size = CMVideoFormatDescriptionGetDimensions(description)
+    return DeviceFormat(
+        index = index,
+        width = size.useContents { width },
+        height = size.useContents { height },
+        pixelFormat = CMFormatDescriptionGetMediaSubType(description).toLong(),
+        frameRates = format.videoSupportedFrameRateRanges.filterIsInstance<AVFrameRateRange>()
+            .map { it.minFrameRate.toFloat()..it.maxFrameRate.toFloat() },
+    )
+}
+
+/** One camera's capture session, configured, started and stopped on the session queue. */
+private class AvfCaptureControl(
+    /** The camera. */
+    private val device: AVCaptureDevice,
+    /** The format to open it in, or null for the session's own choice. */
+    private val format: AVCaptureDeviceFormat?,
+    /** Where the session's notifications go. */
+    events: SessionEvents,
+) : CaptureControl {
+    /** The session. */
+    private val session = AVCaptureSession()
+
+    /** Listens to [session] until [release]. */
+    private val observers = observeSession(session, events)
+
+    override fun configure(): Configuration = memScoped {
+        val error = alloc<ObjCObjectVar<NSError?>>()
+        val input = AVCaptureDeviceInput.deviceInputWithDevice(device, error.ptr)
+            ?: return Configuration.Failed(error.value?.code ?: AVErrorUnknown)
+        session.beginConfiguration()
+        try {
+            if (!session.canAddInput(input)) return Configuration.Failed(AVErrorUnknown)
+            session.addInput(input)
+            if (format != null) {
+                if (!device.lockForConfiguration(error.ptr)) {
+                    return Configuration.Failed(error.value?.code ?: AVErrorUnknown)
+                }
+                // Which also moves the session to the input's own preset.
+                device.activeFormat = format
+                device.unlockForConfiguration()
+            }
+        } finally {
+            session.commitConfiguration()
+        }
+        val active = device.activeFormat
+        Configuration.Done(
+            format = describe(device.formats.indexOf(active), active),
+            zoomFactors = device.minAvailableVideoZoomFactor..device.maxAvailableVideoZoomFactor,
+            exposureBiases = device.minExposureTargetBias..device.maxExposureTargetBias,
+        )
+    }
+
+    override fun startRunning() = session.startRunning()
+
+    override val isRunning: Boolean
+        get() = session.isRunning()
+
+    override val isInterrupted: Boolean
+        get() = session.isInterrupted()
+
+    override fun release() {
+        observers.close()
+        if (session.isRunning()) session.stopRunning()
+        session.beginConfiguration()
+        session.inputs.filterIsInstance<AVCaptureInput>().forEach { session.removeInput(it) }
+        session.commitConfiguration()
+    }
+}
+
+/**
+ * Passes [session]'s interruptions and runtime errors to [events], from the thread AVFoundation
+ * posts them on, until the result is closed.
+ */
+internal fun observeSession(session: AVCaptureSession, events: SessionEvents): AutoCloseable {
+    val observers = Observers()
+    observers.on(AVCaptureSessionWasInterruptedNotification, session) {
+        events.onInterrupted(
+            (it?.userInfo?.get(AVCaptureSessionInterruptionReasonKey) as? NSNumber)?.longValue)
+    }
+    observers.on(AVCaptureSessionInterruptionEndedNotification, session) {
+        events.onInterruptionEnded()
+    }
+    observers.on(AVCaptureSessionRuntimeErrorNotification, session) {
+        events.onRuntimeError(
+            (it?.userInfo?.get(AVCaptureSessionErrorKey) as? NSError)?.code ?: AVErrorUnknown)
+    }
+    return observers
+}
+
+/** Notification observers on the default center, removed together. */
+private class Observers : AutoCloseable {
+    /** The center's tokens for each observer. */
+    private val tokens = mutableListOf<NSObjectProtocol>()
+
+    /**
+     * Calls [block] for each [name] posted by [sender], or by anyone where that's null, on the
+     * posting thread.
+     */
+    fun on(name: String?, sender: Any?, block: (NSNotification?) -> Unit) {
+        tokens += NSNotificationCenter.defaultCenter.addObserverForName(name, sender, null, block)
+    }
+
+    override fun close() {
+        tokens.forEach { NSNotificationCenter.defaultCenter.removeObserver(it) }
+        tokens.clear()
+    }
+}
+
+/** A serial dispatch queue named [label]. */
+internal fun dispatchQueue(label: String): SerialQueue {
+    // A null attribute makes it serial.
+    val queue = dispatch_queue_create(label, null)
+    return SerialQueue { block -> dispatch_async(queue, block) }
+}
+
+/** Whether this runs on iOS [major] or later. */
+internal fun atLeastIos(major: Long): Boolean =
+    NSProcessInfo.processInfo.isOperatingSystemAtLeastVersion(
+        cValue<NSOperatingSystemVersion> {
+            majorVersion = major
+            minorVersion = 0
+            patchVersion = 0
+        })
