@@ -1,0 +1,4 @@
+build/
+.kotlin/
+/local.properties
+xcuserdata/

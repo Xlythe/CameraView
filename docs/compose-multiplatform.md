@@ -76,6 +76,59 @@ read: 1.11 needs Kotlin 2.3 for iOS, and 1.13 needs 2.4. A newer Compose Multipl
 newer Kotlin on the root classpath, which recompiles camera-view and raises the Kotlin its users
 need.
 
+### Publishing
+The module publishes as Kotlin Multiplatform libraries do. `com.xlythe:camera-compose` holds the
+Gradle module metadata that sends each app to its platform's artifact: `camera-compose-android`
+(an AAR), `camera-compose-desktop` (a jar), and `camera-compose-iosarm64` and
+`camera-compose-iossimulatorarm64` (klibs). Each has a sources jar, an empty javadoc jar and the
+library's POM. An app names `com.xlythe:camera-compose` alone, from a multiplatform source set or
+a plain Android or JVM build, and Gradle picks the artifact. It is released with camera-view at the
+same version, and its Android artifact depends on that camera-view, so an Android app's min SDK is
+the one camera-view's dependencies set: 24, for CameraX. Compose's runtime and foundation and
+kotlinx.coroutines are API dependencies, since the public signatures name their types.
+
+Only macOS builds the iOS artifacts, but every host writes the module metadata that names them,
+so camera-compose goes to Maven Central only from a Mac. A release takes two runs, each from a
+checkout with the owner's own `local.properties`, which holds the signing keys and the Central
+Portal token:
+
+```sh
+# On any host: camera-view, and camera-view-jxl where it builds. Off macOS, camera-compose is
+# skipped with a warning that says so.
+gradle publish
+# On a Mac, at the same commit: camera-compose for every target.
+gradle :camera-compose:publish
+```
+
+Releasing camera-compose therefore needs a Mac whose checkout has that `local.properties`. Setting
+one up, and when, is the owner's call; the build never copies the file or its keys anywhere.
+
+`consumer-fixture` is an app for each platform that depends on the published coordinates and
+nothing else, with the library resolved from Maven Local alone:
+
+- `android`, a plain Android app;
+- `desktop`, a plain JVM app, with a test that composes its screen off screen until the platform
+  answers the session's open and saves a picture of it;
+- `ios`, an Xcode project whose build phase runs the module's
+  `embedAndSignAppleFrameworkForXcode`, the integration Compose Multiplatform's own project
+  template uses. It needs no CocoaPods or Swift package, and Gradle resolves the library as it
+  does for the other two.
+
+It is its own Gradle build. To publish unsigned into a repository of your own and build the apps
+against it:
+
+```sh
+gradle --init-script consumer-fixture/publish-locally.gradle -Pcameraview.localVersion=0.0.0-local \
+    -Dmaven.repo.local="$PWD/build/m2" :camera-view:publishToMavenLocal :camera-compose:publishToMavenLocal
+gradle -p consumer-fixture -Pcameraview.version=0.0.0-local -Dmaven.repo.local="$PWD/build/m2" \
+    :android:assembleDebug :desktop:test
+```
+
+On a Mac, the iOS app builds with `xcodebuild` in `consumer-fixture/ios/xcode`, given
+`CAMERAVIEW_VERSION` and `MAVEN_REPO_LOCAL` as build settings, and `GRADLE` when Gradle isn't on
+Xcode's path. CI's multiplatform job publishes
+and builds the Android and desktop apps this way on each change.
+
 ### The desktop media runtime
 On macOS, Windows and Linux, the camera captures, converts, encodes and muxes through
 [GStreamer](https://gstreamer.freedesktop.org) 1.x, which the module calls through JNA. GStreamer
