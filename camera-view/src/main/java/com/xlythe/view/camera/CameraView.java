@@ -789,7 +789,8 @@ public class CameraView extends FrameLayout {
      * shape the quality allows, on every backend.</p>
      *
      * <p>{@link #RATIO_1_1} takes a picture at 4:3 and crops it to its centre square, on every
-     * backend. A recording is taken at 4:3: no backend can crop one without drawing every frame.
+     * backend, HEIF included. A recording is taken at 4:3: no backend can crop one without
+     * drawing every frame.
      * An Ultra HDR picture or a motion photo also keeps 4:3, since a crop would lose its gain map
      * or its clip, and so does the DNG of a RAW picture.</p>
      */
@@ -2540,9 +2541,10 @@ public class CameraView extends FrameLayout {
 
     /**
      * Attempts to match image and video outputs to the preview aspect ratio: each is cut to the
-     * part of the camera's frame the view shows. On the old camera API a recording keeps the
-     * size the camera writes, because the camera feeds the recorder directly; it matches only
-     * where the camera has a size of the view's shape.
+     * part of the camera's frame the view shows. On the old camera API the camera feeds the
+     * recorder directly, so a recording takes the view's shape only where the camera records a
+     * size of that shape at the quality's resolution; elsewhere it keeps the camera's whole
+     * frame.
      */
     @MainThread
     public void setMatchPreviewAspectRatio(boolean enabled) {
