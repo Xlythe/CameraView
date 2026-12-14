@@ -105,13 +105,11 @@ public final class CloseHoldDeviceTest {
     }
 
     /**
-     * Each close holds the main thread only briefly, on the old API as on CameraX. Camera2 closed
-     * straight after it opens still holds it for about 110 ms (#669).
+     * Each close holds the main thread only briefly, on every backend, even straight after the
+     * camera opens, when stopping its session takes longest.
      */
     @Test
     public void closingHoldsTheMainThreadBriefly() throws Exception {
-        Assume.assumeTrue("Camera2 closed straight after opening holds it longer (#669)",
-                backend != CameraView.Backend.CAMERA2);
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
             CameraView camera = cameraOf(scenario);
