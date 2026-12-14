@@ -278,7 +278,7 @@ internal class Recording(
     /** The probes that count what goes into the muxer, held while the encoder runs. */
     private var probes: List<PadProbe> = emptyList()
 
-    /** The video's size once known: the first frame's crop, turned upright. */
+    /** The video's size once known: the first frame's crop, shrunk and turned upright. */
     @Volatile
     private var size = 0 to 0
 
@@ -399,7 +399,8 @@ internal class Recording(
     private fun description(format: VideoFormat, withSound: Boolean): String {
         val geometry = request.geometry
         val crop = geometry.cropIn(format.width, format.height, even = true)
-        size = geometry.uprightSize(crop)
+        val scaled = geometry.scaledSize(crop, even = true)
+        size = geometry.upright(scaled)
         val queue = "queue max-size-buffers=0 max-size-bytes=0 max-size-time=$MUX_QUEUE_NANOS"
         val turn = if (direct3d) {
             "d3d11upload ! d3d11convert video-direction=${geometry.direction} ! " +
@@ -408,8 +409,8 @@ internal class Recording(
             "videoflip video-direction=${geometry.direction} ! videoconvert"
         }
         val video = "appsrc name=video format=time ! queue max-size-buffers=2 max-size-bytes=0 " +
-            "max-size-time=0 ! videoconvert ! ${geometry.videocrop(crop, format.width, format.height)} ! " +
-            "$turn ! $videoEncoder name=enc ! " +
+            "max-size-time=0 ! videoconvert ! ${geometry.videocrop(crop, format.width, format.height)}" +
+            "${geometry.videoscale(crop, scaled)} ! $turn ! $videoEncoder name=enc ! " +
             "${request.codec.parser} name=vparse ! $queue ! mp4mux name=mux ! filesink name=file"
         if (!withSound) return video
         return "$video appsrc name=audio format=time ! audioconvert ! audioresample ! " +

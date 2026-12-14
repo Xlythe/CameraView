@@ -4,6 +4,7 @@ import com.xlythe.camera.compose.BurstPicture
 import com.xlythe.camera.compose.CameraCapture
 import com.xlythe.camera.compose.CaptureException
 import com.xlythe.camera.compose.CaptureFailure
+import com.xlythe.camera.compose.CaptureQuality
 import com.xlythe.camera.compose.MediaException
 import com.xlythe.camera.compose.MediaIo
 import com.xlythe.camera.compose.MediaOrientation
@@ -84,7 +85,7 @@ internal class DesktopCameraCapture(
     override val videoType: MimeType = MimeType.MP4
 
     override suspend fun takePicture(path: String, options: PictureOptions): MediaOrientation =
-        captureFailures { stills.captureTo(path, stillRequest()).still.orientation }
+        captureFailures { stills.captureTo(path, stillRequest(options.quality)).still.orientation }
 
     override fun takeBurst(
         directory: String,
@@ -92,7 +93,7 @@ internal class DesktopCameraCapture(
         options: PictureOptions,
     ): Flow<BurstPicture> {
         var index = 0
-        return stills.burst(count, stillRequest())
+        return stills.burst(count, stillRequest(options.quality))
             .map { taken ->
                 val path = File(directory, "burst-${index++}.jpg").path
                 writeNew(path, taken.still.bytes)
@@ -111,7 +112,7 @@ internal class DesktopCameraCapture(
             null
         }
         val request = RecordingRequest(
-            geometry = geometry(),
+            geometry = geometry(options.quality),
             audio = audio,
             maxDurationNanos = options.maxDuration?.inWholeNanoseconds,
             maxBytes = options.maxBytes,
@@ -134,11 +135,15 @@ internal class DesktopCameraCapture(
         encoder.close()
     }
 
-    /** A picture's request: the preview's shape, upright as it shows it. */
-    private fun stillRequest(): StillRequest = StillRequest(geometry = geometry())
+    /** A picture's request: the preview's shape, upright as it shows it, at [quality]. */
+    private fun stillRequest(quality: CaptureQuality): StillRequest =
+        StillRequest(geometry = geometry(quality))
 
-    /** How the preview shows the frames: mirrored as it mirrors them, cut to what it shows. */
-    private fun geometry(): CaptureGeometry {
+    /**
+     * How the preview shows the frames, mirrored as it mirrors them and cut to what it shows, at
+     * [quality]'s lines.
+     */
+    private fun geometry(quality: CaptureQuality): CaptureGeometry {
         val shown = preview.geometry.value
         val crop = shown?.let { geometry ->
             preview.visibleFrame?.let { frame ->
@@ -146,7 +151,8 @@ internal class DesktopCameraCapture(
                     geometry.buffer.width, geometry.buffer.height)
             }
         }
-        return CaptureGeometry(mirrored = shown?.mirrored ?: false, crop = crop)
+        return CaptureGeometry(
+            mirrored = shown?.mirrored ?: false, crop = crop, lines = linesOf(quality))
     }
 
     /** A recording the session drives. */
@@ -184,6 +190,14 @@ internal class DesktopCameraCapture(
     }
 
     internal companion object {
+        /** The lines [quality] keeps along a capture's shorter side, or null for the camera's. */
+        fun linesOf(quality: CaptureQuality): Int? = when (quality) {
+            CaptureQuality.LOW -> 480
+            CaptureQuality.MEDIUM -> 720
+            CaptureQuality.HIGH -> 1080
+            CaptureQuality.MAX -> null
+        }
+
         /**
          * The whole pixels of a [width] x [height] frame that the region from ([left], [top]) to
          * ([right], [bottom]), in frame coordinates, covers, or null for all of it or none.

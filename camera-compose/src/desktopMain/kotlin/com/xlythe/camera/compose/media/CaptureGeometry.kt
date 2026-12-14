@@ -1,6 +1,7 @@
 package com.xlythe.camera.compose.media
 
 import com.xlythe.camera.compose.MediaOrientation
+import kotlin.math.roundToInt
 
 /** A region of a frame, in its pixels. */
 internal data class CropRect(
@@ -31,9 +32,15 @@ internal data class CaptureGeometry(
     val mirrored: Boolean = false,
     /** The part of each frame that's seen, or null for all of it. */
     val crop: CropRect? = null,
+    /**
+     * The most lines the capture keeps along its shorter side, shrinking to them and keeping its
+     * shape, or null to keep the camera's.
+     */
+    val lines: Int? = null,
 ) {
     init {
         require(rotationDegrees in ROTATIONS) { "Frames turn in quarter turns: $rotationDegrees" }
+        require(lines == null || lines > 0) { "A capture keeps some lines: $lines" }
     }
 
     /** The EXIF orientation that shows stored pixels as this geometry does. */
@@ -76,8 +83,40 @@ internal data class CaptureGeometry(
     }
 
     /** The size of [crop] once turned upright: its sides swap on a quarter turn. */
-    fun uprightSize(crop: CropRect): Pair<Int, Int> =
-        if (rotationDegrees % 180 == 0) crop.width to crop.height else crop.height to crop.width
+    fun uprightSize(crop: CropRect): Pair<Int, Int> = upright(crop.width to crop.height)
+
+    /** [size] once turned upright: its sides swap on a quarter turn. */
+    fun upright(size: Pair<Int, Int>): Pair<Int, Int> =
+        if (rotationDegrees % 180 == 0) size else size.second to size.first
+
+    /**
+     * The size [crop] is shrunk to before it's turned: its own where its shorter side is within
+     * [lines], and otherwise that side at [lines] and the other in proportion, both even where
+     * [even].
+     */
+    fun scaledSize(crop: CropRect, even: Boolean): Pair<Int, Int> {
+        val limit = lines ?: return crop.width to crop.height
+        val shorter = minOf(crop.width, crop.height)
+        if (shorter <= limit) return crop.width to crop.height
+        val scale = limit.toDouble() / shorter
+        fun side(length: Int): Int {
+            val scaled = (length * scale).roundToInt()
+            return if (even) maxOf(2, scaled - scaled % 2) else maxOf(1, scaled)
+        }
+        return side(crop.width) to side(crop.height)
+    }
+
+    /**
+     * videoscale's part of a pipeline description, shrinking [crop] to [size], or nothing where
+     * they're the same size. Its pixels stay square, as the camera's are.
+     */
+    fun videoscale(crop: CropRect, size: Pair<Int, Int>): String =
+        if (size == crop.width to crop.height) {
+            ""
+        } else {
+            " ! videoscale add-borders=false ! " +
+                "video/x-raw,width=${size.first},height=${size.second},pixel-aspect-ratio=1/1"
+        }
 
     /**
      * videocrop's arguments for keeping [crop] of a [width] x [height] frame, for a pipeline

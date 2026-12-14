@@ -83,6 +83,28 @@ class CaptureLogicTest {
         assertEquals("1970:01:01 00:00:00", tags[0x0132])
     }
 
+    /** A capture shrinks to its lines along its shorter side, keeping its shape and its turn. */
+    @Test
+    fun aCaptureShrinksToItsLinesKeepingItsShape() {
+        val crop = CropRect(0, 0, 1920, 1080)
+        assertEquals(1920 to 1080, CaptureGeometry(crop = crop).scaledSize(crop, even = true))
+        assertEquals(1920 to 1080, CaptureGeometry(lines = 1080).scaledSize(crop, even = true))
+        assertEquals(1280 to 720, CaptureGeometry(lines = 720).scaledSize(crop, even = true))
+        assertEquals(853 to 480, CaptureGeometry(lines = 480).scaledSize(crop, even = false))
+        // A video's sides stay even, as 4:2:0 chroma needs.
+        assertEquals(852 to 480, CaptureGeometry(lines = 480).scaledSize(crop, even = true))
+        // The shorter side is the crop's own, before a quarter turn swaps the sides.
+        val turned = CaptureGeometry(rotationDegrees = 90, lines = 480)
+        assertEquals(480 to 852, turned.upright(turned.scaledSize(crop, even = true)))
+
+        assertEquals("", CaptureGeometry().videoscale(crop, 1920 to 1080))
+        assertEquals(
+            " ! videoscale add-borders=false ! " +
+                "video/x-raw,width=1280,height=720,pixel-aspect-ratio=1/1",
+            CaptureGeometry(lines = 720).videoscale(crop, 1280 to 720))
+        assertFailsWith<IllegalArgumentException> { CaptureGeometry(lines = 0) }
+    }
+
     @Test
     fun eachOrientationIsWrittenAsItsExifValue() {
         MediaOrientation.entries.forEachIndexed { index, orientation ->

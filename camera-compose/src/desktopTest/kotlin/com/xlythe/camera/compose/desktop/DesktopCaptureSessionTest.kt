@@ -9,9 +9,11 @@ import com.xlythe.camera.compose.CameraFacing
 import com.xlythe.camera.compose.CameraSession
 import com.xlythe.camera.compose.CameraSessionState
 import com.xlythe.camera.compose.Capability
+import com.xlythe.camera.compose.CaptureQuality
 import com.xlythe.camera.compose.MediaDestination
 import com.xlythe.camera.compose.MediaIo
 import com.xlythe.camera.compose.MediaOrientation
+import com.xlythe.camera.compose.PictureOptions
 import com.xlythe.camera.compose.RecordingOptions
 import com.xlythe.camera.compose.Viewfinder
 import com.xlythe.camera.compose.media.AudioInput
@@ -129,18 +131,47 @@ class DesktopCaptureSessionTest {
     }
 
     /**
-     * Opens a SMPTE-bar camera facing [facing] on a session in a square viewfinder, with
-     * [microphone] for sound, and runs [test] once the viewfinder shows it.
+     * Pictures and recordings shrink to their quality's lines, keeping what the viewfinder shows:
+     * the middle 960 x 960 of a 1280 x 960 camera.
+     */
+    @Test
+    fun capturesShrinkToTheirQuality() = runBlocking {
+        withCamera(CameraFacing.EXTERNAL, null, 1280 to 960) { session, _, folder ->
+            for ((quality, side) in listOf(
+                CaptureQuality.LOW to 480, CaptureQuality.MEDIUM to 720,
+                CaptureQuality.HIGH to 960, CaptureQuality.MAX to 960,
+            )) {
+                val path = folder.resolve("$quality.jpg").toString()
+                session.takePicture(MediaDestination.File(path), PictureOptions(quality = quality))
+                val image = ImageIO.read(File(path))
+                assertEquals(side to side, image.width to image.height, "$quality picture")
+            }
+
+            val path = folder.resolve("low.mp4").toString()
+            val recording = session.startRecording(
+                MediaDestination.File(path),
+                RecordingOptions(audio = false, quality = CaptureQuality.LOW))
+            delay(500)
+            recording.stop()
+            val video = Mp4Reader(File(path)).tracks.single { it.handler == "vide" }
+            assertEquals(480 to 480, video.width to video.height, "LOW recording")
+        }
+    }
+
+    /**
+     * Opens a SMPTE-bar camera facing [facing], [size] in pixels, on a session in a square
+     * viewfinder, with [microphone] for sound, and runs [test] once the viewfinder shows it.
      */
     private suspend fun withCamera(
         facing: CameraFacing,
         microphone: AudioInput?,
+        size: Pair<Int, Int> = 640 to 480,
         test: suspend (CameraSession, CameraSessionState.Open, Path) -> Unit,
     ) {
         val folder = Files.createTempDirectory("capture")
         val os = runtime.platform.os
         val record = TestPatternDevices.record(
-            os, 1, TestPatternDevices.rawCaps(640 to 480, format = "BGRA"), facing = facing)
+            os, 1, TestPatternDevices.rawCaps(size, format = "BGRA"), facing = facing)
         // SMPTE bars: white at the left of the frame, blue at the right.
         val devices =
             TestPatternDevices(runtime, mapOf(record to "videotestsrc is-live=true pattern=smpte"))

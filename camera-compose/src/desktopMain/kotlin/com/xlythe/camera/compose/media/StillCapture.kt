@@ -114,11 +114,12 @@ internal class StillEncoder(
         val video = frame.format
             ?: throw IllegalArgumentException("Not a raw video frame: ${frame.sample.caps}")
         val crop = geometry.cropIn(video.width, video.height, even = false)
+        val scaled = geometry.scaledSize(crop, even = false)
         val (direction, stored, tag) = when (orientation) {
             StillOrientation.UPRIGHT ->
-                Triple(geometry.direction, geometry.uprightSize(crop), MediaOrientation.NORMAL)
+                Triple(geometry.direction, geometry.upright(scaled), MediaOrientation.NORMAL)
             StillOrientation.TAGGED ->
-                Triple(CaptureGeometry.IDENTITY, crop.width to crop.height, geometry.orientation)
+                Triple(CaptureGeometry.IDENTITY, scaled, geometry.orientation)
         }
         // Full-range BT.601 YCbCr with chroma at the centre of each block, as JFIF decoders read
         // it: video's default limited range would show white as light grey.
@@ -137,7 +138,8 @@ internal class StillEncoder(
             else -> "video/x-raw,format=RGB ! pngenc"
         }
         val description = "appsrc name=in format=time ! videoconvert ! " +
-            "${geometry.videocrop(crop, video.width, video.height)} ! $turn ! $encoder ! " +
+            "${geometry.videocrop(crop, video.width, video.height)}" +
+            "${geometry.videoscale(crop, scaled)} ! $turn ! $encoder ! " +
             "appsink name=out sync=false"
         val caps = frame.sample.caps
 
