@@ -81,8 +81,20 @@ public final class FakeLocation {
         shadowLocationManager(context).setLastKnownLocation(provider, location);
     }
 
-    /** How many listeners are registered with a provider, for a single update or for many. */
+    /**
+     * How many listeners are registered with a provider, for a single update or for many, once
+     * the unregistrations already asked for have run.
+     */
     public static int listeners(Context context, String provider) {
+        Unregistrations.awaitIdleForTesting();
+        return listenersNow(context, provider);
+    }
+
+    /**
+     * How many listeners are registered with a provider now, whatever unregistrations are still
+     * to run, for a test that holds them back.
+     */
+    public static int listenersNow(Context context, String provider) {
         return shadowLocationManager(context).getLocationUpdateListeners(provider).size();
     }
 
@@ -90,6 +102,15 @@ public final class FakeLocation {
     public static int listeners(Context context) {
         return listeners(context, LocationManager.GPS_PROVIDER)
                 + listeners(context, LocationManager.NETWORK_PROVIDER);
+    }
+
+    /**
+     * How many listeners are registered with GPS and the network together now, whatever
+     * unregistrations are still to run.
+     */
+    public static int listenersNow(Context context) {
+        return listenersNow(context, LocationManager.GPS_PROVIDER)
+                + listenersNow(context, LocationManager.NETWORK_PROVIDER);
     }
 
     private static ShadowLocationManager shadowLocationManager(Context context) {

@@ -9,6 +9,8 @@ and what each platform is to support.
 - [The Android baseline](#the-android-baseline)
 - [The shared module](#the-shared-module)
 - [Desktop runtime](#desktop-runtime)
+- [Cameras and sessions](#cameras-and-sessions)
+- [The viewfinder](#the-viewfinder)
 - [The Compose API today](#the-compose-api-today)
 - [Media in and out](#media-in-and-out)
 - [Capability matrix](#capability-matrix)
@@ -135,6 +137,74 @@ The library ships no GStreamer binaries and publishes none to Maven. The app pro
   for the codec patent licensing they need. For example, H.264 on Linux: distributions build
   OpenH264 themselves, and Cisco's H.264 patent licence covers only the binaries Cisco
   distributes.
+
+
+Cameras and sessions
+--------------------
+What every platform reports about its cameras, in `commonMain` (#601):
+
+- **Discovery.** `CameraInfo` lists a camera's `CameraId`, which stays the same across launches
+  and reconnects, its facing, its lenses and its formats. A camera made of several lenses is one
+  camera; its lenses' zoom ratios count from its main lens, at 1, as Android's do.
+- **Capabilities.** `CameraCapabilities` belong to the open camera's combination: the camera, its
+  format and what runs beside it. Each is a `Capability`: `Supported`, with its range where it has
+  one; `Unsupported` where the device can't; `NotImplemented` where this library doesn't yet on
+  that platform; or `Unavailable`, for a permission, an interruption or the combination.
+- **Session state.** `CameraSessionState` is `Closed`, `Opening`, `Open`, `Interrupted` or
+  `Failed`, with a typed `CameraFailure`.
+
+Each platform implements the internal `CameraProvider`, which only reports: it lists cameras and
+permissions, and opens a camera with callbacks from any thread. The common `CameraSession` keeps
+the state. It gives up an open whose caller is cancelled, closes a camera that opens after it was
+given up, ignores callbacks for an open it has left, and releases each opened camera exactly once.
+It also fails a camera that leaves the system's list or loses its permission, and marks sound
+`Unavailable` without the microphone permission. A fake provider in `commonTest` holds every
+platform to that.
+
+
+The viewfinder
+--------------
+What an app shows a camera with, in `commonMain` (#603):
+
+- **Session.** `rememberCameraSession()` gives a `CameraSession` that lasts as long as the call
+  stays in the composition: the same session through every recomposition, and its camera closed
+  once as it leaves. `open` and `close` take and let go of a camera; `state` and `cameras` say
+  where the session stands and what there is to open.
+- **Viewfinder.** `Viewfinder(session)` shows the open camera's frames, scaled by a
+  `ContentScale` and placed by an `Alignment`, as Compose's `Image` places a picture.
+  `ContentScale.Crop` at `Alignment.Center`, the default, fills the viewfinder as camera-view's
+  preview does; `ContentScale.Fit` shows the whole frame. It only shows the camera: taking it
+  away leaves the camera open.
+- **Overlay.** Its `overlay` slot is a `ViewfinderScope`, a `BoxScope` that maps between the
+  viewfinder's pixels and frame coordinates, from (0, 0) at the top left of the frame as the
+  sensor reads it to (1, 1) at its bottom right. A tap becomes a point to focus on (#618), and a
+  face or focus area the camera reports lands on the part of the scene it means.
+
+Each platform's opened camera hands the viewfinder an internal `CameraPreview`: how its frames
+lie (their size, their turn to upright, whether they're mirrored, and the part of them to show)
+and a composable that draws them through the transform the common code works out. The turn is
+camera-view's `getRelativeImageOrientation`, and only a front camera's preview is mirrored, as in
+camera-view; captures (#604) take the same rule, so they show what the preview did. The transform is camera-view's `TransformMath`:
+`CameraViewNumbers` in `commonTest` records what camera-view gives for 256 placements, 96 taps
+and 48 turns, the Android host tests hold camera-view to those numbers, and every target holds
+the shared math to them.
+
+A platform whose provider hasn't landed yet (#607, #613 to #615) lists no cameras, so opening
+one fails with `NotFound`.
+
+### On Android
+
+The cameras are camera-view's own (#605). One `CameraView`, with whichever backend the app chose
+through `CameraView.setDefaultBackend`, lists a camera for each way a camera faces (`BACK`,
+`FRONT`, `EXTERNAL`), opens it, and streams its frames through that backend's own surface and
+matrix. The viewfinder moves them from camera-view's centre crop to its own placement, so the
+default placement shows exactly what camera-view shows. A camera lists its format and lenses once
+it has opened, since camera-view picks its stream itself.
+
+Android runs a camera only into a surface on screen, so an open waits for a `Viewfinder`, and a
+session whose viewfinder leaves is `Interrupted(NOT_SHOWN)` until one shows it again. While the
+app is stopped it's `Interrupted(BACKGROUND)`, with the camera free for other apps. The module's
+manifest declares the camera permission.
 
 
 The Compose API today
