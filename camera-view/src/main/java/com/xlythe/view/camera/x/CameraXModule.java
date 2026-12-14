@@ -1533,7 +1533,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     /** Whether an error says another client holds the camera, or too many cameras are open. */
-    private static boolean isBusy(@NonNull CameraState.StateError error) {
+    @AnyThread
+    static boolean isBusy(@NonNull CameraState.StateError error) {
         return error.getCode() == CameraState.ERROR_CAMERA_IN_USE
                 || error.getCode() == CameraState.ERROR_MAX_CAMERAS_IN_USE;
     }
