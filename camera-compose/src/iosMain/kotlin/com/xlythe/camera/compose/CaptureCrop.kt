@@ -42,5 +42,31 @@ internal fun pixelRect(frame: Rect, width: Int, height: Int, even: Boolean): Pix
     return PixelRect(left, top, right - left, bottom - top)
 }
 
+/**
+ * [frame], a region of a frame in frame coordinates as the sensor reads it, where it lies once
+ * the frame is turned [rotationDegrees] clockwise and then mirrored left to right where
+ * [mirrored] says, as [previewTransform] turns and mirrors the preview: in the coordinates of
+ * the upright frame a recording's data output hands over.
+ */
+internal fun uprightRect(frame: Rect, rotationDegrees: Int, mirrored: Boolean): Rect {
+    val corners = listOf(
+        frame.left to frame.top,
+        frame.right to frame.top,
+        frame.left to frame.bottom,
+        frame.right to frame.bottom,
+    ).map { (x, y) ->
+        val (turnedX, turnedY) = when (within360(rotationDegrees)) {
+            90 -> 1f - y to x
+            180 -> 1f - x to 1f - y
+            270 -> y to 1f - x
+            else -> x to y
+        }
+        (if (mirrored) 1f - turnedX else turnedX) to turnedY
+    }
+    return Rect(
+        corners.minOf { it.first }, corners.minOf { it.second },
+        corners.maxOf { it.first }, corners.maxOf { it.second })
+}
+
 /** How far inside a pixel's edge a crop's edge may fall and still be on it, in pixels. */
 private const val EDGE = 1e-3

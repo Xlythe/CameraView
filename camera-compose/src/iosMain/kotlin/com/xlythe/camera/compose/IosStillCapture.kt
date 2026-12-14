@@ -48,6 +48,9 @@ internal sealed interface IosCaptureFailure {
         val what: String,
     ) : IosCaptureFailure
 
+    /** The recording ended before the camera's first frame was in it, so there's no file. */
+    data object NothingRecorded : IosCaptureFailure
+
     /** ImageIO couldn't write the picture again, cut to the viewfinder. */
     data object EncodeFailed : IosCaptureFailure
 
