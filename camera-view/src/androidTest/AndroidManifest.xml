@@ -58,5 +58,22 @@
             android:name="com.xlythe.view.camera.test.CameraHolderActivity"
             android:exported="false"
             android:process=":holder" />
+        <!--
+          The same, see-through, so the activity behind it stays started, as an app beside
+          another in split screen does.
+        -->
+        <activity
+            android:name="com.xlythe.view.camera.test.SeeThroughCameraHolderActivity"
+            android:exported="false"
+            android:process=":holder"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <!--
+          A view in a process the test doesn't run in, which the camera service ranks by what it
+          shows, as another app's.
+        -->
+        <activity
+            android:name="com.xlythe.view.camera.test.OtherProcessCameraActivity"
+            android:exported="false"
+            android:process=":viewer" />
     </application>
 </manifest>

@@ -16,6 +16,7 @@ import android.os.Looper;
 import android.os.Parcelable;
 import android.os.SystemClock;
 import android.util.Log;
+import android.util.Size;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.IntRange;
@@ -1702,6 +1703,19 @@ public abstract class ICameraModule {
     public abstract boolean isRecording();
 
     /**
+     * The size a recording at a quality would be made at on this camera now. See
+     * {@link CameraView#getVideoSize}.
+     *
+     * @return the size, or null where this camera would not record at that quality
+     */
+    @MainThread
+    @RequiresApi(21)
+    @Nullable
+    public Size getVideoSize(@NonNull CameraView.Quality quality) {
+        return null;
+    }
+
+    /**
      * Whether a recording on this camera can be paused and resumed into the same file. See
      * {@link CameraView#isRecordingPauseSupported}.
      */
@@ -2255,6 +2269,13 @@ public abstract class ICameraModule {
      */
     private static final long FRAME_DETAILS_WAIT_MS = 100;
 
+    /**
+     * How long a frame's lens calibration waits for what the camera says of the frame:
+     * {@link #FRAME_DETAILS_WAIT_MS}, unless a test has lengthened it so that a busy machine
+     * never decides how the wait ends.
+     */
+    private volatile long mFrameDetailsWaitMs = FRAME_DETAILS_WAIT_MS;
+
     /** Notes the motion stream that runs now, or that none does, for the backend to ask for. */
     @MainThread
     void setMotionStream(@Nullable MotionStream stream) {
@@ -2325,7 +2346,7 @@ public abstract class ICameraModule {
             return null;
         }
         FrameCalibration.Frame frame;
-        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(FRAME_DETAILS_WAIT_MS);
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(mFrameDetailsWaitMs);
         synchronized (mFrameDetails) {
             while ((frame = frameDetails(timestampNs)) == null
                     // A camera that says nothing of its frames is not waited for, nor one that
@@ -2345,6 +2366,13 @@ public abstract class ICameraModule {
             }
         }
         return frame == null ? null : FrameCalibration.calibrate(lens, frame, width, height);
+    }
+
+    /** Sets how long a frame's lens calibration waits for what the camera says of the frame. */
+    @VisibleForTesting
+    @AnyThread
+    void setFrameDetailsWaitForTesting(long millis) {
+        mFrameDetailsWaitMs = millis;
     }
 
     /** What the camera said of a frame, by its timestamp, or null. Holds mFrameDetails. */
@@ -2474,12 +2502,14 @@ public abstract class ICameraModule {
             then.run();
             return;
         }
+        boolean square = getAspectRatio() == CameraView.AspectRatio.RATIO_1_1
+                && !isMotionPhotoEnabled();
         int quality = getPictureQuality();
         mPendingAmbientWrites.incrementAndGet();
         mAmbientWriter.execute(() -> {
             // Only a device that can encode one marks a picture as HEIF.
             if (heif != null && Build.VERSION.SDK_INT >= 28) {
-                HeifPictures.rewrite(heif, quality);
+                HeifPictures.rewrite(heif, quality, square);
             }
             writeAmbientConditions(files, conditions, heading, magnetic);
             mAmbientHandOff.post(() -> {
@@ -3170,8 +3200,8 @@ public abstract class ICameraModule {
 
     /**
      * Whether the recording just made from the user-facing lens is written mirrored, as its
-     * preview shows it. False where its frames could not be flipped, which leaves the
-     * confirmation to flip it for display.
+     * preview shows it. False where its frames could not be flipped, and the file plays
+     * unmirrored.
      */
     public boolean isFrontVideoMirrored() {
         return false;

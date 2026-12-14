@@ -1,0 +1,290 @@
+CameraView Compose on Kotlin Multiplatform
+==========================================
+
+Kotlin Multiplatform support for the Compose API is tracked in
+[#632](https://github.com/Xlythe/CameraView/issues/632). This file holds what that work keeps fixed
+on Android, where the shared code lives and what builds it, what the Compose API is built on today,
+and what each platform is to support.
+
+- [The Android baseline](#the-android-baseline)
+- [The shared module](#the-shared-module)
+- [Desktop runtime](#desktop-runtime)
+- [The Compose API today](#the-compose-api-today)
+- [Media in and out](#media-in-and-out)
+- [Capability matrix](#capability-matrix)
+
+
+The Android baseline
+--------------------
+The Kotlin Multiplatform work leaves `com.xlythe:camera-view` and the apps built on it working.
+Two checks in CI's verify job hold the API those apps call.
+
+**The binary API.** `camera-view/api/camera-view.api` lists each public and protected class and
+member of the library's release build, Java and Kotlin alike, as Kotlin's
+[binary-compatibility-validator](https://github.com/Kotlin/binary-compatibility-validator) reads
+them. What `@RestrictTo` marks, the classes nested in it and what Kotlin marks `internal` are left
+out. `:camera-view:apiCheck` fails when the build differs from the file. `:camera-view:apiDump`
+rewrites the file; a change to the public API commits it, so the change shows in review. A line
+that is removed or changed breaks apps built against it: deprecate it and add the replacement.
+
+**The callers.** `compat-fixture` depends on the library by its published coordinates, resolved to
+this checkout, and calls each public declaration of the Compose API as an app would:
+
+- every composable and function with each argument named, and again with only the arguments that
+  have no default;
+- every member of `CameraController`, `VideoController` and `CameraSettings`, every property of
+  `CameraState`, and every enum entry, each read as the type it is declared as;
+- `CameraState` built and copied with each argument named;
+- a fake of `CameraController` and of `VideoController`, overriding what they leave abstract.
+
+`:compat-fixture:compileReleaseKotlin` fails on a change those callers would see but the binary API
+does not show: a renamed parameter, a lost default, a lambda or generic type argument (the class
+file keeps only `Function1` or `List`), an overload that makes a call ambiguous, or a new abstract
+member. It is compiled and never run.
+
+Neither covers the core build (`-Pcameraview.core=true`), which compiles a subset of the same
+sources and isn't published, or `com.xlythe:camera-view-jxl`, which builds only with the NDK. The
+View API's generic type arguments are held only as far as the samples in `app` use them.
+
+
+The shared module
+-----------------
+The Compose API every platform shares is `camera-compose`: artifact `com.xlythe:camera-compose`,
+package `com.xlythe.camera.compose`. The Android-only `com.xlythe.compose.camera` in camera-view
+stays as it is. The module's Android target depends on camera-view and nothing depends on the
+module, so an app that doesn't add it resolves exactly what it did before.
+
+| Target | Source set | Built and tested |
+|---|---|---|
+| Common | `commonMain` | On CI |
+| Android | `androidMain` | On CI, with the tests on Robolectric |
+| Desktop JVM, for macOS, Windows and Linux | `desktopMain` | On CI on Linux, and on a Mac and a Windows machine for each change |
+| iOS device and simulator, on Apple silicon | `iosMain` | On a Mac for each change, with the tests in the simulator |
+
+CI runs `:camera-compose:lint`, `:camera-compose:compileCommonMainKotlinMetadata`,
+`:camera-compose:testAndroidHostTest` and `:camera-compose:desktopTest`. A change also runs
+`:camera-compose:desktopTest`, `:camera-compose:iosSimulatorArm64Test` and
+`:camera-compose:linkDebugTestIosArm64` on a Mac and `:camera-compose:desktopTest` on Windows, and
+its PR gives the results.
+
+Every module compiles with the Kotlin that AGP puts on the root classpath, 2.2.10, so this one does
+too. Compose Multiplatform is pinned at 1.10.3, the newest whose iOS libraries that Kotlin can
+read: 1.11 needs Kotlin 2.3 for iOS, and 1.13 needs 2.4. A newer Compose Multiplatform needs a
+newer Kotlin on the root classpath, which recompiles camera-view and raises the Kotlin its users
+need.
+
+### The desktop media runtime
+On macOS, Windows and Linux, the camera captures, converts, encodes and muxes through
+[GStreamer](https://gstreamer.freedesktop.org) 1.x, which the module calls through JNA. GStreamer
+1.24 is the oldest it accepts; 1.28.9 is the release tested on macOS and Windows.
+[Desktop runtime](#desktop-runtime) says who provides it.
+
+It looks for the runtime in these places, in order:
+
+| OS | Where |
+|---|---|
+| Windows | `gstreamer\` in the app's resources (Compose's `appResourcesRootDir`); the folder in `GSTREAMER_1_0_ROOT_MSVC_ARM64` or `GSTREAMER_1_0_ROOT_MSVC_X86_64`, which GStreamer's installer sets; its per-user and then its per-machine install folder |
+| macOS | `GStreamer.framework` in the app's resources; `/Library/Frameworks/GStreamer.framework`, where GStreamer's package installs it |
+| Linux | The system's libraries: the distribution's packages, or the Flatpak runtime's |
+
+`-Dcom.xlythe.camera.gstreamer.root=<folder>` names a Windows or macOS runtime somewhere else, and
+then only that folder is looked at. When nothing usable is found, the error lists every place
+looked and what to install.
+
+Recording uses the OS's own encoders where it has them: Media Foundation's H.264 and AAC on
+Windows, and VideoToolbox and AudioToolbox on macOS. Linux has none, so it uses OpenH264 and
+FFmpeg's AAC encoder from gst-plugins-bad and gst-libav. GPL plugins such as x264enc are never
+picked.
+
+What a bundled runtime needs, with sizes measured on GStreamer 1.28.9's own builds:
+
+| OS and architecture | Files | Size |
+|---|---|---|
+| Windows arm64 | 34 | 16.5 MB |
+| Windows x86_64 | 35 | 17.4 MB |
+| macOS arm64, thinned to one architecture | 34 | 23.7 MB |
+| macOS x86_64, thinned to one architecture | 34 | 23.3 MB |
+| Linux arm64 and x86_64 | None: the distribution's `libgstreamer1.0-0`, `gstreamer1.0-plugins-base`, `-good`, `-bad` and `gstreamer1.0-libav`, or the Flatpak runtime | |
+
+- **Libraries:** GStreamer's core, base, app, video, audio, tag, pbutils, riff, rtp and
+  codecparsers libraries, with GLib, GObject, GModule, libffi, libintl, PCRE2, ORC and zlib. Windows
+  adds GStreamer's d3d11, d3dshader and winrt libraries, and macOS its GL and Vulkan libraries and
+  MoltenVK.
+- **Plugins:** coreelements, app, videoconvertscale, audioconvert, audioresample, isomp4,
+  audioparsers and videoparsersbad, plus each OS's capture and encoder plugins: mediafoundation and
+  wasapi2 on Windows, applemedia and osxaudio on macOS.
+- **The plugin scanner:** `libexec/gstreamer-1.0/gst-plugin-scanner`.
+
+GStreamer's Windows libraries also import the Visual C++ runtime: `vcruntime140.dll` and
+`msvcp140.dll`, and `vcruntime140_1.dll` on x86_64. Temurin's JDK 21 carries these in its `bin`
+folder, and Windows 10 and newer carry the universal C runtime they build on.
+
+A macOS app's `Info.plist` needs `NSCameraUsageDescription` and `NSMicrophoneUsageDescription`.
+macOS asks for access the first time GStreamer opens the camera or microphone, and it shows the
+app's own description. On JDK 24 and newer, JNA's native calls print a warning, which a later JDK
+turns into an error, unless the app's JVM arguments include `--enable-native-access=ALL-UNNAMED`.
+
+
+Desktop runtime
+---------------
+The library ships no GStreamer binaries and publishes none to Maven. The app provides GStreamer:
+
+- **Linux:** the distribution's GStreamer, or the Flatpak runtime's.
+- **macOS and Windows:** the app bundles GStreamer's own LGPL build and signs what it bundles.
+- **Encoders:** the app chooses the encoder plugins it ships or depends on, and is responsible
+  for the codec patent licensing they need. For example, H.264 on Linux: distributions build
+  OpenH264 themselves, and Cisco's H.264 patent licence covers only the binaries Cisco
+  distributes.
+
+
+The Compose API today
+---------------------
+The Compose API is `com.xlythe.compose.camera` and `CameraView.suggestionFlow()`, all in
+`com.xlythe:camera-view`. Each composable hosts one of the library's Android views in an
+`AndroidView` and passes its arguments to it.
+
+### Entry points
+
+| Area | Declarations | Hosts |
+|---|---|---|
+| Capture and controls | `Camera` (one current overload, two deprecated, four hidden), `rememberCameraController`, `CameraController`, `CameraSettings`, `rememberCameraSettings`, `CameraState`, 17 enums from `Quality` to `Extension` | `CameraView` |
+| Media I/O | `takePicture`, `capturePicture`, `startRecording`, `recordVideo`, `startBurst`, `takeBracket`, `startPanorama` on `CameraController`; `CameraView.capturePicture`, `CameraView.recordVideo` | `CameraView` |
+| Analysis | `CameraController.barcodes`, `enterBarcodeScanner`, `enterTextRecognizer`, `startFrameAnalysis`, `startMotionStream`, `setFaceDetectionListener`, `setSubjectTrackingListener`; `Camera`'s `onSuggestions`, `onReadings`, `onHistogram`, `onWaveform`; `CameraView.suggestionFlow` | `CameraView` |
+| Effects | `Camera`'s `frameRenderer`, `cameraTextureProvider`, `audioProcessor`; `enterBackgroundReplacement`, `applyFaceMask`, `getLogLut` | `CameraView` |
+| AR | `enterAr`, `exitAr`, `addArAnchor`; `CameraState.isArSupported`, `arTracking` | `CameraView` |
+| Streaming | `CameraController.stream`, `canStreamWith`; `Video(stream = ...)` | `CameraView`, `VideoView` |
+| Playback and viewing | `Video` (one current, one deprecated), `rememberVideoController`, `VideoController`, `Media` (two current, one deprecated, two hidden), `LargeImage`, `Panorama`, `Photosphere` | `VideoView`, `MediaView`, `LargeImageView`, `PanoramaView`, `PhotosphereView` |
+| Editing | `Crop`, `FilterStrip`, `DrawingSurface`, `BrushPanel`, `Overlays`, `ObjectSelection`, `TextSelection`, `Translation`, `Highlight` (two), `HighlightMatch`, `editPicture`, `editVideoFrame` | `CropView`, `FilterStripView`, `DrawingView`, `BrushPanelView`, `OverlayView`, `SelectionView`, `TextSelectionView`, `TranslatedTextView`, `HighlightView`, `PictureEditor` |
+| Permissions | `Permissions.REQUIRED_PERMISSIONS`, `OPTIONAL_PERMISSIONS` | |
+
+### Platform types in the Compose API
+
+A shared API can name none of these. Each needs a common type of the library's own, or stays in an
+Android-only overload beside the shared one.
+
+| Type | Where the Compose API names it |
+|---|---|
+| `java.io.File` | Capture and recording destinations, `onImageCaptured`, `onVideoCaptured`, `editPicture`, `editVideoFrame`, every viewer's `file` |
+| `android.net.Uri` | `onImageSaved`, `onVideoSaved`, burst and bracket callbacks, `getLogLut`, viewers' `uri`, `Video`, `editPicture`, `editVideoFrame` |
+| `android.content.Context` | `editPicture`, `editVideoFrame` |
+| `android.graphics.Bitmap`, `Matrix`, `Rect` | `Crop`, `FilterStrip`, `Highlight`, `HighlightMatch`, `CameraController.focus`, `setFaceDetectionListener` |
+| `android.view.KeyEvent` | `CameraController.dispatchKeyEvent` |
+| `android.view.Menu`, `MenuItem` | `Camera`'s `onCreateSuggestionActions` and `onSuggestionActionClicked`, barcode actions, `TextSelection` entity actions |
+| `android.media.AudioDeviceInfo` | `CameraSettings.audioInput`, `CameraState.audioInputs` |
+| `android.widget.ImageView.ScaleType` | `Media`'s `scaleType` |
+| The library's views: `CameraView`, `CropView`, `FilterStripView`, `DrawingView`, `OverlayView`, `SelectionView`, `TextSelectionView` | `onView` callbacks, the `CameraView` extensions, `CameraState.arTracking` |
+| The library's Java types that hold platform types | `Face` (`Point`, `Rect`), `FrameStream.Frame` (`Image`, `Matrix`, `Size`), `FrameStream.Params` and `VideoStream.Params` (`Size`), `Suggestion` (`PointF`), `RecognizedText` and `TranslatedText` (`Matrix`, `Canvas`), `PictureEdits`, `Selection` and `Drawing` (`Bitmap`), `Overlay` and `CameraLens` (`Parcelable`), `BackgroundReplacer` and `FaceMask` (`Bitmap`), `CameraTextureProvider` (`SurfaceTexture`), `VideoStream` (`InputStream`) |
+| `@IntDef` ints | `Barcode.Format`, `TextRecognizer.Script`, `MediaView.MediaType`, `Suggestion.Kind`, and `CameraSettings`' `voice`, `microphoneDirection` and `detections` |
+
+`androidx.compose` types (`Modifier`, `MutableState`, `Color`, `Path`, `Offset`, `Saver`),
+`kotlinx.coroutines.flow.Flow` and `kotlin.time.Duration` are multiplatform already.
+
+### What the API is built on
+
+| Area | Android dependencies |
+|---|---|
+| Capture and controls | Camera2; CameraX (`androidx.camera` 1.7 or newer), whose device workarounds the Camera2 path shares; the legacy camera API below API 21; `androidx.lifecycle` |
+| Media I/O | `MediaStore`; `MediaRecorder`, `MediaCodec` and `MediaMuxer`; `androidx.exifinterface`; the platform's HEIF and Ultra HDR encoding |
+| Analysis | ML Kit barcode scanning (in the full build); ML Kit text recognition, face detection, selfie and subject segmentation, and entity extraction, each added by the app; MediaPipe tasks-vision, added by the app |
+| Effects | OpenGL ES 2 and `SurfaceTexture`, through `FrameRenderer`, `BackgroundReplacer` and `FaceMask`; segmentation and face landmarks from the analysis dependencies |
+| AR | ARCore, added by the app |
+| Playback and viewing | `MediaPlayer`, `MediaMetadataRetriever`, `BitmapRegionDecoder`; media3 for streamed feeds; the rotation sensors for `Photosphere` |
+| Editing | `Bitmap`, `Canvas` and `BitmapRegionDecoder`; `MediaMetadataRetriever` for a video's frames |
+| Streaming | `MediaCodec` and `AudioRecord`, into `VideoStream`'s input streams |
+| Permissions | Runtime permissions, per API level |
+
+
+Media in and out
+----------------
+How pictures and videos are written and read, in `commonMain` (#602):
+
+- **Destinations.** `MediaDestination` is `File(path)`, `Memory`, `Temporary`, `Stream(sink)` or
+  `Library`. The app owns what's written, except a `Temporary` file, which the library deletes when
+  the `Media` it returns is closed. A file is written beside its path and moved into place, so the
+  path never holds a partial file.
+- **Sources.** `MediaSource` is `File(path)`, `Memory(bytes)`, `Stream(chunks)` or
+  `Library(reference)`. A `LibraryReference` is the platform's own name for an item: a content URI,
+  a Photos local identifier, or a path.
+- **What it is.** `Media` carries its `MimeType` and its `MediaOrientation`: EXIF's eight
+  orientations, each a clockwise rotation and a mirror.
+- **Seeking.** A stream can't be sought. A muxer, which seeks back through its file, writes a
+  temporary file that's streamed afterwards; a reader that seeks gets a stream copied to a
+  temporary file first.
+- **Failures.** A failed or cancelled write deletes the files it made and adds nothing to the
+  library. Errors come out as a `MediaException`, whose `MediaFailure` is `StorageFull`,
+  `AccessDenied`, `NotFound`, `NotImplemented` or `IoError`. Progress is `MediaProgress`, in bytes.
+
+The internal `MediaIo` does all of this the same way on every platform, with Okio for files. Each
+platform adds its encoders and a `MediaLibrary`: MediaStore on Android (#606) and Photos on iOS
+(#609). On macOS, Windows and Linux the library is the user's Pictures and Videos folders, through
+the common `FolderLibrary`, given the folders and item names by the desktop target. Until a
+platform has its library, a write to `Library` fails with `NotImplemented`.
+
+
+Capability matrix
+-----------------
+What each platform is to do with each capability of the Compose API. Only the Android column
+describes shipped behaviour. The others name the issue that decides and builds it, and the system
+API it is expected to use where there is an obvious one; an entry counts as supported only once
+its issue records the device, OS version and evidence (#632).
+
+Each capability is one of:
+
+- **Required**: part of the shared API, and works on every platform. A platform that can't do it
+  doesn't ship.
+- **Extension**: part of the shared API, and works where the platform and the device can. Where they
+  can't, `CameraState` says so, through a flag or a supported set, and the call returns its existing
+  unsupported result: `false`, `null`, or its failure callback.
+- **Android only**: stays in the Android API, in Android types. The shared API leaves it out, and
+  the issue named offers whatever replaces it.
+
+"No" marks a platform with nothing to build an extension on, which reports it as unsupported, or
+nothing to replace an Android-only capability with.
+
+| Capability | Kind | Android | iOS | macOS | Windows | Linux |
+|---|---|---|---|---|---|---|
+| Preview and lifecycle | Required | Yes | AVFoundation (#608) | AVFoundation (#612, #613) | Media Foundation (#612, #614) | V4L2, or PipeWire through the camera portal (#612, #615) |
+| Discovering and switching cameras | Required | Yes | AVFoundation (#607) | Built-in and external cameras (#613) | Built-in and external cameras (#614) | Built-in and external cameras (#615) |
+| Camera and microphone permission | Required | Runtime permissions | Usage descriptions and the system prompt (#607) | Usage descriptions and the system prompt (#613) | The system's privacy settings (#614) | The camera portal, or access to the device (#615) |
+| Picture to a file the app names | Required | JPEG | #609 | #616 | #616 | #616 |
+| Picture to the shared library | Required | `MediaStore` | Photos (#609) | #602 | #602 | #602 |
+| Video with audio to a file | Required | MP4 | #610 | #617 | #617 | #617 |
+| Burst | Required | Yes | #609 | #616 | #616 | #616 |
+| Audio gain, mute and level | Required | Yes | #610 | #617 | #617 | #617 |
+| `AudioProcessor` on recorded sound | Required | Yes | #610 | #617 | #617 | #617 |
+| Frame analysis | Required | Yes | Bounded frames (#621) | Bounded frames (#621) | Bounded frames (#621) | Bounded frames (#621) |
+| Readings, histogram, waveform, zebras, false colour, focus peaking, grid | Required | Yes | From frames (#621) | From frames (#621) | From frames (#621) | From frames (#621) |
+| Picture, panorama and video viewers | Required | Yes | #626 | #626 | #626 | #626 |
+| Crop, filters, drawing, overlays and picture export | Required | Yes | #625 | #625 | #625 | #625 |
+| Video edits and export progress, in the View API today | Required | media3 | #627 | #627 | #627 | #627 |
+| Pausing a recording | Extension | Per backend | #610 | #617 | #617 | #617 |
+| Flash and torch | Extension | Per camera | #618 | #618 | #618 | #618 |
+| Zoom and zoom presets | Extension | Per camera | #618 | #618 | #618 | #618 |
+| Tap to focus, metering, exposure compensation and locks | Extension | Per camera | #618 | #618 | #618 | #618 |
+| Manual ISO, shutter, white balance and focus distance | Extension | Per camera | #618 | #618 | #618 | #618 |
+| HEIF and Ultra HDR pictures | Extension | Per device | #619 | #619 | #619 | #619 |
+| RAW pictures | Extension | Per camera | #619 | No | No | No |
+| Photo modes and the deprecated extensions | Extension | Per camera | #619 | #619 | #619 | #619 |
+| Exposure brackets | Extension | Per camera | #619 | #619 | #619 | #619 |
+| Panorama and photosphere capture | Extension | With rotation sensors | #619 | #619 | #619 | #619 |
+| Motion photos | Extension | Per device | #619 | #619 | #619 | #619 |
+| HDR and log video, codecs, frame rates, slow motion, time-lapse | Extension | Per camera | #620 | #620 | #620 | #620 |
+| Stabilization, low-light boost, noise reduction, sharpening | Extension | Per camera | #620 | #620 | #620 | #620 |
+| Two cameras at once (`canStreamWith`) | Extension | Per device | #620 | #620 | #620 | #620 |
+| Choosing the microphone | Extension | Per device | #610 | #617 | #617 | #617 |
+| Microphone direction, wind noise reduction, voice effects | Extension | Per device | #610 | #617 | #617 | #617 |
+| Level | Extension | With an accelerometer | #621 | #621 | #621 | #621 |
+| Location tags | Extension | With location permission | #625 | #625 | #625 | #625 |
+| Barcodes | Extension | ML Kit | Vision (#622) | Vision (#622) | #622 | #622 |
+| Text recognition | Extension | ML Kit, added by the app | Vision (#622) | Vision (#622) | Windows.Media.Ocr (#622) | #622 |
+| Documents in view | Extension | Yes | Vision (#622) | Vision (#622) | #622 | #622 |
+| Faces and subject tracking | Extension | ML Kit, added by the app | Vision (#623) | Vision (#623) | #623 | #623 |
+| Background replacement and object selection | Extension | ML Kit or MediaPipe, added by the app | Vision (#623) | Vision (#623) | #623 | #623 |
+| AR | Extension | ARCore, added by the app | ARKit (#623) | No | No | No |
+| Face masks | Extension | Per device | #624 | #624 | #624 | #624 |
+| Photosphere viewing with the gyroscope | Extension | With a gyroscope | #626 | #626 | #626 | #626 |
+| Streaming and remote preview | Extension | `VideoStream` | #628 | #628 | #628 | #628 |
+| `FrameRenderer` and `CameraTextureProvider` | Android only | OpenGL ES | Portable looks (#624) | Portable looks (#624) | Portable looks (#624) | Portable looks (#624) |
+| Hardware keys and the volume-key shutter (`KeyEvent`) | Android only | Yes | #604 | #604 | #604 | #604 |
+| Actions beside suggestions, barcodes and text (`Menu`) | Android only | Yes | #604 | #604 | #604 | #604 |
+| `onView` access to the hosted view | Android only | Yes | No | No | No | No |

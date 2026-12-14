@@ -412,6 +412,22 @@ class PictureSession extends PreviewSession {
     @Override
     public void close() {
         super.close();
+        abandonPictures();
+        mPictureSurface.close();
+        mRawSurface.close();
+        if (mMotionSurface != null) {
+            mMotionSurface.close();
+        }
+    }
+
+    /**
+     * Fails every picture and burst under way, and sends nothing more: what {@link #close} does
+     * but let go of the readers. For a closing camera whose sessions let go of their readers
+     * only once it stops drawing into them, while a picture whose shutter has not fired fails
+     * as the camera closes. See {@link com.xlythe.view.camera.ICameraModule#close}.
+     */
+    @UiThread
+    void abandonPictures() {
         BurstCapture burst = mBurstCapture;
         if (burst != null) {
             burst.mBurst.end();
@@ -430,12 +446,10 @@ class PictureSession extends PreviewSession {
         if (held != null) {
             held.abandon();
         }
-        mPictureSurface.close();
-        mRawSurface.close();
-        if (mMotionSurface != null) {
-            mMotionSurface.close();
-        }
-        abandonDrawnPicture(getModule().closedError());
+        CameraError error = getModule().closedError();
+        mPictureSurface.abandonPictures(error);
+        mRawSurface.abandonPicture(error);
+        abandonDrawnPicture(error);
     }
 
     /**
@@ -2505,8 +2519,14 @@ class PictureSession extends PreviewSession {
                 mImageReader.close();
                 mImageReader = null;
             }
+            abandonPictures(mCameraView.closedError());
+        }
+
+        /** Reports the outstanding picture and burst pictures lost. */
+        @UiThread
+        void abandonPictures(@NonNull CameraError error) {
             abandonBurstPictures();
-            abandonPicture(mCameraView.closedError());
+            abandonPicture(error);
         }
     }
 
