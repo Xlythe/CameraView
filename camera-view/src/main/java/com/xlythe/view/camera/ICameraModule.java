@@ -1851,7 +1851,7 @@ public abstract class ICameraModule {
     @MainThread
     protected final boolean prepareRecordingSound(@NonNull File file) {
         discardOwnSound();
-        if (Build.VERSION.SDK_INT < 16 || !wantsSoundApart()) {
+        if (Build.VERSION.SDK_INT < 16 || !recordsSound() || !wantsSoundApart()) {
             return false;
         }
         ProAudio audio = getProAudio();
@@ -1891,6 +1891,17 @@ public abstract class ICameraModule {
         return (processing || input || direction) && getSlowMotionFrameRate() == 0
                 && getTimeLapseSpeed() == 1 && Build.VERSION.SDK_INT >= 16
                 && !recordsSoundItself(processing, input, direction);
+    }
+
+    /**
+     * Whether a recording started now records sound at all, as the view says: one that doesn't
+     * leaves the microphone alone and has no sound track. A time-lapse or slow motion records
+     * none either way.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final boolean recordsSound() {
+        return mView.recordsSound();
     }
 
     /**
@@ -2099,6 +2110,7 @@ public abstract class ICameraModule {
         if (motion != null) {
             motion.onRecorderStarted();
         }
+        onMainThread(mView::onRecordingStarted);
     }
 
     /**
@@ -2596,7 +2608,8 @@ public abstract class ICameraModule {
     @NonNull
     public CameraError recordingError(@NonNull String message, @Nullable File file,
             @Nullable Throwable cause) {
-        if (!PermissionChecker.hasPermissions(getContext(), Manifest.permission.RECORD_AUDIO)) {
+        if (recordsSound() && !PermissionChecker.hasPermissions(
+                getContext(), Manifest.permission.RECORD_AUDIO)) {
             return new CameraError.PermissionDenied(Manifest.permission.RECORD_AUDIO, cause);
         }
         return CameraErrors.writeFailed(message, file, cause);
