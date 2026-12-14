@@ -210,8 +210,22 @@ camera-view; captures (#604) take the same rule, so they show what the preview d
 and 48 turns, the Android host tests hold camera-view to those numbers, and every target holds
 the shared math to them.
 
-A platform whose provider hasn't landed yet (#605, #607, #613 to #615) lists no cameras, so
-opening one fails with `NotFound`.
+A platform whose provider hasn't landed yet (#607, #613 to #615) lists no cameras, so opening
+one fails with `NotFound`.
+
+### On Android
+
+The cameras are camera-view's own (#605). One `CameraView`, with whichever backend the app chose
+through `CameraView.setDefaultBackend`, lists a camera for each way a camera faces (`BACK`,
+`FRONT`, `EXTERNAL`), opens it, and streams its frames through that backend's own surface and
+matrix. The viewfinder moves them from camera-view's centre crop to its own placement, so the
+default placement shows exactly what camera-view shows. A camera lists its format and lenses once
+it has opened, since camera-view picks its stream itself.
+
+Android runs a camera only into a surface on screen, so an open waits for a `Viewfinder`, and a
+session whose viewfinder leaves is `Interrupted(NOT_SHOWN)` until one shows it again. While the
+app is stopped it's `Interrupted(BACKGROUND)`, with the camera free for other apps. The module's
+manifest declares the camera permission.
 
 
 The Compose API today
