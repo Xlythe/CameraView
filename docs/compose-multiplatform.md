@@ -161,6 +161,26 @@ It also fails a camera that leaves the system's list or loses its permission, an
 `Unavailable` without the microphone permission. A fake provider in `commonTest` holds every
 platform to that.
 
+### On iOS
+
+The cameras are AVFoundation's (#607). A group of lenses that works as one camera, as an iPhone's
+back lenses do, is one camera, with its lenses on the shared zoom scale, and none of its lenses is
+listed again. A camera plugged into an iPad, or an iPhone used through Continuity Camera, is
+`EXTERNAL`: it's listed as it arrives, and an open one fails as `Disconnected` as it goes. A
+camera's formats are its frame sizes, each with every frame rate range AVFoundation lists at it.
+
+Each open camera runs a capture session of its own, configured, started and stopped on one serial
+queue. The system's interruptions pass through as `Interrupted`, for `BACKGROUND`,
+`IN_USE_BY_ANOTHER_APP`, `MULTITASKING` or `SYSTEM_PRESSURE`, and the camera streams again when
+the system gives it back. After the media services reset, a session that ran starts again once;
+any other runtime error fails it.
+
+An app needs `NSCameraUsageDescription` in its `Info.plist`, and `NSMicrophoneUsageDescription`
+once it records sound (#610): iOS stops an app that uses either without one. The app asks for
+access with `AVCaptureDevice.requestAccess(for:)`; until the user answers, the camera permission
+is `REQUESTABLE`. The system's prompt takes the app out of the active state and back, and the
+session hears the answer then.
+
 
 The viewfinder
 --------------
