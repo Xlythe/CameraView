@@ -101,6 +101,8 @@ public abstract class ICameraModule {
      * ordinary pictures rather than the library's.
      */
     private boolean mPhotoModeOwnOnly;
+    /** Tells the view that a recording's recorder has started. Main thread. */
+    private final Runnable mReportRecordingStarted = () -> getView().onRecordingStarted();
     /** Reconfigures the camera for the mode now asked for. Main thread. */
     private final Runnable mApplyPhotoMode = () -> {
         onPhotoModeChanged();
@@ -2110,7 +2112,7 @@ public abstract class ICameraModule {
         if (motion != null) {
             motion.onRecorderStarted();
         }
-        onMainThread(mView::onRecordingStarted);
+        onMainThread(mReportRecordingStarted);
     }
 
     /**
