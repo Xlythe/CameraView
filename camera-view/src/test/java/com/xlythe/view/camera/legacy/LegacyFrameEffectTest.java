@@ -59,7 +59,9 @@ import org.robolectric.util.ReflectionHelpers;
 /**
  * The old camera API's frames drawn through GL while a renderer draws them: the camera writes
  * into the renderer, which draws the preview into the view and a recording into MediaRecorder's
- * surface. With nothing drawing, the camera writes into the view and the recorder as before.
+ * surface. With nothing drawing they go through GL too wherever there is another camera, so a
+ * recording can be carried on to it through a lens switch; with nothing drawing and one camera,
+ * the camera writes into the view and the recorder as before.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37}, shadows = {
@@ -210,6 +212,42 @@ public class LegacyFrameEffectTest {
         }
     }
 
+    /**
+     * A recording asked for while a renderer reopens a lone camera, to move its frames into GL,
+     * starts through the renderer once the camera is open again, rather than failing as not open
+     * while the view still says it is (#696). Another camera would have the frames in GL already.
+     */
+    @Test
+    public void aRecordingAskedForAsARendererReopensTheCameraStartsOnceItIsOpen()
+            throws Exception {
+        onlyTheBackCamera();
+        List<Runnable> held = new ArrayList<>();
+        open();
+        LegacyCameraCloser.setReleaser(held::add);
+        try {
+            module.setFrameRenderer(renderer);
+            ShadowLooper.shadowMainLooper().idle();
+            assertNull("the camera reopens", camera());
+            assertEquals("once the one closed for the renderer is released", 1, held.size());
+
+            module.startRecording(folder.newFile("reopened.mp4"));
+
+            assertTrue("waiting for the camera counts as recording", module.isRecording());
+            held.remove(0).run();
+            ShadowLooper.shadowMainLooper().idle();
+            assertNotNull(camera());
+            assertEquals("recorded through the renderer", MediaRecorder.VideoSource.SURFACE,
+                    videoSource());
+            module.stopRecording();
+        } finally {
+            // A release left held would keep every later open waiting.
+            for (Runnable release : held) {
+                release.run();
+            }
+            LegacyCameraCloser.setReleaser(Runnable::run);
+        }
+    }
+
     /** With a renderer, the camera writes into it and it draws each frame for the view. */
     @Test
     public void aRendererDrawsThePreview() {
@@ -224,17 +262,38 @@ public class LegacyFrameEffectTest {
         assertEquals(1, renderer.frames.get());
     }
 
-    /** Without one, the camera writes into the view, as it always has. */
+    /** Without one, a lone camera writes into the view, as it always has. */
     @Test
-    public void withoutARendererTheCameraWritesIntoTheView() {
+    public void withoutARendererALoneCameraWritesIntoTheView() {
+        onlyTheBackCamera();
         open();
 
         assertSame(cameraView.getSurfaceTexture(), previewTexture());
+        assertNull(module.getEffect());
     }
 
-    /** Setting and taking off a renderer moves an open camera's frames to it and back. */
+    /**
+     * Without one, where there is another camera, the camera still writes into a renderer, which
+     * draws its frames as they are, so a recording can be carried on through a lens switch. A
+     * picture is the camera's own JPEG, since nothing draws on it.
+     */
+    @Test
+    public void withoutARendererTheFramesGoThroughGlForASwitch() {
+        open();
+
+        SurfaceTexture written = previewTexture();
+        assertNotSame("the camera writes into the renderer", cameraView.getSurfaceTexture(),
+                written);
+        assertNotNull(module.getEffect());
+        assertNull("nothing draws a picture", module.getDrawingEffect());
+        ShadowFrameSurfaceTexture.deliverFrame(written);
+        assertEquals("nothing drew it", 0, renderer.frames.get());
+    }
+
+    /** Setting and taking off a renderer moves a lone open camera's frames to it and back. */
     @Test
     public void aRendererSetOrTakenOffMovesAnOpenCamera() {
+        onlyTheBackCamera();
         open();
         module.setFrameRenderer(renderer);
         ShadowLooper.shadowMainLooper().idle();
@@ -297,11 +356,30 @@ public class LegacyFrameEffectTest {
     }
 
     /**
-     * Without a renderer, a back camera whose recording already shows what the preview does
-     * hands the recorder its frames itself: the 16:9 profile through a 9:16 view.
+     * Without a renderer, where there is another camera, a recording is drawn through GL all the
+     * same, to be carried on through a lens switch: mirrored at the front, as its preview is.
      */
     @Test
-    public void withoutARendererTheRecorderTakesTheCamera() throws Exception {
+    public void withoutARendererARecordingIsDrawnForASwitch() throws Exception {
+        module.setLensFacing(CameraView.LensFacing.FRONT);
+        open();
+
+        module.startRecording(folder.newFile("carriable.mp4"));
+
+        assertTrue(module.isRecording());
+        assertEquals(MediaRecorder.VideoSource.SURFACE, videoSource());
+        assertFalse("the camera stays this process's", isUnlocked());
+        assertTrue(module.isFrontVideoMirrored());
+        module.stopRecording();
+    }
+
+    /**
+     * Without a renderer or another camera, a back camera whose recording already shows what the
+     * preview does hands the recorder its frames itself: the 16:9 profile through a 9:16 view.
+     */
+    @Test
+    public void withoutARendererTheRecorderTakesALoneCamera() throws Exception {
+        onlyTheBackCamera();
         open();
 
         assertSame(cameraView.getSurfaceTexture(), previewTexture());
@@ -316,17 +394,19 @@ public class LegacyFrameEffectTest {
     }
 
     /**
-     * A front camera goes through GL with nothing to draw, since the recorder would take its
-     * frames unmirrored: its recording is drawn mirrored, as its preview shows it.
+     * A lone front camera goes through GL with nothing to draw, since the recorder would take
+     * its frames unmirrored: its recording is drawn mirrored, as its preview shows it.
      */
     @Test
     public void aFrontRecordingIsDrawnMirroredWithNothingToDraw() throws Exception {
+        ShadowCamera.clearCameraInfo();
+        addCamera(0, Camera.CameraInfo.CAMERA_FACING_FRONT);
         module.setLensFacing(CameraView.LensFacing.FRONT);
         open();
 
         assertNotSame("the camera writes into the renderer", cameraView.getSurfaceTexture(),
                 previewTexture());
-        assertNull("a picture stays the camera's own", module.getEffect());
+        assertNull("a picture stays the camera's own", module.getDrawingEffect());
         module.startRecording(folder.newFile("front.mp4"));
 
         assertTrue(module.isRecording());
@@ -355,9 +435,13 @@ public class LegacyFrameEffectTest {
         module.stopRecording();
     }
 
-    /** Matching turned off moves an open camera's frames back to the view: nothing is cut. */
+    /**
+     * Matching turned off moves a lone open camera's frames back to the view: nothing is cut.
+     * Another camera would keep them in GL, for a lens switch.
+     */
     @Test
     public void turningMatchingOffMovesTheFramesBack() {
+        onlyTheBackCamera();
         cameraView.layout(0, 0, 1080, 2340);
         open();
         assertNotSame(cameraView.getSurfaceTexture(), previewTexture());
@@ -368,9 +452,10 @@ public class LegacyFrameEffectTest {
         assertSame(cameraView.getSurfaceTexture(), previewTexture());
     }
 
-    /** With matching off, the camera's whole frame is what is asked for, so it writes it. */
+    /** With matching off, a lone camera's whole frame is what is asked for, so it writes it. */
     @Test
     public void withMatchingOffTheRecorderTakesTheWholeFrame() throws Exception {
+        onlyTheBackCamera();
         cameraView.layout(0, 0, 1080, 2340);
         module.setMatchPreviewAspectRatio(false);
         open();
@@ -434,10 +519,14 @@ public class LegacyFrameEffectTest {
         assertNull(recordingTimeLapse());
     }
 
-    /** Without a renderer, the recorder keeps a time-lapse's frames itself, at a capture rate. */
+    /**
+     * Without a renderer, a lone camera's recorder keeps a time-lapse's frames itself, at a
+     * capture rate.
+     */
     @Test
     @Config(shadows = ShadowGeotaggingMediaRecorder.class)
     public void withoutARendererTheRecorderKeepsATimeLapse() throws Exception {
+        onlyTheBackCamera();
         ShadowGeotaggingMediaRecorder.forgetEverything();
         module.setTimeLapseSpeed(10);
         open();
@@ -555,7 +644,8 @@ public class LegacyFrameEffectTest {
 
     /**
      * The recorder keeps the limit from Android 12, where its stop checks the encoder is still
-     * there, and wherever the camera writes into it itself, with no surface.
+     * there, and wherever the camera writes into it itself, with no surface, as a lone camera
+     * does with nothing drawn.
      */
     @Test
     @Config(shadows = ShadowGeotaggingMediaRecorder.class)
@@ -567,6 +657,7 @@ public class LegacyFrameEffectTest {
         assertEquals("no limit", 0, LegacyCameraModule.ownDurationLimitMillis(
                 CameraView.INDEFINITE_VIDEO_DURATION, 28));
 
+        onlyTheBackCamera();
         ShadowGeotaggingMediaRecorder.forgetEverything();
         module.setMaxVideoDuration(MAX_DURATION_MILLIS);
         open();
@@ -577,9 +668,10 @@ public class LegacyFrameEffectTest {
         module.stopRecording();
     }
 
-    /** A renderer set during a recording moves the camera once the recording ends. */
+    /** A renderer set during a recording moves a lone camera once the recording ends. */
     @Test
     public void aRendererSetDuringARecordingWaitsForItToEnd() throws Exception {
+        onlyTheBackCamera();
         open();
         module.startRecording(folder.newFile("waits.mp4"));
 
@@ -603,6 +695,12 @@ public class LegacyFrameEffectTest {
         assertEquals(90, LegacyCameraModule.shownRotation(270, true));
         assertEquals(0, LegacyCameraModule.shownRotation(0, true));
         assertEquals(180, LegacyCameraModule.shownRotation(180, true));
+    }
+
+    /** Leaves the back camera alone on the device, with no other to switch to. */
+    private static void onlyTheBackCamera() {
+        ShadowCamera.clearCameraInfo();
+        addCamera(0, Camera.CameraInfo.CAMERA_FACING_BACK);
     }
 
     private void open() {

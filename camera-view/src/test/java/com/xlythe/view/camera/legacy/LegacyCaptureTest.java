@@ -277,10 +277,13 @@ public class LegacyCaptureTest {
 
     /**
      * A time-lapse takes the codec asked for, as any recording does, and keeps the profile's frame
-     * rate, which the recorder's capture rate is worked out from.
+     * rate, which the recorder's capture rate is worked out from where the camera hands it its
+     * frames, as a lone camera does.
      */
     @Test
     public void aTimeLapseTakesTheCodecAndKeepsItsFrameRate() throws IOException {
+        ShadowCamera.clearCameraInfo();
+        addCamera(0, Camera.CameraInfo.CAMERA_FACING_BACK, 90);
         ShadowMediaCodecList.reset();
         MediaFormat format = new MediaFormat();
         format.setString(MediaFormat.KEY_MIME, MediaFormat.MIMETYPE_VIDEO_HEVC);
@@ -646,12 +649,14 @@ public class LegacyCaptureTest {
     }
 
     /**
-     * A time-lapse pauses its recorder, as any recording does: the recorder keeps its frames
-     * itself and takes the time paused off them on the time-lapse's own scale.
+     * A lone camera's time-lapse pauses its recorder, as any recording does: the recorder keeps
+     * its frames itself and takes the time paused off them on the time-lapse's own scale.
      */
     @Test
     @Config(sdk = 37)
     public void aTimeLapsePauses() throws IOException {
+        ShadowCamera.clearCameraInfo();
+        addCamera(0, Camera.CameraInfo.CAMERA_FACING_BACK, 90);
         cameraView.setTimeLapseSpeed(10);
         cameraView.open();
         idle();
@@ -734,12 +739,14 @@ public class LegacyCaptureTest {
     }
 
     /**
-     * A time-lapse is kept by the recorder, since the camera hands its frames straight to it:
-     * told to capture one frame in the speed's worth of the profile's rate, and given no
-     * microphone.
+     * A lone camera's time-lapse is kept by the recorder, since the camera hands its frames
+     * straight to it: told to capture one frame in the speed's worth of the profile's rate, and
+     * given no microphone.
      */
     @Test
     public void aTimeLapseIsKeptByTheRecorderWithoutSound() throws IOException {
+        ShadowCamera.clearCameraInfo();
+        addCamera(0, Camera.CameraInfo.CAMERA_FACING_BACK, 90);
         module.setTimeLapseSpeed(10);
         module.open();
         idle();
@@ -854,17 +861,23 @@ public class LegacyCaptureTest {
     }
 
     /**
-     * A recording turns the camera's preview callback off, and whatever reads preview frames gets
-     * them again once the recording is reported, without the camera being reopened.
+     * A recording the camera hands MediaRecorder itself, as a lone camera's is, turns the
+     * camera's preview callback off, and whatever reads preview frames gets them again once the
+     * recording is reported, without the camera being reopened.
      */
     @Test
     @Config(shadows = ShadowRecordingCamera.class)
     public void previewFramesCarryOnAfterARecording() throws IOException {
+        ShadowCamera.clearCameraInfo();
+        addCamera(0, Camera.CameraInfo.CAMERA_FACING_BACK, 90);
         AtomicInteger frames = new AtomicInteger();
         module.open();
         idle();
         module.setPreviewFrameListener(
-                (nv21, width, height, rotationDegrees, frontFacing) -> frames.incrementAndGet());
+                (nv21, width, height, rotationDegrees, frontFacing, release) -> {
+                    frames.incrementAndGet();
+                    release.run();
+                });
         ShadowRecordingCamera camera = Shadow.extract(ReflectionHelpers.getField(module, "mCamera"));
         byte[] frame = new byte[1280 * 720 * 3 / 2];
         camera.deliverPreviewFrame(frame);

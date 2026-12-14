@@ -33,8 +33,6 @@ internal interface GstDeviceLibrary : Library {
 
     fun gst_device_create_element(device: Pointer, name: String?): Pointer?
 
-    fun gst_element_factory_make(factory: String, name: String?): Pointer?
-
     fun gst_bin_add(bin: Pointer, element: Pointer): Boolean
 
     fun gst_element_link(source: Pointer, destination: Pointer): Boolean

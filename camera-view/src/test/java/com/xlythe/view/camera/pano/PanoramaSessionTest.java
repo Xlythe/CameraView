@@ -46,6 +46,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * A whole sweep, from frames and rotation to a file on disk, without a camera.
@@ -419,15 +420,19 @@ public class PanoramaSessionTest {
         PanoramaSession session = session(false);
         assertTrue(session.start());
         readings(0f, 0f, 0f);
-        session.offerFrame(frame(time, false));
+        AtomicInteger released = new AtomicInteger();
+        session.offerFrame(frame(time, false), released::incrementAndGet);
         long deadline = System.currentTimeMillis() + TIMEOUT_MILLIS;
-        while (session.getGuideState() == null && System.currentTimeMillis() < deadline) {
+        while ((session.getGuideState() == null || released.get() == 0)
+                && System.currentTimeMillis() < deadline) {
             Thread.yield();
         }
         assertNotNull(session.getGuideState());
+        assertEquals("let go of once processed", 1, released.get());
         session.finish();
-        // Offered after the end, and dropped.
-        session.offerFrame(frame(time, false));
+        // Offered after the end, and dropped, which lets go of it at once.
+        session.offerFrame(frame(time, false), released::incrementAndGet);
+        assertEquals(2, released.get());
         awaitResult();
         assertEquals(file, recorder.saved);
     }

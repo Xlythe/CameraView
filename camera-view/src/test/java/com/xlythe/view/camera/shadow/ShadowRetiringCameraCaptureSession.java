@@ -120,4 +120,12 @@ public class ShadowRetiringCameraCaptureSession extends ShadowCallbackCameraCapt
         record("close");
         super.close();
     }
+
+    /**
+     * Does nothing. The platform's finalizer closes the session, which here would keep a close
+     * among the steps whenever the garbage collector reached a dropped session: on the
+     * collector's thread, from this test or an earlier one, between any two of a test's steps.
+     */
+    @Implementation
+    protected void finalize() {}
 }
