@@ -217,8 +217,9 @@ public class LegacyCameraModule extends ICameraModule {
     /** The recorder for a recording in progress, or null when nothing is being recorded. */
     private MediaRecorder mVideoRecorder;
     /**
-     * Draws the frames through GL while anything draws them, from API 21, for as long as the
-     * camera is open; null otherwise.
+     * Draws the frames through GL from API 21, while anything draws them or there is another
+     * camera to carry a recording on to, for as long as the camera is open, and through a lens
+     * switch that carries a recording; null otherwise.
      */
     @Nullable private LegacyEffect mEffect;
     /**
@@ -268,6 +269,27 @@ public class LegacyCameraModule extends ICameraModule {
 
     /** Whether {@link #mVideoRecorder} is paused. */
     private boolean mRecordingPaused;
+
+    /**
+     * The size the recorder drawn through {@link #mEffect} was set to, in the sensor's
+     * orientation; null while no recording is drawn.
+     */
+    @Nullable private Point mRecordedSize;
+
+    /** The turn the recording drawn through {@link #mEffect} is tagged with. */
+    private int mRecordingOrientation;
+
+    /**
+     * The display's rotation when the recording drawn through {@link #mEffect} started, which a
+     * camera it is carried on to has its frames turned for, to match the file's tag.
+     */
+    private int mRecordingDisplayRotation;
+
+    /**
+     * Whether a lens switch is carrying the recording on to the next camera, so closing this one
+     * leaves the recording and the renderer drawing it running. Main thread.
+     */
+    private boolean mCarryingRecording;
 
     /** Whether the platform's click is silenced so the library can play the app's sound. */
     private volatile boolean mPlaysOwnClick;
@@ -468,6 +490,8 @@ public class LegacyCameraModule extends ICameraModule {
             Log.e(TAG, "Failed to open camera", e);
             mBusyRetry.cancel();
             OpenCameras.release(mHolder);
+            // A recording carried on to this camera ends with what it has.
+            stopCarriedRecording();
             failHeldCaptures("The camera did not open again");
             // Still refused once the retries run out, a camera that might be busy is held by an
             // app that is keeping it.
@@ -539,6 +563,7 @@ public class LegacyCameraModule extends ICameraModule {
 
             routePreview();
             mCamera.startPreview();
+            holdCarriedFrameRate();
             mHandler.removeCallbacks(mSettleRunnable);
             mHandler.postDelayed(mSettleRunnable, SETTLE_MILLIS);
             onZoomRatioApplied(zoomRatio);
@@ -563,6 +588,7 @@ public class LegacyCameraModule extends ICameraModule {
                 Log.w(TAG, "Camera would not release after a failed open", released);
             }
             mCamera = null;
+            stopCarriedRecording();
             stopFrameEffect();
             mPreviewSize = null;
             clearPreviewBufferSize(this);
@@ -1180,7 +1206,7 @@ public class LegacyCameraModule extends ICameraModule {
         }
         // Whatever reopens the camera next, it is a camera this asked nothing of.
         failHeldCaptures("The camera closed before it was open again");
-        if (isRecording()) {
+        if (isRecording() && !mCarryingRecording) {
             // The recorder holds the camera, so releasing the camera under a running recording
             // leaves an encoder writing to a file nothing will ever finish, and isRecording()
             // answering yes for a camera that no longer exists.
@@ -1223,8 +1249,9 @@ public class LegacyCameraModule extends ICameraModule {
             // Released on a thread of its own, which the camera service takes a phone a few
             // hundred milliseconds to do; whatever opens a camera next waits for it. The renderer
             // the camera writes into is torn down there too, once the camera is released, since
-            // its GL thread can take as long to let go.
-            LegacyCameraCloser.release(camera, stopFrameEffectLater());
+            // its GL thread can take as long to let go. A recording carried on to the next camera
+            // keeps it, to draw that camera's frames into the same recorder.
+            LegacyCameraCloser.release(camera, mCarryingRecording ? null : stopFrameEffectLater());
             mPreviewSize = null;
             mPreviewSizeBeforeRecording = null;
             clearPreviewBufferSize(this);
@@ -2358,16 +2385,23 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
-     * Whether the frames have to go through GL: while anything draws them, and on a camera whose
-     * own recording wouldn't show what its preview does, so that a recording is drawn as the
-     * preview is. Moving the frames means opening the camera again, so it happens as the camera
-     * opens, or as a setting that changes the answer is set.
+     * Whether the frames have to go through GL: while anything draws them; wherever there is
+     * another camera, so that a recording drawn into MediaRecorder's surface can be carried on to
+     * it through a lens switch; and on a camera whose own recording wouldn't show what its
+     * preview does, so that a recording is drawn as the preview is. One the camera hands
+     * MediaRecorder itself belongs to that camera. Moving the frames means opening the camera
+     * again, so it happens as the camera opens, or as a setting that changes the answer is set.
      */
     @MainThread
     private boolean wantsEffect() {
-        return isFrameEffectSupported()
-                && (getFrameRenderer() != null || getCameraTextureProvider() != null
-                        || recordingMissesThePreview());
+        return isFrameEffectSupported() && (drawsFrames() || Camera.getNumberOfCameras() > 1
+                || recordingMissesThePreview());
+    }
+
+    /** Whether anything draws the frames, which pictures are then drawn through as well. */
+    @MainThread
+    private boolean drawsFrames() {
+        return getFrameRenderer() != null || getCameraTextureProvider() != null;
     }
 
     /**
@@ -2557,7 +2591,11 @@ public class LegacyCameraModule extends ICameraModule {
         if (Build.VERSION.SDK_INT < 21 || texture == null || !wantsEffect()) {
             return;
         }
-        LegacyEffect effect = LegacyEffect.start(getFrameRenderer(), getCameraTextureProvider());
+        // Still running where a lens switch carried a recording on to this camera.
+        LegacyEffect effect = mEffect;
+        if (effect == null) {
+            effect = LegacyEffect.start(getFrameRenderer(), getCameraTextureProvider());
+        }
         if (effect == null) {
             // A device whose driver gives no context still has a camera to show.
             Log.w(TAG, "GL will not run here, so the frames are shown as the camera writes them");
@@ -2567,6 +2605,40 @@ public class LegacyCameraModule extends ICameraModule {
         mEffect = effect;
         effect.show(mCamera, texture, getPreviewWidth(), getPreviewHeight(),
                 shownRotation(getRelativeCameraOrientation()), isUsingFrontFacingCamera());
+        Point recorded = mRecordedSize;
+        if (isRecording() && recorded != null) {
+            // This camera's frames are turned for the display as it was when the recording
+            // started, which is what the file's tag says, and shown as this camera's preview
+            // shows them then.
+            effect.carryRecording(new Size(recorded.x, recorded.y), getPreviewWidth(),
+                    getPreviewHeight(), mRecordingOrientation,
+                    getRelativeImageOrientation(mRecordingDisplayRotation, getSensorOrientation(),
+                            isUsingFrontFacingCamera(), false),
+                    isUsingFrontFacingCamera());
+        }
+    }
+
+    /**
+     * Holds a camera that a lens switch carried a recording on to at the steady frame rate a
+     * recording starts at, as the camera it started on was held, and keeps this camera's own
+     * range to put back when the recording ends.
+     */
+    @MainThread
+    private void holdCarriedFrameRate() {
+        if (!isRecording() || mRecordedSize == null) {
+            return;
+        }
+        mFpsRangeBeforeRecording = previewFpsRangeOf(mCamera);
+        holdFrameRate(getTimeLapseSpeed() == 1 ? steadyFrameRate() : 0);
+    }
+
+    /** Ends a recording that a lens switch carried on to a camera that would not open. */
+    @MainThread
+    private void stopCarriedRecording() {
+        if (isRecording() && mRecordedSize != null) {
+            Log.w(TAG, "The camera a recording was carried on to would not open; stopping it");
+            stopRecording();
+        }
     }
 
     /**
@@ -2621,25 +2693,39 @@ public class LegacyCameraModule extends ICameraModule {
         if (effect == null) {
             return;
         }
+        mRecordedSize = recorded;
+        mRecordingDisplayRotation = getDisplayRotation();
+        mRecordingOrientation = getRelativeCameraOrientation(false /* isPreview */);
         effect.record(mVideoRecorder.getSurface(), new Size(recorded.x, recorded.y),
-                getPreviewWidth(), getPreviewHeight(),
-                getRelativeCameraOrientation(false /* isPreview */), isUsingFrontFacingCamera(),
-                mRecordingTimeLapse);
+                getPreviewWidth(), getPreviewHeight(), mRecordingOrientation,
+                isUsingFrontFacingCamera(), mRecordingTimeLapse);
     }
 
     /**
-     * The renderer the frames are drawn through now, which draws pictures too; or null where
-     * nothing draws on them, and a picture is the camera's own, as it is without GL.
+     * The renderer the frames go through now, whether or not anything draws on them; or null.
+     * Pictures are drawn through {@link #getDrawingEffect} only.
      */
     @RequiresApi(21)
     @Nullable
     LegacyEffect getEffect() {
-        return getFrameRenderer() != null || getCameraTextureProvider() != null ? mEffect : null;
+        return mEffect;
+    }
+
+    /**
+     * The renderer while something draws the frames, which draws pictures too; or null. Frames
+     * that go through GL only so a recording can be carried on through a lens switch leave the
+     * camera's own JPEG as it is.
+     */
+    @RequiresApi(21)
+    @Nullable
+    LegacyEffect getDrawingEffect() {
+        return drawsFrames() ? mEffect : null;
     }
 
     /** Stops drawing into the recorder's surface, if anything was. */
     @MainThread
     private void stopDrawingRecording() {
+        mRecordedSize = null;
         if (Build.VERSION.SDK_INT >= 21 && mEffect != null) {
             mEffect.stopRecording();
         }
@@ -3588,7 +3674,7 @@ public class LegacyCameraModule extends ICameraModule {
     @Override
     public void toggleCamera() {
         boolean shouldOpen = isOpenOrOpening();
-        close();
+        closeCarryingRecording();
         mActiveCamera = cameraAcross();
         if (shouldOpen) {
             open();
@@ -3628,7 +3714,7 @@ public class LegacyCameraModule extends ICameraModule {
             return;
         }
         boolean shouldOpen = isOpenOrOpening();
-        close();
+        closeCarryingRecording();
 
         // Search for the properly facing camera
         int numberOfCameras = Camera.getNumberOfCameras();
@@ -3645,6 +3731,46 @@ public class LegacyCameraModule extends ICameraModule {
         if (shouldOpen) {
             open();
         }
+    }
+
+    /**
+     * Closes the camera for a lens switch, leaving a recording drawn through GL running for the
+     * next camera to carry on, where it can be.
+     */
+    @MainThread
+    private void closeCarryingRecording() {
+        // Only a recording with a recorder carries on: one still held for the camera to reopen
+        // is failed by close(), as at any reopen.
+        mCarryingRecording = mVideoRecorder != null && isLensSwitchWhileRecordingSupported();
+        try {
+            close();
+        } finally {
+            mCarryingRecording = false;
+        }
+    }
+
+    /**
+     * True from API 21 where GL runs and there is another camera: the camera then writes into a
+     * renderer, which draws the recording into MediaRecorder's surface, and a switch points the
+     * next camera at the same renderer. During a recording, while it is drawn that way and no
+     * picture is being taken, which would keep the camera until it is in.
+     *
+     * <p>Before API 21 MediaRecorder takes its frames from the camera itself, and a recorder
+     * holding one camera cannot be handed another, so a switch waits for the recording there.
+     * This API records no slow motion or HDR, so neither decides it.</p>
+     */
+    @MainThread
+    @Override
+    public boolean isLensSwitchWhileRecordingSupported() {
+        if (Build.VERSION.SDK_INT < 21 || mCamera == null || mEffect == null
+                || Camera.getNumberOfCameras() < 2) {
+            return false;
+        }
+        if (isRecording()) {
+            return mRecordingThroughGl && mRecordedSize != null && !mTakingPicture
+                    && mBurst == null;
+        }
+        return true;
     }
 
     /**
