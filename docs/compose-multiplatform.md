@@ -231,8 +231,11 @@ camera-view; captures (#604) take the same rule, so they show what the preview d
 and 48 turns, the Android host tests hold camera-view to those numbers, and every target holds
 the shared math to them.
 
-A platform whose provider hasn't landed yet (#607, #613 to #615) lists no cameras, so opening
-one fails with `NotFound`.
+`rememberCameraSession()` opens the platform's own cameras: camera-view's on Android,
+AVFoundation's on iOS, and GStreamer's on the desktop, where a machine without the
+[desktop runtime](#desktop-runtime) lists none, so opening one fails with `NotFound`. Each session
+has a provider of its own, which follows the system's cameras while the call stays in the
+composition.
 
 ### On Android
 
@@ -281,6 +284,12 @@ The desktop's `CameraProvider`, in `desktopMain` (#612 to #615), runs on the
   #618). A camera another app holds is `InUse` as it opens and `Interrupted` while it streams,
   until it's free again; one that's unplugged is `Disconnected`; a refusal is `PermissionDenied`,
   as `RESTRICTED` where the settings read granted.
+- **Test patterns.** Where `-Dcom.xlythe.camera.desktop.testPatterns=smpte,ball` names GStreamer
+  `videotestsrc` patterns, they're listed in place of the machine's cameras: the first facing the
+  user, the rest plugged in, each in YUY2 at 640x480, 1280x720 and 1920x1080 at 30 frames a
+  second, with both permissions granted. Everything after the source element is the real stream,
+  so an app's camera screens run on a machine with no camera, such as a build machine, and
+  nothing reaches a camera or asks for a permission. It's for tests and development only.
 
 
 The Compose API today

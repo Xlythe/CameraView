@@ -39,7 +39,8 @@ import kotlinx.coroutines.sync.withLock
  */
 @Stable
 public class CameraSession internal constructor(
-    private val provider: CameraProvider,
+    /** The cameras the session opens: the platform's, or a test's. */
+    internal val provider: CameraProvider,
     /** Where the session runs, and where a prompt waits for its answer. */
     private val scope: CoroutineScope,
     /** The system's prompt, which only [requestPermission] shows. */
