@@ -1,0 +1,44 @@
+// A consumer of the published library and nothing else: an Android app, a desktop app and an iOS
+// app, each resolving com.xlythe:camera-compose from Maven Local as an app resolves it from Maven
+// Central. It isn't part of the library's build. Publish into a Maven Local of your own with
+// publish-locally.gradle first, then build this with the same -Dmaven.repo.local and the version
+// as -Pcameraview.version.
+pluginManagement {
+    repositories {
+        google {
+            content {
+                includeGroupByRegex 'androidx\\..*'
+                includeGroupByRegex 'com\\.android(\\..*)?'
+                includeGroupByRegex 'com\\.google(\\..*)?'
+            }
+        }
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositories {
+        // The library under test, from Maven Local alone, so no other repository can stand in.
+        mavenLocal {
+            content {
+                includeModuleByRegex 'com\\.xlythe', 'camera-.*'
+            }
+        }
+        google {
+            content {
+                includeGroupByRegex 'androidx\\..*'
+                includeGroupByRegex 'com\\.android(\\..*)?'
+                includeGroupByRegex 'com\\.google(\\..*)?'
+            }
+        }
+        mavenCentral {
+            content {
+                excludeModuleByRegex 'com\\.xlythe', 'camera-.*'
+            }
+        }
+    }
+}
+
+rootProject.name = 'consumer-fixture'
+include ':android', ':desktop', ':ios'

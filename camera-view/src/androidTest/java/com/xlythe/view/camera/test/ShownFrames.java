@@ -4,11 +4,16 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Matrix;
+import android.graphics.Rect;
 import android.media.MediaMetadataRetriever;
+import android.os.Build;
 import android.view.View;
+import android.view.WindowInsets;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.core.graphics.Insets;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.exifinterface.media.ExifInterface;
 import androidx.test.platform.app.InstrumentationRegistry;
 
@@ -60,6 +65,57 @@ final class ShownFrames {
             screen.recycle();
         }
         return shown;
+    }
+
+    /**
+     * The part of a view that no system bar is drawn over, in the view's own pixels.
+     *
+     * <p>An edge-to-edge window, which every app targeting API 35 gets from Android 15, has the
+     * status and navigation bars drawn over the top and bottom of its preview. They are in a
+     * capture of the screen but in nothing the camera recorded, and over a dim scene their text
+     * and icons are most of what a coarse grid of the capture sees.</p>
+     */
+    @NonNull
+    static Rect uncovered(@NonNull View view) {
+        Rect uncovered = new Rect();
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+            uncovered.set(0, 0, view.getWidth(), view.getHeight());
+            // Before API 23 no window this suite opens is drawn under the bars.
+            WindowInsets platform = Build.VERSION.SDK_INT >= 23 ? view.getRootWindowInsets()
+                    : null;
+            if (platform == null) {
+                return;
+            }
+            Insets bars = WindowInsetsCompat.toWindowInsetsCompat(platform, view).getInsets(
+                    WindowInsetsCompat.Type.systemBars()
+                            | WindowInsetsCompat.Type.displayCutout());
+            int[] location = new int[2];
+            view.getLocationInWindow(location);
+            View root = view.getRootView();
+            uncovered.set(Math.max(0, bars.left - location[0]),
+                    Math.max(0, bars.top - location[1]),
+                    Math.min(view.getWidth(), root.getWidth() - bars.right - location[0]),
+                    Math.min(view.getHeight(), root.getHeight() - bars.bottom - location[1]));
+        });
+        return uncovered;
+    }
+
+    /**
+     * What one part of a view shows, cut out of a frame the view's shape: a capture of it, or a
+     * frame cut to its shape by {@link #centredTo}.
+     *
+     * @param part the part, in the view's pixels, as {@link #uncovered} gives it
+     */
+    @NonNull
+    static Bitmap partOf(@NonNull Bitmap shaped, @NonNull Rect part, int viewWidth,
+            int viewHeight) {
+        float scaleX = (float) shaped.getWidth() / viewWidth;
+        float scaleY = (float) shaped.getHeight() / viewHeight;
+        int left = Math.round(part.left * scaleX);
+        int top = Math.round(part.top * scaleY);
+        int right = Math.min(shaped.getWidth(), Math.round(part.right * scaleX));
+        int bottom = Math.min(shaped.getHeight(), Math.round(part.bottom * scaleY));
+        return Bitmap.createBitmap(shaped, left, top, right - left, bottom - top);
     }
 
     /**

@@ -51,7 +51,8 @@ import kotlin.time.TimeSource
  */
 @Stable
 public class CameraSession internal constructor(
-    private val provider: CameraProvider,
+    /** The cameras the session opens: the platform's, or a test's. */
+    internal val provider: CameraProvider,
     scope: CoroutineScope,
     /** The clock a recording's duration is counted on: the system's, except in tests. */
     private val timeSource: TimeSource = TimeSource.Monotonic,
