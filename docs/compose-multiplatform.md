@@ -233,9 +233,10 @@ The desktop's `CameraProvider`, in `desktopMain` (#612 to #615), runs on the
   privacy settings for desktop apps, with Group Policy's `RESTRICTED`; Linux grants a camera
   whose device node the user can open. In a Flatpak or Snap sandbox, the camera portal decides:
   the status is `REQUESTABLE` until the app asks, since the portal can't be read without asking,
-  and `RESTRICTED` where there's no portal to ask. Once the portal says yes, its PipeWire
-  connection lists the cameras the user let the app use. A sandbox given the device nodes
-  themselves needs no portal.
+  and `RESTRICTED` where there's no portal to ask. Any answer but yes, a dismissed dialog
+  included, is `DENIED`: the portal keeps it, and asking again shows no dialog until the user
+  changes it in their settings. Once the portal says yes, its PipeWire connection lists the
+  cameras the user let the app use. A sandbox given the device nodes themselves needs no portal.
 - **Capabilities and failures.** Capture, sound, zoom and exposure are `NotImplemented` (#616 to
   #618). A camera another app holds is `InUse` as it opens and `Interrupted` while it streams,
   until it's free again; one that's unplugged is `Disconnected`; a refusal is `PermissionDenied`,

@@ -160,13 +160,11 @@ class DesktopSystemTest {
 
     @Test
     fun aSandboxSaysWhatThePortalAnswered() {
-        for (answer in listOf(PermissionStatus.DENIED, PermissionStatus.REQUESTABLE)) {
-            val access = FakeAccess(available = true, answer = answer)
-            val linux = LinuxSystem(sandbox(), portal = { access }) { null }
-            runBlocking { linux.request(Permission.CAMERA) }
-            assertEquals(answer, linux.permission(Permission.CAMERA))
-            assertNull(linux.pipeWireRemote(), "no PipeWire without the portal's yes")
-        }
+        val access = FakeAccess(available = true, answer = PermissionStatus.DENIED)
+        val linux = LinuxSystem(sandbox(), portal = { access }) { null }
+        runBlocking { linux.request(Permission.CAMERA) }
+        assertEquals(PermissionStatus.DENIED, linux.permission(Permission.CAMERA))
+        assertNull(linux.pipeWireRemote(), "no PipeWire without the portal's yes")
         // A portal that couldn't be asked leaves the status as it was.
         val silent = LinuxSystem(sandbox(), portal = { FakeAccess(true, null) }) { null }
         runBlocking { silent.request(Permission.CAMERA) }

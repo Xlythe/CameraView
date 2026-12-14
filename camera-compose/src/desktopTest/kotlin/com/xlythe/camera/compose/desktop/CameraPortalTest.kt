@@ -48,8 +48,9 @@ class CameraPortalTest {
                     assertEquals(PermissionStatus.GRANTED, runBlocking { client.accessCamera() })
                     portal.response = 2
                     assertEquals(PermissionStatus.DENIED, runBlocking { client.accessCamera() })
+                    // A dismissed dialog is a no the portal keeps, not a question still open.
                     portal.response = 1
-                    assertEquals(PermissionStatus.REQUESTABLE, runBlocking { client.accessCamera() })
+                    assertEquals(PermissionStatus.DENIED, runBlocking { client.accessCamera() })
                     assertEquals(3, portal.asked)
 
                     val fd = assertNotNull(client.openPipeWireRemote())

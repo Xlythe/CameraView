@@ -56,8 +56,9 @@ internal class CameraPortal private constructor(
 
     /**
      * Asks for the camera, and returns the user's answer: [PermissionStatus.GRANTED], or
-     * [PermissionStatus.DENIED] where they refused, or [PermissionStatus.REQUESTABLE] where the
-     * dialog was dismissed without an answer. Null where the portal couldn't be asked. Cancelling
+     * [PermissionStatus.DENIED] for anything else. The portal answers only yes or no, and keeps a
+     * dialog dismissed without an answer as a no, which it gives again without a dialog until
+     * the user changes it in their settings. Null where the portal couldn't be asked. Cancelling
      * the caller closes the dialog.
      */
     override suspend fun accessCamera(): PermissionStatus? = suspendCancellableCoroutine { continuation ->
@@ -128,7 +129,7 @@ internal class CameraPortal private constructor(
         @Volatile
         private var cancelled = false
 
-        /** The portal's response code, once it has answered: 0 yes, 1 dismissed, 2 no. */
+        /** The portal's response code, once it has answered: 0 yes, anything else no. */
         @Volatile
         private var response: Int? = null
 
@@ -183,7 +184,6 @@ internal class CameraPortal private constructor(
                 answered(
                     when (response) {
                         0 -> PermissionStatus.GRANTED
-                        1 -> PermissionStatus.REQUESTABLE
                         null -> null
                         else -> PermissionStatus.DENIED
                     },
