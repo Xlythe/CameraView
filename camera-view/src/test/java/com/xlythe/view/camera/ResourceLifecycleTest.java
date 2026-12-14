@@ -26,7 +26,6 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowApplication;
-import org.robolectric.shadows.ShadowLooper;
 
 import java.io.File;
 import java.lang.ref.WeakReference;
@@ -271,8 +270,12 @@ public class ResourceLifecycleTest {
         assertTrue("the stream that was replaced has to be closed", first.closed);
     }
 
+    /**
+     * Runs the main looper, and waits for the camera's closing thread: a closed camera's session
+     * stops there, and its readers are let go once it has.
+     */
     private static void idle() {
-        ShadowLooper.shadowMainLooper().idle();
+        FakeCamera2.idleMainLooper();
     }
 
     /** A canvas that asks for a surface the way a backend does, from its own thread. */

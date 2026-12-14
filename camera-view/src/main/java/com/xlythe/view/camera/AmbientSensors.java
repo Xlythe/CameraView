@@ -10,6 +10,7 @@ import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
 
 /**
  * Follows the device's ambient sensors while the camera is open, so that a capture can record
@@ -62,6 +63,12 @@ final class AmbientSensors implements SensorEventListener {
     /** Whether the camera is open, so that a reading queued before a stop is dropped. */
     private boolean mStarted;
 
+    /**
+     * What the sensor service calls while the camera is open, handing each reading on to this.
+     * Null while it is closed. Main thread only.
+     */
+    @Nullable private SensorSubscription mSubscription;
+
     AmbientSensors(@NonNull Context context) {
         Context application = context.getApplicationContext();
         mSensorManager = (SensorManager) (application == null ? context : application)
@@ -75,26 +82,42 @@ final class AmbientSensors implements SensorEventListener {
             return;
         }
         mStarted = true;
+        SensorSubscription subscription = new SensorSubscription(this);
+        mSubscription = subscription;
         for (int type : TYPES) {
             Sensor sensor = mSensorManager.getDefaultSensor(type);
             if (sensor != null) {
-                mSensorManager.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL);
+                subscription.register(mSensorManager, sensor, SensorManager.SENSOR_DELAY_NORMAL);
             }
         }
     }
 
-    /** Stops listening, and forgets what was read. */
+    /**
+     * Stops listening, and forgets what was read. The sensor service lets go of the listener off
+     * the main thread, and a reading it delivers meanwhile is dropped.
+     */
     @MainThread
     void stop() {
         if (mSensorManager == null || !mStarted) {
             return;
         }
         mStarted = false;
-        mSensorManager.unregisterListener(this);
+        if (mSubscription != null) {
+            mSubscription.cancel(mSensorManager);
+            mSubscription = null;
+        }
         mIlluminance = Double.NaN;
         mPressure = Double.NaN;
         mTemperature = Double.NaN;
         mHumidity = Double.NaN;
+    }
+
+    /** What the sensor service calls while the camera is open, or null while it is closed. */
+    @VisibleForTesting
+    @MainThread
+    @Nullable
+    SensorEventListener getSubscription() {
+        return mSubscription;
     }
 
     /** The conditions now, or null when no sensor has reported. */

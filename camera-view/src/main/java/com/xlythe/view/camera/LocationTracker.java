@@ -17,6 +17,8 @@ import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -75,27 +77,11 @@ final class LocationTracker {
     /** Null only on a device with no location service at all, where we never track anything. */
     @Nullable private final LocationManager mLocationManager;
 
-    /** Registered with every provider we can use, and called on the main thread. */
-    private final LocationListener mListener = new LocationListener() {
-        @MainThread
-        @Override
-        public void onLocationChanged(@NonNull Location location) {
-            // An update already queued when stop() unregistered us can still be delivered.
-            if (mStarted && mEnabled) {
-                offer(location);
-            }
-        }
-
-        // Abstract before API 30, so they need implementing even though we ignore them.
-        @Override
-        public void onStatusChanged(String provider, int status, Bundle extras) {}
-
-        @Override
-        public void onProviderEnabled(@NonNull String provider) {}
-
-        @Override
-        public void onProviderDisabled(@NonNull String provider) {}
-    };
+    /**
+     * Registered with every provider we follow, and called on the main thread. Made anew each
+     * time we start following, and null while we follow nothing. Main thread only.
+     */
+    @Nullable private Listener mListener;
 
     /**
      * The best fix since the camera opened. Written on the main thread, and read from whichever
@@ -177,25 +163,38 @@ final class LocationTracker {
         return mEnabled;
     }
 
-    /** Unregisters from every provider, and forgets what we heard. */
+    /**
+     * Unregisters from every provider, and forgets what we heard. The listener stops hearing at
+     * once, and the system lets go of it off the main thread, as that is a call into the system
+     * server, which can be slow to answer.
+     */
     @MainThread
     private void unfollow() {
-        if (!mFollowed.isEmpty()) {
-            removeUpdates();
-            mFollowed.clear();
+        Listener listener = mListener;
+        if (listener != null) {
+            mListener = null;
+            listener.mActive = false;
+            if (!mFollowed.isEmpty()) {
+                Unregistrations.post(() -> removeUpdates(listener));
+            }
         }
+        mFollowed.clear();
         mBestLocation = null;
     }
 
     /** Registers with each usable provider we are not yet registered with. */
     @MainThread
     private void follow() {
+        if (mListener == null) {
+            // A new one, so that the old one's unregistration, still to run, can't touch it.
+            mListener = new Listener();
+        }
         for (String provider : getUsableProviders()) {
             if (mFollowed.contains(provider)) {
                 continue;
             }
             offer(getLastKnownLocation(provider));
-            if (requestUpdates(provider)) {
+            if (requestUpdates(provider, mListener)) {
                 mFollowed.add(provider);
             }
         }
@@ -333,13 +332,13 @@ final class LocationTracker {
      */
     @SuppressLint("MissingPermission")
     @MainThread
-    private boolean requestUpdates(@NonNull String provider) {
+    private boolean requestUpdates(@NonNull String provider, @NonNull LocationListener listener) {
         if (!canUse(provider)) {
             return false;
         }
         try {
             mLocationManager.requestLocationUpdates(provider, UPDATE_INTERVAL_MILLIS,
-                    UPDATE_DISTANCE_METERS, mListener, Looper.getMainLooper());
+                    UPDATE_DISTANCE_METERS, listener, Looper.getMainLooper());
             return true;
         } catch (SecurityException e) {
             // The permission can be withdrawn between the check and the call.
@@ -349,16 +348,55 @@ final class LocationTracker {
     }
 
     /**
-     * Unregisters us from every provider.
+     * Unregisters a listener from every provider.
      *
      * <p>Suppressed because API 22 and below want a location permission to unregister as well,
      * and lint cannot see that we hold it: we only registered with it, through {@link #canUse},
      * and those versions grant it at install, so it cannot have gone since.</p>
      */
     @SuppressLint("MissingPermission")
+    @WorkerThread
+    private void removeUpdates(@NonNull LocationListener listener) {
+        mLocationManager.removeUpdates(listener);
+    }
+
+    /** The listener we are registered with now, or null while we follow nothing. */
+    @VisibleForTesting
     @MainThread
-    private void removeUpdates() {
-        mLocationManager.removeUpdates(mListener);
+    @Nullable
+    LocationListener getListener() {
+        return mListener;
+    }
+
+    /**
+     * Hears from the providers while we follow them, until {@link #unfollow} retires it. Called on
+     * the main thread.
+     */
+    private final class Listener implements LocationListener {
+        /**
+         * Whether what it hears is still ours. Cleared as we stop following, before the system
+         * has let go of it, which happens off the main thread. Main thread only.
+         */
+        boolean mActive = true;
+
+        @MainThread
+        @Override
+        public void onLocationChanged(@NonNull Location location) {
+            // An update the system delivers before it has let go of us is dropped.
+            if (mActive && mStarted && mEnabled) {
+                offer(location);
+            }
+        }
+
+        // Abstract before API 30, so they need implementing even though we ignore them.
+        @Override
+        public void onStatusChanged(String provider, int status, Bundle extras) {}
+
+        @Override
+        public void onProviderEnabled(@NonNull String provider) {}
+
+        @Override
+        public void onProviderDisabled(@NonNull String provider) {}
     }
 
     /**
