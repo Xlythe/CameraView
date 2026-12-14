@@ -73,11 +73,29 @@ public final class LegacyCameraCloser {
      */
     @AnyThread
     static void release(@NonNull Camera camera) {
+        release(camera, null);
+    }
+
+    /**
+     * Releases a camera as {@link #release(Camera)} does, then runs {@code afterwards} on the
+     * releasing thread, before whatever waits for the release: there, tearing down what the
+     * camera wrote into waits for nothing on the main thread, and finds the camera writing into
+     * it no more.
+     */
+    @AnyThread
+    static void release(@NonNull Camera camera, @Nullable Runnable afterwards) {
         synchronized (LOCK) {
             sReleasing++;
         }
         releaser().execute(() -> {
             releaseNow(camera);
+            if (afterwards != null) {
+                try {
+                    afterwards.run();
+                } catch (RuntimeException e) {
+                    Log.e(TAG, "Failed to tear down after a camera's release", e);
+                }
+            }
             List<Runnable> waiting;
             synchronized (LOCK) {
                 if (--sReleasing > 0) {

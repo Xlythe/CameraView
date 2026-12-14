@@ -1108,18 +1108,19 @@ public class LegacyCameraModule extends ICameraModule {
                 return;
             }
             boolean lost = mTakingPicture;
-            // Released on a thread of its own, which the camera service takes a phone a few
-            // hundred milliseconds to do; whatever opens a camera next waits for it.
-            LegacyCameraCloser.release(mCamera);
+            Camera camera = mCamera;
             mCamera = null;
-            // A picture the released camera never handed over lets the renderer go.
+            // A picture the released camera never hands over lets the renderer go.
             LegacyPictureListener listener = mPictureListener;
             mPictureListener = null;
             if (listener != null) {
                 listener.abandon();
             }
-            // Once the camera no longer writes into it.
-            stopFrameEffect();
+            // Released on a thread of its own, which the camera service takes a phone a few
+            // hundred milliseconds to do; whatever opens a camera next waits for it. The renderer
+            // the camera writes into is torn down there too, once the camera is released, since
+            // its GL thread can take as long to let go.
+            LegacyCameraCloser.release(camera, stopFrameEffectLater());
             mPreviewSize = null;
             clearPreviewBufferSize(this);
             // A released camera delivers no picture still being taken, so one that had not
@@ -2122,11 +2123,25 @@ public class LegacyCameraModule extends ICameraModule {
     /** Stops the renderer, once the camera no longer writes into it. */
     @MainThread
     private void stopFrameEffect() {
+        Runnable stop = stopFrameEffectLater();
+        if (stop != null) {
+            stop.run();
+        }
+    }
+
+    /**
+     * Stops drawing through the renderer, and returns its teardown, to run once the camera no
+     * longer writes into it; or null if there is nothing to tear down yet.
+     */
+    @MainThread
+    @Nullable
+    private Runnable stopFrameEffectLater() {
         LegacyEffect effect = mEffect;
         mEffect = null;
         if (Build.VERSION.SDK_INT >= 21 && effect != null) {
-            effect.stop();
+            return effect.stopDrawing();
         }
+        return null;
     }
 
     /**
