@@ -119,6 +119,32 @@ class VideoSession extends PictureSession {
     @Nullable
     private final HighSpeed mHighSpeed;
 
+    /**
+     * The recording this session took over from the camera before a lens switch, still running,
+     * or null for a session that set up a recording of its own.
+     */
+    @Nullable
+    private final Carried mCarried;
+
+    /**
+     * Whether this session handed its recording on to the next camera's session, so closing it
+     * leaves the recorder, and whatever draws into it, running.
+     */
+    private boolean mHandedOn;
+
+    /**
+     * Whether the renderer drawing the recording has the recorder as an output already: true from
+     * the moment one is added, and for a carried recording that a renderer was drawing.
+     */
+    private boolean mRecorderDrawn;
+
+    /**
+     * The size this camera writes a carried recording's frames at, which the renderer turns into
+     * the file's; null for a recording this session set up.
+     */
+    @Nullable
+    private Size mCarriedInputSize;
+
     VideoSession(Camera2Module camera2Module, File file) {
         this(camera2Module, file, null, null);
     }
@@ -137,6 +163,7 @@ class VideoSession extends PictureSession {
             @Nullable VideoRecorder.SurfaceProvider stream, @Nullable HighSpeed highSpeed) {
         super(camera2Module);
         mHighSpeed = highSpeed;
+        mCarried = null;
         mVideoSurface = new VideoSurface(camera2Module, file, getPreviewSurface(), highSpeed);
         mSnapshotSupported = highSpeed == null && camera2Module.isRecordingSnapshotSupported();
         if (highSpeed != null) {
@@ -148,6 +175,116 @@ class VideoSession extends PictureSession {
         mStreamSurface = carried == null
                 ? null : new StreamSession.StreamSurface(camera2Module, carried, getPreviewSurface());
         mFeedsStream = carried != null;
+    }
+
+    /**
+     * A session that takes over a recording another camera's session handed on, for the camera
+     * a lens switch opened: it records on into the same file, drawn through a renderer that turns
+     * this camera's frames to the file's tag and mirrors them as this camera's preview.
+     *
+     * @param stream the stream to carry beside the recording, or null
+     */
+    VideoSession(@NonNull Camera2Module camera2Module, @NonNull Carried carried,
+            @Nullable VideoRecorder.SurfaceProvider stream) {
+        super(camera2Module);
+        mHighSpeed = null;
+        mCarried = carried;
+        mVideoSurface = carried.mRecorder;
+        mSnapshotSupported = camera2Module.isRecordingSnapshotSupported();
+        mStreamSurface = stream == null
+                ? null : new StreamSession.StreamSurface(camera2Module, stream, getPreviewSurface());
+        mFeedsStream = stream != null;
+        if (carried.mOwnRenderer) {
+            mPath = RecordingPath.RECORDING_RENDERER;
+            mRecordingRenderer = carried.mRenderer;
+        } else {
+            mPath = RecordingPath.EFFECT;
+        }
+        mRecorderDrawn = carried.mDrawing;
+    }
+
+    /**
+     * A recording on its way from one camera's session to the next through a lens switch: the
+     * recorder, still running, and the renderer that draws into it.
+     */
+    static final class Carried {
+        /** The recorder, started, which the next camera's frames are drawn into. */
+        @NonNull
+        final VideoSurface mRecorder;
+        /**
+         * The renderer that draws into the recorder: one of the recording's own, or the effect.
+         * One is started for a recording the camera wrote straight into the recorder, since the
+         * next camera's frames have to be turned to the file's tag.
+         */
+        @NonNull
+        final FrameRenderThread mRenderer;
+        /** Whether {@link #mRenderer} is the recording's own, rather than the effect. */
+        final boolean mOwnRenderer;
+        /** Whether {@link #mRenderer} has the recorder as an output already. */
+        final boolean mDrawing;
+
+        Carried(@NonNull VideoSurface recorder, @NonNull FrameRenderThread renderer,
+                boolean ownRenderer, boolean drawing) {
+            mRecorder = recorder;
+            mRenderer = renderer;
+            mOwnRenderer = ownRenderer;
+            mDrawing = drawing;
+        }
+    }
+
+    /**
+     * Whether this session's recording can be handed on to another camera's session: it has
+     * started and is not stopping, it is SDR at an ordinary rate, and GL runs to turn the next
+     * camera's frames to its tag. A slow-motion recording runs in a session that has room for
+     * nothing between the camera and the recorder, and the other lens rarely records at that rate
+     * at all.
+     */
+    @MainThread
+    boolean canHandOn() {
+        return !mHandedOn && mHighSpeed == null && mVideoSurface.mIsInitialized
+                && mVideoSurface.isRecording() && !mVideoSurface.mStopped
+                && !mVideoSurface.mHdr && mVideoSurface.mHlgRecorder == null
+                && (mPath != RecordingPath.CAMERA || getModule().isGlAvailable());
+    }
+
+    /**
+     * Hands the running recording on, for the session the next camera opens with. A recording
+     * the camera wrote straight into the recorder gets a renderer now, before the camera closes,
+     * so a device where GL will not start keeps recording here instead. Closing this session
+     * afterwards leaves the recording running.
+     *
+     * @return the recording, or null where it cannot be handed on
+     */
+    @MainThread
+    @Nullable
+    Carried handOnRecording() {
+        if (!canHandOn()) {
+            return null;
+        }
+        Carried carried;
+        if (mRecordingRenderer != null) {
+            carried = new Carried(mVideoSurface, mRecordingRenderer, true, mRecorderDrawn);
+        } else if (mPath == RecordingPath.EFFECT && getModule().getEffect() != null) {
+            carried = new Carried(mVideoSurface, getModule().getEffect(), false, mRecorderDrawn);
+        } else {
+            FrameRenderThread renderer = getModule().startRecordingRenderer();
+            if (renderer == null) {
+                return null;
+            }
+            if (renderer.getInputSurfaceTexture() == null) {
+                renderer.stop();
+                return null;
+            }
+            carried = new Carried(mVideoSurface, renderer, true, false);
+        }
+        mHandedOn = true;
+        mRecordingRenderer = null;
+        return carried;
+    }
+
+    /** Whether this session took its recording over from another camera's session. */
+    boolean isCarried() {
+        return mCarried != null;
     }
 
     /** Whether the requests fill this stream, which they do until it is detached. */
@@ -261,6 +398,9 @@ class VideoSession extends PictureSession {
     @Nullable
     @Override
     protected Size maxPictureSize() {
+        if (mCarriedInputSize != null) {
+            return mCarriedInputSize;
+        }
         return mVideoSurface.mIsInitialized
                 ? new Size(mVideoSurface.getWidth(), mVideoSurface.getHeight())
                 : null;
@@ -317,6 +457,14 @@ class VideoSession extends PictureSession {
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     protected void onPreviewInitialized(@NonNull StreamConfigurationMap map)
             throws CameraAccessException {
+        if (mCarried != null) {
+            takeOverRecording(map);
+            if (mStreamSurface != null) {
+                mStreamSurface.initialize(map);
+                mStreamTarget = mStreamSurface.getSurface();
+            }
+            return;
+        }
         // Settled before the recorder is set up, because a time-lapse the camera writes straight
         // into the recorder is one the recorder has to keep the frames of itself, and a recording
         // cut to the view's shape is one a renderer draws at a size the camera does not list.
@@ -375,6 +523,11 @@ class VideoSession extends PictureSession {
         applyOisData(builder);
         applyFaceDetection(builder);
         int frameRate = mVideoSurface.getFrameRate();
+        if (frameRate > 0 && mCarried != null
+                && !getModule().getSupportedVideoFrameRates().contains(frameRate)) {
+            // The rate was one the camera before held; this one runs at its own.
+            frameRate = 0;
+        }
         if (frameRate > 0) {
             // Held steady, rather than slowed in the dark, to the rate the file is written at.
             builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
@@ -438,6 +591,11 @@ class VideoSession extends PictureSession {
             return;
         }
 
+        if (mCarried != null) {
+            // Its recorder started on the camera before, and records on from this one's frames.
+            setRepeating(session, createCaptureRequest(device), recordingCallback(false));
+            return;
+        }
         mVideoSurface.mAwaitingRecording = true;
         setRepeating(session, createCaptureRequest(device), recordingCallback(true));
     }
@@ -515,12 +673,27 @@ class VideoSession extends PictureSession {
      */
     @Override
     void onCameraClosing() {
-        mVideoSurface.stopRecording();
+        if (!mHandedOn) {
+            mVideoSurface.stopRecording();
+        }
     }
 
     @MainThread
     @Override
     public void close() {
+        if (mHandedOn) {
+            // The recording goes on in the next camera's session; only this camera's part goes.
+            if (mRecordingInput != null) {
+                mRecordingInput.release();
+                mRecordingInput = null;
+            }
+            super.close();
+            releaseStream();
+            if (mStreamSurface != null) {
+                mStreamSurface.close();
+            }
+            return;
+        }
         if (mRecordingRenderer != null) {
             // Stopped rather than told to let go of the recorder, because it is this
             // recording's alone, and stopping waits until it has let go.
@@ -729,7 +902,78 @@ class VideoSession extends PictureSession {
                         crop), 0, into, 0, into.length),
                 orientation, frontFacing, hlg ? HdrEglSurface.HLG : HdrEglSurface.NONE,
                 mVideoSurface.mTimeLapse);
+        mRecorderDrawn = true;
         module.setRecordingMirrored(frontFacing);
+    }
+
+    /**
+     * Takes over the recording the camera before handed on: this camera writes into the renderer
+     * that draws it, and the renderer turns each frame to the file's tag, which was worked out for
+     * the camera the recording started on, and mirrors it as this camera's preview is mirrored.
+     *
+     * <p>This camera's frames are turned for the display as it was when the recording started,
+     * which is what the tag says. A frame is then shown the way this camera's preview showed it
+     * then, as the frames before the switch are shown the way that camera's preview showed them.
+     * The camera writes at a size it lists with the recording's shape, and the middle of the frame
+     * is kept where its shape still differs, so a camera that records smaller or larger frames is
+     * scaled to the file's size rather than refused.</p>
+     */
+    @MainThread
+    private void takeOverRecording(@NonNull StreamConfigurationMap map)
+            throws CameraAccessException {
+        Camera2Module module = getModule();
+        FrameRenderThread effect = module.getEffect();
+        FrameRenderThread renderer;
+        Size input;
+        if (mPath == RecordingPath.EFFECT && effect != null) {
+            if (effect != mCarried.mRenderer) {
+                // A new effect has not drawn this recording yet.
+                mRecorderDrawn = false;
+            }
+            renderer = effect;
+            input = getPreviewSurface().mSize;
+        } else {
+            if (mPath == RecordingPath.EFFECT) {
+                // The effect that drew it has gone, so the recording gets a renderer of its own.
+                mRecorderDrawn = false;
+                mPath = RecordingPath.RECORDING_RENDERER;
+                startRecordingRenderer();
+            }
+            renderer = mRecordingRenderer;
+            if (renderer == null || renderer.getInputSurfaceTexture() == null) {
+                // The recording cannot go on without GL, so it ends here, with what it has.
+                mVideoSurface.stopRecording();
+                mPrepareFailed = true;
+                throw new CameraAccessException(CameraAccessException.CAMERA_ERROR,
+                        "GL stopped, so the recording cannot be carried on to this camera");
+            }
+            input = mVideoSurface.chooseCameraSize(map, getPreviewSurface().mSize);
+            renderer.setInputBufferSize(input);
+            mRecordingInput = new Surface(renderer.getInputSurfaceTexture());
+        }
+        mCarriedInputSize = input;
+        int fileRotation = mVideoSurface.mOrientationHint;
+        int cameraRotation = module.getRelativeCameraOrientation(mVideoSurface.mDisplayRotation);
+        boolean frontFacing = module.isUsingFrontFacingCamera();
+        float[] crop = GlMath.carriedCrop(mVideoSurface.getRecordedSize(), input, fileRotation,
+                cameraRotation);
+        FrameRenderThread.TextureTransform transform = (surfaceTextureMatrix, into) ->
+                System.arraycopy(GlMath.multiply(GlMath.carriedRecordingMatrix(
+                        surfaceTextureMatrix, fileRotation, cameraRotation, frontFacing), crop),
+                        0, into, 0, into.length);
+        if (mRecorderDrawn) {
+            renderer.carryEncoderOutput(mVideoSurface, transform, cameraRotation, frontFacing);
+        } else {
+            // The camera before wrote straight into the recorder, and has let go of its surface
+            // by now: the switch opens this camera only once that one has closed.
+            renderer.addEncoderOutput(mVideoSurface, mVideoSurface.getSurface(),
+                    mVideoSurface.getRecordedSize(), transform, cameraRotation, frontFacing,
+                    HdrEglSurface.NONE, mVideoSurface.mTimeLapse);
+            mRecorderDrawn = true;
+        }
+        // The file holds a stretch from a front camera, mirrored as its preview was, if either
+        // camera faced the front.
+        module.setRecordingMirrored(frontFacing || module.isFrontVideoMirrored());
     }
 
     /**
@@ -768,6 +1012,14 @@ class VideoSession extends PictureSession {
 
     boolean isRecording() {
         return mVideoSurface.isRecording();
+    }
+
+    /**
+     * Whether this session holds the recording, from before its recorder starts until it ends,
+     * which it no longer does once handed on to the next camera's session.
+     */
+    boolean holdsRecording() {
+        return !mHandedOn;
     }
 
     /** Pauses the recorder. One that has not started yet starts paused. */
@@ -1037,6 +1289,12 @@ class VideoSession extends PictureSession {
          */
         private int mOrientationHint;
 
+        /**
+         * The display's rotation when {@link #mOrientationHint} was worked out, which a camera
+         * the recording is carried on to has its frames turned for, to match the tag.
+         */
+        private int mDisplayRotation;
+
         private MediaRecorder mMediaRecorder;
         /**
          * Writes an HDR recording drawn through an effect, in {@link #mMediaRecorder}'s place, or
@@ -1069,9 +1327,18 @@ class VideoSession extends PictureSession {
             if (mHighSpeed != null) {
                 return mHighSpeed.mSize;
             }
+            return chooseCameraSize(map, mPreviewSurface.mSize);
+        }
+
+        /**
+         * The size the active camera writes a recording's frames at beside a preview of this
+         * size, which is how a camera a recording is carried on to is sized too.
+         */
+        @NonNull
+        Size chooseCameraSize(@NonNull StreamConfigurationMap map, @NonNull Size preview) {
             // A phone whose outputs are cropped at other sizes records at the one CameraX tested.
             Size verified = mCameraView.verifiedSize(Camera2Quirks.Output.PRIVATE);
-            return verified != null ? verified : chooseSize(getSizes(map), mPreviewSurface.mSize);
+            return verified != null ? verified : chooseSize(getSizes(map), preview);
         }
 
         /**
@@ -1272,6 +1539,7 @@ class VideoSession extends PictureSession {
                 if (audioBitRate > 0) {
                     mMediaRecorder.setAudioEncodingBitRate(audioBitRate);
                 }
+                mDisplayRotation = mCameraView.getDisplayRotation();
                 mOrientationHint = mCameraView.getRelativeCameraOrientation();
                 mMediaRecorder.setOrientationHint(mOrientationHint);
 
@@ -1363,6 +1631,7 @@ class VideoSession extends PictureSession {
             Size recorded = getRecordedSize();
             int audioBitRate = audioBitRateFor(profile, highestProfile(intCameraId),
                     recorded.getWidth(), recorded.getHeight());
+            mDisplayRotation = mCameraView.getDisplayRotation();
             mOrientationHint = mCameraView.getRelativeCameraOrientation();
             mFrameRate = steadyFrameRate();
             HlgRecorder.Settings settings = new HlgRecorder.Settings(

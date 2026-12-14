@@ -6163,7 +6163,21 @@ public class CameraView extends FrameLayout {
         // for the old lens, so both go; the next tap starts them again.
         mSubjectTracking.release();
         forgetSuggestions();
+        LensFacing before = getLensFacing();
         mCameraModule.toggleCamera();
+        waitIfNotCarried(before, before == LensFacing.BACK ? LensFacing.FRONT : LensFacing.BACK);
+    }
+
+    /**
+     * Has a lens switch the backend could not carry the recording through after all, as where GL
+     * fails as the switch starts it, wait for the recording like one refused up front. The
+     * backend leaves the recording on the lens it was on.
+     */
+    @MainThread
+    private void waitIfNotCarried(@NonNull LensFacing before, @NonNull LensFacing asked) {
+        if (isRecording() && getLensFacing() == before && !isLensSwitchWhileRecordingSupported()) {
+            mAfterRecordingLens = asked;
+        }
     }
 
     /**
@@ -6192,7 +6206,9 @@ public class CameraView extends FrameLayout {
         cancelZoomAnimation();
         releaseLongPressLock();
         mSubjectTracking.release();
+        LensFacing before = getLensFacing();
         mCameraModule.setLensFacing(lensFacing);
+        waitIfNotCarried(before, lensFacing);
     }
 
     /**
