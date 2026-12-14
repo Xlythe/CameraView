@@ -24,6 +24,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.CaptureResult
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -155,11 +156,15 @@ class CaptureDeviceTest {
         }
     }
 
-    /** Five seconds with sound: how long it took to start and stop, and what the file holds. */
+    /**
+     * Five seconds with sound: how long it took to start and stop, and what the file holds, which
+     * is as long as camera-view's own CameraView records in five seconds.
+     */
     @Test
     fun aRecordingWithSoundHoldsFiveSeconds() {
         assumeTrue("the camera permission is granted", granted(Manifest.permission.CAMERA))
         assumeTrue("the microphone permission is granted", granted(Manifest.permission.RECORD_AUDIO))
+        val alone = recordAlone(5_000)
         withViewfinder { scenario, session ->
             val (open, view) = open(scenario, CameraId("BACK"))
             val file = File(folder, "five.mp4")
@@ -186,11 +191,16 @@ class CaptureDeviceTest {
                 "viewShape" to "%.3f".format(onMain { view.width.toFloat() / view.height }),
                 "format" to "${open.format.resolution.width}x${open.format.resolution.height}",
                 *video.fields(),
+                "aloneDurationMs" to alone.durationMs,
+                "aloneSize" to alone.size,
+                "aloneBytes" to alone.bytes,
             )
             assertEquals(RecordingState.ENDED, recording.state.value)
             assertTrue(video.hasAudio, "it has sound")
-            assertTrue(video.durationMs in 4_000..6_500, "about five seconds: ${video.durationMs}")
             assertTrue(video.bytes > 0)
+            assertTrue(
+                abs(video.durationMs - alone.durationMs) < 700,
+                "as long as camera-view records: ${video.durationMs}, ${alone.durationMs}")
             file.delete()
         }
     }
@@ -416,6 +426,46 @@ class CaptureDeviceTest {
             assertEquals(1, deleted, "deleted again")
         }
     }
+
+    /**
+     * Records [millis] from the back camera with camera-view's own CameraView, without the shared
+     * API, and returns what the file holds, which is deleted.
+     */
+    private fun recordAlone(millis: Long): Video =
+        ActivityScenario.launch(ViewfinderActivity::class.java).use {
+            set {
+                Scene.facing = CameraView.LensFacing.BACK
+                Scene.mode = Scene.Mode.CAMERA_VIEW
+            }
+            val view = await("camera-view opens") { Scene.cameraView?.takeIf { it.isOpen } }
+            set { view.flash = CameraView.Flash.OFF }
+            assertEquals(backend, onMain { view.backend })
+            Thread.sleep(SETTLE_MILLIS)
+            val file = File(folder, "alone.mp4")
+            val done = CountDownLatch(1)
+            var result: CaptureResult? = null
+            set {
+                try {
+                    view.startRecording(file) {
+                        result = it
+                        done.countDown()
+                    }
+                } catch (e: SecurityException) {
+                    throw AssertionError("the microphone permission is granted", e)
+                }
+            }
+            Thread.sleep(millis)
+            set { view.stopRecording() }
+            assertTrue(done.await(TIMEOUT_MILLIS, TimeUnit.MILLISECONDS), "camera-view finishes")
+            assertIs<CaptureResult.Success>(result)
+            try {
+                readVideo(file)
+            } finally {
+                file.delete()
+                // Back to the viewfinder for the session.
+                set { Scene.reset() }
+            }
+        }
 
     /** Launches the viewfinder and runs [block] with its session once it's there. */
     private fun withViewfinder(block: (ActivityScenario<ViewfinderActivity>, CameraSession) -> Unit) {
