@@ -118,7 +118,7 @@ final class TextScanner {
         TextReader.Read read;
         try {
             read = MlKitTasks.awaitFrameRead(
-                    reader.read(frame.getImage(), frame.getRotationDegrees()),
+                    reader.read(frame),
                     SLOW_RECOGNITION_MILLIS, "Text recognition");
         } catch (ExecutionException | CancellationException e) {
             Log.w(TAG, "Text recognition failed", e);

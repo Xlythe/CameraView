@@ -714,7 +714,6 @@ public abstract class ICameraModule {
 
     /** Stops handing frames to the face tracker. */
     protected void stopFaceTracking() {}
-    @RequiresApi(18)
     public VideoRecorder.Canvas getCanvas() {
         return canvas(true /* counted */);
     }
@@ -723,7 +722,6 @@ public abstract class ICameraModule {
      * {@link #getCanvas()} for the library's own frames, such as the segmenter's, which a photo
      * mode does not wait on because the library stops them itself.
      */
-    @RequiresApi(18)
     protected final VideoRecorder.Canvas getLibraryCanvas() {
         return canvas(false /* counted */);
     }
@@ -739,7 +737,6 @@ public abstract class ICameraModule {
      *     {@link #hasCallerStreams()} reports. Counted as they are attached rather than once the
      *     main thread gets to them, so a mode set on the next line already sees the stream.
      */
-    @RequiresApi(18)
     private VideoRecorder.Canvas canvas(boolean counted) {
         return new VideoRecorder.Canvas() {
             /**

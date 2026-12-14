@@ -3,6 +3,7 @@ package com.xlythe.view.camera.legacy;
 import android.graphics.ImageFormat;
 import android.media.Image;
 import android.media.ImageWriter;
+import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 import android.util.Size;
@@ -22,16 +23,16 @@ import androidx.annotation.WorkerThread;
 
 /**
  * Hands a frame stream the old camera's preview frames. The camera gives its frames only to a
- * callback, as NV21 bytes, and a frame stream reads YUV images from a reader's surface, so each
- * frame is written into that surface through an {@link ImageWriter}, scaled down to the stream's
- * bound where the preview is larger.
+ * callback, as NV21 bytes. From API 23 each frame is written into the stream's surface through an
+ * {@link ImageWriter}, so the stream's frames are {@link Image}s as on every other camera. Below
+ * it there is no writer, and each frame is handed over as its planes. Either way it is scaled down
+ * to the stream's bound where the preview is larger.
  *
  * <p>Frames are written on a thread of the feed's own, so the camera's callback only hands them
  * over. A frame that comes while the last is still being written replaces any that waits, so the
  * stream always gets the newest. Each is stamped with when the callback received it, on the
  * boot clock, as the old API gives no capture time.</p>
  */
-@RequiresApi(23)
 final class LegacyFrameFeed {
     private static final String TAG = "LegacyFrameFeed";
 
@@ -39,6 +40,7 @@ final class LegacyFrameFeed {
     private static final int WRITER_IMAGES = 2;
 
     /** Puts images into a surface, which tests stand in for: Robolectric has no ImageWriter. */
+    @RequiresApi(23)
     interface Writer {
         /** An image to fill, which waits for the surface's reader to free a buffer. */
         @NonNull
@@ -52,36 +54,49 @@ final class LegacyFrameFeed {
     }
 
     /** Makes a writer for a surface. */
+    @RequiresApi(23)
     interface Writers {
         @NonNull
         Writer writerFor(@NonNull Surface surface);
     }
 
-    /** The platform's writer. */
-    private static final Writers IMAGE_WRITERS = surface -> {
-        ImageWriter writer = ImageWriter.newInstance(surface, WRITER_IMAGES);
-        return new Writer() {
-            @NonNull
-            @Override
-            public Image dequeueInputImage() {
-                return writer.dequeueInputImage();
-            }
+    /** The platform's writer, in a class of its own so nothing loads it below API 23. */
+    @RequiresApi(23)
+    private static final class ImageWriters implements Writers {
+        /** The one instance, which holds nothing. */
+        static final ImageWriters INSTANCE = new ImageWriters();
 
-            @Override
-            public void queueInputImage(@NonNull Image image) {
-                writer.queueInputImage(image);
-            }
+        @NonNull
+        @Override
+        public Writer writerFor(@NonNull Surface surface) {
+            ImageWriter writer = ImageWriter.newInstance(surface, WRITER_IMAGES);
+            return new Writer() {
+                @NonNull
+                @Override
+                public Image dequeueInputImage() {
+                    return writer.dequeueInputImage();
+                }
 
-            @Override
-            public void close() {
-                writer.close();
-            }
-        };
-    };
+                @Override
+                public void queueInputImage(@NonNull Image image) {
+                    writer.queueInputImage(image);
+                }
 
-    /** The writers feeds make, which a test replaces and puts back. */
+                @Override
+                public void close() {
+                    writer.close();
+                }
+            };
+        }
+    }
+
+    /**
+     * The {@link Writers} feeds use in place of the platform's, which a test sets and puts back,
+     * or null for the platform's. An Object, so this class loads below API 23.
+     */
     @VisibleForTesting
-    static Writers sWriters = IMAGE_WRITERS;
+    @Nullable
+    static Object sWriters;
 
     /** One preview frame, as the camera's callback handed it over. */
     private static final class Preview {
@@ -95,7 +110,7 @@ final class LegacyFrameFeed {
         final int orientation;
         /** Whether the camera faces the user. */
         final boolean front;
-        /** When the callback received it, on {@link SystemClock#elapsedRealtimeNanos}'s clock. */
+        /** When the callback received it, on the boot clock. */
         final long timestampNanos;
 
         Preview(byte[] data, int width, int height, int orientation, boolean front,
@@ -139,9 +154,12 @@ final class LegacyFrameFeed {
     @Nullable
     private Runnable mReleased;
 
-    /** The writer into the stream's surface. The thread's alone. */
+    /**
+     * The {@link Writer} into the stream's surface, or null. An Object, so this class loads below
+     * API 23. The thread's alone.
+     */
     @Nullable
-    private Writer mWriter;
+    private Object mWriter;
 
     /** The surface {@link #mWriter} writes into. The thread's alone. */
     @Nullable
@@ -165,8 +183,7 @@ final class LegacyFrameFeed {
     @AnyThread
     void onPreviewFrame(@NonNull byte[] data, int width, int height, int orientation,
             boolean front) {
-        Preview frame = new Preview(data, width, height, orientation, front,
-                SystemClock.elapsedRealtimeNanos());
+        Preview frame = new Preview(data, width, height, orientation, front, bootNanos());
         synchronized (mLock) {
             if (mClosed) {
                 return;
@@ -210,13 +227,22 @@ final class LegacyFrameFeed {
                     frame = mPending;
                     mPending = null;
                 }
-                write(frame);
+                if (mProvider.getImageFormat() != ImageFormat.YUV_420_888) {
+                    // The old API's frames are YUV, and turning them into anything else isn't
+                    // done here.
+                    continue;
+                }
+                if (Build.VERSION.SDK_INT >= 23) {
+                    write(frame);
+                } else {
+                    offer(frame);
+                }
             }
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
         } finally {
-            if (mWriter != null) {
-                mWriter.close();
+            if (mWriter != null && Build.VERSION.SDK_INT >= 23) {
+                ((Writer) mWriter).close();
                 mWriter = null;
             }
             Runnable released;
@@ -231,26 +257,24 @@ final class LegacyFrameFeed {
     }
 
     /** Writes one frame into the stream's surface, asking for the surface first where needed. */
+    @RequiresApi(23)
     @WorkerThread
     private void write(@NonNull Preview frame) {
-        if (mProvider.getImageFormat() != ImageFormat.YUV_420_888) {
-            // The old API's frames are YUV, and turning them into anything else isn't done here.
-            return;
-        }
         if (mStreamed == null || !mStreamed.sameStream(frame)) {
             Size size = fitted(frame.width, frame.height, mProvider.getMaxSize());
             Surface surface = mProvider.getSurface(
                     size.getWidth(), size.getHeight(), frame.orientation, frame.front);
             if (surface != mSurface) {
                 if (mWriter != null) {
-                    mWriter.close();
+                    ((Writer) mWriter).close();
                 }
-                mWriter = surface == null ? null : sWriters.writerFor(surface);
+                Writers writers = sWriters != null ? (Writers) sWriters : ImageWriters.INSTANCE;
+                mWriter = surface == null ? null : writers.writerFor(surface);
                 mSurface = surface;
             }
             mStreamed = frame;
         }
-        Writer writer = mWriter;
+        Writer writer = (Writer) mWriter;
         if (writer == null) {
             return;
         }
@@ -270,9 +294,75 @@ final class LegacyFrameFeed {
     }
 
     /**
+     * Hands one frame over as its planes, where there's no writer to put it into the surface
+     * with: the callback's own bytes where the frame is within the stream's bound, and a copy
+     * scaled to it otherwise.
+     */
+    @WorkerThread
+    private void offer(@NonNull Preview frame) {
+        byte[] nv21 = frame.data;
+        int width = frame.width;
+        int height = frame.height;
+        if (Build.VERSION.SDK_INT >= 21) {
+            // Below API 21 a stream can't be given a bound.
+            Size size = fitted(width, height, mProvider.getMaxSize());
+            if (size.getWidth() != width || size.getHeight() != height) {
+                nv21 = scaled(frame.data, width, height, size.getWidth(), size.getHeight());
+                width = size.getWidth();
+                height = size.getHeight();
+            }
+        }
+        // Nothing to give back: the bytes are this frame's alone, and go with it.
+        mProvider.offerPlanes(width, height, ImageFormat.YUV_420_888, frame.timestampNanos,
+                planesOf(nv21, width, height), frame.orientation, frame.front, () -> {});
+    }
+
+    /**
+     * An NV21 frame's planes, over its own bytes, read-only, as YUV_420_888 lays them out: luma,
+     * then U and V, which NV21 interleaves V first.
+     */
+    @VisibleForTesting
+    @NonNull
+    static FrameStream.Plane[] planesOf(@NonNull byte[] nv21, int width, int height) {
+        int luma = width * height;
+        return new FrameStream.Plane[] {
+                new FrameStream.Plane(
+                        ByteBuffer.wrap(nv21, 0, luma).slice().asReadOnlyBuffer(), width, 1),
+                new FrameStream.Plane(
+                        ByteBuffer.wrap(nv21, luma + 1, nv21.length - luma - 1).slice()
+                                .asReadOnlyBuffer(), width, 2),
+                new FrameStream.Plane(
+                        ByteBuffer.wrap(nv21, luma, nv21.length - luma).slice()
+                                .asReadOnlyBuffer(), width, 2)};
+    }
+
+    /** An NV21 frame scaled to {@code targetWidth} by {@code targetHeight}, as a new NV21 frame. */
+    @VisibleForTesting
+    @NonNull
+    static byte[] scaled(@NonNull byte[] nv21, int width, int height, int targetWidth,
+            int targetHeight) {
+        int luma = targetWidth * targetHeight;
+        byte[] target = new byte[luma + 2 * ((targetWidth + 1) / 2) * ((targetHeight + 1) / 2)];
+        fill(nv21, width, height, targetWidth, targetHeight,
+                new FrameStream.Plane(ByteBuffer.wrap(target, 0, luma).slice(), targetWidth, 1),
+                new FrameStream.Plane(ByteBuffer.wrap(target, luma + 1, target.length - luma - 1)
+                        .slice(), targetWidth, 2),
+                new FrameStream.Plane(ByteBuffer.wrap(target, luma, target.length - luma)
+                        .slice(), targetWidth, 2));
+        return target;
+    }
+
+    /** The boot clock, in nanoseconds, which {@link SystemClock} gives in them from API 17. */
+    private static long bootNanos() {
+        return Build.VERSION.SDK_INT >= 17 ? SystemClock.elapsedRealtimeNanos()
+                : SystemClock.elapsedRealtime() * 1_000_000L;
+    }
+
+    /**
      * The size a {@code width} by {@code height} frame is written at: its own, or the largest of
      * its shape within {@code maxSize}, in even numbers, as 4:2:0 halves them.
      */
+    @RequiresApi(21)
     @VisibleForTesting
     @NonNull
     static Size fitted(int width, int height, @Nullable Size maxSize) {
@@ -288,25 +378,43 @@ final class LegacyFrameFeed {
     /**
      * Writes a {@code width} by {@code height} NV21 frame into {@code image}'s three planes,
      * whatever their strides, scaled to the image's size by taking the nearest pixel.
+     */
+    @RequiresApi(19)
+    @VisibleForTesting
+    static void fill(@NonNull byte[] nv21, int width, int height, @NonNull Image image) {
+        Image.Plane[] planes = image.getPlanes();
+        fill(nv21, width, height, image.getWidth(), image.getHeight(), planeOf(planes[0]),
+                planeOf(planes[1]), planeOf(planes[2]));
+    }
+
+    /** An image's plane, as a frame stream's. */
+    @RequiresApi(19)
+    @NonNull
+    private static FrameStream.Plane planeOf(@NonNull Image.Plane plane) {
+        return new FrameStream.Plane(
+                plane.getBuffer(), plane.getRowStride(), plane.getPixelStride());
+    }
+
+    /**
+     * Writes a {@code width} by {@code height} NV21 frame into a {@code targetWidth} by
+     * {@code targetHeight} frame's planes, whatever their strides, taking the nearest pixel.
      *
      * <p>Rows go in whole wherever a plane's samples sit side by side, as a luma plane's do: a
      * put per sample costs a call each, which at hundreds of thousands a frame is most of the
      * work.</p>
      */
-    @VisibleForTesting
-    static void fill(@NonNull byte[] nv21, int width, int height, @NonNull Image image) {
-        int targetWidth = image.getWidth();
-        int targetHeight = image.getHeight();
-        Image.Plane[] planes = image.getPlanes();
+    private static void fill(@NonNull byte[] nv21, int width, int height, int targetWidth,
+            int targetHeight, @NonNull FrameStream.Plane lumaPlane,
+            @NonNull FrameStream.Plane uPlane, @NonNull FrameStream.Plane vPlane) {
         byte[] row = new byte[targetWidth];
 
         int[] columns = new int[targetWidth];
         for (int column = 0; column < targetWidth; column++) {
             columns[column] = column * width / targetWidth;
         }
-        ByteBuffer luma = planes[0].getBuffer().duplicate();
-        int lumaRowStride = planes[0].getRowStride();
-        int lumaPixelStride = planes[0].getPixelStride();
+        ByteBuffer luma = lumaPlane.getBuffer().duplicate();
+        int lumaRowStride = lumaPlane.getRowStride();
+        int lumaPixelStride = lumaPlane.getPixelStride();
         for (int y = 0; y < targetHeight; y++) {
             int from = (y * height / targetHeight) * width;
             int to = y * lumaRowStride;
@@ -339,17 +447,18 @@ final class LegacyFrameFeed {
         }
         int chroma = width * height;
         writeChroma(nv21, chroma + 1, width, sourceChromaHeight, chromaColumns, chromaHeight,
-                planes[1], row);
+                uPlane, row);
         writeChroma(nv21, chroma, width, sourceChromaHeight, chromaColumns, chromaHeight,
-                planes[2], row);
+                vPlane, row);
     }
 
     /**
      * Writes one of NV21's chroma channels, which starts at {@code first} and takes every other
      * byte of rows {@code width} long, into a plane.
      */
-    private static void writeChroma(byte[] nv21, int first, int width, int sourceHeight,
-            int[] columns, int height, Image.Plane plane, byte[] row) {
+    private static void writeChroma(@NonNull byte[] nv21, int first, int width, int sourceHeight,
+            @NonNull int[] columns, int height, @NonNull FrameStream.Plane plane,
+            @NonNull byte[] row) {
         ByteBuffer buffer = plane.getBuffer().duplicate();
         int rowStride = plane.getRowStride();
         int pixelStride = plane.getPixelStride();
