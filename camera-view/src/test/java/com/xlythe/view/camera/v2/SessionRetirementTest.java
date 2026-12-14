@@ -343,6 +343,27 @@ public class SessionRetirementTest {
     }
 
     /**
+     * A closed camera's readers never outlive it for good: when its session's stop never returns,
+     * they go once the wait for it gives up, as a swap's do.
+     */
+    @Test
+    public void aClosedCameraLetsItsReadersGoEvenIfItsStopHangs() {
+        open();
+        ShadowRetiringCameraCaptureSession.holdStops();
+
+        module.close();
+        ShadowLooper.idleMainLooper();
+        assertTrue("the readers wait for the stop",
+                ShadowInjectableImageReader.openReaderCount() > 0);
+
+        ShadowLooper.shadowMainLooper().idleFor(
+                Duration.ofMillis(Camera2Module.RETIRE_TIMEOUT_MILLIS));
+        assertEquals(ShadowInjectableImageReader.describeOpenReaders(), 0,
+                ShadowInjectableImageReader.openReaderCount());
+        assertTrue(warned("did not stop within"));
+    }
+
+    /**
      * A HAL whose abort never returns doesn't leave the camera without a session: after the
      * wait gives up the next is built, with a warning, and the stopping session's late finish
      * changes nothing.
