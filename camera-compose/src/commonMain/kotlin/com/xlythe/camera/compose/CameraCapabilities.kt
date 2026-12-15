@@ -98,6 +98,12 @@ public sealed interface UnavailableReason {
      * camera. Another combination may allow it.
      */
     public data object Combination : UnavailableReason
+
+    /**
+     * A detector's model, or a runtime that runs it on this machine, isn't in the app. The
+     * detector's own documentation names what the app adds on each platform.
+     */
+    public data object ModelMissing : UnavailableReason
 }
 
 /** A range of values a setting takes. */
@@ -132,3 +138,14 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         torch = torch.unavailableFor(reason),
         lensSelection = lensSelection.unavailableFor(reason),
     )
+
+/**
+ * Why [what], a detector, can't read where [availability] isn't [Capability.Supported]: the
+ * message of the [IllegalStateException] its read throws.
+ */
+internal fun cantRunMessage(what: String, availability: Capability<*>): String =
+    when (availability) {
+        Capability.Unsupported -> "$what can't run on this device"
+        Capability.NotImplemented -> "$what isn't implemented on this platform yet"
+        else -> "$what can't run here: its model is missing"
+    }

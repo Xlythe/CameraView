@@ -17,6 +17,7 @@ and what each platform is to support.
 - [Media in and out](#media-in-and-out)
 - [Editing pictures](#editing-pictures)
 - [Frames for analysis](#frames-for-analysis)
+- [Barcodes, text and documents](#barcodes-text-and-documents)
 - [Pictures and recordings](#pictures-and-recordings)
 - [Showing what was captured](#showing-what-was-captured)
 - [Capability matrix](#capability-matrix)
@@ -564,6 +565,64 @@ in `commonMain` (#621):
 
 Exposure and ISO per frame aren't given: the desktop's cameras report none, and camera-view's
 analysis frames carry none.
+
+Barcodes, text and documents
+----------------------------
+Detectors an analyzer runs on the frames it's given, in `commonMain` (#622):
+
+```kotlin
+val scanner = remember { BarcodeScanner(setOf(BarcodeFormat.QR_CODE, BarcodeFormat.EAN_13)) }
+DisposableEffect(scanner) { onDispose { scanner.close() } }
+LaunchedEffect(session) {
+    session.analyzeFrames(FrameOptions(maxDimension = 1280)) { frame ->
+        codes = scanner.scan(frame)
+    }
+}
+Viewfinder(session) {
+    for (code in codes) {
+        val corners = code.corners.mapNotNull { toView(it) }
+        // Draw the outline through corners.
+    }
+}
+```
+
+- **What each gives.** `BarcodeScanner.scan` gives each `Barcode`'s format and raw value.
+  `TextRecognizer.recognize` gives `RecognizedText`: its lines, each with its words, text and
+  confidence. `DocumentFinder.find` gives the one `Document` in view, or null: its shape (`PAGE`,
+  `RECEIPT` or `CARD`, by its sides' ratio, as camera-view tells them apart) and confidence. Each
+  has four corners in frame coordinates, clockwise from the one nearest the top left of the upright
+  scene, and their bounds; `toView` puts them on the viewfinder.
+- **The same everywhere.** Every platform reads the frame's brightness turned upright, so each
+  finds the same things however the device is held. A 1D code's corners are measured from its bars
+  in common code, as platforms give anything from the line they read to a loose box. UPC-A is
+  UPC-A's 12 digits where it's asked for, and EAN-13's 13 where only EAN-13 is.
+- **One frame at a time.** Each call blocks the analyzer until it's done; the first also loads the
+  model. A detector reads one frame at a time, and a second call while one runs throws.
+- **Closing.** `close()` from any thread lets the detector go: at once, or as a read under way
+  ends, which is asked to end early where the platform can. Reads after it find nothing.
+- **Whether each can run.** `BarcodeScanner.availability`, `DocumentFinder.availability` and
+  `TextRecognizer.availability(script)` are each a `Capability<Unit>`: `Supported`; `Unsupported`
+  where the device can't, as for a script iOS's Vision doesn't read; or
+  `Unavailable(UnavailableReason.ModelMissing)` where the app hasn't added what the platform needs,
+  as an Android app built without ML Kit's barcode scanning, or without a script's text model,
+  hasn't. A read that can't run throws `IllegalStateException` saying why. Nothing is downloaded:
+  each model is in the app or the OS.
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Barcodes | ML Kit, as camera-view's scanner runs it (optional on the core build) | Vision | [ZXing](https://github.com/zxing/zxing) 3.5, in the library |
+| Text | ML Kit's models for the scripts the app adds | Vision, on the device | Tesseract 5 through bytedeco's JavaCPP, where the app adds it and a model (below) |
+| Documents | camera-view's document finder | Vision's rectangle detection | camera-view's document finder, in common code |
+
+Text on the desktop needs `org.bytedeco:tesseract:5.5.3-1.5.14` with its natives for each OS
+(`tesseract`, `leptonica` and `javacpp` with the `macosx-arm64`, `windows-x86_64` or
+`linux-x86_64` classifier: 6 to 10 MB per OS; bytedeco builds none for Windows on Arm), and a
+model from [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast), such as
+`eng.traineddata` (4 MB) for Latin. The folder holding it is `-Dcom.xlythe.camera.tessdata=<folder>`,
+`TESSDATA_PREFIX`, or the OS's usual one (`/opt/homebrew/share/tessdata`,
+`/usr/share/tesseract-ocr/5/tessdata`, `C:\Program Files\Tesseract-OCR\tessdata`). The desktop
+tests read text when Gradle is given `-Pcameraview.tessdata=<folder>`, and otherwise hold it to
+failing as a missing model does.
 
 Pictures and recordings
 -----------------------

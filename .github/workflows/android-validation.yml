@@ -146,9 +146,19 @@ jobs:
           "${apt[@]}" install -y --no-install-recommends --no-download "${packages[@]}"
           sudo rm -rf "$debs/partial" "$debs/lock"
           sudo chown -R "$(id -u):$(id -g)" "$debs"
+      # Tesseract's fast English model, which the desktop tests read text with: Apache 2.0, from
+      # Tesseract's own repository at a fixed commit, and checked against its hash.
+      - name: Fetch Tesseract's English model for the desktop tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/tessdata"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/tessdata/eng.traineddata" \
+            https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/923915d4ced2a7235221788285785a29c4a42d4a/eng.traineddata
+          echo "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2  $RUNNER_TEMP/tessdata/eng.traineddata" |
+            sha256sum -c -
       - name: Verify the multiplatform module
         run: >-
           gradle --no-daemon --stacktrace
+          -Pcameraview.tessdata=${{ runner.temp }}/tessdata
           :camera-compose:lint
           :camera-compose:compileCommonMainKotlinMetadata
           :camera-compose:testAndroidHostTest
