@@ -114,6 +114,18 @@ public class Camera2Module extends ICameraModule {
      */
     static final long STANDARD_PROFILE = 1L;
 
+    /**
+     * CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_DEFAULT: a stream the camera tunes as it
+     * sees fit. Named here because stream use cases arrived in API 33.
+     */
+    static final long DEFAULT_STREAM_USE_CASE = 0L;
+
+    /**
+     * CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD: a stream a recording is
+     * encoded from, which the camera tunes as it does the encoder's own.
+     */
+    static final long VIDEO_RECORD_STREAM_USE_CASE = 3L;
+
     /** The level {@link #main10Level()} found, once it has looked. */
     @Nullable
     private static Integer sMain10Level;
@@ -1028,6 +1040,12 @@ public class Camera2Module extends ICameraModule {
      * again: their recordings leave the stream out, and it picks up again once they end.
      */
     private final Set<String> mStreamBesideRecordingRefused = new HashSet<>();
+
+    /**
+     * The cameras that would not configure a session whose streams are named for what they are
+     * for, which are not asked again: their streams are left for the camera to tune.
+     */
+    private final Set<String> mStreamUseCasesRefused = new HashSet<>();
 
     /**
      * Whether a stream attached during a recording is to be carried into it once the recording
@@ -2052,6 +2070,28 @@ public class Camera2Module extends ICameraModule {
             setSession(newPictureSession());
             return true;
         }
+        if (Build.VERSION.SDK_INT >= 33 && session instanceof VideoSession
+                && mActiveCamera != null && namesStreamUseCase(session, session.getSurfaces())) {
+            // A camera that lists a use case may still refuse it beside the session's other
+            // streams, which leaves them for the camera to tune, as before they were named.
+            Log.w(TAG, "This camera would not take a recording's stream named for it");
+            mStreamUseCasesRefused.add(mActiveCamera);
+            VideoSession refusedRecording = (VideoSession) session;
+            mRegisteringSession = null;
+            VideoRecorder.SurfaceProvider stream = refusedRecording.getStream();
+            if (refusedRecording.isCarried()) {
+                VideoSession.Carried carried = refusedRecording.handOnRecordingToThisCamera();
+                closeSession(refusedRecording);
+                setSession(carried != null
+                        ? new VideoSession(this, carried, stream)
+                        : newPictureSession());
+                return true;
+            }
+            refusedRecording.closeForRetry();
+            setSession(new VideoSession(this, refusedRecording.getFile(), stream,
+                    null /* high speed */));
+            return true;
+        }
         if (session instanceof VideoSession && ((VideoSession) session).carriesStream()) {
             // The recording matters more than the frames beside it, so it goes ahead without
             // them, as it did before a recording could carry a stream.
@@ -2142,10 +2182,11 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
-     * Asks the device for a session, naming a colour space when one was asked for, and the
-     * dynamic range of any output that streams HDR.
+     * Asks the device for a session, naming a colour space when one was asked for, the dynamic
+     * range of any output that streams HDR, and what an output is for where the camera tunes
+     * streams by it.
      *
-     * <p>Both belong to the session configuration, which means the newer SessionConfiguration
+     * <p>All three belong to the session configuration, which means the newer SessionConfiguration
      * form of createCaptureSession. The older call is kept for everything else rather than
      * replaced: it is the path every device this library has ever run on uses, and it has nothing
      * to gain from being rewritten for a feature that is not in play.</p>
@@ -2174,13 +2215,11 @@ public class Camera2Module extends ICameraModule {
             createTenBitSession(device, session, surfaces, callback);
             return;
         }
-        if (Build.VERSION.SDK_INT < 34 || getColorSpace() == CameraView.ColorSpace.SRGB) {
-            configure(device, session,
-                    () -> device.createCaptureSession(surfaces, callback, mHandler));
-            return;
-        }
-        ColorSpace.Named named = namedColorSpace(getColorSpace());
-        if (named == null) {
+        boolean useCases = Build.VERSION.SDK_INT >= 33 && namesStreamUseCase(session, surfaces);
+        ColorSpace.Named named = Build.VERSION.SDK_INT >= 34
+                && getColorSpace() != CameraView.ColorSpace.SRGB
+                ? namedColorSpace(getColorSpace()) : null;
+        if (!useCases && named == null) {
             configure(device, session,
                     () -> device.createCaptureSession(surfaces, callback, mHandler));
             return;
@@ -2188,12 +2227,81 @@ public class Camera2Module extends ICameraModule {
 
         List<OutputConfiguration> outputs = new ArrayList<>(surfaces.size());
         for (Surface surface : surfaces) {
-            outputs.add(new OutputConfiguration(surface));
+            OutputConfiguration output = new OutputConfiguration(surface);
+            if (useCases && Build.VERSION.SDK_INT >= 33) {
+                setStreamUseCase(output, session, surface);
+            }
+            outputs.add(output);
         }
         SessionConfiguration configuration = new SessionConfiguration(
                 SessionConfiguration.SESSION_REGULAR, outputs, mHandler::post, callback);
-        configuration.setColorSpace(named);
+        if (named != null && Build.VERSION.SDK_INT >= 34) {
+            configuration.setColorSpace(named);
+        }
         configure(device, session, () -> device.createCaptureSession(configuration));
+    }
+
+    /**
+     * Whether any of a session's outputs is for something this camera lets a stream be named
+     * for, such as a recording drawn from a renderer's input: its {@link Session#getStreamUseCase}.
+     */
+    @MainThread
+    @RequiresApi(33)
+    private boolean namesStreamUseCase(@NonNull Session session,
+            @NonNull List<Surface> surfaces) {
+        for (Surface surface : surfaces) {
+            if (streamUseCaseOf(session, surface) != DEFAULT_STREAM_USE_CASE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * What an output is for, if the camera lists it and has not refused a session that named
+     * it, or {@link #DEFAULT_STREAM_USE_CASE}.
+     */
+    @MainThread
+    @RequiresApi(33)
+    private long streamUseCaseOf(@NonNull Session session, @NonNull Surface surface) {
+        long useCase = session.getStreamUseCase(surface);
+        if (useCase == DEFAULT_STREAM_USE_CASE || mActiveCamera == null
+                || mStreamUseCasesRefused.contains(mActiveCamera)
+                || !listsStreamUseCase(getCameraCharacteristics(), useCase)) {
+            return DEFAULT_STREAM_USE_CASE;
+        }
+        return useCase;
+    }
+
+    /** Whether a camera lists a stream use case, which it does only from API 33. */
+    @RequiresApi(33)
+    static boolean listsStreamUseCase(@Nullable CameraCharacteristics characteristics,
+            long useCase) {
+        if (characteristics == null) {
+            return false;
+        }
+        long[] useCases =
+                characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES);
+        if (useCases == null) {
+            return false;
+        }
+        for (long listed : useCases) {
+            if (listed == useCase) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Names what an output is for, where the camera can be told. */
+    @MainThread
+    @RequiresApi(33)
+    private void setStreamUseCase(@NonNull OutputConfiguration output, @NonNull Session session,
+            @NonNull Surface surface) {
+        long useCase = streamUseCaseOf(session, surface);
+        if (useCase != DEFAULT_STREAM_USE_CASE) {
+            output.setStreamUseCase(useCase);
+        }
     }
 
     /**
@@ -2211,6 +2319,9 @@ public class Camera2Module extends ICameraModule {
             output.setPhysicalCameraId(physicalCameraId);
             if (tenBit && Build.VERSION.SDK_INT >= 33) {
                 setProfile(output, session.getDynamicRangeProfile(surface));
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                setStreamUseCase(output, session, surface);
             }
             outputs.add(output);
         }
@@ -2254,6 +2365,7 @@ public class Camera2Module extends ICameraModule {
         for (Surface surface : surfaces) {
             OutputConfiguration output = new OutputConfiguration(surface);
             setProfile(output, session.getDynamicRangeProfile(surface));
+            setStreamUseCase(output, session, surface);
             outputs.add(output);
         }
         SessionConfiguration configuration = new SessionConfiguration(
@@ -6622,6 +6734,14 @@ public class Camera2Module extends ICameraModule {
         /** The dynamic range profile an output streams in. */
         default long getDynamicRangeProfile(@NonNull Surface surface) {
             return STANDARD_PROFILE;
+        }
+
+        /**
+         * What an output's stream is for, which the camera tunes it for where it can be told, or
+         * {@link #DEFAULT_STREAM_USE_CASE} to leave that to the camera.
+         */
+        default long getStreamUseCase(@NonNull Surface surface) {
+            return DEFAULT_STREAM_USE_CASE;
         }
 
         void onLayoutChanged() throws CameraAccessException;
