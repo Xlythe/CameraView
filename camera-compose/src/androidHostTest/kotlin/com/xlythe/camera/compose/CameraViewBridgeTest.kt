@@ -114,9 +114,8 @@ class CameraViewBridgeTest {
             val geometry = assertNotNull(harness.geometry())
             assertEquals(PreviewGeometry(geometry.buffer, 90, false), geometry)
             assertEquals(CameraFormat(geometry.buffer, listOf(30f..30f, 60f..60f)), open.format)
-            assertEquals(Capability.NotImplemented, open.capabilities.photo)
-            assertEquals(Capability.NotImplemented, open.capabilities.video)
-            assertEquals(Capability.NotImplemented, open.capabilities.audio)
+            assertEquals(Capability.Supported(Unit), open.capabilities.photo)
+            assertEquals(Capability.Supported(Unit), open.capabilities.video)
             assertEquals(
                 Capability.Supported(SupportedRange(1f..FakeCameras.BACK_MAX_ZOOM, 0f)),
                 open.capabilities.zoomRatio)

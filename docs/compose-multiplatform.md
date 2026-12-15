@@ -309,13 +309,19 @@ The cameras are camera-view's own (#605). One `CameraView`, with whichever backe
 through `CameraView.setDefaultBackend`, lists a camera for each way a camera faces (`BACK`,
 `FRONT`, `EXTERNAL`), opens it, and streams its frames through that backend's own surface and
 matrix. The viewfinder moves them from camera-view's centre crop to its own placement, so the
-default placement shows exactly what camera-view shows. A camera lists its format and lenses once
-it has opened, since camera-view picks its stream itself.
+default placement shows exactly what camera-view shows. The bridge sets camera-view's
+`AspectRatio.VIEW` while the viewfinder crops, and `AUTO` while it shows whole frames, so captures
+keep to what shows. Camera2 rebuilds its session when that changes, which briefly interrupts the
+preview. On the emulator's back camera, which crops each size differently, camera-view also streams
+at the recording's size while captures take the view's shape, so the preview's geometry changes
+with the placement there. A camera lists its format and lenses once it has opened, since
+camera-view picks its stream itself.
 
 Android runs a camera only into a surface on screen, so an open waits for a `Viewfinder`, and a
 session whose viewfinder leaves is `Interrupted(NOT_SHOWN)` until one shows it again. While the
 app is stopped it's `Interrupted(BACKGROUND)`, with the camera free for other apps. The module's
-manifest declares the camera permission.
+manifest declares the camera permission. An app that records sound declares the microphone's
+itself, and the app asks for both at run time.
 
 
 Desktop cameras
@@ -542,6 +548,18 @@ capabilities, writes each file to its destination through `MediaIo`, counts the 
 its clock, and ends captures as the camera closes or is interrupted. A fake platform in
 `commonTest` holds every platform to that, on the test's clock. The volume-key shutter and the
 actions beside suggestions have no shared API: an app's own key handler or button calls these.
+
+On Android (#606), camera-view's own capture takes them, on whichever backend the app chose:
+`takePicture`, `startBurst` and `startRecording` into the file the session names, with the flash,
+quality and limits set on the view first. The view takes the viewfinder's shape (camera-view's
+`AspectRatio.VIEW`) while the viewfinder crops the frames, and the whole frame while it shows all
+of it; an off-centre alignment still captures the centred part. A recording without sound has no
+sound track and needs neither the microphone nor its permission, and a recording returns once its
+recorder takes frames, through hooks camera-view keeps to its library group. The old camera API's
+recorder takes the camera's whole frame, so its videos aren't cropped as its pictures are.
+`Library` is MediaStore, under Pictures/CameraView and Movies/CameraView as camera-view's own
+gallery captures are. A burst never fires the flash, so `FlashMode.ON` in a burst, or in a picture
+during a recording, is `Unsupported`.
 
 
 Capability matrix
