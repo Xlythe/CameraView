@@ -155,11 +155,16 @@ internal class AndroidVideoPlayer(
     /** Hears what the video says of itself. */
     private val events: (VideoEvent) -> Unit,
 ) : VideoPlayer {
-    /** Finds the frame showing at a time, off the main thread, for each seek in turn. */
+    /** Reads the file's frame times as it opens, and applies the seeks that come before then. */
     private val seeker = Executors.newSingleThreadExecutor()
 
-    /** The file's frame times, read on [seeker] once a seek needs them. */
-    private var frameTimes: FrameTimes? = null
+    /** Every frame's time, in microseconds and in order, once read; null before then or if unreadable. */
+    @Volatile
+    private var frameTimes: LongArray? = null
+
+    /** Whether [frameTimes] has been read, or found unreadable. */
+    @Volatile
+    private var frameTimesRead = false
 
     /** Counts seeks, so that only the latest is applied. Written on the main thread. */
     @Volatile
@@ -175,6 +180,10 @@ internal class AndroidVideoPlayer(
     private var closed = false
 
     init {
+        seeker.execute {
+            frameTimes = runCatching { FrameTimes(file.path).use { it.all() } }.getOrNull()
+            frameTimesRead = true
+        }
         view.setPrepareListener(object : VideoView.PrepareListener {
             override fun onPrepared() {
                 if (closed) return
@@ -225,15 +234,19 @@ internal class AndroidVideoPlayer(
         if (closed) return
         val seek = ++seeks
         val asked = position.inWholeMicroseconds.coerceAtLeast(0)
+        // At once, where the times are known: a seek that reaches the player a moment after it
+        // starts can leave its sound, and so its clock, stalled.
+        if (frameTimesRead) return seekToFrameAt(asked)
         seeker.execute {
-            if (seek != seeks) return@execute
-            val times = frameTimes ?: runCatching { FrameTimes(file.path) }.getOrNull().also { frameTimes = it }
-            val showing = times?.showingAt(asked) ?: asked
-            main.post {
-                // Milliseconds rounded down, so the frame starting then is the first after.
-                if (!closed && seek == seeks) view.seekTo(showing / 1000, TimeUnit.MILLISECONDS)
-            }
+            main.post { if (!closed && seek == seeks) seekToFrameAt(asked) }
         }
+    }
+
+    /** Seeks to the frame showing at [timeUs], once the frame times are read. */
+    private fun seekToFrameAt(timeUs: Long) {
+        val showing = frameTimes?.showingAt(timeUs) ?: timeUs
+        // Milliseconds rounded down, so the frame starting then is the first after.
+        view.seekTo(showing / 1000, TimeUnit.MILLISECONDS)
     }
 
     /** Where it is, as the view says. */
@@ -276,7 +289,6 @@ internal class AndroidVideoPlayer(
 
     override fun close() {
         closed = true
-        seeker.execute { frameTimes?.close() }
         seeker.shutdown()
         view.setPrepareListener(null)
         view.setEventListener(null)
@@ -323,6 +335,20 @@ internal class FrameTimes(path: String) : AutoCloseable {
         return showing
     }
 
+    /** Every frame's time, in microseconds, in the order they show; empty where there's no video. */
+    fun all(): LongArray {
+        if (!hasVideo) return LongArray(0)
+        extractor.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        val times = ArrayList<Long>()
+        while (true) {
+            val sampleUs = extractor.sampleTime
+            if (sampleUs < 0) break
+            times += sampleUs
+            if (!extractor.advance()) break
+        }
+        return times.toLongArray().apply { sort() }
+    }
+
     override fun close() {
         extractor.release()
     }
@@ -331,4 +357,21 @@ internal class FrameTimes(path: String) : AutoCloseable {
         /** How many frames past the time are read: more than any encoder reorders. */
         const val REORDER_DEPTH = 16
     }
+}
+
+/** The time of the frame showing at [timeUs], in these sorted frame times: the latest at or before it. */
+internal fun LongArray.showingAt(timeUs: Long): Long? {
+    var low = 0
+    var high = size - 1
+    var found: Long? = null
+    while (low <= high) {
+        val middle = (low + high) ushr 1
+        if (this[middle] <= timeUs) {
+            found = this[middle]
+            low = middle + 1
+        } else {
+            high = middle - 1
+        }
+    }
+    return found
 }
