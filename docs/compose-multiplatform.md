@@ -12,6 +12,7 @@ and what each platform is to support.
 - [Cameras and sessions](#cameras-and-sessions)
 - [The viewfinder](#the-viewfinder)
 - [Desktop cameras](#desktop-cameras)
+- [The sample](#the-sample)
 - [The Compose API today](#the-compose-api-today)
 - [Media in and out](#media-in-and-out)
 - [Capability matrix](#capability-matrix)
@@ -360,6 +361,30 @@ The desktop's `CameraProvider`, in `desktopMain` (#612 to #615), runs on the
   #618). A camera another app holds is `InUse` as it opens and `Interrupted` while it streams,
   until it's free again; one that's unplugged is `Disconnected`; a refusal is `PermissionDenied`,
   as `RESTRICTED` where the settings read granted.
+
+
+The sample
+----------
+`samples/multiplatform` is a camera app on the shared API alone (#629): `shared` holds its one
+screen, which `androidApp`, `desktopApp` and the Xcode project in `iosApp` each run.
+
+- **What it does.** It asks for the camera as it starts, as a camera app does, then opens the back
+  camera, else the front one, else any. The camera fills the screen, with a grid of thirds over
+  the frames to switch on, and a picker for the cameras the system lists, by which way each faces.
+  The session's state shows as icons, with no text: a spinner while the camera opens, and for a
+  camera that's paused, failed, refused or missing, an icon and what the user can do about it,
+  such as asking again, opening the system's settings or trying again.
+- **Android.** `gradle :samples:multiplatform:androidApp:installDebug`.
+- **Desktop.** `gradle :samples:multiplatform:desktopApp:run`, on a machine with the
+  [desktop runtime](#desktop-runtime). `-Pcom.xlythe.camera.gstreamer.root=<folder>` names a
+  GStreamer unpacked outside the places an app looks. `gradle :samples:multiplatform:desktopApp:test`
+  runs it offscreen on the machine's own cameras, and with `-Psample.window=true` in a window too.
+  On a machine with no camera it shows that there's none. On macOS, the app's first request
+  shows the system's camera prompt on the terminal's behalf, which a test can't answer, so the
+  tests run there only with `-Psample.macos=true`.
+- **iOS.** Open `samples/multiplatform/iosApp/iosApp.xcodeproj` in Xcode and run it. Its build
+  runs Gradle for the shared framework: the `GRADLE` environment variable, else a wrapper at the
+  repository's root, else the `gradle` on the path.
 
 
 The Compose API today

@@ -2,12 +2,18 @@ package com.xlythe.view.camera;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.ImageFormat;
 import android.media.FakeImage;
+import android.media.Image;
+
+import com.xlythe.view.camera.stream.VideoRecorder;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -100,6 +106,41 @@ public class UprightFramesTest {
         assertEquals(2, UprightFrames.step(641, 480, 640));
         assertEquals(3, UprightFrames.step(1920, 1080, 640));
         assertEquals("no bound", 1, UprightFrames.step(4000, 3000, 0));
+    }
+
+    /**
+     * A frame stream's frame without an image, as the old camera API's below API 23, reads the
+     * same from its planes as one with.
+     */
+    @Test
+    public void aFrameWithoutAnImageReadsAsOneWith() {
+        FakeImage image = FakeImage.yuv420(WIDTH, HEIGHT, 4, 2);
+        FrameStream stream = FrameStream.forLibrary(new VideoRecorder.Canvas() {
+            @Override
+            public void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {}
+
+            @Override
+            public void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {}
+        }, new FrameStream.Params(), frame -> {});
+        Image.Plane[] planes = image.getPlanes();
+        FrameStream.Plane[] copied = new FrameStream.Plane[planes.length];
+        for (int i = 0; i < planes.length; i++) {
+            copied[i] = new FrameStream.Plane(planes[i].getBuffer(), planes[i].getRowStride(),
+                    planes[i].getPixelStride());
+        }
+        FrameStream.Frame withImage = stream.new Frame(image, 90, false);
+        FrameStream.Frame planesOnly = stream.new Frame(WIDTH, HEIGHT, ImageFormat.YUV_420_888,
+                image.getTimestamp(), copied, 90, false);
+
+        assertTrue(withImage.hasImage());
+        assertFalse(planesOnly.hasImage());
+        assertThrows(IllegalStateException.class, planesOnly::getImage);
+        assertEquals(withImage.getTimestamp(), planesOnly.getTimestamp());
+        assertArrayEquals(UprightFrames.toNv21(image, 90), UprightFrames.toNv21(planesOnly, 90));
+        assertTrue(UprightFrames.toBitmap(image, 90, 0)
+                .sameAs(UprightFrames.toBitmap(planesOnly, 0)));
+        assertTrue(UprightFrames.toBitmap(withImage, 0)
+                .sameAs(UprightFrames.toBitmap(planesOnly, 0)));
     }
 
     @Test
