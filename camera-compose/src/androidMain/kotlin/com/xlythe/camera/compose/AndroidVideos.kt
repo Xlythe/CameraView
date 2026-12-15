@@ -3,8 +3,10 @@ package com.xlythe.camera.compose
 import android.content.Context
 import android.graphics.RectF
 import android.media.MediaCodecList
+import android.os.Build
 import android.system.ErrnoException
 import android.system.OsConstants
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Rect
@@ -34,6 +36,7 @@ internal class AndroidVideos(
     override val io: MediaIo,
 ) : VideoPlatform {
     override suspend fun codecs(): Set<VideoCodec> = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return@withContext emptySet()
         val encoders = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { it.isEncoder }
         fun encodes(mimeType: String) = encoders.any { info -> info.supportedTypes.any { it.equals(mimeType, ignoreCase = true) } }
         buildSet {
@@ -43,6 +46,14 @@ internal class AndroidVideos(
     }
 
     override suspend fun export(job: VideoJob, path: String, progress: (Float) -> Unit): MediaOrientation {
+        // camera-view's editor runs media3's Transformer, which needs Android 6.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) throw MediaException(MediaFailure.NotImplemented)
+        return edit(job, path, progress)
+    }
+
+    /** [export], once the editor runs here. */
+    @RequiresApi(Build.VERSION_CODES.M)
+    private suspend fun edit(job: VideoJob, path: String, progress: (Float) -> Unit): MediaOrientation {
         val readable = withContext(Dispatchers.IO) { job.recordings.all { Mp4Info.read(it.path)?.video != null } }
         if (!readable) throw MediaException(MediaFailure.NotImplemented)
         val edits = editorEdits(job)

@@ -26,7 +26,7 @@ public class VideoExporter internal constructor(
     /**
      * The codecs this platform writes edited videos in: H.264 where the system has an encoder
      * for it, which is everywhere but a desktop whose media runtime lacks one, and HEVC where it
-     * has one for that.
+     * has one for that. Android before 6 edits no videos, so it has none.
      */
     public suspend fun codecs(): Set<VideoCodec> = platform.codecs()
 
