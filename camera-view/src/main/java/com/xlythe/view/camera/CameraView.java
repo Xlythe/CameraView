@@ -6923,6 +6923,18 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * Focuses and meters once on a point on this view, as a tap does, for a library that hosts
+     * the view and takes the taps itself. The point may lie beyond the view's edges, where the
+     * host shows more of the frame than the view does; it is placed on the frame all the same.
+     * The answer comes to the {@link FocusListener}, as a tap's does.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    protected final void focusAtForLibrary(float x, float y) {
+        focusAt(x, y);
+    }
+
+    /**
      * Delays every picture and recording by some milliseconds, counting down on screen, as a
      * camera's self-timer does; 0, the default, takes them at once.
      *

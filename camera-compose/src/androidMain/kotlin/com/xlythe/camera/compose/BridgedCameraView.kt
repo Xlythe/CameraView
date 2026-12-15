@@ -3,17 +3,21 @@ package com.xlythe.camera.compose
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.RectF
 import android.location.Location
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ViewGroup
+import androidx.annotation.MainThread
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.viewinterop.AndroidView
@@ -35,7 +39,7 @@ import java.io.File
  * identity, and the backend's transform is shown untouched.
  *
  * It takes no input and draws nothing of its own: gestures, keys and focus belong to the app's
- * own composables over the viewfinder.
+ * own composables over the viewfinder, which focus the camera through [focusOn].
  */
 internal class BridgedCameraView(context: Context) : CameraView(context) {
     /** What the view tells its provider, on the main thread. */
@@ -86,6 +90,12 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
     /** Told on the main thread once a recording's recorder starts taking frames. */
     var recordingStarted: (() -> Unit)? = null
 
+    /** Told whether the camera focused, for the focus [focusOn] asked for. Main thread. */
+    private var focusAnswer: ((Boolean) -> Unit)? = null
+
+    /** Whether the camera took the focus request [focusOn] is making. Main thread. */
+    private var focusTaken = false
+
     init {
         // What shows beside frames the viewfinder fits inside it is the app's.
         setBackgroundColor(Color.TRANSPARENT)
@@ -99,6 +109,17 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
         // Captures take the shape of what the viewfinder shows: the view's, centred, as its
         // default placement crops the frames. place() keeps it to the placement.
         aspectRatio = AspectRatio.VIEW
+        setFocusListener(object : FocusListener {
+            override fun onFocusRequested(area: RectF) {
+                focusTaken = true
+            }
+
+            override fun onFocusCompleted(area: RectF, locked: Boolean) {
+                val answer = focusAnswer
+                focusAnswer = null
+                answer?.invoke(locked)
+            }
+        })
         setOnCameraStateChangedListener(object : OnCameraStateChangedListener {
             override fun onCameraOpened() {
                 // The legacy backend asks for its transform before it sizes the frames.
@@ -163,6 +184,36 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
         }
         if (geometry == mutableGeometry.value) return false
         mutableGeometry.value = geometry
+        return true
+    }
+
+    /**
+     * Focuses and meters at [framePoint] of the frames, as a tap on the view where camera-view
+     * shows that point does, and tells [answer] whether the camera focused there. A focus still
+     * waiting is told false, as the camera drops it for the new one. Returns false, telling
+     * [answer] nothing, where the camera took no focus request: one that only meters, or one
+     * with no frames yet.
+     */
+    @MainThread
+    fun focusOn(framePoint: Offset, answer: (Boolean) -> Unit): Boolean {
+        val geometry = mutableGeometry.value ?: return false
+        // Where camera-view's own placement shows the point, which is where a tap would be. It
+        // may be beyond the view's edges, where the viewfinder shows more than camera-view does.
+        val own = previewTransform(
+            geometry, Size(width.toFloat(), height.toFloat()), ContentScale.Crop,
+            Alignment.Center, LayoutDirection.Ltr) ?: return false
+        val point = own.frameToView(framePoint)
+        focusAnswer?.let {
+            focusAnswer = null
+            it(false)
+        }
+        focusAnswer = answer
+        focusTaken = false
+        focusAtForLibrary(point.x, point.y)
+        if (!focusTaken) {
+            focusAnswer = null
+            return false
+        }
         return true
     }
 
