@@ -18,6 +18,7 @@ and what each platform is to support.
 - [Editing pictures](#editing-pictures)
 - [Frames for analysis](#frames-for-analysis)
 - [Barcodes, text and documents](#barcodes-text-and-documents)
+- [Faces, hands and people](#faces-hands-and-people)
 - [Pictures and recordings](#pictures-and-recordings)
 - [Showing what was captured](#showing-what-was-captured)
 - [Capability matrix](#capability-matrix)
@@ -624,6 +625,75 @@ model from [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast), such
 tests read text when Gradle is given `-Pcameraview.tessdata=<folder>`, and otherwise hold it to
 failing as a missing model does.
 
+Faces, hands and people
+-----------------------
+Three readers, in `commonMain` (#623), find people in the frames `analyzeFrames` hands an analyzer.
+Each takes a frame inside the analyzer call, blocks until the platform's detector is done, and
+returns what it found with the frame's `timestampNanos`, so an overlay can tell how old it is:
+
+- **`FaceDetector`.** `detect(frame)` gives `DetectedFaces`: each `Face` has its bounds and five
+  `FaceLandmark`s, the eyes, the nose and the corners of the mouth. Left and right are the
+  person's own.
+- **`HandDetector(maxHands)`.** `detect(frame)` gives `DetectedHands`: each `Hand` has 21
+  `HandJoint`s, the wrist and four along each finger, and its `HandSide` where the platform tells.
+- **`PersonSegmenter`.** `segment(frame)` gives a `PersonMatte`, a grid over the frame of how sure
+  it is of a person at each cell, from 0 to 1. `confidenceAt(framePoint)` reads the cell under a
+  point.
+
+Points, bounds and the matte are in frame coordinates, as the frame's buffer lies before it's
+turned, so `ViewfinderScope.toView` puts them on the viewfinder and `toFrame` finds the matte's
+cell under a point of it. A reader is `AutoCloseable`: it holds the platform's detector from its
+first frame until it's closed, and closing it during a read ends that read; one that's closed finds
+nothing. One reads one frame at a time.
+
+Each has an `availability`: `Supported`, `Unsupported` where the device can't, or
+`Unavailable(UnavailableReason.ModelMissing)` where the app hasn't added what the platform's
+detector needs. A reader that can't run throws `IllegalStateException` on its first read, saying
+why.
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Faces | ML Kit's face detection, which the app adds (`com.google.mlkit:face-detection`) | Vision's face landmarks | YuNet |
+| Hands | MediaPipe's gesture recognizer, API 24 and up: camera-view's `tasks-vision` and the app's `gesture_recognizer.task` asset | Vision's hand pose | MediaPipe's palm detector and hand landmarks |
+| People | ML Kit's selfie segmenter, which camera-view brings | Vision's person segmentation, fast | PP-HumanSeg |
+| Where it can't run | `Unavailable` without the dependency or asset; hands `Unsupported` before API 24 | `Unsupported` in the simulator, which runs Vision's portrait requests without their models' engine, and where the iOS lacks the request: hands before iOS 14, people before 15 | `Unavailable` without the runtime or the model |
+
+On Android, the detectors are camera-view's own: `SmileDetector`'s ML Kit face detection,
+`PalmDetector`'s gesture recognizer and `SegmentationAnalyzer`'s selfie segmenter, through a reader
+camera-view keeps to its library group. camera-compose takes the app's `Context` from AndroidX
+Startup to open the gesture recognizer's asset.
+
+On iOS, the simulator is told apart when camera-compose is compiled: its iosSimulatorArm64 build
+reports each detector `Unsupported`, and the iosArm64 build a device runs never does for that
+reason.
+
+On the desktop, the detectors are models from [OpenCV's model zoo](https://github.com/opencv/opencv_zoo),
+run by [ONNX Runtime](https://onnxruntime.ai), which the app adds:
+`com.microsoft.onnxruntime:onnxruntime:1.32.0`, one jar with the natives for macOS on Apple
+silicon, Windows on x64 and Linux on x64 and arm64. Elsewhere, as on an Intel Mac or Windows on
+Arm, the detectors are unavailable unless the app brings a runtime built for the machine. The
+models aren't in the library. An app puts them, by their names in the zoo, on its
+classpath under `com/xlythe/camera/compose/models/`, or in a folder the system property
+`com.xlythe.camera.models` names:
+
+| Model | Zoo folder | License |
+|---|---|---|
+| `face_detection_yunet_2023mar.onnx` | `models/face_detection_yunet` | MIT |
+| `palm_detection_mediapipe_2023feb.onnx` | `models/palm_detection_mediapipe` | Apache 2.0 |
+| `handpose_estimation_mediapipe_2023feb.onnx` | `models/handpose_estimation_mediapipe` | Apache 2.0 |
+| `human_segmentation_pphumanseg_2023mar.onnx` | `models/human_segmentation_pphumanseg` | Apache 2.0 |
+
+The portrait contract in `src/portraitContract` holds every platform to the same pictures: three
+faces in a crew, one behind glasses, a waving right hand and a person's outline, each as YUV and
+BGRA frames turned 0, 90, 180 and 270 degrees. It runs in `desktopTest` with the models named by
+`-Pcameraview.models=<folder>`, which CI downloads, and without them, where each detector reports
+its model missing; in the iOS simulator, where each reports `Unsupported`; and on Android devices
+in `androidDeviceTest`. On iOS, `VisionReadingTest` reads what Vision on Apple silicon gave for the
+same pictures.
+
+Anchors, ARCore's and ARKit's, are a session of their own rather than a reader of frames, so they
+come with the AR session (#744).
+
 Pictures and recordings
 -----------------------
 What an app captures with, on `CameraSession`, in `commonMain` (#604):
@@ -829,9 +899,10 @@ nothing to replace an Android-only capability with.
 | Barcodes | Extension | ML Kit | Vision (#622) | Vision (#622) | #622 | #622 |
 | Text recognition | Extension | ML Kit, added by the app | Vision (#622) | Vision (#622) | Windows.Media.Ocr (#622) | #622 |
 | Documents in view | Extension | Yes | Vision (#622) | Vision (#622) | #622 | #622 |
-| Faces and subject tracking | Extension | ML Kit, added by the app | Vision (#623) | Vision (#623) | #623 | #623 |
-| Background replacement and object selection | Extension | ML Kit or MediaPipe, added by the app | Vision (#623) | Vision (#623) | #623 | #623 |
-| AR | Extension | ARCore, added by the app | ARKit (#623) | No | No | No |
+| Faces and hands | Extension | ML Kit and MediaPipe, added by the app | Vision (#623) | ONNX Runtime and OpenCV's models, added by the app (#623) | ONNX Runtime and OpenCV's models, added by the app (#623) | ONNX Runtime and OpenCV's models, added by the app (#623) |
+| People's mattes, for background replacement | Extension | ML Kit | Vision (#623) | ONNX Runtime and OpenCV's models, added by the app (#623) | ONNX Runtime and OpenCV's models, added by the app (#623) | ONNX Runtime and OpenCV's models, added by the app (#623) |
+| Object selection in pictures, camera-view's editing | Extension | ML Kit or MediaPipe, added by the app | #625 | #625 | #625 | #625 |
+| AR | Extension | ARCore, added by the app | ARKit (#744) | No | No | No |
 | Face masks | Extension | Per device | #624 | #624 | #624 | #624 |
 | Photosphere viewing with the gyroscope | Extension | With a gyroscope | #626 | #626 | #626 | #626 |
 | Streaming and remote preview | Extension | `VideoStream` | #628 | #628 | #628 | #628 |

@@ -46,6 +46,10 @@ internal class CameraViewProvider(
     /** The main thread's handler, for calls that come from elsewhere. */
     private val main = Handler(Looper.getMainLooper())
 
+    init {
+        AppContext.remember(context)
+    }
+
     /** The view that does the work. */
     private val view = BridgedCameraView(context).also { it.events = Events() }
 
