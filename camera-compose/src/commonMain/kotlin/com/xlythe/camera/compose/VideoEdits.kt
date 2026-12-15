@@ -35,7 +35,9 @@ public class VideoEdits(
     /**
      * How tall the edited video is, in pixels, its width keeping the proportions; or null for the
      * height the turn and crop leave. Sizes are rounded to even numbers of pixels, which video
-     * encoders need.
+     * encoders need. Where the encoder can't write a size, the video comes out at the nearest
+     * larger size it can, in the same proportions: some phones' encoders write nothing under 128
+     * pixels tall.
      */
     public val height: Int? = null,
     /**
@@ -111,7 +113,7 @@ public class VideoEdits(
         /** The fastest speed: four times the recorded pace. */
         public const val MAX_SPEED: Float = 4f
 
-        /** The shortest a video may be made, in pixels, which every platform's encoders take. */
+        /** The smallest [height] an edit may ask for, in pixels. */
         public const val MIN_HEIGHT: Int = 64
     }
 }

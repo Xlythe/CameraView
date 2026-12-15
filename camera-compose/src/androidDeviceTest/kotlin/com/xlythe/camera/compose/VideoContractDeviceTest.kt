@@ -5,6 +5,12 @@ import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.os.Build
+import androidx.annotation.OptIn
+import androidx.media3.common.ColorInfo
+import androidx.media3.common.Format
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineScope
@@ -48,6 +54,33 @@ internal class AndroidVideoScene(
     override fun report(line: String) {
         println("VideoContract: $line")
         android.util.Log.i("VideoContract", line)
+    }
+
+    /**
+     * Asks media3 for the encoder an export gets, as camera-view's editor does: media3 encodes
+     * landscape and turns the result, and where its encoder can't write a size, writes the nearest
+     * one it can.
+     */
+    @OptIn(UnstableApi::class)
+    override fun writtenSize(width: Int, height: Int): Pair<Int, Int> {
+        val portrait = width < height
+        val format = Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H264)
+            .setWidth(if (portrait) height else width)
+            .setHeight(if (portrait) width else height)
+            .setFrameRate(30f)
+            .setColorInfo(ColorInfo.SDR_BT709_LIMITED)
+            .build()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val encoder = DefaultEncoderFactory.Builder(context).build().createForVideoEncoding(format, null)
+        try {
+            val configured = encoder.configurationFormat
+            val size = if (portrait) configured.height to configured.width else configured.width to configured.height
+            if (size != width to height) report("${encoder.name} writes ${width}x$height as ${size.first}x${size.second}")
+            return size
+        } finally {
+            encoder.release()
+        }
     }
 
     override suspend fun decode(

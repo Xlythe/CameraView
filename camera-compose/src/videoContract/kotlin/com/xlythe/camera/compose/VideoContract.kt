@@ -96,7 +96,13 @@ abstract class VideoContract {
         for ((name, edits) in GEOMETRY) {
             val look = exportAndLook(source, edits.copy(end = 1.seconds), "geometry $name")
             val (width, height) = expectedSize(320, 240, edits)
-            look.assertSize(width, height, name)
+            val (writtenWidth, writtenHeight) = writtenSize(width, height)
+            if (writtenWidth to writtenHeight != width to height) {
+                // The encoder can't write the size, so it gets the nearest larger one in proportion.
+                assertTrue(writtenHeight >= height && writtenWidth >= width, "$name: ${writtenWidth}x$writtenHeight holds ${width}x$height")
+                assertTrue(abs(writtenWidth.toDouble() / writtenHeight - width.toDouble() / height) <= 2.0 / writtenHeight, "$name: ${writtenWidth}x$writtenHeight keeps ${width}x$height's proportions")
+            }
+            look.assertSize(writtenWidth, writtenHeight, name)
             look.assertColours(edits, name)
         }
     }
@@ -655,6 +661,12 @@ internal abstract class VideoScene {
 
     /** Reports a measurement. */
     abstract fun report(line: String)
+
+    /**
+     * The size this platform's encoder writes a [width] by [height] picture at: the same, unless
+     * the encoder can't write that size and the platform writes the nearest it can.
+     */
+    open fun writtenSize(width: Int, height: Int): Pair<Int, Int> = width to height
 
     fun pathOf(name: String): String = (folder.toPath() / name).toString()
 
