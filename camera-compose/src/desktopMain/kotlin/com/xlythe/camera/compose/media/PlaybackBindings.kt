@@ -1,8 +1,10 @@
 package com.xlythe.camera.compose.media
 
+import com.sun.jna.Callback
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import com.sun.jna.Structure
 import com.sun.jna.ptr.IntByReference
 import com.sun.jna.ptr.LongByReference
 import java.lang.reflect.Proxy
@@ -29,6 +31,56 @@ internal interface GstPlaybackLibrary : Library {
 /** The functions of libgstapp-1.0 that playback calls, beyond [GstAppLibrary]'s. */
 internal interface GstAppPlaybackLibrary : Library {
     fun gst_app_sink_try_pull_preroll(sink: Pointer, timeout: Long): Pointer?
+
+    /** Copies [callbacks]; the functions they point to must outlive the appsink's stream. */
+    fun gst_app_sink_set_callbacks(
+        sink: Pointer,
+        callbacks: AppSinkCallbacks,
+        userData: Pointer?,
+        notify: Pointer?,
+    )
+}
+
+/** One of an appsink's callbacks, called on the streaming thread; returns a GstFlowReturn. */
+internal fun interface AppSinkCallback : Callback {
+    fun invoke(sink: Pointer, userData: Pointer?): Int
+}
+
+/**
+ * GstAppSinkCallbacks, as GStreamer 1.24 lays it out: what an appsink calls as data reaches it.
+ * The members playback doesn't use stay null.
+ */
+@Structure.FieldOrder(
+    "eos", "newPreroll", "newSample", "newEvent", "proposeAllocation", "reserved0", "reserved1",
+)
+internal class AppSinkCallbacks : Structure() {
+    /** Called at the end of the stream; unused, as the bus says so. */
+    @JvmField
+    var eos: Pointer? = null
+
+    /** Called once a frame is prerolled: the one a paused pipeline shows. */
+    @JvmField
+    var newPreroll: AppSinkCallback? = null
+
+    /** Called once a frame is rendered: each one a playing pipeline shows. */
+    @JvmField
+    var newSample: AppSinkCallback? = null
+
+    /** Called for a serialized event; unused. */
+    @JvmField
+    var newEvent: Pointer? = null
+
+    /** Called for an allocation query; unused. */
+    @JvmField
+    var proposeAllocation: Pointer? = null
+
+    /** GStreamer's reserved space, which stays null. */
+    @JvmField
+    var reserved0: Pointer? = null
+
+    /** GStreamer's reserved space, which stays null. */
+    @JvmField
+    var reserved1: Pointer? = null
 }
 
 /** The playback bindings for one [MediaRuntime]. */
@@ -89,6 +141,9 @@ internal object PlaybackConstants {
 
     /** GST_SEEK_FLAG_ACCURATE: lands on the exact time, decoding from the key frame before it. */
     const val SEEK_ACCURATE = 2
+
+    /** GST_FLOW_OK: the stream goes on. */
+    const val FLOW_OK = 0
 }
 
 /**
@@ -145,4 +200,33 @@ internal fun MediaRuntime.prerollSample(pipeline: MediaPipeline, name: String, t
     val sample = playback.app.gst_app_sink_try_pull_preroll(pipeline.element(name), timeoutNanos)
         ?: return null
     return MediaSample(this, sample)
+}
+
+/**
+ * Hands each frame the appsink [sink] prerolls on or renders to [frame], on the streaming thread
+ * that brings it, as soon as it's there. The caller holds the callbacks this returns until the
+ * pipeline is closed, as GStreamer keeps only the functions' addresses.
+ *
+ * Pulling frames from another thread instead loses a paused seek's frame now and then: pulling a
+ * sample drops the preroll waiting beside it, so a preroll that comes between a pull of the
+ * preroll and a pull of a sample is never seen. Here each is pulled by the thread that brought
+ * it, before any other can come.
+ */
+internal fun MediaRuntime.handFrames(sink: Pointer, frame: (MediaSample) -> Unit): AppSinkCallbacks {
+    fun hand(sample: Pointer?): Int {
+        try {
+            sample?.let { MediaSample(this, it) }?.use(frame)
+        } catch (e: RuntimeException) {
+            // A frame that couldn't be copied is skipped; the stream goes on.
+        }
+        return PlaybackConstants.FLOW_OK
+    }
+    val callbacks = AppSinkCallbacks().apply {
+        newPreroll = AppSinkCallback { appsink, _ ->
+            hand(playback.app.gst_app_sink_try_pull_preroll(appsink, 0))
+        }
+        newSample = AppSinkCallback { appsink, _ -> hand(app.gst_app_sink_try_pull_sample(appsink, 0)) }
+    }
+    playback.app.gst_app_sink_set_callbacks(sink, callbacks, null, null)
+    return callbacks
 }
