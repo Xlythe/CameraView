@@ -1874,7 +1874,7 @@ public class LegacyCameraModule extends ICameraModule {
             return;
         }
         // Before the recorder is set up, which leaves out sound recorded apart.
-        boolean sound = !prepareRecordingSound(file);
+        boolean sound = !prepareRecordingSound(file) && recordsSound();
         mVideoFile = file;
         mVideoRecorder = new MediaRecorder();
         mRecordingPaused = false;

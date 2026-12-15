@@ -2053,6 +2053,33 @@ public class CameraView extends FrameLayout {
     protected void onCameraFailed(@NonNull CameraError error) {}
 
     /**
+     * Whether a recording started now records sound, as every recording does here unless it is a
+     * time-lapse or slow motion. Asked on the main thread as each recording starts; one that
+     * records no sound has no sound track, and needs neither the microphone nor its permission.
+     *
+     * <p>For camera-compose's Android bridge, whose shared API records a video without sound,
+     * and without the microphone, when an app asks for one: the public recording methods here
+     * require {@link Manifest.permission#RECORD_AUDIO} of their callers.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    protected boolean recordsSound() {
+        return true;
+    }
+
+    /**
+     * Called on the main thread once a recording's recorder starts taking frames, which is when
+     * its video starts: on some backends a moment after {@link #startRecording} returns, once the
+     * camera has been set up to record.
+     *
+     * <p>For camera-compose's Android bridge, whose shared API returns a recording once it
+     * records, and counts the time recorded from then.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    protected void onRecordingStarted() {}
+
+    /**
      * What a capture asked of a camera that is not open is told: that the camera permission is
      * missing, if it is; why the camera failed, if it did; and otherwise that the capture was
      * called off, since the camera is closed or still opening.
@@ -3762,6 +3789,21 @@ public class CameraView extends FrameLayout {
         if (postedToMainThread("startRecording", () -> startRecording(file, listener))) {
             return;
         }
+        requestRecording(file, listener);
+    }
+
+    /**
+     * Records a video into {@code file} as {@link #startRecording(File, OnCaptureResultListener)}
+     * does, without requiring the microphone's permission of its caller.
+     *
+     * <p>For camera-compose's Android bridge, which records sound only where
+     * {@link #recordsSound()} says and checks the permission itself before those, so its library
+     * declares no microphone permission for apps that never record sound.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    protected final void startRecordingForLibrary(
+            @NonNull File file, @NonNull OnCaptureResultListener listener) {
         requestRecording(file, listener);
     }
 

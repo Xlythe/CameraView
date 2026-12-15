@@ -166,8 +166,9 @@ public class CameraSession internal constructor(
      *
      * Pictures are taken one at a time, in the order they're asked for: a second waits for the
      * first. One asked for while a recording runs is taken beside it where
-     * [CameraCapabilities.snapshot] allows. Cancelling the caller gives the picture up and leaves
-     * nothing at [destination].
+     * [CameraCapabilities.snapshot] allows, in the recording's settings, which may leave out the
+     * flash as a burst does. Cancelling the caller gives the picture up and leaves nothing at
+     * [destination].
      *
      * @throws CaptureException where the camera can't take it, as [CameraCapabilities.photo]
      *  says; where it closes or is interrupted first, or a burst is under way; or where it fails.
@@ -196,7 +197,9 @@ public class CameraSession internal constructor(
      * each index, from 0, to the destination [destination] names for it, and emits each once
      * it's written. The burst starts as the flow is collected and ends after [count] pictures,
      * or sooner where the camera stops it; cancelling the collector ends it early, keeping the
-     * pictures already emitted. Each picture is the one [takePicture] would take.
+     * pictures already emitted. Each picture is the one [takePicture] would take, except that
+     * a camera may take a burst without the flash: there, [FlashMode.AUTO] takes each picture
+     * without it, and [FlashMode.ON] fails as [CaptureFailure.Unsupported].
      *
      * The flow fails with [CaptureException] where the camera can't take a burst, as
      * [CameraCapabilities.burst] says; where a recording or another burst is under way; or where

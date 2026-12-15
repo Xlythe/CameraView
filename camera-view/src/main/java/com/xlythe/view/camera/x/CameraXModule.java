@@ -4534,8 +4534,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 return;
             }
         }
-        if (slowMotion == null && timeLapseSpeed <= 1 && !PermissionChecker.hasPermissions(
-                getContext(), Manifest.permission.RECORD_AUDIO)) {
+        if (slowMotion == null && timeLapseSpeed <= 1 && recordsSound()
+                && !PermissionChecker.hasPermissions(
+                        getContext(), Manifest.permission.RECORD_AUDIO)) {
             // Refused, as Camera2's and the old API's recorders refuse it, rather than recorded
             // without the sound it was asked for. A time-lapse or slow motion records no sound,
             // and so goes ahead without the permission.
@@ -4608,7 +4609,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // A time-lapse or a slow-motion recording has no sound, since sound sped up or slowed
             // that far is noise. Nor one whose sound is recorded apart, to be written into the
             // finished movie.
-            if (mTimeLapse == null && slowMotion == null && !ownSound
+            if (mTimeLapse == null && slowMotion == null && !ownSound && recordsSound()
                     && PermissionChecker.hasPermissions(
                             getContext(), Manifest.permission.RECORD_AUDIO)) {
                 pending = pending.withAudioEnabled();
