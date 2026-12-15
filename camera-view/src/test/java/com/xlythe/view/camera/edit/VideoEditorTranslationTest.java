@@ -362,6 +362,10 @@ public class VideoEditorTranslationTest {
         assertEquals(3, beneath.size());
         assertGap(1_500_000, beneath.get(0));
         assertEquals(Uri.fromFile(SECOND), beneath.get(1).mediaItem.localConfiguration.uri);
+        // media3 would play it as long as it reads the recording, which can be longer than the 3 s
+        // it was laid out with, and keep its last picture up past the end.
+        assertEquals("the clip that runs to its end ends where it was laid out", 3_000,
+                beneath.get(1).mediaItem.clippingConfiguration.endPositionMs);
         assertGap(500_000, beneath.get(2));
 
         for (EditedMediaItemSequence sequence : composition.sequences) {
