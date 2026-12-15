@@ -27,8 +27,8 @@ import kotlin.time.Duration.Companion.nanoseconds
 /**
  * A video file played by GStreamer's playbin: its sound to [audioSink], and its frames, turned as
  * the file says and converted to BGRA, into an appsink that hands each over as the clock reaches
- * it, to be drawn by Skia. It opens on a thread of its own, prerolls on its first frame, and then
- * says it's ready; commands that come before then wait for it.
+ * it, or as a paused seek lands, to be drawn by Skia. It opens on a thread of its own, prerolls on
+ * its first frame, and then says it's ready; commands that come before then wait for it.
  */
 internal class DesktopVideoPlayer(
     /** The file. */
@@ -68,6 +68,10 @@ internal class DesktopVideoPlayer(
     @Volatile
     private var watcher: Thread? = null
 
+    /** The appsink's callbacks, which hand its frames to [frames]; held until the pipeline closes. */
+    @Volatile
+    private var callbacks: AppSinkCallbacks? = null
+
     /** Where it last was, or was sent: what [position] reads before playback can say. */
     @Volatile
     private var lastPositionNanos = 0L
@@ -88,8 +92,8 @@ internal class DesktopVideoPlayer(
             withPipeline { _, pipeline -> applyVolume(pipeline) }
         }
 
-    /** The thread that opens the pipeline, then hands its frames to [frames]. Started last. */
-    private val pump = thread(name = "video-frames", isDaemon = true) { run() }
+    /** The thread that opens the pipeline and says it's ready. Started last. */
+    private val pump = thread(name = "video-open", isDaemon = true) { run() }
 
     override fun play() {
         playing = true
@@ -163,7 +167,9 @@ internal class DesktopVideoPlayer(
         if (open != null) {
             if (Thread.currentThread() !== pump) pump.join()
             watcher?.let { if (Thread.currentThread() !== it) it.join() }
+            // Stopped, the pipeline calls back no more.
             open.close()
+            callbacks = null
         }
         frames.close()
     }
@@ -175,9 +181,9 @@ internal class DesktopVideoPlayer(
         block(gst, pipeline)
     }
 
-    /** Opens the pipeline, says it's ready, and then hands frames over until it's closed. */
+    /** Opens the pipeline and says it's ready; the appsink hands its frames over from then on. */
     private fun run() {
-        val opened = try {
+        val ready = try {
             open()
         } catch (e: MediaException) {
             events(VideoEvent.Failed(e.failure))
@@ -187,32 +193,20 @@ internal class DesktopVideoPlayer(
             events(VideoEvent.Failed(MediaFailure.IoError))
             return
         } ?: return
-        val (gst, ready) = opened
         events(ready)
-        while (!closed) {
-            val pipeline = synchronized(lock) { pipeline } ?: return
-            try {
-                // A preroll after a seek while paused, and frames as the clock reaches them.
-                gst.prerollSample(pipeline, DesktopMedia.FRAMES_NAME, 0)?.let(::show)
-                pipeline.appSink(DesktopMedia.FRAMES_NAME).pull(PULL_NANOS)?.let(::show)
-            } catch (e: IllegalStateException) {
-                // Closed while pulling.
-                return
-            }
-        }
     }
 
-    /** Hands [sample]'s frame to the draw, and releases the sample. */
+    /** Hands [sample]'s frame to the draw. */
     private fun show(sample: MediaSample) {
-        sample.use { frames.offer(it.toImage()) }
+        frames.offer(sample.toImage())
     }
 
     /**
      * Builds the pipeline and prerolls it on its first frame, then applies what was asked
-     * meanwhile. Returns the runtime and what to say once the first frame is up, or null where
-     * it was closed first.
+     * meanwhile. Returns what to say once the first frame is up, or null where it was closed
+     * first.
      */
-    private fun open(): Pair<MediaRuntime, VideoEvent.Ready>? {
+    private fun open(): VideoEvent.Ready? {
         if (!File(path).isFile) throw MediaException(MediaFailure.NotFound)
         val gst = try {
             runtime()
@@ -238,9 +232,12 @@ internal class DesktopVideoPlayer(
             }
             val duration = gst.durationNanos(pipeline) ?: 0L
             durationNanos = duration
+            // Each frame after the first, a seek's preroll as much as playback's, from here on.
+            callbacks = gst.handFrames(pipeline.element(DesktopMedia.FRAMES_NAME), ::show)
             synchronized(lock) {
                 if (closed) {
                     pipeline.close()
+                    callbacks = null
                     return null
                 }
                 this.gst = gst
@@ -251,9 +248,10 @@ internal class DesktopVideoPlayer(
                 if (playing) gst.gst.gst_element_set_state(pipeline.checkOpen(), GstConstants.STATE_PLAYING)
             }
             watcher = thread(name = "video-bus", isDaemon = true) { watch(gst, pipeline) }
-            return gst to VideoEvent.Ready(duration.nanoseconds, size)
+            return VideoEvent.Ready(duration.nanoseconds, size)
         } catch (e: Throwable) {
             pipeline.close()
+            callbacks = null
             throw e
         }
     }
@@ -302,7 +300,7 @@ internal class DesktopVideoPlayer(
     }
 
     private companion object {
-        /** How long a pull or a bus read waits before checking whether to stop. */
+        /** How long a bus read waits before checking whether to stop. */
         const val PULL_NANOS = 20_000_000L
 
         /** How long opening may take. */
