@@ -1030,6 +1030,13 @@ public class Camera2Module extends ICameraModule {
     private final Set<String> mStreamBesideRecordingRefused = new HashSet<>();
 
     /**
+     * Whether a stream attached during a recording is to be carried into it once the recording
+     * runs in a session it can be handed on from: one attached as the recorder was still
+     * starting, or as a lens switch was carrying the recording to the other camera. Main thread.
+     */
+    private boolean mStreamAwaitsRecording;
+
+    /**
      * The current capture session. There is one capture session per {@link Session}.
      */
     @Nullable
@@ -2059,7 +2066,7 @@ public class Camera2Module extends ICameraModule {
             // on again rather than started over the file; one that cannot be is ended by the
             // close, with what it has.
             if (refusedRecording.isCarried()) {
-                VideoSession.Carried carried = refusedRecording.handOnRecording();
+                VideoSession.Carried carried = refusedRecording.handOnRecordingToThisCamera();
                 closeSession(refusedRecording);
                 setSession(carried != null
                         ? new VideoSession(this, carried, null /* stream */)
@@ -5911,6 +5918,8 @@ public class Camera2Module extends ICameraModule {
         }
         mIsRecording = false;
         mRecordingPaused = false;
+        // The session after the recording carries the stream.
+        mStreamAwaitsRecording = false;
         expectPreviewTransition();
         setSession(createIdleSession());
     }
@@ -6002,8 +6011,11 @@ public class Camera2Module extends ICameraModule {
 
     /**
      * Carries the stream in every session from here on, starting with one built now. A recording
-     * is left alone: the stream joins the session built when it ends, rather than cutting it
-     * short. A recording started after this carries it.
+     * under way is carried on into a session built with the stream beside it, as a lens switch
+     * carries one to the other camera, so frames asked for during a recording come while it
+     * runs. One that cannot be carried, such as a slow-motion or HDR recording, is left alone,
+     * and the stream joins the session built when it ends. A recording started after this
+     * carries it.
      */
     @MainThread
     @Override
@@ -6011,7 +6023,57 @@ public class Camera2Module extends ICameraModule {
         mStreamProvider = withFramesShared(surfaceProvider);
         if (!isRecording()) {
             setSession(newPictureSession());
+            return;
         }
+        mStreamAwaitsRecording = !carryRecordingToStream();
+    }
+
+    /**
+     * Carries the recording under way on into a session built with the attached stream beside
+     * it, unless its session feeds that stream already.
+     *
+     * @return whether the recording's session feeds the stream, or the one built in its place
+     *     will; false where the recording is not yet running in a session it can be handed on
+     *     from, or cannot be handed on at all
+     */
+    @MainThread
+    private boolean carryRecordingToStream() {
+        VideoRecorder.SurfaceProvider stream = streamBesideRecording();
+        if (stream == null) {
+            // None attached, or a camera that refused one beside a recording, whose stream
+            // joins the session after it.
+            return true;
+        }
+        if (!(mActiveSession instanceof VideoSession)) {
+            return false;
+        }
+        VideoSession recording = (VideoSession) mActiveSession;
+        if (recording.feedsStream(stream)) {
+            return true;
+        }
+        VideoSession.Carried carried = recording.handOnRecordingToThisCamera();
+        if (carried == null) {
+            return false;
+        }
+        setSession(new VideoSession(this, carried, stream));
+        return true;
+    }
+
+    /**
+     * Hears from the recording's session that the recording runs in it, its recorder started or
+     * taken over from the camera before a lens switch: a stream that was waiting for that is
+     * carried into it now. Posted, since the session is in the middle of a callback of its own.
+     */
+    @MainThread
+    void onRecordingRunning(@NonNull VideoSession session) {
+        if (!mStreamAwaitsRecording) {
+            return;
+        }
+        mHandler.post(() -> {
+            if (mStreamAwaitsRecording && mActiveSession == session && isRecording()) {
+                mStreamAwaitsRecording = !carryRecordingToStream();
+            }
+        });
     }
 
     /**
