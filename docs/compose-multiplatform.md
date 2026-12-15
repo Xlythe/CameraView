@@ -15,6 +15,7 @@ and what each platform is to support.
 - [The sample](#the-sample)
 - [The Compose API today](#the-compose-api-today)
 - [Media in and out](#media-in-and-out)
+- [Frames for analysis](#frames-for-analysis)
 - [Capability matrix](#capability-matrix)
 
 
@@ -357,10 +358,11 @@ The desktop's `CameraProvider`, in `desktopMain` (#612 to #615), runs on the
   app hear it. Flatpak's doesn't by default, so the portal is also asked every couple of seconds,
   without a dialog, whether it still says yes. Where it doesn't, the status is `REQUESTABLE`,
   since a refusal and a reset look alike from there, and asking again tells them apart.
-- **Capabilities and failures.** Capture, sound, zoom and exposure are `NotImplemented` (#616 to
-  #618). A camera another app holds is `InUse` as it opens and `Interrupted` while it streams,
-  until it's free again; one that's unplugged is `Disconnected`; a refusal is `PermissionDenied`,
-  as `RESTRICTED` where the settings read granted.
+- **Capabilities and failures.** Pictures and recordings are `Supported`, and sound where there's a
+  microphone (#616, #617; see below). Zoom and exposure are `NotImplemented` (#618). A camera
+  another app holds is `InUse` as it opens and `Interrupted` while it streams, until it's free
+  again; one that's unplugged is `Disconnected`; a refusal is `PermissionDenied`, as `RESTRICTED`
+  where the settings read granted.
 
 
 The sample
@@ -470,6 +472,36 @@ platform adds its encoders and a `MediaLibrary`: MediaStore on Android (#606) an
 the common `FolderLibrary`, given the folders and item names by the desktop target. Until a
 platform has its library, a write to `Library` fails with `NotImplemented`.
 
+
+Frames for analysis
+-------------------
+`CameraSession.analyzeFrames(options) { frame -> ... }` hands an analyzer the open camera's frames,
+in `commonMain` (#621):
+
+- **Newest only.** The analyzer runs on the platform's own thread, one frame at a time. A frame
+  that comes while it's busy is dropped, so a slow analyzer gets the newest frame and holds up
+  neither the camera nor the viewfinder. A frame is valid only during the call: reading its planes
+  after it returns throws.
+- **Layouts.** `FrameFormat.YUV_420` is three planes, Y, U and V, whose U and V may be interleaved
+  (a pixel stride of 2), as phones stream them; `BGRA_8888` is one. `FrameOptions.maxDimension`
+  bounds the longer side. A frame that's already as asked comes as the camera gave it, row padding
+  and all, without a copy. Any other is converted (full-range BT.601) or scaled (nearest neighbour)
+  in common code, into planes without padding.
+- **Placement.** `rotationDegrees` and `mirrored` are the viewfinder's: turned clockwise, then
+  mirrored, the frame shows as the preview does. `timestampNanos` grows from frame to frame on the
+  platform's clock below.
+- **Lifetime.** It runs until it's cancelled, from camera to camera as the session opens them, one
+  analysis to a session at a time. An analyzer that throws ends it with that exception.
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Frames from | camera-view's frame analysis: Camera2, CameraX and the old camera API, read through the frame's planes | An `AVCaptureVideoDataOutput` that discards late frames | The stream's appsink, beside the viewfinder's copy |
+| As the camera gives them | YUV | YUV (`420f`) or BGRA, as asked | BGRA |
+| Timestamp | camera-view's: the sensor's clock on Camera2 and CameraX, and when the frame arrived on the old camera API, on the boot clock | The presentation time, on the host clock | When the stream took the frame, on `System.nanoTime()` |
+| Turn | The display's, as the preview's | The interface orientation's, as the preview's | None |
+
+Exposure and ISO per frame aren't given: the desktop's cameras report none, and camera-view's
+analysis frames carry none.
 
 Pictures and recordings
 -----------------------

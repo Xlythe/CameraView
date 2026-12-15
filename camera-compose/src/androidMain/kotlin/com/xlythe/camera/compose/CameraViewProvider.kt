@@ -53,6 +53,9 @@ internal class CameraViewProvider(
     /** What [view] streams, for a viewfinder to show. */
     private val preview = ViewPreview(view)
 
+    /** [view]'s frames, for analysis. */
+    private val frames = CameraViewFrames(context, view)
+
     /**
      * What each camera has said of itself once open, which camera-view can't say of a camera
      * before then: its lenses, and the format it streams.
@@ -449,6 +452,9 @@ internal class CameraViewProvider(
 
         override val preview: CameraPreview
             get() = this@CameraViewProvider.preview
+
+        override val frames: FrameSource
+            get() = this@CameraViewProvider.frames
 
         override val capture: CameraCapture = CameraViewCapture(
             view,

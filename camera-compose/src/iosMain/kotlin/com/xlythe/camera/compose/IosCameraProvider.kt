@@ -167,7 +167,7 @@ internal class IosCameraProvider(
 
         /** What it streams to a viewfinder, from once it's configured. Read from any thread. */
         @Volatile
-        private var frames: IosCameraPreview? = null
+        private var viewfinderFrames: IosCameraPreview? = null
 
         /**
          * Its frames, from once it's configured. AVFoundation opens a camera without a viewfinder,
@@ -175,7 +175,17 @@ internal class IosCameraProvider(
          * the queue has usually configured anything, and finds nothing or the same frames early.
          */
         override val preview: CameraPreview?
-            get() = frames
+            get() = viewfinderFrames
+
+        /** Whether the camera faces the user, once [start] has found it. */
+        private var front = false
+
+        /** Its frames for analysis, through its session. */
+        private val frameSource =
+            IosFrames(queue, { control?.frameOutput }, { front }, UiInterfaceOrientation)
+
+        override val frames: FrameSource
+            get() = frameSource
 
         /** Its pictures and recordings, from once it's configured. Read from any thread. */
         @Volatile
@@ -193,6 +203,7 @@ internal class IosCameraProvider(
                 fail(CameraFailure.Disconnected)
                 return
             }
+            front = camera.device.position == DevicePosition.FRONT
             val deviceFormat = if (requested == null) {
                 null
             } else {
@@ -218,7 +229,7 @@ internal class IosCameraProvider(
                     capabilities = capabilitiesOf(configuration, camera.mainZoomFactor)
                     val preview = IosCameraPreview(
                         opened.resolution, camera.info.facing, control::previewLayer, main)
-                    frames = preview
+                    viewfinderFrames = preview
                     captures = newCapture(control) { preview.captureView() }
                 }
             }
@@ -294,7 +305,7 @@ internal class IosCameraProvider(
             captures?.close()
             control?.release()
             control = null
-            frames?.release()
+            viewfinderFrames?.release()
         }
 
         private fun cameraPermission(): PermissionStatus = readPermission(Permission.CAMERA)

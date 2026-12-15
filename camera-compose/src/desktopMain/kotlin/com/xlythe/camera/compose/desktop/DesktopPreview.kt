@@ -173,6 +173,9 @@ internal class DesktopPreview(
     /** The frames. */
     val frames: FrameQueue = FrameQueue(),
 ) : CameraPreview {
+    /** The frames for analysis, which the stream hands over beside the preview's. */
+    val analysis = DesktopFrames(mirrored)
+
     /** Written as the stream learns its size. */
     private val mutableGeometry = MutableStateFlow<PreviewGeometry?>(null)
 

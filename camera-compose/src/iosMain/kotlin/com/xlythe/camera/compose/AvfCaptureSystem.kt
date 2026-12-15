@@ -221,6 +221,8 @@ private class AvfCaptureControl(
         return null
     }
 
+    override val frameOutput = AvfFrameOutput(session)
+
     override fun configure(): Configuration = memScoped {
         val error = alloc<ObjCObjectVar<NSError?>>()
         val input = AVCaptureDeviceInput.deviceInputWithDevice(device, error.ptr)
@@ -263,6 +265,7 @@ private class AvfCaptureControl(
 
     override fun release() {
         observers.close()
+        frameOutput.stop()
         photoOutput?.release()
         photoOutput = null
         if (session.isRunning()) session.stopRunning()
