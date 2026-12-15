@@ -325,7 +325,8 @@ class VideoRecorderTest {
                 val file = File(tempDir(), "$encoder.mp4")
                 val black = ByteArray(width * height * 4) { if (it % 4 == 3) -1 else 0 }
                 val white = ByteArray(width * height * 4) { -1 }
-                runtime.pipeline(
+                // VideoToolbox can fail a frame once (#725): as the recorder does, it gets a second go.
+                val encoded = (1..2).firstNotNullOf { attempt -> runtime.pipeline(
                     "appsrc name=in format=time ! videoconvert ! $encoder name=enc ! ${codec.parser} ! " +
                         "mp4mux ! filesink name=file",
                 ).use { pipeline ->
@@ -344,8 +345,15 @@ class VideoRecorderTest {
                         }
                     }
                     source.endOfStream()
-                    assertEquals(PipelineEnd.EndOfStream, pipeline.awaitEnd(30 * NANOS_PER_SECOND))
-                }
+                    val end = pipeline.awaitEnd(30 * NANOS_PER_SECOND)
+                    if (end is PipelineEnd.Failed && attempt == 1) {
+                        println("$encoder failed once, as #725 saw, and goes again: ${end.message}")
+                        null
+                    } else {
+                        end
+                    }
+                } }
+                assertEquals(PipelineEnd.EndOfStream, encoded)
                 val bindings = testBindings(runtime)
                 var firstPlays = -1L
                 var whitePlays = -1L
@@ -472,6 +480,229 @@ class VideoRecorderTest {
             assertEquals(240 to 320, video.width to video.height, "turned upright")
             assertEquals(AudioState.None, result.progress.audio)
             checkMirroredLikeThePreview(target)
+        }
+    }
+
+    @Test
+    fun anEncoderThatFailsPartwayStartsAgainAndTheFileGoesOnInSync() = runBlocking {
+        val markers = Markers()
+        val hub = FrameHub(runtime)
+        val target = File(tempDir(), "failed-once.mp4")
+        val first = EncoderCatalog(runtime).videoChoices(VideoCodec.H264).first().element
+        // The encoder fails on its sixth frame, as VideoToolbox did (#725); its second go works.
+        val faults = EncoderFaults { encoder, attempt -> if (encoder == first && attempt == 0) 6 else null }
+        SyntheticCamera(runtime, hub, pattern = "black", observer = markers::onFrame).use { camera ->
+            val recording = VideoRecorder(runtime, hub, MediaIo(), faults = faults).start(
+                MediaDestination.File(target.path), RecordingRequest(audio = markers.audio()), this)
+            recording.awaitStarted()
+            withTimeout(5_000) { recording.progress.first { it.encoderFailures.isNotEmpty() } }
+            delay(1_500)
+            markers.flash(camera)
+            delay(1_500)
+            recording.stop()
+
+            val result = recording.await()
+
+            val progress = result.progress
+            println("Failed once: ${progress.encoderFailures}")
+            assertEquals(1, progress.encoderFailures.size)
+            assertTrue(progress.encoderFailures.single().startsWith(first), progress.encoderFailures.single())
+            assertEquals(first, result.videoEncoder, "the same encoder went on")
+            assertEquals(VideoCodec.H264, result.videoCodec)
+            val mp4 = Mp4Reader(target)
+            val video = mp4.tracks.single { it.handler == "vide" }
+            assertEquals(listOf("avc1"), video.sampleEntries, "one encoder's stream")
+            val sound = mp4.tracks.single { it.handler == "soun" }
+            checkGoesOn(target, video, progress, label = "$first failed once")
+            checkContinuousSound(sound, video)
+            val error = markers.syncErrorNanos(runtime, target)
+            println("After $first started again: A/V offset ${error / 1000} µs")
+            assertTrue(abs(error) < FRAME_NANOS, "A/V offset after the encoder started again ${error / 1000} µs")
+        }
+    }
+
+    @Test
+    fun anEncoderThatFailsTwiceBeforeAnyVideoGivesWayToTheNextOne() = runBlocking {
+        val choices = EncoderCatalog(runtime).videoChoices(VideoCodec.H264)
+        if (choices.size < 2) {
+            println("Only ${choices.map { it.element }} encodes H.264 here: there's no next encoder to go on")
+            return@runBlocking
+        }
+        val first = choices[0].element
+        val hub = FrameHub(runtime)
+        val target = File(tempDir(), "failed-twice.mp4")
+        // It fails on its first frame both times, before anything is in the file.
+        val faults = EncoderFaults { encoder, _ -> if (encoder == first) 1 else null }
+        SyntheticCamera(runtime, hub, width = 320, height = 240).use {
+            val recording = VideoRecorder(runtime, hub, MediaIo(), faults = faults).start(
+                MediaDestination.File(target.path), RecordingRequest(audio = tone()), this)
+            recording.awaitStarted()
+            delay(2_000)
+            recording.stop()
+
+            val result = recording.await()
+
+            val progress = result.progress
+            println("Failed twice before any video: ${progress.encoderFailures}; went on with ${result.videoEncoder}")
+            assertEquals(2, progress.encoderFailures.size)
+            assertEquals(choices[1].element, result.videoEncoder)
+            assertEquals(VideoCodec.H264, result.videoCodec)
+            val video = Mp4Reader(target).tracks.single { it.handler == "vide" }
+            assertEquals(listOf("avc1"), video.sampleEntries, "one encoder's stream")
+            // The sound starts when the first frame was captured; the video when it took over.
+            checkGoesOn(target, video, progress, label = "$first failed before any video", startsBy = NANOS_PER_SECOND)
+        }
+    }
+
+    @Test
+    fun aCodecWhoseEncodersFailBeforeAnyVideoFallsBackToH264() = runBlocking {
+        val hevc = EncoderCatalog(runtime).videoChoices(VideoCodec.HEVC).filter { it.codec == VideoCodec.HEVC }
+        // Where the machine has no HEVC encoder, one it claims to have won't start, which is a
+        // failure before any video as well.
+        val catalog = if (hevc.isEmpty()) {
+            val claimed = EncoderCatalog(runtime).videoEncoders(VideoCodec.HEVC).first()
+            EncoderCatalog(runtime.platform.os, { it == claimed || runtime.hasElement(it) }, "a test")
+        } else {
+            EncoderCatalog(runtime)
+        }
+        val failing = catalog.videoChoices(VideoCodec.HEVC).filter { it.codec == VideoCodec.HEVC }.map { it.element }
+        if (catalog.video(VideoCodec.HEVC) !is EncoderSupport.Supported) {
+            println("HEVC's parser is missing here: ${catalog.video(VideoCodec.HEVC)}")
+            return@runBlocking
+        }
+        val hub = FrameHub(runtime)
+        val target = File(tempDir(), "fell-back.mp4")
+        val faults = EncoderFaults { encoder, _ -> if (encoder in failing) 1 else null }
+        SyntheticCamera(runtime, hub, width = 320, height = 240).use {
+            val recording = VideoRecorder(runtime, hub, MediaIo(), catalog, faults).start(
+                MediaDestination.File(target.path), RecordingRequest(VideoCodec.HEVC), this)
+            recording.awaitStarted()
+            delay(2_000)
+            recording.stop()
+
+            val result = recording.await()
+
+            val progress = result.progress
+            println("HEVC with ${if (hevc.isEmpty()) "a claimed" else "a failing"} $failing: " +
+                "${progress.encoderFailures}; went on with ${result.videoEncoder}")
+            assertEquals(2 * failing.size, progress.encoderFailures.size)
+            assertEquals(VideoCodec.H264, result.videoCodec)
+            val video = Mp4Reader(target).tracks.single()
+            assertEquals(listOf("avc1"), video.sampleEntries)
+            // Nothing was written before H.264 took over, so the video starts where it did.
+            checkGoesOn(target, video, progress, label = "HEVC fell back to H.264", startsBy = NANOS_PER_SECOND)
+        }
+    }
+
+    @Test
+    fun anEncoderThatFailsTwiceAfterWritingVideoStopsAndKeepsWhatWasRecorded() = runBlocking {
+        // Every H.264 encoder the machine has may go on, but only the one already in the file does.
+        val only = EncoderCatalog(runtime).videoChoices(VideoCodec.H264).first().element
+        val hub = FrameHub(runtime)
+        val target = File(tempDir(), "gave-out.mp4")
+        // Its first go fails a second in; its second, half a second after it starts.
+        val faults = EncoderFaults { encoder, attempt -> if (encoder == only) (if (attempt == 0) 30 else 15) else null }
+        SyntheticCamera(runtime, hub, width = 320, height = 240).use {
+            val recording = VideoRecorder(runtime, hub, MediaIo(), faults = faults).start(
+                MediaDestination.File(target.path), RecordingRequest(audio = tone()), this)
+
+            val result = withTimeout(10_000) { recording.await() }
+
+            val progress = result.progress
+            println("Gave out: ${progress.encoderFailures}, ${progress.recordedNanos / NANOS_PER_MILLI} ms kept")
+            assertTrue(progress.stoppedByEncoder)
+            assertEquals(2, progress.encoderFailures.size)
+            assertEquals(only, result.videoEncoder)
+            val video = Mp4Reader(target).tracks.single { it.handler == "vide" }
+            assertEquals(listOf("avc1"), video.sampleEntries, "one encoder's stream")
+            assertTrue(seconds(video) in 1.0..2.5, "${seconds(video)} s kept")
+            checkGoesOn(target, video, progress, label = "$only gave out")
+        }
+    }
+
+    @Test
+    fun anEncoderThatNeverWorksFailsTheRecordingAndLeavesNothing() = runBlocking {
+        val only = EncoderCatalog(runtime).videoChoices(VideoCodec.H264).first().element
+        val hub = FrameHub(runtime)
+        val folder = tempDir()
+        SyntheticCamera(runtime, hub, width = 320, height = 240).use {
+            val recording = VideoRecorder(
+                runtime, hub, MediaIo(), onlyEncoder(only), EncoderFaults { _, _ -> 1 },
+            ).start(MediaDestination.File(File(folder, "never.mp4").path), RecordingRequest(audio = tone()), this)
+
+            val failure = assertFailsWith<IllegalStateException> { withTimeout(10_000) { recording.await() } }
+
+            println("Never worked: ${failure.message}")
+            assertTrue(failure.message.orEmpty().contains(only), failure.message)
+            assertEquals(emptyList(), folder.list()!!.toList())
+        }
+    }
+
+    /** The machine's catalog, but with [encoder] its only video encoder. */
+    private fun onlyEncoder(encoder: String): EncoderCatalog {
+        val others = VideoCodec.entries.flatMap { EncoderCatalog(runtime).videoEncoders(it) } - encoder
+        return EncoderCatalog(runtime.platform.os, { it !in others && runtime.hasElement(it) }, "a test")
+    }
+
+    /**
+     * Checks a file whose encoder failed and was replaced, or gave out: its video starts playing
+     * by [startsBy], from the first frame recorded unless told otherwise, its timestamps go up,
+     * the only gap is the replacement's, the frames sent to an encoder that failed are all that's
+     * missing, and every frame decodes.
+     */
+    private fun checkGoesOn(
+        file: File,
+        video: Mp4Reader.Track,
+        progress: RecordingProgress,
+        label: String,
+        startsBy: Long = FRAME_NANOS,
+    ) {
+        video.decodeTimes.zipWithNext().forEach { (a, b) -> assertTrue(b > a, "$label: decode times go up") }
+        val presentation = video.presentationNanos.sorted()
+        presentation.zipWithNext().forEach { (a, b) -> assertTrue(b > a, "$label: a presentation time twice") }
+        val longest = presentation.zipWithNext().maxOf { (a, b) -> b - a }
+        val missing = progress.frames - video.samples
+        val (decoded, firstPlays) = decode(file, video)
+        println("$label: ${video.samples} of ${progress.frames} frames in the file, the first playing at " +
+            "${firstPlays / NANOS_PER_MILLI} ms, longest gap ${longest / NANOS_PER_MILLI} ms, " +
+            "${progress.droppedFrames} dropped")
+        assertTrue(
+            firstPlays in 0 until startsBy,
+            "$label: the first frame plays at ${firstPlays / NANOS_PER_MILLI} ms",
+        )
+        assertTrue(longest < 500 * NANOS_PER_MILLI, "$label: a gap of ${longest / NANOS_PER_MILLI} ms")
+        assertTrue(missing in 0..MAX_LOST_FRAMES, "$label: $missing frames sent to an encoder aren't in the file")
+        assertEquals(video.samples, decoded, "$label: every frame decodes")
+    }
+
+    /**
+     * How many video frames [file]'s [video] track decodes to, through FFmpeg's decoders, and when
+     * the first plays.
+     */
+    private fun decode(file: File, video: Mp4Reader.Track): Pair<Int, Long> {
+        // FFmpeg's decoders, which every test machine has, check the file itself; a hardware
+        // decoder decodebin might pick loads its driver into the test.
+        val decoder = when (video.sampleEntries.first()) {
+            "avc1" -> "h264parse ! avdec_h264"
+            else -> "h265parse ! avdec_h265"
+        }
+        runtime.pipeline(
+            "filesrc name=file ! qtdemux ! $decoder ! videoconvert ! video/x-raw,format=GRAY8 ! " +
+                "appsink name=out sync=false",
+        ).use { pipeline ->
+            pipeline.set("file", "location", file.path)
+            assertTrue(pipeline.play())
+            val sink = pipeline.appSink("out")
+            val bindings = testBindings(runtime)
+            var count = 0
+            var firstPlays = -1L
+            while (true) {
+                val sample = sink.pull(5 * NANOS_PER_SECOND) ?: break
+                sample.use { if (firstPlays < 0) firstPlays = runningTime(runtime, bindings, it) }
+                count++
+            }
+            assertEquals(PipelineEnd.EndOfStream, pipeline.awaitEnd(5 * NANOS_PER_SECOND), "decoding ${file.name}")
+            return count to firstPlays
         }
     }
 
@@ -669,5 +900,11 @@ class VideoRecorderTest {
     private companion object {
         /** A frame at the camera's 30 fps. */
         const val FRAME_NANOS = 33_333_333L
+
+        /**
+         * The most frames sent to an encoder that failed and never reaching the file: the one it
+         * failed on, those it held, and those queued before it.
+         */
+        const val MAX_LOST_FRAMES = 12L
     }
 }
