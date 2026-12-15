@@ -171,10 +171,20 @@ jobs:
           db0898ae717b76b075d9bf563af315b29562e11f8df5027a1ef07b02bef6d81c handpose_estimation_mediapipe handpose_estimation_mediapipe_2023feb.onnx
           552d8a984054e59b5d773d24b9b12022b22046ceb2bbc4c9aaeaceb36a9ddf24 human_segmentation_pphumanseg human_segmentation_pphumanseg_2023mar.onnx
           MODELS
+      # Tesseract's fast English model, which the desktop tests read text with: Apache 2.0, from
+      # Tesseract's own repository at a fixed commit, and checked against its hash.
+      - name: Fetch Tesseract's English model for the desktop tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/tessdata"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/tessdata/eng.traineddata" \
+            https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/923915d4ced2a7235221788285785a29c4a42d4a/eng.traineddata
+          echo "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2  $RUNNER_TEMP/tessdata/eng.traineddata" |
+            sha256sum -c -
       - name: Verify the multiplatform module
         run: >-
           gradle --no-daemon --stacktrace
           -Pcameraview.models="$HOME/portrait-models"
+          -Pcameraview.tessdata=${{ runner.temp }}/tessdata
           :camera-compose:lint
           :camera-compose:compileCommonMainKotlinMetadata
           :camera-compose:testAndroidHostTest

@@ -24,7 +24,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -32,6 +34,7 @@ import androidx.compose.ui.test.AndroidComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.runAndroidComposeUiTest
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -50,6 +53,7 @@ import org.mockito.Mockito
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadow.api.Shadow
 import org.robolectric.shadows.ShadowCamera
 import org.robolectric.shadows.ShadowLooper
 import java.util.concurrent.TimeUnit
@@ -159,6 +163,55 @@ class CameraViewBridgeTest {
         } finally {
             ShadowCamera.clearCameraInfo()
         }
+    }
+
+    /**
+     * On the old camera API, a preview size already in the viewfinder's shape shows whole, and
+     * pictures and recordings take the viewfinder's shape as where it crops (#762), rather than
+     * the camera's own.
+     */
+    @Test
+    fun theOldCameraApisFramesInTheViewfindersShapeTakeCapturesInIt() =
+        runAndroidComposeUiTest<ComponentActivity> {
+            CameraView.setDefaultBackend(CameraView.Backend.LEGACY)
+            ShadowCamera.addCameraInfo(0, Camera.CameraInfo().apply {
+                facing = Camera.CameraInfo.CAMERA_FACING_BACK
+                orientation = 90
+            })
+            try {
+                listPreviewSizes(0, 640 to 480)
+                val harness = compose(size = IntSize(480, 640))
+
+                harness.openAndWait("BACK")
+
+                val view = assertNotNull(cameraView())
+                val geometry = assertNotNull(harness.geometry())
+                assertEquals(Resolution(640, 480), geometry.buffer)
+                assertEquals(90, geometry.rotationDegrees)
+                await("captures take the viewfinder's shape") {
+                    view.aspectRatio == CameraView.AspectRatio.VIEW
+                }
+            } finally {
+                ShadowCamera.clearCameraInfo()
+            }
+        }
+
+    /**
+     * Captures take the view's shape wherever what the viewfinder shows fills it, and the
+     * camera's own where frames of another shape fit whole between bars.
+     */
+    @Test
+    fun capturesTakeTheShapeOfWhatTheViewfinderShows() {
+        // The old camera API's frames on a tall phone: the screen's shape, to a pixel or so.
+        val tall = PreviewGeometry(Resolution(2336, 1080), 90, false)
+        val phone = Size(1080f, 2340f)
+        assertEquals(CameraView.AspectRatio.VIEW, shapeOf(tall, phone, ContentScale.Crop))
+        assertEquals(CameraView.AspectRatio.VIEW, shapeOf(tall, phone, ContentScale.Fit))
+        // 4:3 frames in a square viewfinder: cropped to it, or whole between bars.
+        val fourThree = PreviewGeometry(Resolution(640, 480), 90, false)
+        val square = Size(320f, 320f)
+        assertEquals(CameraView.AspectRatio.VIEW, shapeOf(fourThree, square, ContentScale.Crop))
+        assertEquals(CameraView.AspectRatio.AUTO, shapeOf(fourThree, square, ContentScale.Fit))
     }
 
     @Test
@@ -416,6 +469,9 @@ class CameraViewBridgeTest {
         /** Whether a viewfinder shows the session. */
         val shown = mutableStateOf(true)
 
+        /** The first viewfinder's size, in pixels. */
+        val size = mutableStateOf(VIEW)
+
         /** Whether a second viewfinder shows it too, after the first. */
         val second = mutableStateOf(false)
 
@@ -454,9 +510,11 @@ class CameraViewBridgeTest {
         shown: Boolean = true,
         context: Context? = null,
         second: Boolean = false,
+        size: IntSize = VIEW,
     ): Harness {
         val harness = Harness(this)
         harness.shown.value = shown
+        harness.size.value = size
         harness.second.value = second
         setContent {
             CompositionLocalProvider(
@@ -480,7 +538,9 @@ class CameraViewBridgeTest {
         }
         Column {
             if (harness.shown.value) {
-                Viewfinder(session, Modifier.pixels(VIEW), contentScale = harness.contentScale.value)
+                Viewfinder(
+                    session, Modifier.pixels(harness.size.value),
+                    contentScale = harness.contentScale.value)
             }
             if (harness.second.value) Viewfinder(session, Modifier.pixels(VIEW))
         }
@@ -508,6 +568,29 @@ class CameraViewBridgeTest {
         /** Within a hundredth of a pixel, or of a stop. */
         fun assertClose(expected: Float, actual: Float) {
             assertTrue(abs(expected - actual) < 0.01f, "expected $expected, was $actual")
+        }
+
+        /** The shape captures take for [geometry] placed in a viewfinder of [size] by [scale]. */
+        fun shapeOf(
+            geometry: PreviewGeometry,
+            size: Size,
+            scale: ContentScale,
+        ): CameraView.AspectRatio? = captureShape(
+            assertNotNull(
+                previewTransform(geometry, size, scale, Alignment.Center, LayoutDirection.Ltr)))
+
+        /**
+         * Lists the old camera API's preview sizes for camera [id]. Robolectric keeps one set of
+         * parameters for each camera, so camera-view's camera opens with them.
+         */
+        fun listPreviewSizes(id: Int, vararg sizes: Pair<Int, Int>) {
+            val camera = Camera.open(id)
+            val parameters = camera.parameters
+            val shadow = Shadow.extract<ShadowCamera.ShadowParameters>(parameters)
+            shadow.initSupportedPreviewSizes()
+            for ((width, height) in sizes) shadow.addSupportedPreviewSize(width, height)
+            camera.parameters = parameters
+            camera.release()
         }
 
         /** Where [matrix] puts [point]. */

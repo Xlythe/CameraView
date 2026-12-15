@@ -136,6 +136,9 @@ public value class MimeType(
         /** A HEIF picture, as cameras write it. */
         public val HEIC: MimeType = MimeType("image/heic")
 
+        /** A PNG picture, which an edited picture is written as to keep it lossless or transparent. */
+        public val PNG: MimeType = MimeType("image/png")
+
         /** A RAW picture, in Adobe's DNG. */
         public val DNG: MimeType = MimeType("image/x-adobe-dng")
 

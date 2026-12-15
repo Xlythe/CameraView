@@ -33,7 +33,8 @@ import java.nio.ByteBuffer;
  * <p>A picture larger than a tile is cut into a grid of tiles, each encoded as a frame, which
  * the muxer joins into one image, as cameras write them. A small picture whose width or height
  * is odd is cut in two the same way, since the encoders take even sizes only and the grid gives
- * the picture its exact size.</p>
+ * the picture its exact size. A grid's tiles are at least 64 pixels each way, or Android won't
+ * decode it, so a picture under that each way with an odd side can't be written.</p>
  *
  * <p>Public for the picture editor, in a package of its own; not part of the API.</p>
  */
@@ -46,6 +47,13 @@ public final class HeifEncoder {
     /** The largest tile, as cameras and Android's own HEIF writer use. */
     @VisibleForTesting
     static final int TILE = 512;
+
+    /**
+     * The smallest side of a tile in a grid. Android decodes no grid with a tile smaller, on the
+     * API 37 emulator and on a Galaxy S25 alike, though it decodes a lone tile of any size.
+     */
+    @VisibleForTesting
+    static final int MIN_GRID_TILE = 64;
 
     /** The image MIME type AV1 stills are muxed as. */
     private static final String MIMETYPE_IMAGE_AVIF = "image/avif";
@@ -100,23 +108,34 @@ public final class HeifEncoder {
 
     /**
      * How a picture is cut into tiles: one tile when it fits in one and its sides are even, or
-     * else a grid of tiles no larger than {@link #TILE} whose sides are even.
+     * else a grid of tiles no larger than {@link #TILE} whose sides are even and at least
+     * {@link #MIN_GRID_TILE}. The grid crops the tiles to the picture, so a tile can reach past
+     * its right or bottom edge, but every row and column of tiles starts inside it. That leaves
+     * no grid for a picture no larger than {@link #MIN_GRID_TILE} each way with an odd side, so
+     * there is none: null.
      */
     @VisibleForTesting
-    @NonNull
+    @Nullable
     static Grid gridFor(int width, int height) {
         if (width <= TILE && height <= TILE && width % 2 == 0 && height % 2 == 0) {
             return new Grid(width, height, 1, 1);
         }
-        int columns = Math.max(width > TILE ? divideRoundingUp(width, TILE) : 1,
-                width % 2 == 0 || width > TILE ? 1 : 2);
+        int columns = width > TILE ? divideRoundingUp(width, TILE) : 1;
         int rows = height > TILE ? divideRoundingUp(height, TILE) : 1;
         if (columns * rows == 1) {
-            // The width is even, so the height is odd: cut across instead.
-            rows = 2;
+            // An odd side, which only a grid can crop to: it's cut in two where it has room for
+            // two tiles, or else the other side is.
+            boolean oddWidth = width % 2 != 0;
+            if (width > MIN_GRID_TILE && (oddWidth || height <= MIN_GRID_TILE)) {
+                columns = 2;
+            } else if (height > MIN_GRID_TILE) {
+                rows = 2;
+            } else {
+                return null;
+            }
         }
-        int tileWidth = Math.max(2, roundUpToEven(divideRoundingUp(width, columns)));
-        int tileHeight = Math.max(2, roundUpToEven(divideRoundingUp(height, rows)));
+        int tileWidth = Math.max(MIN_GRID_TILE, roundUpToEven(divideRoundingUp(width, columns)));
+        int tileHeight = Math.max(MIN_GRID_TILE, roundUpToEven(divideRoundingUp(height, rows)));
         return new Grid(tileWidth, tileHeight, columns, rows);
     }
 
@@ -407,19 +426,23 @@ public final class HeifEncoder {
     private static void encode(@NonNull Pixels picture, int quality, boolean avif,
             long budgetBytes, @NonNull File output) throws IOException {
         String mime = videoMime(avif);
-        MediaCodecInfo info = findEncoder(mime);
-        if (info == null) {
-            throw new IOException("This device has no " + mime + " encoder");
-        }
         int width = picture.width();
         int height = picture.height();
         Grid grid = gridFor(width, height);
+        if (grid == null) {
+            throw new IOException("A " + width + "x" + height + " picture has an odd side and is too"
+                    + " small for a grid of tiles, so it can't be written as " + (avif ? "an AVIF"
+                    : "a HEIF"));
+        }
+        MediaCodecInfo info = findEncoder(mime, grid.tileWidth, grid.tileHeight);
+        if (info == null) {
+            throw new IOException(findEncoder(mime) == null
+                    ? "This device has no " + mime + " encoder"
+                    : "No " + mime + " encoder takes " + grid.tileWidth + "x" + grid.tileHeight
+                            + " tiles");
+        }
         MediaCodecInfo.CodecCapabilities capabilities = info.getCapabilitiesForType(mime);
         MediaCodecInfo.VideoCapabilities video = capabilities.getVideoCapabilities();
-        if (video != null && !video.isSizeSupported(grid.tileWidth, grid.tileHeight)) {
-            throw new IOException(info.getName() + " cannot encode " + grid.tileWidth + "x"
-                    + grid.tileHeight + " tiles");
-        }
 
         MediaFormat format = MediaFormat.createVideoFormat(mime, grid.tileWidth, grid.tileHeight);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
@@ -579,6 +602,17 @@ public final class HeifEncoder {
     /** An encoder for the MIME type that takes flexible YUV input, or null. */
     @Nullable
     private static MediaCodecInfo findEncoder(@NonNull String mime) {
+        return findEncoder(mime, 0 /* tileWidth */, 0 /* tileHeight */);
+    }
+
+    /**
+     * An encoder for the MIME type that takes flexible YUV input and tiles of a size, or null. A
+     * size of 0 takes any encoder. A hardware encoder can have a smallest size, as Qualcomm's
+     * 96x96 is, so a small picture goes to the software encoder, which takes 2x2 and up.
+     */
+    @VisibleForTesting
+    @Nullable
+    static MediaCodecInfo findEncoder(@NonNull String mime, int tileWidth, int tileHeight) {
         MediaCodecInfo found = null;
         for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS)
                 .getCodecInfos()) {
@@ -586,6 +620,10 @@ public final class HeifEncoder {
                 continue;
             }
             MediaCodecInfo.CodecCapabilities capabilities = info.getCapabilitiesForType(mime);
+            MediaCodecInfo.VideoCapabilities video = capabilities.getVideoCapabilities();
+            if (tileWidth > 0 && video != null && !video.isSizeSupported(tileWidth, tileHeight)) {
+                continue;
+            }
             boolean flexible = false;
             for (int color : capabilities.colorFormats) {
                 flexible |= color

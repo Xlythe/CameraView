@@ -49,6 +49,9 @@ internal class FrameHub(
     /** A reference to the newest frame, which the next one or [clear] lets go of. */
     private var newest: CameraFrame? = null
 
+    /** Whether the camera has closed, after which no frame is kept. Guarded by [lock]. */
+    private var cleared = false
+
     /** What takes every frame: a recording, while it runs. */
     private val consumers = CopyOnWriteArrayList<(CameraFrame) -> Unit>()
 
@@ -71,7 +74,9 @@ internal class FrameHub(
         val frame = CameraFrame(runtime, runtime.retain(sample), captureNanos)
         try {
             val kept = frame.retain()
-            synchronized(lock) { newest.also { newest = kept } }?.close()
+            // The camera closes its captures before its stream, whose frames go on coming for a
+            // moment: one kept then would hold its buffer, and the buffer's pool, for good.
+            synchronized(lock) { if (cleared) kept else newest.also { newest = kept } }?.close()
             consumers.forEach { it(frame) }
         } finally {
             frame.close()
@@ -118,8 +123,14 @@ internal class FrameHub(
         return AutoCloseable { consumers -= consumer }
     }
 
-    /** Lets go of the newest frame, as the camera closes, so nothing captures a camera that's gone. */
+    /**
+     * Lets go of the newest frame, as the camera closes, so nothing captures a camera that's gone,
+     * and keeps none of the frames that still come.
+     */
     fun clear() {
-        synchronized(lock) { newest.also { newest = null } }?.close()
+        synchronized(lock) {
+            cleared = true
+            newest.also { newest = null }
+        }?.close()
     }
 }

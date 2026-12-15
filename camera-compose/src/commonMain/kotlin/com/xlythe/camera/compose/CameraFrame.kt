@@ -30,6 +30,16 @@ public class CameraFrame internal constructor(
      * against the wall clock.
      */
     public val timestampNanos: Long,
+    /**
+     * The clockwise turn a platform gave the sensor's pixels to make this frame's, where it turned
+     * them before handing the frame over, as iOS does while a recording shares the frames.
+     */
+    internal val sensorTurn: Int = 0,
+    /**
+     * Whether a platform mirrored the sensor's pixels, after [sensorTurn], to make this frame's,
+     * so they're a mirror image of the scene.
+     */
+    internal val sensorMirrored: Boolean = false,
 ) {
     /** The planes, until the analyzer call returns. */
     private val heldPlanes: List<FramePlane> = planes
