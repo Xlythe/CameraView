@@ -371,8 +371,8 @@ public class VideoEditor {
                 durationsUs[i] = (long) (Math.max(0, endUs - startMs * 1000) / edits.getSpeed());
                 // A clip that runs to its recording's end lasts as long as media3 reads the
                 // recording, which counts sound past the movie's end, such as an AAC encoder's
-                // padding. Its picture would then stay up past where the clips are laid out, so it
-                // ends where the layout says.
+                // padding. The compositor would then hold its last picture past where the clips
+                // are laid out, so it ends where the layout says.
                 endsMs[i] = endUs / 1000;
             }
             timeline = VideoEditTimeline.of(durationsUs, edits.getCrossfadeMs() * 1000);
@@ -584,8 +584,15 @@ public class VideoEditor {
         return 1f - fractionOfHeight * 2f;
     }
 
-    /** How long a recording lasts, in microseconds, read from the file. */
+    /**
+     * How long a recording lasts, in microseconds, read from the file: by its movie header where
+     * it has one, since the platform's reader counts a sound's samples past where its edit ends.
+     */
     private static long readDurationUs(@NonNull File file) throws IOException {
+        long movieUs = SoundPriming.movieDurationUsOf(file);
+        if (movieUs > 0) {
+            return movieUs;
+        }
         MediaMetadataRetriever retriever = new MediaMetadataRetriever();
         try {
             retriever.setDataSource(file.getAbsolutePath());
