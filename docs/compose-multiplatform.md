@@ -558,12 +558,16 @@ why.
 | Faces | ML Kit's face detection, which the app adds (`com.google.mlkit:face-detection`) | Vision's face landmarks | YuNet |
 | Hands | MediaPipe's gesture recognizer, API 24 and up: camera-view's `tasks-vision` and the app's `gesture_recognizer.task` asset | Vision's hand pose | MediaPipe's palm detector and hand landmarks |
 | People | ML Kit's selfie segmenter, which camera-view brings | Vision's person segmentation, fast | PP-HumanSeg |
-| In the simulator or without the models | Unavailable without the dependency or asset | Each `Unsupported` in the simulator, which runs Vision's portrait requests without their models' engine | Unavailable without the runtime or the model |
+| Where it can't run | `Unavailable` without the dependency or asset; hands `Unsupported` before API 24 | `Unsupported` in the simulator, which runs Vision's portrait requests without their models' engine, and where the iOS lacks the request: hands before iOS 14, people before 15 | `Unavailable` without the runtime or the model |
 
 On Android, the detectors are camera-view's own: `SmileDetector`'s ML Kit face detection,
 `PalmDetector`'s gesture recognizer and `SegmentationAnalyzer`'s selfie segmenter, through a reader
 camera-view keeps to its library group. camera-compose takes the app's `Context` from AndroidX
 Startup to open the gesture recognizer's asset.
+
+On iOS, the simulator is told apart when camera-compose is compiled: its iosSimulatorArm64 build
+reports each detector `Unsupported`, and the iosArm64 build a device runs never does for that
+reason.
 
 On the desktop, the detectors are models from [OpenCV's model zoo](https://github.com/opencv/opencv_zoo),
 run by [ONNX Runtime](https://onnxruntime.ai), which the app adds:

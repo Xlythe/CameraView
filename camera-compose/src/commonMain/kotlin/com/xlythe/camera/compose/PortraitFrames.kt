@@ -252,11 +252,3 @@ internal class PortraitGate<E : PortraitEngine>(
         const val CLOSED = 3
     }
 }
-
-/** What a detector says where its platform's model is missing, for [Capability.Unavailable]. */
-internal fun missingModel(what: String, availability: Capability<Unit>): String =
-    when (availability) {
-        Capability.Unsupported -> "$what can't run on this device"
-        Capability.NotImplemented -> "$what isn't implemented on this platform yet"
-        else -> "$what can't run here: its model is missing"
-    }

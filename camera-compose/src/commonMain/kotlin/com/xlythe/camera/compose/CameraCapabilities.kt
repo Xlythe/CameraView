@@ -138,3 +138,14 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         torch = torch.unavailableFor(reason),
         lensSelection = lensSelection.unavailableFor(reason),
     )
+
+/**
+ * Why [what], a detector, can't read where [availability] isn't [Capability.Supported]: the
+ * message of the [IllegalStateException] its read throws.
+ */
+internal fun cantRunMessage(what: String, availability: Capability<*>): String =
+    when (availability) {
+        Capability.Unsupported -> "$what can't run on this device"
+        Capability.NotImplemented -> "$what isn't implemented on this platform yet"
+        else -> "$what can't run here: its model is missing"
+    }

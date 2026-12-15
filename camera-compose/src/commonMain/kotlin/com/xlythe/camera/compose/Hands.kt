@@ -51,7 +51,7 @@ public class HandDetector(
     public fun detect(frame: CameraFrame): DetectedHands {
         val timestamp = frame.timestampNanos
         return gate.read(DetectedHands(timestamp, emptyList()), {
-            missingModel("Hand detection", availability)
+            cantRunMessage("Hand detection", availability)
         }) { engine ->
             image.read(frame)
             val hands = engine.detect(image).map { found ->
@@ -77,11 +77,12 @@ public class HandDetector(
         /**
          * Whether hands can be found here: [Capability.Supported] where they can;
          * [Capability.Unsupported] where the device can't: on Android before API 24, which
-         * MediaPipe's tasks need, and in the iOS simulator, which runs Vision's hand pose without
-         * its model's engine; or [Capability.Unavailable] for
-         * [UnavailableReason.ModelMissing] where the app hasn't added the detector: on Android,
-         * MediaPipe's vision tasks and its `gesture_recognizer.task` model in the app's assets;
-         * on the desktop, ONNX Runtime and the palm and hand models.
+         * MediaPipe's tasks need; on iOS before 14, which has no hand pose; and in the iOS
+         * simulator, which runs Vision's hand pose without its model's engine; or
+         * [Capability.Unavailable] for [UnavailableReason.ModelMissing] where the app hasn't
+         * added the detector: on Android, MediaPipe's vision tasks and its
+         * `gesture_recognizer.task` model in the app's assets; on the desktop, ONNX Runtime and
+         * the palm and hand models.
          */
         public val availability: Capability<Unit>
             get() = platformHandAvailability()

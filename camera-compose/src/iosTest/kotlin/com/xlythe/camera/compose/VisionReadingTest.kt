@@ -4,6 +4,7 @@ package com.xlythe.camera.compose
 
 import androidx.compose.ui.geometry.Offset
 import kotlinx.cinterop.ExperimentalForeignApi
+import platform.Foundation.NSProcessInfo
 import platform.Vision.VNChiralityRight
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -13,9 +14,10 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * How Vision's results are read, from what Vision gave for the portrait fixtures on Apple
- * silicon, whose Vision runs the same requests and models as an iPhone's: the simulator's
- * Vision runs them without their models' engine, so its results can't stand in.
+ * How a device's build decides to run Vision, and how Vision's results are read, from what
+ * Vision gave for the portrait fixtures on Apple silicon, whose Vision runs the same requests
+ * and models as an iPhone's: the simulator's Vision runs them without their models' engine, so
+ * its results can't stand in.
  */
 class VisionReadingTest {
     /** Each face's landmarks are the person's own sides, and its nose is where it is. */
@@ -65,6 +67,23 @@ class VisionReadingTest {
         assertTrue(hypot(wrist.x - expected.x, wrist.y - expected.y) < 0.08f, "wrist $wrist")
         val expectedTip = PortraitFixturePlaces.WAVE_MIDDLE_TIP
         assertTrue(hypot(tip.x - expectedTip.x, tip.y - expectedTip.y) < 0.08f, "tip $tip")
+    }
+
+    /**
+     * The simulator is told apart when camera-compose is compiled, so a device's build, whose
+     * [inSimulator] is false, reports each request its iOS has as supported.
+     */
+    @Test
+    fun aDevicesBuildRunsEachRequestItsIosHas() {
+        assertEquals(
+            NSProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != null, inSimulator)
+        for (request in listOf(FACE_REQUEST, HAND_REQUEST, MATTE_REQUEST)) {
+            assertEquals(
+                Capability.Supported(Unit), visionAvailability(request, simulator = false), request)
+            assertEquals(Capability.Unsupported, visionAvailability(request, simulator = true))
+        }
+        assertEquals(
+            Capability.Unsupported, visionAvailability("VNNoSuchRequest", simulator = false))
     }
 
     /** A face's landmark regions, as Vision gives them. */

@@ -45,7 +45,7 @@ public class PersonSegmenter : AutoCloseable {
     public fun segment(frame: CameraFrame): PersonMatte {
         val timestamp = frame.timestampNanos
         return gate.read(PersonMatte(timestamp, 0, 0, FloatArray(0)), {
-            missingModel("Person segmentation", availability)
+            cantRunMessage("Person segmentation", availability)
         }) { engine ->
             image.read(frame)
             val found = engine.segment(image)
@@ -63,11 +63,11 @@ public class PersonSegmenter : AutoCloseable {
     public companion object {
         /**
          * Whether people can be told from their background here: [Capability.Supported] where
-         * they can; [Capability.Unsupported] in the iOS simulator, which runs Vision's person
-         * segmentation without its model's engine; or [Capability.Unavailable] for
-         * [UnavailableReason.ModelMissing] where the app hasn't the segmenter: on Android, ML
-         * Kit's selfie segmentation, which camera-view brings; on the desktop, ONNX Runtime and
-         * PP-HumanSeg's model.
+         * they can; [Capability.Unsupported] on iOS before 15, which has no person segmentation,
+         * and in the iOS simulator, which runs it without its model's engine; or
+         * [Capability.Unavailable] for [UnavailableReason.ModelMissing] where the app hasn't the
+         * segmenter: on Android, ML Kit's selfie segmentation, which camera-view brings; on the
+         * desktop, ONNX Runtime and PP-HumanSeg's model.
          */
         public val availability: Capability<Unit>
             get() = platformMatteAvailability()

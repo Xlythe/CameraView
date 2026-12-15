@@ -33,8 +33,8 @@ import platform.CoreVideo.kCVPixelBufferLock_ReadOnly
 import platform.CoreVideo.kCVPixelFormatType_32BGRA
 import platform.CoreVideo.kCVPixelFormatType_OneComponent8
 import platform.CoreFoundation.kCFAllocatorDefault
+import platform.Foundation.NSClassFromString
 import platform.Foundation.NSError
-import platform.Foundation.NSProcessInfo
 import platform.Vision.VNChirality
 import platform.Vision.VNChiralityLeft
 import platform.Vision.VNChiralityRight
@@ -75,31 +75,52 @@ import platform.posix.memcpy
 // iOS's portrait detectors: Vision's, on the device, with nothing for the app to add.
 
 internal actual fun platformFaceEngine(): FaceEngine? =
-    if (inSimulator) null else VisionFaces()
+    if (platformFaceAvailability() is Capability.Supported) VisionFaces() else null
 
-internal actual fun platformFaceAvailability(): Capability<Unit> = visionAvailability
+internal actual fun platformFaceAvailability(): Capability<Unit> =
+    visionAvailability(FACE_REQUEST)
 
 internal actual fun platformHandEngine(maxHands: Int): HandEngine? =
-    if (inSimulator) null else VisionHands(maxHands)
+    if (platformHandAvailability() is Capability.Supported) VisionHands(maxHands) else null
 
-internal actual fun platformHandAvailability(): Capability<Unit> = visionAvailability
+internal actual fun platformHandAvailability(): Capability<Unit> =
+    visionAvailability(HAND_REQUEST)
 
 internal actual fun platformMatteEngine(): MatteEngine? =
-    if (inSimulator) null else VisionMatte()
+    if (platformMatteAvailability() is Capability.Supported) VisionMatte() else null
 
-internal actual fun platformMatteAvailability(): Capability<Unit> = visionAvailability
+internal actual fun platformMatteAvailability(): Capability<Unit> =
+    visionAvailability(MATTE_REQUEST)
+
+/** Vision's face landmark request, in every iOS camera-compose runs on. */
+internal const val FACE_REQUEST = "VNDetectFaceLandmarksRequest"
+
+/** Vision's hand pose request, from iOS 14. */
+internal const val HAND_REQUEST = "VNDetectHumanHandPoseRequest"
+
+/** Vision's person segmentation request, from iOS 15. */
+internal const val MATTE_REQUEST = "VNGeneratePersonSegmentationRequest"
 
 /**
- * Whether Vision's portrait requests run here: on every device, and never in the simulator,
- * which runs them without their models' engine. There, face landmarks come back scattered, hand
- * pose finds no hand, and person segmentation finds no one.
+ * Whether Vision's [request] runs here: on a device whose iOS has it, and never in the
+ * [simulator], which runs portrait requests without their models' engine. There, face landmarks
+ * come back scattered, hand pose finds no hand, and person segmentation finds no one.
  */
-private val visionAvailability: Capability<Unit>
-    get() = if (inSimulator) Capability.Unsupported else Capability.Supported(Unit)
+internal fun visionAvailability(
+    request: String,
+    simulator: Boolean = inSimulator,
+): Capability<Unit> =
+    if (simulator || NSClassFromString(request) == null) {
+        Capability.Unsupported
+    } else {
+        Capability.Supported(Unit)
+    }
 
-/** Whether this runs in the simulator, which names the device it stands in for. */
-private val inSimulator: Boolean =
-    NSProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != null
+/**
+ * Whether this is the simulator's build, decided when it's compiled: true in the
+ * iosSimulatorArm64 klib, false in the iosArm64 one that devices run.
+ */
+internal expect val inSimulator: Boolean
 
 /**
  * The upright picture a Vision request reads: a BGRA pixel buffer, the same bytes as the

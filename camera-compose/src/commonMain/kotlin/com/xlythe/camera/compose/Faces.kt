@@ -45,7 +45,7 @@ public class FaceDetector : AutoCloseable {
     public fun detect(frame: CameraFrame): DetectedFaces {
         val timestamp = frame.timestampNanos
         return gate.read(DetectedFaces(timestamp, emptyList()), {
-            missingModel("Face detection", availability)
+            cantRunMessage("Face detection", availability)
         }) { engine ->
             image.read(frame)
             val faces = engine.detect(image).map { found ->
