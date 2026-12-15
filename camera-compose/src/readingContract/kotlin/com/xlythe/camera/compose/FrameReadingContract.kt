@@ -1,0 +1,257 @@
+package com.xlythe.camera.compose
+
+import androidx.compose.ui.geometry.Offset
+import com.xlythe.camera.compose.ReadingFixtures.ReadingFrame
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.test.fail
+import kotlin.time.TimeSource
+
+/**
+ * What every platform's barcode, text and document detectors find in the same frames: the same
+ * values and shapes, with corners where the fixtures put them in frame coordinates, however the
+ * camera was held, from YUV and BGRA alike. A test per platform runs these with its own
+ * detectors: ZXing and Tesseract on the desktop, Vision in the iOS simulator, ML Kit and
+ * camera-view's finder on an Android device.
+ *
+ * Each test also logs how long the platform's detector took a frame, for the PR's numbers.
+ */
+abstract class FrameReadingContract {
+    /**
+     * Whether this machine has Latin text's model. Where it does, the text is read; where it
+     * doesn't, recognition is held to failing as a missing model makes it.
+     */
+    abstract val latinTextAvailable: Boolean
+
+    /** The platform's name, in the timings logged. */
+    abstract val platform: String
+
+    /** How far a barcode's corner may land from where it is, as a share of the frame. */
+    open val barcodeTolerance: Float = 0.02f
+
+    /** How far a line's corner may land from its ink's, as a share of the frame. */
+    open val textTolerance: Float = 0.03f
+
+    /** How far a document's corner may land from where it is, as a share of the frame. */
+    open val documentTolerance: Float = 0.03f
+
+    @Test
+    fun barcodesAreFoundWhereTheyAreHoweverTheCameraIsHeld() {
+        val scene = ReadingFixtures.barcodes()
+        BarcodeScanner().use { scanner ->
+            for (turn in TURNS) {
+                val frame = ReadingFixtures.frame(scene, turn)
+                val found = scanner.scan(frame.frame)
+                assertBarcodes(found, frame, "turned $turn")
+            }
+            val timed = ReadingFixtures.frame(scene, 90).frame
+            time("barcodes") { scanner.scan(timed) }
+        }
+    }
+
+    @Test
+    fun barcodesAreFoundInBgraAndInAMirroredViewfinder() {
+        val scene = ReadingFixtures.barcodes()
+        BarcodeScanner().use { scanner ->
+            val bgra = ReadingFixtures.frame(scene, 270, format = FrameFormat.BGRA_8888)
+            assertBarcodes(scanner.scan(bgra.frame), bgra, "as BGRA")
+            // A front camera's viewfinder mirrors its frames; the frames, and so the corners in
+            // frame coordinates, aren't.
+            val mirrored = ReadingFixtures.frame(scene, 270, mirrored = true)
+            assertBarcodes(scanner.scan(mirrored.frame), mirrored, "mirrored")
+        }
+    }
+
+    @Test
+    fun onlyTheFormatsAskedForAreFound() {
+        val frame = ReadingFixtures.frame(ReadingFixtures.barcodes(), 90)
+        BarcodeScanner(setOf(BarcodeFormat.QR_CODE)).use { scanner ->
+            assertEquals(listOf(BarcodeFormat.QR_CODE), scanner.scan(frame.frame).map { it.format })
+        }
+        // UPC-A is an EAN-13 starting with 0, which is how it reads where only EAN-13 is asked.
+        BarcodeScanner(setOf(BarcodeFormat.EAN_13)).use { scanner ->
+            val found = scanner.scan(frame.frame)
+            assertEquals(1, found.size, "$found")
+            assertEquals(BarcodeFormat.EAN_13, found[0].format)
+            assertEquals("0036000291452", found[0].value)
+        }
+    }
+
+    @Test
+    fun textIsReadWhereItIsHoweverTheCameraIsHeld() {
+        val scene = ReadingFixtures.text()
+        TextRecognizer(TextScript.LATIN).use { recognizer ->
+            if (!latinTextAvailable) {
+                assertTrue(!TextRecognizer.isAvailable(TextScript.LATIN))
+                assertFailsWith<IllegalStateException> {
+                    recognizer.recognize(ReadingFixtures.frame(scene, 0).frame)
+                }
+                return
+            }
+            assertTrue(TextRecognizer.isAvailable(TextScript.LATIN))
+            for (turn in TURNS) {
+                val frame = ReadingFixtures.frame(scene, turn)
+                assertText(recognizer.recognize(frame.frame), frame, "turned $turn")
+            }
+            val bgra = ReadingFixtures.frame(scene, 90, format = FrameFormat.BGRA_8888)
+            assertText(recognizer.recognize(bgra.frame), bgra, "as BGRA")
+            val timed = ReadingFixtures.frame(scene, 90).frame
+            time("text") { recognizer.recognize(timed) }
+        }
+    }
+
+    @Test
+    fun documentsAreFoundAndToldApartByShape() {
+        DocumentFinder().use { finder ->
+            for ((corners, shape) in listOf(
+                ReadingFixtures.PAGE to DocumentShape.PAGE,
+                ReadingFixtures.CARD to DocumentShape.CARD,
+                ReadingFixtures.RECEIPT to DocumentShape.RECEIPT,
+            )) {
+                val scene = ReadingFixtures.document(corners)
+                for (turn in TURNS) {
+                    val frame = ReadingFixtures.frame(scene, turn)
+                    val found = assertNotNull(finder.find(frame.frame), "$shape turned $turn")
+                    assertEquals(shape, found.shape, "turned $turn: $found")
+                    assertCorners(corners, found.corners, frame, documentTolerance, "$shape $turn")
+                    assertTrue(found.confidence in 0f..1f, "$found")
+                }
+            }
+            val page = ReadingFixtures.frame(ReadingFixtures.document(ReadingFixtures.PAGE), 90)
+            time("documents") { finder.find(page.frame) }
+        }
+    }
+
+    @Test
+    fun nothingIsFoundInAFrameOfNothing() {
+        val frame = ReadingFixtures.frame(ReadingFixtures.Scene(128), 90)
+        BarcodeScanner().use { assertEquals(emptyList(), it.scan(frame.frame)) }
+        DocumentFinder().use { assertNull(it.find(frame.frame)) }
+        if (latinTextAvailable) {
+            TextRecognizer().use { assertEquals(emptyList(), it.recognize(frame.frame).lines) }
+        }
+    }
+
+    @Test
+    fun closingWhileReadingEndsTheReadAndThenFindsNothing() = runTest {
+        val barcodes = ReadingFixtures.frame(ReadingFixtures.barcodes(), 0)
+        val text = ReadingFixtures.frame(ReadingFixtures.text(), 0)
+        repeat(3) {
+            val scanner = BarcodeScanner()
+            val recognizer = TextRecognizer()
+            withContext(Dispatchers.Default) {
+                val scanning = async { scanner.scan(barcodes.frame) }
+                val reading = async {
+                    if (latinTextAvailable) recognizer.recognize(text.frame) else null
+                }
+                // Closed as the reads start, or before, or once they're done: each returns.
+                scanner.close()
+                recognizer.close()
+                scanning.await()
+                reading.await()
+            }
+            assertEquals(emptyList(), scanner.scan(barcodes.frame))
+            assertEquals(emptyList(), recognizer.recognize(text.frame).lines)
+        }
+    }
+
+    /** Checks [found] holds the barcodes' scene's three codes, where they are in [frame]. */
+    private fun assertBarcodes(found: List<Barcode>, frame: ReadingFrame, case: String) {
+        val byFormat = found.associateBy { it.format }
+        assertEquals(
+            setOf(BarcodeFormat.QR_CODE, BarcodeFormat.CODE_128, BarcodeFormat.UPC_A),
+            byFormat.keys, "$case: $found")
+        val qr = byFormat.getValue(BarcodeFormat.QR_CODE)
+        assertEquals("https://github.com/Xlythe/CameraView", qr.value)
+        assertCorners(ReadingFixtures.qrCorners, qr.corners, frame, barcodeTolerance, "$case QR")
+        val code128 = byFormat.getValue(BarcodeFormat.CODE_128)
+        assertEquals("CAMERAVIEW-622", code128.value)
+        assertCorners(
+            ReadingFixtures.code128Corners, code128.corners, frame, barcodeTolerance,
+            "$case Code 128")
+        val upcA = byFormat.getValue(BarcodeFormat.UPC_A)
+        assertEquals("036000291452", upcA.value)
+        assertCorners(
+            ReadingFixtures.upcACorners, upcA.corners, frame, barcodeTolerance, "$case UPC-A")
+    }
+
+    /** Checks [text] holds the text scene's two lines and their words, where they are. */
+    private fun assertText(text: RecognizedText, frame: ReadingFrame, case: String) {
+        assertEquals(
+            ReadingFixtures.TEXT_LINES.map { it.first }, text.lines.map { it.text },
+            "$case: $text")
+        for ((index, line) in text.lines.withIndex()) {
+            assertCorners(
+                ReadingFixtures.lineCorners(index), line.corners, frame, textTolerance,
+                "$case line $index")
+            assertEquals(line.text.split(' '), line.words.map { it.text }, "$case: $line")
+            assertTrue(line.confidence in 0f..1f, "$line")
+            for (word in line.words) {
+                // Each word lies within its line.
+                val bounds = line.bounds
+                val wordBounds = word.bounds
+                assertTrue(
+                    wordBounds.left >= bounds.left - textTolerance &&
+                        wordBounds.right <= bounds.right + textTolerance &&
+                        wordBounds.top >= bounds.top - textTolerance &&
+                        wordBounds.bottom <= bounds.bottom + textTolerance,
+                    "$case: $word outside $line")
+            }
+        }
+        assertEquals(TEXT_JOINED, text.text)
+    }
+
+    /**
+     * Checks [actual], in frame coordinates, is [expected], in the scene's pixels clockwise from
+     * the top left, to within [tolerance] of the frame.
+     */
+    private fun assertCorners(
+        expected: List<Offset>,
+        actual: List<Offset>,
+        frame: ReadingFrame,
+        tolerance: Float,
+        case: String,
+    ) {
+        val wanted = expected.map(frame::toFrame)
+        assertEquals(4, actual.size, "$case: $actual")
+        for (i in 0 until 4) {
+            if (abs(wanted[i].x - actual[i].x) > tolerance ||
+                abs(wanted[i].y - actual[i].y) > tolerance) {
+                fail("$case: corner $i at ${actual[i].shown}, not ${wanted[i].shown}; all " +
+                    "${actual.map { it.shown }}, not ${wanted.map { it.shown }}")
+            }
+        }
+    }
+
+    /** A point to three places, as Offset's own text rounds it to one. */
+    private val Offset.shown: String
+        get() = "(${(x * 1000).roundToInt() / 1000.0}, ${(y * 1000).roundToInt() / 1000.0})"
+
+    /** Logs how long [read] takes a frame, over a few after the first. */
+    private fun time(what: String, read: () -> Unit) {
+        read()
+        val runs = 5
+        val start = TimeSource.Monotonic.markNow()
+        repeat(runs) { read() }
+        val millis = start.elapsedNow().inWholeMicroseconds / runs / 1000.0
+        println("reading-timing platform=$platform detector=$what msPerFrame=$millis")
+    }
+
+    private companion object {
+        /** Each quarter turn a camera's frames come in. */
+        val TURNS = listOf(0, 90, 180, 270)
+
+        /** The text scene's text, as [RecognizedText.text] gives it. */
+        val TEXT_JOINED = ReadingFixtures.TEXT_LINES.joinToString("\n") { it.first }
+    }
+}
