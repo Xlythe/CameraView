@@ -110,6 +110,8 @@ kotlin {
             // What every platform's captures do, which Android's device tests hold each of
             // camera-view's backends to as well: the device tests don't build commonTest.
             kotlin.srcDir('src/captureContract/kotlin')
+            // What every platform's playback does with the same files, on a device too.
+            kotlin.srcDir('src/playbackContract/kotlin')
             // What every platform's picture edits do, which Android's device tests hold
             // camera-view's editor to.
             kotlin.srcDir('src/editContract/kotlin')
@@ -137,6 +139,7 @@ kotlin {
         }
         androidDeviceTest {
             kotlin.srcDir('src/captureContract/kotlin')
+            kotlin.srcDir('src/playbackContract/kotlin')
             kotlin.srcDir('src/editContract/kotlin')
             dependencies {
                 // The instrumentation runner, ActivityScenario and the JUnit4 runner on a device.

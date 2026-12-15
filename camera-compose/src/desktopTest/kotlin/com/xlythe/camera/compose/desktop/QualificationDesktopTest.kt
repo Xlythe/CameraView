@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertTrue
 import kotlin.time.ComparableTimeMark
+import kotlin.time.Duration
 import kotlin.time.TimeSource
 
 /**
@@ -67,7 +68,12 @@ class QualificationDesktopTest {
                         TestPatternDevices.record(os, 2, caps) to pattern(0xffc08030),
                     ),
                 )
-                DesktopCameraProvider(GrantedSystem(os), devices, GstStreamFactory(runtime, devices))
+                // Capturing as the shipped provider captures, without a microphone, so the
+                // patterns record as a camera does.
+                DesktopCameraProvider(
+                    GrantedSystem(os), devices, GstStreamFactory(runtime, devices),
+                    captures = { preview -> DesktopCameraCapture(runtime, preview, { null }) },
+                )
             }
         }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -136,6 +142,11 @@ class QualificationDesktopTest {
             PreviewFrames(session, clock)
 
         override fun collectGarbage() = System.gc()
+
+        override fun stall(duration: Duration) = Thread.sleep(duration.inWholeMilliseconds)
+
+        // The desktop plays no sound as it records.
+        override fun silence() = Unit
 
         override fun resources() = ResourceSample(
             cpuNanos = cpu.nanos(),
