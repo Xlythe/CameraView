@@ -39,8 +39,9 @@ internal interface LookScene : CaptureScene {
  * What a look does on every platform, the same on each: it colours the preview, and every picture
  * and recording looks as the preview does. Each is read as an app would get it: the preview as
  * it's drawn, the files as a viewer or player decodes them. The checks hold whatever the camera
- * sees, a dark room included: one look makes every pixel one colour, one takes all colour out, and
- * one swaps red and blue and lifts the red, which the captures have to agree with the preview on.
+ * sees, a dark room or a moving scene included: one look makes every pixel one colour, one takes
+ * all colour out, and one swaps red and blue over set levels, which the captures have to agree
+ * with the preview on.
  * Each checks the preview, then a picture, then a recording, so a platform that can't record
  * still has the first two checked.
  */
@@ -88,14 +89,14 @@ abstract class LookContract {
     }
 
     /**
-     * A look that swaps red and blue and lifts the red colours the preview and the captures alike:
-     * each capture's colour is the preview's, not the colour the camera saw. The lift keeps red and
-     * blue apart in a dark scene, and checks that a matrix's offsets mean the same everywhere.
+     * A look that swaps red and blue over set levels colours the preview and the captures alike:
+     * each capture's colour is the preview's, not the colour the camera saw. The levels keep red
+     * and blue apart in a dark scene, and check that a matrix's offsets mean the same everywhere.
      */
     @Test
     fun theCapturesMatchThePreviewUnderALook() = withLookCamera {
         assertIs<Capability.Supported<Unit>>(capabilities.look)
-        session.setLook(Look(SWAP_AND_LIFT))
+        session.setLook(Look(SWAPPED))
         stream(SETTLE_MILLIS)
 
         val shown = capture("preview", "swapped").mean()
@@ -169,11 +170,15 @@ abstract class LookContract {
         /** What each test reads, in the order it reads them. */
         val CAPTURES = listOf("preview", "picture", "recording")
 
-        /** Red and blue swapped, and red lifted by 80 levels. */
-        val SWAP_AND_LIFT = ColorMatrix(floatArrayOf(
-            0f, 0f, 1f, 0f, 80f,
-            0f, 1f, 0f, 0f, 0f,
-            1f, 0f, 0f, 0f, 0f,
+        /**
+         * Red and blue swapped at a quarter of their strength, over 80 levels for red, 40 for
+         * green and 10 for blue. A scene that moves between the preview and a capture moves its
+         * colour a quarter as far, and red stays well apart from blue whatever the scene.
+         */
+        val SWAPPED = ColorMatrix(floatArrayOf(
+            0f, 0f, 0.25f, 0f, 80f,
+            0f, 0.25f, 0f, 0f, 40f,
+            0.25f, 0f, 0f, 0f, 10f,
             0f, 0f, 0f, 1f, 0f,
         ))
 
