@@ -18,6 +18,7 @@ import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.VisibleForTesting;
+import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.ICameraModule;
 
@@ -230,11 +231,24 @@ public final class FrameRenderThread {
         @Nullable private final Object mInputKey;
         /** Which frames this output keeps and when they play, or null to keep them all as taken. */
         @Nullable private final TimeLapse mTimeLapse;
+        /**
+         * Whether this output is drawn the camera's frame alone, which nothing the renderer draws
+         * lands in: a copy for something that reads the camera's frames, as analysis does.
+         */
+        private final boolean mPlain;
 
         private Output(@NonNull Surface surface, @NonNull Size size, @NonNull Size frameSize,
                 @NonNull GlMath.ScaleType scaleType, @NonNull TextureTransform transform,
                 boolean encoder, @Nullable Shown shown, boolean hlg, @Nullable Object inputKey,
                 @Nullable TimeLapse timeLapse) {
+            this(surface, size, frameSize, scaleType, transform, encoder, shown, hlg, inputKey,
+                    timeLapse, false);
+        }
+
+        private Output(@NonNull Surface surface, @NonNull Size size, @NonNull Size frameSize,
+                @NonNull GlMath.ScaleType scaleType, @NonNull TextureTransform transform,
+                boolean encoder, @Nullable Shown shown, boolean hlg, @Nullable Object inputKey,
+                @Nullable TimeLapse timeLapse, boolean plain) {
             mSurface = surface;
             mSize = size;
             mFrameSize = frameSize;
@@ -245,6 +259,56 @@ public final class FrameRenderThread {
             mHlg = hlg;
             mInputKey = inputKey;
             mTimeLapse = timeLapse;
+            mPlain = plain;
+        }
+    }
+
+    /** Something frames are copied into by {@link #addCopy}. */
+    public interface FrameCopy {
+        /**
+         * The surface to copy frames of this size into, or null to copy none of them. Asked
+         * before the first frame, and again when the frames' size changes, after which the surface
+         * given before is no longer drawn into.
+         *
+         * @param frameSize the size the camera writes the frames at
+         */
+        @WorkerThread
+        @Nullable
+        Target onFrameSize(@NonNull Size frameSize);
+
+        /**
+         * Nothing more is drawn into a surface this gave, after {@link #removeCopy} or as the
+         * thread stops. Called once on the render thread, or on the caller's where the thread
+         * isn't running.
+         */
+        @AnyThread
+        void onCopyEnded();
+
+        /** A surface frames are copied into, and the size they are copied at, which it holds. */
+        final class Target {
+            /** The surface the frames are drawn into. */
+            @NonNull final Surface surface;
+            /** The size they are drawn at, which fills the surface. */
+            @NonNull final Size size;
+
+            public Target(@NonNull Surface surface, @NonNull Size size) {
+                this.surface = surface;
+                this.size = size;
+            }
+        }
+    }
+
+    /** Where the frames of one input are copied, for {@link #addCopy}. Render thread only. */
+    private static final class Copy {
+        /** The key of the input copied, or null for the camera's main input. */
+        @Nullable private final Object mInputKey;
+        /** The size of the frames last copied, or null before the first. */
+        @Nullable private Size mFrameSize;
+        /** The output frames of that size are drawn into, or null where none was given. */
+        @Nullable private Output mOutput;
+
+        private Copy(@Nullable Object inputKey) {
+            mInputKey = inputKey;
         }
     }
 
@@ -315,6 +379,19 @@ public final class FrameRenderThread {
 
     /** Inputs besides the camera's main one, by key. Read and written on the render thread only. */
     private final Map<Object, Input> mInputs = new LinkedHashMap<>();
+
+    /**
+     * What frames are copied into, by {@link #addCopy}, each with where it is drawn. Read and
+     * written on the render thread only.
+     */
+    private final Map<FrameCopy, Copy> mCopies = new LinkedHashMap<>();
+
+    /**
+     * How a copy samples the camera's texture: the frame as the camera wrote it, without the turn
+     * and mirror it asks a view to apply.
+     */
+    private static final TextureTransform AS_WRITTEN = (surfaceTextureMatrix, into) ->
+            System.arraycopy(GlMath.withoutCameraTransform(surfaceTextureMatrix), 0, into, 0, 16);
 
     /** The transform the camera's SurfaceTexture reported for the frame being drawn. */
     private final float[] mSurfaceTextureMatrix = GlMath.identity();
@@ -1194,6 +1271,46 @@ public final class FrameRenderThread {
     }
 
     /**
+     * Copies every frame of an input into a surface as the camera wrote it - in the sensor's
+     * orientation and unmirrored, as a camera's own reader gets it - with nothing the renderer
+     * draws: for something that reads the frames, as analysis does. The surface is asked for once
+     * the frames' size is known, and again when it changes. A frame the camera streams in HLG is
+     * left out, since it would be copied with the wrong colours.
+     *
+     * @param inputKey the key the input to copy was added under with {@link #addInput}, or null
+     *     for the camera's main input
+     */
+    @AnyThread
+    public void addCopy(@NonNull FrameCopy copy, @Nullable Object inputKey) {
+        post(() -> {
+            Copy replaced = mCopies.remove(copy);
+            if (replaced != null) {
+                releaseOutput(replaced.mOutput);
+            }
+            mCopies.put(copy, new Copy(inputKey));
+        });
+    }
+
+    /**
+     * Stops copying frames into what {@link #addCopy} was given, which is then told through
+     * {@link FrameCopy#onCopyEnded}: at once if the thread isn't running, and otherwise on it, once
+     * nothing more is drawn into its surface.
+     */
+    @AnyThread
+    public void removeCopy(@NonNull FrameCopy copy) {
+        Handler handler = mHandler;
+        if (handler == null || !handler.post(() -> {
+            Copy removed = mCopies.remove(copy);
+            if (removed != null) {
+                releaseOutput(removed.mOutput);
+            }
+            copy.onCopyEnded();
+        })) {
+            copy.onCopyEnded();
+        }
+    }
+
+    /**
      * Adds a camera stream besides the main one, whose frames are drawn only into the outputs
      * added for it.
      *
@@ -1648,6 +1765,7 @@ public final class FrameRenderThread {
                     drawInto(output, input.mTextureName, input.mSize, timestampNanos);
                 }
             }
+            drawCopies(key, input.mTextureName, input.mSize, timestampNanos);
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "Dropped a camera frame", error);
         }
@@ -1664,10 +1782,46 @@ public final class FrameRenderThread {
                 drawInto(output, mTextureName, mInputSize, timestampNanos);
             }
         }
+        drawCopies(null, mTextureName, mInputSize, timestampNanos);
         Still frameStill = mPendingFrameStill;
         if (frameStill != null) {
             mPendingFrameStill = null;
             drawStill(frameStill, timestampNanos, mTextureName, mGeometry);
+        }
+    }
+
+    /**
+     * Copies the frame into every copy of the input it arrived on, asking a copy for a new surface
+     * where the frame's size has changed.
+     *
+     * @param inputKey the key of the input the frame arrived on, or null for the main input
+     * @param inputSize the size that input is written at, or null where nobody has said, in which
+     *     case nothing is copied
+     */
+    private void drawCopies(@Nullable Object inputKey, int textureName, @Nullable Size inputSize,
+            long timestampNanos) {
+        if (inputSize == null) {
+            return;
+        }
+        for (Map.Entry<FrameCopy, Copy> entry : mCopies.entrySet()) {
+            Copy copy = entry.getValue();
+            if (inputKey == null ? copy.mInputKey != null : !inputKey.equals(copy.mInputKey)) {
+                continue;
+            }
+            if (!inputSize.equals(copy.mFrameSize)) {
+                copy.mFrameSize = inputSize;
+                releaseOutput(copy.mOutput);
+                copy.mOutput = null;
+                FrameCopy.Target target = entry.getKey().onFrameSize(inputSize);
+                if (target != null) {
+                    copy.mOutput = new Output(target.surface, target.size, target.size,
+                            GlMath.ScaleType.FILL_CENTER, AS_WRITTEN, false, null, false,
+                            inputKey, null, true);
+                }
+            }
+            if (copy.mOutput != null) {
+                drawInto(copy.mOutput, textureName, inputSize, timestampNanos);
+            }
         }
     }
 
@@ -1700,11 +1854,12 @@ public final class FrameRenderThread {
                 output.mEglSurface = createSurface(egl, output);
                 created = true;
             }
-            // An encoder that falls behind loses frames rather than stalling this thread, which
-            // would stop the preview and leave the camera waiting on its buffers. The frames it
+            // An encoder, or a copy's reader, that falls behind loses frames rather than stalling
+            // this thread, which would stop the preview and leave the camera waiting on its
+            // buffers. The frames it
             // does get keep their own times, so a lost frame is a gap in the recording. Set with
             // the window current in the context that draws into it: the HLG one for an HLG window.
-            if (created && output.mEncoder) {
+            if (created && (output.mEncoder || output.mPlain)) {
                 if (output.mHlg) {
                     egl.makeCurrentHlg(output.mEglSurface);
                 } else {
@@ -1713,6 +1868,10 @@ public final class FrameRenderThread {
                 if (!egl.dropFramesTheReaderHasNotTaken()) {
                     Log.w(TAG, "An encoder that falls behind will hold up the renderer");
                 }
+            }
+            if (output.mPlain) {
+                drawPlain(egl, output, frame, textureName, timestampNanos, presentationNanos);
+                return;
             }
             FrameRenderer renderer = mRenderer;
             if (output.mHlg) {
@@ -1758,6 +1917,25 @@ public final class FrameRenderThread {
             output.mFailed = true;
             releaseOutput(output);
         }
+    }
+
+    /** Draws the camera's frame alone into a copy's output, as {@link #addCopy} describes. */
+    private void drawPlain(@NonNull EglCore egl, @NonNull Output output, @NonNull GlFrame frame,
+            int textureName, long timestampNanos, long presentationNanos) {
+        if (output.mInputKey == null && mHlgFrameTexture != 0) {
+            return;
+        }
+        egl.makeCurrent(output.mEglSurface);
+        output.mTransform.onTextureTransform(mSurfaceTextureMatrix, mTextureMatrix);
+        GLES20.glViewport(0, 0, output.mSize.getWidth(), output.mSize.getHeight());
+        GLES20.glClearColor(0f, 0f, 0f, 1f);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        frame.set(textureName, mTextureMatrix, mSurfaceTextureMatrix, null,
+                output.mSize.getWidth(), output.mSize.getHeight(), timestampNanos,
+                GlMath.viewport(output.mScaleType, output.mFrameSize, output.mSize));
+        frame.drawCameraFrame();
+        egl.setPresentationTime(output.mEglSurface, presentationNanos);
+        egl.swapBuffers(output.mEglSurface);
     }
 
     /**
@@ -2034,6 +2212,11 @@ public final class FrameRenderThread {
             releaseOutput(output);
         }
         mOutputs.clear();
+        for (Map.Entry<FrameCopy, Copy> copy : mCopies.entrySet()) {
+            releaseOutput(copy.getValue().mOutput);
+            copy.getKey().onCopyEnded();
+        }
+        mCopies.clear();
         for (Input input : mInputs.values()) {
             releaseInput(input);
         }

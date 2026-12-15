@@ -236,6 +236,8 @@ internal class FrameReshaper(
         rotationDegrees: Int,
         mirrored: Boolean,
         timestampNanos: Long,
+        sensorTurn: Int = 0,
+        sensorMirrored: Boolean = false,
     ): CameraFrame {
         val (targetWidth, targetHeight) = FramePixels.fitted(width, height, options.maxDimension)
         val planes = when (options.format) {
@@ -263,6 +265,6 @@ internal class FrameReshaper(
         }
         return CameraFrame(
             targetWidth, targetHeight, options.format, planes, rotationDegrees, mirrored,
-            timestampNanos)
+            timestampNanos, sensorTurn, sensorMirrored)
     }
 }

@@ -141,10 +141,14 @@ internal class IosFrames(
             } else {
                 iosTurnedFrameTurn(orientation.value, turnedTo, mirrored)
             }
-            withCameraFrame(pixels, turn, mirror, timestampNanos, reshaper, { index, size ->
-                if (copies[index].size < size) copies[index] = ByteArray(size)
-                copies[index]
-            }) { sink.onFrame(it) }
+            // How a recording turned and mirrored the sensor's pixels, which detectors undo.
+            val sensorTurn = turnedTo?.let { iosFrameTurn(it.videoOrientation, mirrored) } ?: 0
+            val sensorMirrored = turnedTo?.mirrored ?: false
+            withCameraFrame(
+                pixels, turn, mirror, timestampNanos, reshaper, { index, size ->
+                    if (copies[index].size < size) copies[index] = ByteArray(size)
+                    copies[index]
+                }, sensorTurn, sensorMirrored) { sink.onFrame(it) }
         }
     }
 }
@@ -202,6 +206,8 @@ internal const val INTERFACE_LANDSCAPE_HOME_LEFT = 4L
  * Hands [block] [pixels] as a frame turned by [rotationDegrees] and [mirrored], taken at
  * [timestampNanos]: its own planes, locked for reading while [block] runs, where it's as
  * [reshaper] asks, or else converted through arrays [copyArray] lends, by plane and size.
+ * [sensorTurn] and [sensorMirrored] say how the pixels were made from the sensor's, where a
+ * recording turned them first.
  */
 internal fun withCameraFrame(
     pixels: CVPixelBufferRef,
@@ -210,6 +216,8 @@ internal fun withCameraFrame(
     timestampNanos: Long,
     reshaper: FrameReshaper,
     copyArray: (index: Int, size: Int) -> ByteArray,
+    sensorTurn: Int = 0,
+    sensorMirrored: Boolean = false,
     block: (CameraFrame) -> Unit,
 ) {
     CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly)
@@ -221,11 +229,11 @@ internal fun withCameraFrame(
             CameraFrame(
                 width, height, format,
                 planes.map { FramePlane(it.rowStride, it.pixelStride, it) },
-                rotationDegrees, mirrored, timestampNanos)
+                rotationDegrees, mirrored, timestampNanos, sensorTurn, sensorMirrored)
         } else {
             reshaper.reshape(
                 format, planes.map { it.copied(copyArray) }, width, height, rotationDegrees,
-                mirrored, timestampNanos)
+                mirrored, timestampNanos, sensorTurn, sensorMirrored)
         }
         block(frame)
     } finally {
