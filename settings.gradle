@@ -2,6 +2,10 @@ plugins {
     id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
 }
 include ':app', ':app-compose', ':app-wear', ':camera-compose', ':camera-view', ':compat-fixture'
+// The multiplatform sample: one shared screen and an app for each platform. Its iOS app is the
+// Xcode project in samples/multiplatform/iosApp, which builds the shared framework through Gradle.
+include ':samples:multiplatform:shared', ':samples:multiplatform:androidApp',
+    ':samples:multiplatform:desktopApp'
 
 // The JPEG XL add-on builds libjxl with the NDK, so it is included only when asked for, with
 // -Pcameraview.jxl=true. Every other build, on any machine with or without an NDK, is as before.

@@ -1,0 +1,30 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.3.21'
+}
+
+android {
+    namespace = 'com.xlythe.sample.multiplatform'
+    compileSdk 37
+
+    defaultConfig {
+        applicationId 'com.xlythe.sample.multiplatform'
+        minSdk 24
+        targetSdk 37
+        versionCode 1
+        versionName '1.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildFeatures {
+        compose = true
+    }
+}
+
+dependencies {
+    implementation project(':samples:multiplatform:shared')
+    // The activity that hosts the shared screen.
+    implementation 'androidx.activity:activity-compose:1.13.0'
+}
