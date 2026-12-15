@@ -65,6 +65,20 @@ final enum class com.xlythe.camera.compose/DocumentShape : kotlin/Enum<com.xlyth
     final fun values(): kotlin/Array<com.xlythe.camera.compose/DocumentShape> // com.xlythe.camera.compose/DocumentShape.values|values#static(){}[0]
 }
 
+final enum class com.xlythe.camera.compose/FaceLandmark : kotlin/Enum<com.xlythe.camera.compose/FaceLandmark> { // com.xlythe.camera.compose/FaceLandmark|null[0]
+    enum entry LEFT_EYE // com.xlythe.camera.compose/FaceLandmark.LEFT_EYE|null[0]
+    enum entry MOUTH_LEFT // com.xlythe.camera.compose/FaceLandmark.MOUTH_LEFT|null[0]
+    enum entry MOUTH_RIGHT // com.xlythe.camera.compose/FaceLandmark.MOUTH_RIGHT|null[0]
+    enum entry NOSE // com.xlythe.camera.compose/FaceLandmark.NOSE|null[0]
+    enum entry RIGHT_EYE // com.xlythe.camera.compose/FaceLandmark.RIGHT_EYE|null[0]
+
+    final val entries // com.xlythe.camera.compose/FaceLandmark.entries|#static{}entries[0]
+        final fun <get-entries>(): kotlin.enums/EnumEntries<com.xlythe.camera.compose/FaceLandmark> // com.xlythe.camera.compose/FaceLandmark.entries.<get-entries>|<get-entries>#static(){}[0]
+
+    final fun valueOf(kotlin/String): com.xlythe.camera.compose/FaceLandmark // com.xlythe.camera.compose/FaceLandmark.valueOf|valueOf#static(kotlin.String){}[0]
+    final fun values(): kotlin/Array<com.xlythe.camera.compose/FaceLandmark> // com.xlythe.camera.compose/FaceLandmark.values|values#static(){}[0]
+}
+
 final enum class com.xlythe.camera.compose/FlashMode : kotlin/Enum<com.xlythe.camera.compose/FlashMode> { // com.xlythe.camera.compose/FlashMode|null[0]
     enum entry AUTO // com.xlythe.camera.compose/FlashMode.AUTO|null[0]
     enum entry OFF // com.xlythe.camera.compose/FlashMode.OFF|null[0]
@@ -86,6 +100,47 @@ final enum class com.xlythe.camera.compose/FrameFormat : kotlin/Enum<com.xlythe.
 
     final fun valueOf(kotlin/String): com.xlythe.camera.compose/FrameFormat // com.xlythe.camera.compose/FrameFormat.valueOf|valueOf#static(kotlin.String){}[0]
     final fun values(): kotlin/Array<com.xlythe.camera.compose/FrameFormat> // com.xlythe.camera.compose/FrameFormat.values|values#static(){}[0]
+}
+
+final enum class com.xlythe.camera.compose/HandJoint : kotlin/Enum<com.xlythe.camera.compose/HandJoint> { // com.xlythe.camera.compose/HandJoint|null[0]
+    enum entry INDEX_END_JOINT // com.xlythe.camera.compose/HandJoint.INDEX_END_JOINT|null[0]
+    enum entry INDEX_KNUCKLE // com.xlythe.camera.compose/HandJoint.INDEX_KNUCKLE|null[0]
+    enum entry INDEX_MIDDLE_JOINT // com.xlythe.camera.compose/HandJoint.INDEX_MIDDLE_JOINT|null[0]
+    enum entry INDEX_TIP // com.xlythe.camera.compose/HandJoint.INDEX_TIP|null[0]
+    enum entry LITTLE_END_JOINT // com.xlythe.camera.compose/HandJoint.LITTLE_END_JOINT|null[0]
+    enum entry LITTLE_KNUCKLE // com.xlythe.camera.compose/HandJoint.LITTLE_KNUCKLE|null[0]
+    enum entry LITTLE_MIDDLE_JOINT // com.xlythe.camera.compose/HandJoint.LITTLE_MIDDLE_JOINT|null[0]
+    enum entry LITTLE_TIP // com.xlythe.camera.compose/HandJoint.LITTLE_TIP|null[0]
+    enum entry MIDDLE_END_JOINT // com.xlythe.camera.compose/HandJoint.MIDDLE_END_JOINT|null[0]
+    enum entry MIDDLE_KNUCKLE // com.xlythe.camera.compose/HandJoint.MIDDLE_KNUCKLE|null[0]
+    enum entry MIDDLE_MIDDLE_JOINT // com.xlythe.camera.compose/HandJoint.MIDDLE_MIDDLE_JOINT|null[0]
+    enum entry MIDDLE_TIP // com.xlythe.camera.compose/HandJoint.MIDDLE_TIP|null[0]
+    enum entry RING_END_JOINT // com.xlythe.camera.compose/HandJoint.RING_END_JOINT|null[0]
+    enum entry RING_KNUCKLE // com.xlythe.camera.compose/HandJoint.RING_KNUCKLE|null[0]
+    enum entry RING_MIDDLE_JOINT // com.xlythe.camera.compose/HandJoint.RING_MIDDLE_JOINT|null[0]
+    enum entry RING_TIP // com.xlythe.camera.compose/HandJoint.RING_TIP|null[0]
+    enum entry THUMB_BASE // com.xlythe.camera.compose/HandJoint.THUMB_BASE|null[0]
+    enum entry THUMB_JOINT // com.xlythe.camera.compose/HandJoint.THUMB_JOINT|null[0]
+    enum entry THUMB_KNUCKLE // com.xlythe.camera.compose/HandJoint.THUMB_KNUCKLE|null[0]
+    enum entry THUMB_TIP // com.xlythe.camera.compose/HandJoint.THUMB_TIP|null[0]
+    enum entry WRIST // com.xlythe.camera.compose/HandJoint.WRIST|null[0]
+
+    final val entries // com.xlythe.camera.compose/HandJoint.entries|#static{}entries[0]
+        final fun <get-entries>(): kotlin.enums/EnumEntries<com.xlythe.camera.compose/HandJoint> // com.xlythe.camera.compose/HandJoint.entries.<get-entries>|<get-entries>#static(){}[0]
+
+    final fun valueOf(kotlin/String): com.xlythe.camera.compose/HandJoint // com.xlythe.camera.compose/HandJoint.valueOf|valueOf#static(kotlin.String){}[0]
+    final fun values(): kotlin/Array<com.xlythe.camera.compose/HandJoint> // com.xlythe.camera.compose/HandJoint.values|values#static(){}[0]
+}
+
+final enum class com.xlythe.camera.compose/HandSide : kotlin/Enum<com.xlythe.camera.compose/HandSide> { // com.xlythe.camera.compose/HandSide|null[0]
+    enum entry LEFT // com.xlythe.camera.compose/HandSide.LEFT|null[0]
+    enum entry RIGHT // com.xlythe.camera.compose/HandSide.RIGHT|null[0]
+
+    final val entries // com.xlythe.camera.compose/HandSide.entries|#static{}entries[0]
+        final fun <get-entries>(): kotlin.enums/EnumEntries<com.xlythe.camera.compose/HandSide> // com.xlythe.camera.compose/HandSide.entries.<get-entries>|<get-entries>#static(){}[0]
+
+    final fun valueOf(kotlin/String): com.xlythe.camera.compose/HandSide // com.xlythe.camera.compose/HandSide.valueOf|valueOf#static(kotlin.String){}[0]
+    final fun values(): kotlin/Array<com.xlythe.camera.compose/HandSide> // com.xlythe.camera.compose/HandSide.values|values#static(){}[0]
 }
 
 final enum class com.xlythe.camera.compose/InterruptionReason : kotlin/Enum<com.xlythe.camera.compose/InterruptionReason> { // com.xlythe.camera.compose/InterruptionReason|null[0]
@@ -819,6 +874,24 @@ final class com.xlythe.camera.compose/ControlException : kotlin/Exception { // c
         final fun <get-failure>(): com.xlythe.camera.compose/ControlFailure // com.xlythe.camera.compose/ControlException.failure.<get-failure>|<get-failure>(){}[0]
 }
 
+final class com.xlythe.camera.compose/DetectedFaces { // com.xlythe.camera.compose/DetectedFaces|null[0]
+    final val faces // com.xlythe.camera.compose/DetectedFaces.faces|{}faces[0]
+        final fun <get-faces>(): kotlin.collections/List<com.xlythe.camera.compose/Face> // com.xlythe.camera.compose/DetectedFaces.faces.<get-faces>|<get-faces>(){}[0]
+    final val timestampNanos // com.xlythe.camera.compose/DetectedFaces.timestampNanos|{}timestampNanos[0]
+        final fun <get-timestampNanos>(): kotlin/Long // com.xlythe.camera.compose/DetectedFaces.timestampNanos.<get-timestampNanos>|<get-timestampNanos>(){}[0]
+
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/DetectedFaces.toString|toString(){}[0]
+}
+
+final class com.xlythe.camera.compose/DetectedHands { // com.xlythe.camera.compose/DetectedHands|null[0]
+    final val hands // com.xlythe.camera.compose/DetectedHands.hands|{}hands[0]
+        final fun <get-hands>(): kotlin.collections/List<com.xlythe.camera.compose/Hand> // com.xlythe.camera.compose/DetectedHands.hands.<get-hands>|<get-hands>(){}[0]
+    final val timestampNanos // com.xlythe.camera.compose/DetectedHands.timestampNanos|{}timestampNanos[0]
+        final fun <get-timestampNanos>(): kotlin/Long // com.xlythe.camera.compose/DetectedHands.timestampNanos.<get-timestampNanos>|<get-timestampNanos>(){}[0]
+
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/DetectedHands.toString|toString(){}[0]
+}
+
 final class com.xlythe.camera.compose/Document { // com.xlythe.camera.compose/Document|null[0]
     final val bounds // com.xlythe.camera.compose/Document.bounds|{}bounds[0]
         final fun <get-bounds>(): androidx.compose.ui.geometry/Rect // com.xlythe.camera.compose/Document.bounds.<get-bounds>|<get-bounds>(){}[0]
@@ -844,6 +917,28 @@ final class com.xlythe.camera.compose/DocumentFinder : kotlin/AutoCloseable { //
     final object Companion { // com.xlythe.camera.compose/DocumentFinder.Companion|null[0]
         final val availability // com.xlythe.camera.compose/DocumentFinder.Companion.availability|{}availability[0]
             final fun <get-availability>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/DocumentFinder.Companion.availability.<get-availability>|<get-availability>(){}[0]
+    }
+}
+
+final class com.xlythe.camera.compose/Face { // com.xlythe.camera.compose/Face|null[0]
+    final val bounds // com.xlythe.camera.compose/Face.bounds|{}bounds[0]
+        final fun <get-bounds>(): androidx.compose.ui.geometry/Rect // com.xlythe.camera.compose/Face.bounds.<get-bounds>|<get-bounds>(){}[0]
+    final val landmarks // com.xlythe.camera.compose/Face.landmarks|{}landmarks[0]
+        final fun <get-landmarks>(): kotlin.collections/Map<com.xlythe.camera.compose/FaceLandmark, androidx.compose.ui.geometry/Offset> // com.xlythe.camera.compose/Face.landmarks.<get-landmarks>|<get-landmarks>(){}[0]
+
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/Face.toString|toString(){}[0]
+}
+
+final class com.xlythe.camera.compose/FaceDetector : kotlin/AutoCloseable { // com.xlythe.camera.compose/FaceDetector|null[0]
+    constructor <init>() // com.xlythe.camera.compose/FaceDetector.<init>|<init>(){}[0]
+
+    final fun close() // com.xlythe.camera.compose/FaceDetector.close|close(){}[0]
+    final fun detect(com.xlythe.camera.compose/CameraFrame): com.xlythe.camera.compose/DetectedFaces // com.xlythe.camera.compose/FaceDetector.detect|detect(com.xlythe.camera.compose.CameraFrame){}[0]
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/FaceDetector.toString|toString(){}[0]
+
+    final object Companion { // com.xlythe.camera.compose/FaceDetector.Companion|null[0]
+        final val availability // com.xlythe.camera.compose/FaceDetector.Companion.availability|{}availability[0]
+            final fun <get-availability>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/FaceDetector.Companion.availability.<get-availability>|<get-availability>(){}[0]
     }
 }
 
@@ -894,6 +989,31 @@ final class com.xlythe.camera.compose/GeoLocation { // com.xlythe.camera.compose
     final fun toString(): kotlin/String // com.xlythe.camera.compose/GeoLocation.toString|toString(){}[0]
 }
 
+final class com.xlythe.camera.compose/Hand { // com.xlythe.camera.compose/Hand|null[0]
+    final val joints // com.xlythe.camera.compose/Hand.joints|{}joints[0]
+        final fun <get-joints>(): kotlin.collections/Map<com.xlythe.camera.compose/HandJoint, androidx.compose.ui.geometry/Offset> // com.xlythe.camera.compose/Hand.joints.<get-joints>|<get-joints>(){}[0]
+    final val side // com.xlythe.camera.compose/Hand.side|{}side[0]
+        final fun <get-side>(): com.xlythe.camera.compose/HandSide? // com.xlythe.camera.compose/Hand.side.<get-side>|<get-side>(){}[0]
+
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/Hand.toString|toString(){}[0]
+}
+
+final class com.xlythe.camera.compose/HandDetector : kotlin/AutoCloseable { // com.xlythe.camera.compose/HandDetector|null[0]
+    constructor <init>(kotlin/Int = ...) // com.xlythe.camera.compose/HandDetector.<init>|<init>(kotlin.Int){}[0]
+
+    final val maxHands // com.xlythe.camera.compose/HandDetector.maxHands|{}maxHands[0]
+        final fun <get-maxHands>(): kotlin/Int // com.xlythe.camera.compose/HandDetector.maxHands.<get-maxHands>|<get-maxHands>(){}[0]
+
+    final fun close() // com.xlythe.camera.compose/HandDetector.close|close(){}[0]
+    final fun detect(com.xlythe.camera.compose/CameraFrame): com.xlythe.camera.compose/DetectedHands // com.xlythe.camera.compose/HandDetector.detect|detect(com.xlythe.camera.compose.CameraFrame){}[0]
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/HandDetector.toString|toString(){}[0]
+
+    final object Companion { // com.xlythe.camera.compose/HandDetector.Companion|null[0]
+        final val availability // com.xlythe.camera.compose/HandDetector.Companion.availability|{}availability[0]
+            final fun <get-availability>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/HandDetector.Companion.availability.<get-availability>|<get-availability>(){}[0]
+    }
+}
+
 final class com.xlythe.camera.compose/Media : kotlin/AutoCloseable { // com.xlythe.camera.compose/Media|null[0]
     final val mimeType // com.xlythe.camera.compose/Media.mimeType|{}mimeType[0]
         final fun <get-mimeType>(): com.xlythe.camera.compose/MimeType // com.xlythe.camera.compose/Media.mimeType.<get-mimeType>|<get-mimeType>(){}[0]
@@ -921,6 +1041,32 @@ final class com.xlythe.camera.compose/MediaProgress { // com.xlythe.camera.compo
     final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/MediaProgress.equals|equals(kotlin.Any?){}[0]
     final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/MediaProgress.hashCode|hashCode(){}[0]
     final fun toString(): kotlin/String // com.xlythe.camera.compose/MediaProgress.toString|toString(){}[0]
+}
+
+final class com.xlythe.camera.compose/PersonMatte { // com.xlythe.camera.compose/PersonMatte|null[0]
+    final val height // com.xlythe.camera.compose/PersonMatte.height|{}height[0]
+        final fun <get-height>(): kotlin/Int // com.xlythe.camera.compose/PersonMatte.height.<get-height>|<get-height>(){}[0]
+    final val timestampNanos // com.xlythe.camera.compose/PersonMatte.timestampNanos|{}timestampNanos[0]
+        final fun <get-timestampNanos>(): kotlin/Long // com.xlythe.camera.compose/PersonMatte.timestampNanos.<get-timestampNanos>|<get-timestampNanos>(){}[0]
+    final val width // com.xlythe.camera.compose/PersonMatte.width|{}width[0]
+        final fun <get-width>(): kotlin/Int // com.xlythe.camera.compose/PersonMatte.width.<get-width>|<get-width>(){}[0]
+
+    final fun confidenceAt(androidx.compose.ui.geometry/Offset): kotlin/Float // com.xlythe.camera.compose/PersonMatte.confidenceAt|confidenceAt(androidx.compose.ui.geometry.Offset){}[0]
+    final fun get(kotlin/Int, kotlin/Int): kotlin/Float // com.xlythe.camera.compose/PersonMatte.get|get(kotlin.Int;kotlin.Int){}[0]
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/PersonMatte.toString|toString(){}[0]
+}
+
+final class com.xlythe.camera.compose/PersonSegmenter : kotlin/AutoCloseable { // com.xlythe.camera.compose/PersonSegmenter|null[0]
+    constructor <init>() // com.xlythe.camera.compose/PersonSegmenter.<init>|<init>(){}[0]
+
+    final fun close() // com.xlythe.camera.compose/PersonSegmenter.close|close(){}[0]
+    final fun segment(com.xlythe.camera.compose/CameraFrame): com.xlythe.camera.compose/PersonMatte // com.xlythe.camera.compose/PersonSegmenter.segment|segment(com.xlythe.camera.compose.CameraFrame){}[0]
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/PersonSegmenter.toString|toString(){}[0]
+
+    final object Companion { // com.xlythe.camera.compose/PersonSegmenter.Companion|null[0]
+        final val availability // com.xlythe.camera.compose/PersonSegmenter.Companion.availability|{}availability[0]
+            final fun <get-availability>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/PersonSegmenter.Companion.availability.<get-availability>|<get-availability>(){}[0]
+    }
 }
 
 final class com.xlythe.camera.compose/PerspectiveCorners { // com.xlythe.camera.compose/PerspectiveCorners|null[0]
