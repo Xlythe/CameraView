@@ -1709,13 +1709,17 @@ public abstract interface class com/xlythe/view/camera/FrameStream$Analyzer {
 }
 
 public final class com/xlythe/view/camera/FrameStream$Frame {
+	public fun getFormat ()I
 	public fun getFrameToViewTransform ()Landroid/graphics/Matrix;
 	public fun getHeight ()I
 	public fun getImage ()Landroid/media/Image;
 	public fun getLensCalibration ()Lcom/xlythe/view/camera/LensCalibration;
+	public fun getPlanes ()[Lcom/xlythe/view/camera/FrameStream$Plane;
 	public fun getRotationDegrees ()I
+	public fun getTimestamp ()J
 	public fun getUprightSize ()Landroid/util/Size;
 	public fun getWidth ()I
+	public fun hasImage ()Z
 	public fun isMirrored ()Z
 }
 
@@ -1725,6 +1729,12 @@ public final class com/xlythe/view/camera/FrameStream$Params {
 	public fun getMaxSize ()Landroid/util/Size;
 	public fun setImageFormat (I)Lcom/xlythe/view/camera/FrameStream$Params;
 	public fun setMaxSize (Landroid/util/Size;)Lcom/xlythe/view/camera/FrameStream$Params;
+}
+
+public final class com/xlythe/view/camera/FrameStream$Plane {
+	public fun getBuffer ()Ljava/nio/ByteBuffer;
+	public fun getPixelStride ()I
+	public fun getRowStride ()I
 }
 
 public class com/xlythe/view/camera/HighlightView : android/view/View {

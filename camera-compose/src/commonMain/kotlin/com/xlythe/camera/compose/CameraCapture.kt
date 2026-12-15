@@ -1,0 +1,97 @@
+package com.xlythe.camera.compose
+
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * What an open camera captures, which each platform implements and [CameraSession] drives. The
+ * session decides what may run when and checks the camera's [CameraCapabilities] first, writes
+ * every file's way to its [MediaDestination], and ends captures as the camera closes or the
+ * system interrupts it; the platform only takes pictures and records into the files it's given.
+ *
+ * Every capture keeps to what the viewfinder shows: a front camera's is mirrored as its preview
+ * is, and each is cropped to the part of the frame the viewfinder shows, which
+ * [PreviewTransform.visibleFrame] names.
+ *
+ * The session calls one capture of each kind at a time: pictures and bursts one after another,
+ * a picture beside a recording only where [CameraCapabilities.snapshot] allows it.
+ */
+internal interface CameraCapture {
+    /** What a picture is written as, such as [MimeType.JPEG]. */
+    val pictureType: MimeType
+
+    /** What a video is written as, such as [MimeType.MP4]. */
+    val videoType: MimeType
+
+    /**
+     * Takes a picture as [options] say into a new file at [path], and returns once the file is
+     * complete, with how to turn it upright.
+     *
+     * Cancelling the caller gives the picture up. A platform that can't stop a picture already
+     * under way deletes the file it writes once it has, so nothing is left at [path].
+     *
+     * @throws CaptureException where the camera fails it.
+     */
+    suspend fun takePicture(path: String, options: PictureOptions): MediaOrientation
+
+    /**
+     * Takes up to [count] pictures in quick succession as [options] say, each into a new file
+     * in [directory], and emits each as it's complete, in the order taken. The flow completes
+     * once there are [count], or earlier where the camera stops the burst. Cancelling the
+     * collector stops the burst; the files are the session's, which deletes them.
+     *
+     * @throws CaptureException where the camera fails it.
+     */
+    fun takeBurst(directory: String, count: Int, options: PictureOptions): Flow<BurstPicture>
+
+    /**
+     * Starts recording as [options] say into a new file at [path], and returns once it's
+     * recording. The platform keeps to the limits in [options], ending the recording there as
+     * [PlatformRecording.stop] does.
+     *
+     * Cancelling the caller gives the recording up, before or after it starts, and the platform
+     * then deletes whatever it wrote to [path].
+     *
+     * @throws CaptureException where the camera can't start it.
+     */
+    suspend fun startRecording(path: String, options: RecordingOptions): PlatformRecording
+}
+
+/** A picture of a burst, written into its file. */
+internal class BurstPicture(
+    /** The file it was written to. */
+    val path: String,
+    /** How to turn it upright. */
+    val orientation: MediaOrientation,
+)
+
+/**
+ * A recording a platform started. Its file is complete once [finished] returns, however the
+ * recording ended: [stop], a limit, or the camera closing, which ends it as [stop] does. Its
+ * methods may be called from any thread.
+ */
+internal interface PlatformRecording {
+    /**
+     * Pauses the recording, returning once it's paused. The session calls it only where the
+     * camera's [CameraCapabilities.pause] is supported.
+     *
+     * @throws CaptureException where the camera won't pause it after all.
+     */
+    suspend fun pause()
+
+    /** Resumes the paused recording into the same file, returning once it records again. */
+    suspend fun resume()
+
+    /** Asks the recording to end. Asking again, or once it has ended, does nothing. */
+    fun stop()
+
+    /**
+     * Waits for the recording to end and its file to be complete, and returns how to turn the
+     * video upright.
+     *
+     * Cancelling the caller gives the recording up: the platform stops it and deletes what it
+     * wrote.
+     *
+     * @throws CaptureException where nothing usable was recorded.
+     */
+    suspend fun finished(): MediaOrientation
+}

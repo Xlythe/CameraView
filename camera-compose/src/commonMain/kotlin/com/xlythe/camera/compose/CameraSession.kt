@@ -5,23 +5,29 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.time.TimeSource
 
 /**
- * Opens one camera at a time and says where it stands, for a [Viewfinder] to show. Get one from
- * [rememberCameraSession], which holds it for as long as it stays in the composition and closes
- * its camera, once, as it leaves.
+ * Opens one camera at a time and says where it stands, for a [Viewfinder] to show, and takes its
+ * pictures and recordings. Get one from [rememberCameraSession], which holds it for as long as it
+ * stays in the composition and closes its camera, once, as it leaves.
  *
  * ```
  * val session = rememberCameraSession()
@@ -29,6 +35,8 @@ import kotlinx.coroutines.sync.withLock
  * val camera = cameras.firstOrNull { it.facing == CameraFacing.BACK }
  * LaunchedEffect(camera) { if (camera != null) session.open(camera.id) }
  * Viewfinder(session, Modifier.fillMaxSize())
+ * // From a button, in a coroutine:
+ * val picture = session.takePicture(MediaDestination.Library)
  * ```
  *
  * Everything that changes the session, from the app or from the platform's callbacks on whatever
@@ -45,6 +53,10 @@ public class CameraSession internal constructor(
     private val scope: CoroutineScope,
     /** The system's prompt, which only [requestPermission] shows. */
     private val prompt: PermissionPrompt = PermissionPrompt.NONE,
+    /** The clock a recording's duration is counted on: the system's, except in tests. */
+    private val timeSource: TimeSource = TimeSource.Monotonic,
+    /** Where captures are written, with the platform's shared library. */
+    private val io: MediaIo = MediaIo(library = provider.library),
 ) {
     /** Guards [prompts]. */
     private val asking = Mutex()
@@ -86,6 +98,24 @@ public class CameraSession internal constructor(
      * other open's callbacks are late. The loop's alone.
      */
     private var current: Attempt? = null
+
+    /**
+     * Where recordings run: on the session's dispatcher, but not in its job, so a recording
+     * outlives the session's end long enough to finish the file the camera's closing ends it in.
+     */
+    private val recordings = CoroutineScope(scope.coroutineContext + SupervisorJob())
+
+    /** Captures waiting for [still] to finish, in the order asked. The loop's alone. */
+    private val waiting = ArrayDeque<CaptureRequest>()
+
+    /**
+     * The picture or burst being taken, or the recording being started, which the next capture
+     * waits for. The loop's alone.
+     */
+    private var still: CaptureRequest? = null
+
+    /** The recording that has started and not yet ended. The loop's alone. */
+    private var recording: CaptureRequest? = null
 
     init {
         scope.launch {
@@ -130,6 +160,207 @@ public class CameraSession internal constructor(
     }
 
     /**
+     * Takes a picture with the open camera, as [options] say, writes it to [destination] and
+     * returns it. It shows what the viewfinder shows: cropped to the part of the frame it shows,
+     * and for a front camera mirrored as its preview is.
+     *
+     * Pictures are taken one at a time, in the order they're asked for: a second waits for the
+     * first. One asked for while a recording runs is taken beside it where
+     * [CameraCapabilities.snapshot] allows. Cancelling the caller gives the picture up and leaves
+     * nothing at [destination].
+     *
+     * @throws CaptureException where the camera can't take it, as [CameraCapabilities.photo]
+     *  says; where it closes or is interrupted first, or a burst is under way; or where it fails.
+     */
+    public suspend fun takePicture(
+        destination: MediaDestination,
+        options: PictureOptions = PictureOptions(),
+    ): Media {
+        val request = CaptureRequest(CaptureKind.PICTURE, options.flash, audio = false)
+        val capture = acquire(request)
+        try {
+            return guarded(request) {
+                writing {
+                    io.writeFile(destination, capture.pictureType) { path ->
+                        capture.takePicture(path, options)
+                    }
+                }
+            }
+        } finally {
+            deliver(Event.CaptureDone(request))
+        }
+    }
+
+    /**
+     * Takes up to [count] pictures in quick succession, as [options] say, writes the picture at
+     * each index, from 0, to the destination [destination] names for it, and emits each once
+     * it's written. The burst starts as the flow is collected and ends after [count] pictures,
+     * or sooner where the camera stops it; cancelling the collector ends it early, keeping the
+     * pictures already emitted. Each picture is the one [takePicture] would take.
+     *
+     * The flow fails with [CaptureException] where the camera can't take a burst, as
+     * [CameraCapabilities.burst] says; where a recording or another burst is under way; or where
+     * the camera closes, is interrupted or fails first.
+     */
+    public fun takeBurst(
+        count: Int,
+        destination: (index: Int) -> MediaDestination,
+        options: PictureOptions = PictureOptions(),
+    ): Flow<Media> {
+        require(count >= 1) { "A burst takes at least one picture" }
+        return channelFlow {
+            val request = CaptureRequest(CaptureKind.BURST, options.flash, audio = false)
+            val capture = acquire(request)
+            var folder: String? = null
+            try {
+                guarded(request) {
+                    val files = writing { io.temporaryFolder() }.also { folder = it }
+                    var index = 0
+                    capture.takeBurst(files, count, options).collect { picture ->
+                        val media = writing {
+                            io.copy(
+                                MediaSource.File(picture.path), destination(index),
+                                capture.pictureType, picture.orientation)
+                        }
+                        io.deleteFile(picture.path)
+                        index++
+                        try {
+                            send(media)
+                        } catch (e: CancellationException) {
+                            // Never delivered, so what the library owns of it is let go here.
+                            media.close()
+                            throw e
+                        }
+                    }
+                }
+            } finally {
+                folder?.let { io.deleteFolder(it) }
+                deliver(Event.CaptureDone(request))
+            }
+        }.buffer(0)
+    }
+
+    /**
+     * Starts recording a video with the open camera, as [options] say, into [destination], and
+     * returns the recording once it has started. It shows what the viewfinder shows, as
+     * [takePicture] does. See [Recording] for how it ends.
+     *
+     * One recording runs at a time. It starts once any picture asked for before it is taken.
+     * Cancelling the caller before it returns gives the recording up and leaves nothing at
+     * [destination].
+     *
+     * @throws CaptureException where the camera can't record, as [CameraCapabilities.video]
+     *  says, or can't record sound where [RecordingOptions.audio] asks for it, as
+     *  [CameraCapabilities.audio] says, which is where a missing microphone permission shows;
+     *  where another recording or a burst is under way; or where the camera closes, is
+     *  interrupted or fails before it starts.
+     */
+    public suspend fun startRecording(
+        destination: MediaDestination,
+        options: RecordingOptions = RecordingOptions(),
+    ): Recording {
+        val request = CaptureRequest(CaptureKind.RECORDING, flash = null, audio = options.audio)
+        val capture = acquire(request)
+        val control = RecordingControl(timeSource, io) { pauseCapability() }
+        val job = recordings.launch {
+            val outcome = try {
+                val media = writing {
+                    io.writeFile(destination, capture.videoType) { path ->
+                        val platform = guarded(request) { capture.startRecording(path, options) }
+                        control.started(platform, path, this@launch)
+                        deliver(Event.CaptureStarted(request, platform))
+                        coroutineScope {
+                            // The camera closing or being interrupted ends the recording as a
+                            // stop does, keeping what it recorded.
+                            val ender = launch {
+                                request.stopped.await()
+                                control.end()
+                            }
+                            try {
+                                platform.finished().also { control.ended() }
+                            } finally {
+                                ender.cancel()
+                            }
+                        }
+                    }
+                }
+                Result.success(media)
+            } catch (e: CaptureException) {
+                Result.failure(e)
+            } catch (e: CancellationException) {
+                Result.failure(CaptureException(CaptureFailure.Cancelled, e))
+            } finally {
+                // Before anyone waiting hears how it ended, so that a capture they ask for as
+                // soon as they do finds the camera free.
+                deliver(Event.CaptureDone(request))
+            }
+            control.finish(outcome)
+        }
+        control.job = job
+        try {
+            control.awaitStarted()
+        } catch (e: CancellationException) {
+            job.cancel()
+            throw e
+        }
+        return Recording(control)
+    }
+
+    /** Whether the open camera can pause a recording now. */
+    private fun pauseCapability(): Capability<Unit> = when (val now = state.value) {
+        is CameraSessionState.Open -> now.capabilities.pause
+        is CameraSessionState.Interrupted -> now.capabilities.pause
+        else -> Capability.Unavailable(UnavailableReason.Combination)
+    }
+
+    /**
+     * Asks the loop to let [request] run, waiting while captures before it finish, and returns
+     * the camera's capture once it may.
+     *
+     * @throws CaptureException where it may not.
+     */
+    private suspend fun acquire(request: CaptureRequest): CameraCapture {
+        deliver(Event.Capture(request))
+        try {
+            return request.answer.await()
+        } catch (e: CancellationException) {
+            // Lets the next capture go, whether this one was waiting or had just been let run.
+            deliver(Event.CaptureDone(request))
+            throw e
+        }
+    }
+
+    /**
+     * Runs [block] for [request] until the loop stops it, as the camera closes or is
+     * interrupted, which fails it with the reason. Cancelling the caller cancels it as usual.
+     */
+    private suspend fun <T> guarded(request: CaptureRequest, block: suspend () -> T): T =
+        coroutineScope {
+            val work = async { block() }
+            val stopper = launch {
+                val failure = request.stopped.await()
+                work.cancel(CancellationException("The capture was stopped: $failure"))
+            }
+            try {
+                work.await()
+            } catch (e: CancellationException) {
+                // Thrown on as it is when the caller was cancelled; otherwise the loop stopped it.
+                ensureActive()
+                throw CaptureException(request.stopped.await(), e)
+            } finally {
+                stopper.cancel()
+            }
+        }
+
+    /** Runs [block], turning a [MediaException] from writing into a [CaptureException]. */
+    private inline fun <T> writing(block: () -> T): T =
+        try {
+            block()
+        } catch (e: MediaException) {
+            throw CaptureException(CaptureFailure.WriteFailed(e.failure), e)
+        }
+
+    /**
      * Asks the user for [permission] with the system's prompt, and returns where it stands once
      * they've answered. The prompt shows only while the permission is
      * [PermissionStatus.REQUESTABLE]; otherwise this returns the status at once, so a refusal
@@ -171,13 +402,14 @@ public class CameraSession internal constructor(
     }
 
     /**
-     * Deals with an event the loop will never take: it releases a camera opened too late and
-     * answers an open the session never started.
+     * Deals with an event the loop will never take: it releases a camera opened too late, and
+     * answers an open or a capture the session never started.
      */
     private fun discard(event: Event) {
         when (event) {
             is Event.Opened -> event.camera.close()
             is Event.Open -> event.attempt.result.complete(CameraSessionState.Closed)
+            is Event.Capture -> event.request.refuse(CaptureFailure.CameraClosed)
             else -> Unit
         }
     }
@@ -206,6 +438,8 @@ public class CameraSession internal constructor(
                 if (attempt === current) {
                     attempt.interruption = event.reason
                     if (attempt.opened != null) publish(attempt)
+                    stopCaptures(
+                        CaptureFailure.Unavailable(UnavailableReason.Interrupted(event.reason)))
                 }
             }
             is Event.InterruptionEnded -> {
@@ -233,6 +467,105 @@ public class CameraSession internal constructor(
                 }
             }
             is Event.PermissionChanged -> permissionChanged(event.permission)
+            is Event.Capture -> enqueue(event.request)
+            is Event.CaptureStarted -> if (event.request === still) {
+                still = null
+                recording = event.request
+                event.request.platform = event.platform
+                next()
+            }
+            is Event.CaptureDone -> {
+                val request = event.request
+                waiting.remove(request)
+                if (request === still) still = null
+                if (request === recording) recording = null
+                next()
+            }
+        }
+    }
+
+    /**
+     * Takes [request] in turn, or refuses it at once where something under way rules it out:
+     * one recording at a time, and nothing beside a burst but a recording's own end.
+     */
+    private fun enqueue(request: CaptureRequest) {
+        val queued = listOfNotNull(still, recording) + waiting
+        val busy = when (request.kind) {
+            CaptureKind.PICTURE -> queued.any { it.kind == CaptureKind.BURST }
+            CaptureKind.BURST, CaptureKind.RECORDING ->
+                queued.any { it.kind != CaptureKind.PICTURE }
+        }
+        if (busy) {
+            request.refuse(CaptureFailure.Busy)
+            return
+        }
+        waiting.addLast(request)
+        next()
+    }
+
+    /** Lets the next waiting capture run, once nothing it waits for is under way. */
+    private fun next() {
+        while (still == null) {
+            val request = waiting.removeFirstOrNull() ?: return
+            val failure = refusal(request)
+            if (failure != null) {
+                request.refuse(failure)
+                continue
+            }
+            val camera = checkNotNull(current?.opened)
+            still = request
+            request.camera = camera
+            request.answer.complete(checkNotNull(camera.capture))
+        }
+    }
+
+    /** Why [request] can't run on the camera as it stands now, or null where it can. */
+    private fun refusal(request: CaptureRequest): CaptureFailure? {
+        val capture = current?.opened?.capture
+        val capabilities = when (val now = mutableState.value) {
+            is CameraSessionState.Open -> now.capabilities
+            is CameraSessionState.Interrupted ->
+                return CaptureFailure.Unavailable(UnavailableReason.Interrupted(now.reason))
+            else -> return CaptureFailure.CameraClosed
+        }
+        if (capture == null) return CaptureFailure.NotImplemented
+        val needed = buildList {
+            when (request.kind) {
+                CaptureKind.PICTURE -> {
+                    add(capabilities.photo)
+                    // A recording a camera closed before this one still finishing isn't beside it.
+                    val beside = recording
+                    if (beside != null && beside.camera === current?.opened) {
+                        add(capabilities.snapshot)
+                    }
+                }
+                CaptureKind.BURST -> {
+                    add(capabilities.photo)
+                    add(capabilities.burst)
+                }
+                CaptureKind.RECORDING -> {
+                    add(capabilities.video)
+                    if (request.audio) add(capabilities.audio)
+                }
+            }
+            // Automatic flash on a camera without one takes the picture without it.
+            if (request.flash == FlashMode.ON) add(capabilities.flash)
+        }
+        return needed.firstNotNullOfOrNull { it.failure() }
+    }
+
+    /**
+     * Ends every capture on the camera for [failure], as it closes or the system interrupts it:
+     * a recording ends and keeps what it recorded, and everything else fails.
+     */
+    private fun stopCaptures(failure: CaptureFailure) {
+        while (true) waiting.removeFirstOrNull()?.refuse(failure) ?: break
+        still?.stopped?.complete(failure)
+        recording?.let {
+            it.stopped.complete(failure)
+            // Here rather than from the recording's own coroutine, so it comes before the camera
+            // closes. The recording's coroutine asks too, which does nothing more.
+            it.platform?.stop()
         }
     }
 
@@ -333,10 +666,12 @@ public class CameraSession internal constructor(
     }
 
     /**
-     * Lets go of the current open: closes its camera if it opened, or gives up on it if it
-     * hasn't, and answers its caller if it's still waiting.
+     * Lets go of the current open: ends its captures, closes its camera if it opened, or gives up
+     * on it if it hasn't, and answers its caller if it's still waiting.
      */
     private fun end() {
+        // First, so a recording is asked to end before its camera closes under it.
+        stopCaptures(CaptureFailure.CameraClosed)
         val attempt = current ?: return
         current = null
         // Before the camera goes, as a preview shown from the start of an open is shown before
@@ -444,5 +779,56 @@ public class CameraSession internal constructor(
 
         /** Where [permission] stands changed. */
         class PermissionChanged(val permission: Permission) : Event
+
+        /** The app asks for [request]. */
+        class Capture(val request: CaptureRequest) : Event
+
+        /** [request], a recording, has started as [platform], so captures after it may run. */
+        class CaptureStarted(val request: CaptureRequest, val platform: PlatformRecording) : Event
+
+        /** [request] is over, or its caller gave it up. */
+        class CaptureDone(val request: CaptureRequest) : Event
+    }
+
+    /**
+     * One capture asked of the session, which the loop lets run in turn and stops as the camera
+     * closes or is interrupted. Its deferreds may be completed from any thread.
+     */
+    private class CaptureRequest(
+        /** What it captures. */
+        val kind: CaptureKind,
+        /** The flash it asks for, or null where it fires none. */
+        val flash: FlashMode?,
+        /** Whether it records sound. */
+        val audio: Boolean,
+    ) {
+        /** The camera's capture once it may run, or why it may not. */
+        val answer = CompletableDeferred<CameraCapture>()
+
+        /** Why the loop stopped it, once it has. */
+        val stopped = CompletableDeferred<CaptureFailure>()
+
+        /** The camera it runs on, once it may. The loop's alone. */
+        var camera: OpenedCamera? = null
+
+        /** The platform's recording, once a recording has started. The loop's alone. */
+        var platform: PlatformRecording? = null
+
+        /** Answers that it may not run, for [failure]. */
+        fun refuse(failure: CaptureFailure) {
+            answer.completeExceptionally(CaptureException(failure))
+        }
+    }
+
+    /** What a [CaptureRequest] captures. */
+    private enum class CaptureKind {
+        /** One picture, from [takePicture]. */
+        PICTURE,
+
+        /** Pictures in quick succession, from [takeBurst]. */
+        BURST,
+
+        /** A video, from [startRecording]. */
+        RECORDING,
     }
 }

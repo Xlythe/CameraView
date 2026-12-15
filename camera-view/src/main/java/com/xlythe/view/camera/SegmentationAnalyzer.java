@@ -152,11 +152,10 @@ public final class SegmentationAnalyzer implements FrameStream.Analyzer, Closeab
     @WorkerThread
     private void segment(@NonNull FrameStream.Frame frame) {
         // Read now, since the frame is closed once the model has read it.
-        long timestampNanos = frame.getImage().getTimestamp();
+        long timestampNanos = frame.getTimestamp();
         Task<com.google.mlkit.vision.segmentation.SegmentationMask> segmented;
         try {
-            segmented = mSegmenter.process(InputImage.fromMediaImage(
-                    frame.getImage(), frame.getRotationDegrees()));
+            segmented = mSegmenter.process(MlKitFrames.inputImage(frame));
         } catch (RuntimeException error) {
             Log.w(TAG, "Segmentation could not start on this frame", error);
             return;

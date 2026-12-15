@@ -23,6 +23,7 @@ import androidx.annotation.WorkerThread;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
 import java.io.Closeable;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -44,8 +45,8 @@ import static android.os.Process.setThreadPriority;
  * answer about where a frame's pixels land on screen.</p>
  *
  * <p>Frames arrive on a background thread and only the most recent one is kept, so an analyzer
- * that takes longer than a frame interval drops frames rather than falling behind. The {@link
- * Image} inside a {@link Frame} belongs to the camera and is recycled as soon as
+ * that takes longer than a frame interval drops frames rather than falling behind. A
+ * {@link Frame}'s planes belong to the camera and are recycled as soon as
  * {@link Analyzer#onFrame} returns: anything that outlives the call has to be copied out.</p>
  *
  * <p>Start one with {@link CameraView#startFrameAnalysis}.</p>
@@ -103,6 +104,22 @@ public final class FrameStream implements Closeable {
         @AnyThread
         void offerFrame(@NonNull Image image, int orientation, boolean flipped,
                 @NonNull Runnable release);
+
+        /**
+         * Takes a frame the backend has only as planes, with no {@link Image} behind it, as the
+         * old camera API's preview callback gives them. Otherwise as {@link #offerFrame}. One
+         * that reads only images, as a stream shared among a Camera2 session's readers does,
+         * gives the frame straight back.
+         *
+         * @param format the frame's {@link ImageFormat}
+         * @param timestampNanos when the frame was taken, on the boot clock
+         */
+        @AnyThread
+        default void offerPlanes(int width, int height, int format, long timestampNanos,
+                @NonNull Plane[] planes, int orientation, boolean flipped,
+                @NonNull Runnable release) {
+            release.run();
+        }
     }
 
     /** What an analyzer is given for each frame the camera produces. */
@@ -158,31 +175,152 @@ public final class FrameStream implements Closeable {
         }
     }
 
+    /**
+     * One plane of a frame's pixels, laid out as an {@link Image.Plane} is: rows
+     * {@link #getRowStride} bytes apart, samples {@link #getPixelStride} bytes apart within a row.
+     */
+    public static final class Plane {
+        /** The plane's bytes, positioned at its first sample. */
+        private final ByteBuffer mBuffer;
+        /** The bytes from one row's first sample to the next row's. */
+        private final int mRowStride;
+        /** The bytes from one sample to the next within a row. */
+        private final int mPixelStride;
+
+        /** @hide */
+        @RestrictTo(RestrictTo.Scope.LIBRARY)
+        public Plane(@NonNull ByteBuffer buffer, int rowStride, int pixelStride) {
+            mBuffer = buffer;
+            mRowStride = rowStride;
+            mPixelStride = pixelStride;
+        }
+
+        /**
+         * The plane's bytes, from its first sample. Read them during the
+         * {@link Analyzer#onFrame} call that received the frame, and do not keep them.
+         */
+        @NonNull
+        public ByteBuffer getBuffer() {
+            return mBuffer;
+        }
+
+        /** The bytes from the start of one row to the start of the next. */
+        public int getRowStride() {
+            return mRowStride;
+        }
+
+        /** The bytes from one sample to the next within a row. */
+        public int getPixelStride() {
+            return mPixelStride;
+        }
+    }
+
     /** One frame, valid for the duration of the {@link Analyzer#onFrame} call that received it. */
-    @RequiresApi(19)
     public final class Frame {
+        /** The camera's image, or null where the backend has only the frame's planes. */
+        @Nullable
         private final Image mImage;
+        /** The frame's width, in its own pixels. */
+        private final int mWidth;
+        /** The frame's height, in its own pixels. */
+        private final int mHeight;
+        /** The frame's {@link ImageFormat}. */
+        private final int mFormat;
+        /** When the frame was taken, in nanoseconds. */
+        private final long mTimestampNanos;
+        /** The frame's planes, or null until asked for where they come from {@link #mImage}. */
+        @Nullable
+        private Plane[] mPlanes;
+        /** The clockwise turn, in degrees, that makes the frame upright. */
         private final int mRotationDegrees;
+        /** Whether the frame came from a user-facing lens. */
         private final boolean mMirrored;
 
+        @RequiresApi(19)
         Frame(@NonNull Image image, int rotationDegrees, boolean mirrored) {
             mImage = image;
+            mWidth = image.getWidth();
+            mHeight = image.getHeight();
+            mFormat = image.getFormat();
+            mTimestampNanos = image.getTimestamp();
             mRotationDegrees = rotationDegrees;
             mMirrored = mirrored;
         }
 
-        /** The camera's own image. Do not close it, and do not keep it. */
+        Frame(int width, int height, int format, long timestampNanos, @NonNull Plane[] planes,
+                int rotationDegrees, boolean mirrored) {
+            mImage = null;
+            mWidth = width;
+            mHeight = height;
+            mFormat = format;
+            mTimestampNanos = timestampNanos;
+            mPlanes = planes;
+            mRotationDegrees = rotationDegrees;
+            mMirrored = mirrored;
+        }
+
+        /**
+         * Whether the frame has an {@link Image} behind it. A frame from the old camera API
+         * below API 23 has only its planes.
+         */
+        public boolean hasImage() {
+            return mImage != null;
+        }
+
+        /**
+         * The camera's own image. Do not close it, and do not keep it.
+         *
+         * @throws IllegalStateException if the frame has no image, as {@link #hasImage} says:
+         *     read {@link #getPlanes} instead, which every frame has
+         */
+        @RequiresApi(19)
         @NonNull
         public Image getImage() {
+            if (mImage == null) {
+                throw new IllegalStateException("This frame has no Image: read its planes");
+            }
             return mImage;
         }
 
+        /**
+         * The frame's pixels, plane by plane: for {@link ImageFormat#YUV_420_888}, luma, then
+         * the blue difference (U), then the red (V), as an {@link Image}'s are.
+         */
+        @NonNull
+        public Plane[] getPlanes() {
+            Plane[] planes = mPlanes;
+            if (planes == null && mImage != null && Build.VERSION.SDK_INT >= 19) {
+                Image.Plane[] imagePlanes = mImage.getPlanes();
+                planes = new Plane[imagePlanes.length];
+                for (int i = 0; i < imagePlanes.length; i++) {
+                    planes[i] = new Plane(imagePlanes[i].getBuffer(),
+                            imagePlanes[i].getRowStride(), imagePlanes[i].getPixelStride());
+                }
+                mPlanes = planes;
+            }
+            return planes == null ? new Plane[0] : planes;
+        }
+
+        /** The frame's {@link ImageFormat}: what {@link Params#setImageFormat} asked for. */
+        public int getFormat() {
+            return mFormat;
+        }
+
+        /**
+         * When the frame was taken, in nanoseconds, on the clock {@link MotionStream}'s samples
+         * use: the camera's own where it gives one, and otherwise the boot clock as the frame
+         * arrived.
+         */
+        public long getTimestamp() {
+            return mTimestampNanos;
+        }
+
         public int getWidth() {
-            return mImage.getWidth();
+            return mWidth;
         }
 
         public int getHeight() {
-            return mImage.getHeight();
+            return mHeight;
         }
 
         /**
@@ -213,7 +351,7 @@ public final class FrameStream implements Closeable {
          * What the lens did to this frame, in its own pixels: its intrinsics, distortion and
          * pose, and how long its rows were exposed and read out, for fusing it with
          * {@link MotionStream}'s samples, whose timestamps are on the same clock as
-         * {@code getImage().getTimestamp()}.
+         * {@link #getTimestamp}.
          *
          * <p>A camera can hand a frame over before it says how it captured it, so this waits up
          * to a few frames' time for that, on the analyzer's thread.</p>
@@ -226,7 +364,7 @@ public final class FrameStream implements Closeable {
         public LensCalibration getLensCalibration() {
             CameraView view = mCameraView;
             return view == null ? null
-                    : view.getLensCalibration(mImage.getTimestamp(), getWidth(), getHeight());
+                    : view.getLensCalibration(mTimestampNanos, getWidth(), getHeight());
         }
 
         /**
@@ -289,7 +427,6 @@ public final class FrameStream implements Closeable {
      */
     private final ReleaseGate mDelivery = new ReleaseGate();
 
-    @RequiresApi(19)
     FrameStream(@NonNull VideoRecorder.Canvas canvas, @Nullable CameraView cameraView,
             @NonNull Params params, @NonNull Analyzer analyzer) {
         mCanvas = canvas;
@@ -318,7 +455,6 @@ public final class FrameStream implements Closeable {
     }
 
     /** Starts delivering frames. Does nothing if already started. */
-    @RequiresApi(19)
     @RequiresPermission(Manifest.permission.CAMERA)
     public void start() {
         startPump();
@@ -337,7 +473,6 @@ public final class FrameStream implements Closeable {
     }
 
     /** Starts the thread that reads frames. Does nothing if already started. */
-    @RequiresApi(19)
     private void startPump() {
         if (mDelivery.isClosed()) {
             // Its frames would never reach the analyzer: each start takes a stream of its own.
@@ -426,7 +561,6 @@ public final class FrameStream implements Closeable {
         return thread;
     }
 
-    @RequiresApi(19)
     private void pump() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             setThreadPriority(THREAD_PRIORITY_VIDEO);
@@ -442,6 +576,10 @@ public final class FrameStream implements Closeable {
         VideoRecorder.SurfaceProvider provider = new FrameSurfaceProvider() {
             @Override
             public Surface getSurface(int width, int height, int orientation, boolean flipped) {
+                if (Build.VERSION.SDK_INT < 19) {
+                    throw new UnsupportedOperationException(
+                            "Frames are read from a surface from API 19");
+                }
                 return readers.surfaceFor(new Configuration(width, height, orientation, flipped));
             }
 
@@ -461,6 +599,14 @@ public final class FrameStream implements Closeable {
                     @NonNull Runnable release) {
                 readers.offer(new Offered(image, orientation, flipped, release));
             }
+
+            @Override
+            public void offerPlanes(int width, int height, int format, long timestampNanos,
+                    @NonNull Plane[] planes, int orientation, boolean flipped,
+                    @NonNull Runnable release) {
+                readers.offer(new Offered(width, height, format, timestampNanos, planes,
+                        orientation, flipped, release));
+            }
         };
         synchronized (mAttachLock) {
             // A stream stopped before it got here has nothing to give back, and a camera handed
@@ -472,45 +618,35 @@ public final class FrameStream implements Closeable {
             mCanvas.attachSurface(provider);
         }
 
-        // Keeps the reader emptied while a frame is analyzed, so a slow analyzer never leaves
-        // the camera without a buffer, which holds up its requests, the preview's among them.
-        Thread keeper = new Thread(readers::keepNewestWhileAnalyzing, "CameraView-FrameKeeper");
-        keeper.setDaemon(true);
-        keeper.start();
+        if (Build.VERSION.SDK_INT >= 19) {
+            // Keeps the reader emptied while a frame is analyzed, so a slow analyzer never
+            // leaves the camera without a buffer, which holds up its requests, the preview's
+            // among them. Below API 19 frames are only ever handed over, and nothing is read.
+            Thread keeper =
+                    new Thread(readers::keepNewestWhileAnalyzing, "CameraView-FrameKeeper");
+            keeper.setDaemon(true);
+            keeper.start();
+        }
         try {
             readers.awaitFirst(SURFACE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
             while (mIsAlive.get()) {
                 Offered offered = readers.takeOffered();
                 if (offered != null) {
                     try {
-                        analyze(offered.image, offered.orientation, offered.flipped);
+                        analyze(offered);
                     } finally {
                         offered.release.run();
                     }
                     continue;
                 }
-                Kept kept = readers.takeKept();
-                Configured frames = kept != null ? kept.from : readers.current();
-                Image image = kept != null ? kept.image
-                        : frames == null ? null : frames.reader.acquireLatestImage();
-                if (image == null) {
+                boolean read = Build.VERSION.SDK_INT >= 19 && analyzeFromReader(readers);
+                if (!read) {
                     try {
                         readers.awaitOffer(IDLE_POLL_MILLIS);
                     } catch (InterruptedException error) {
                         Thread.currentThread().interrupt();
                         break;
                     }
-                    continue;
-                }
-                // A frame in the newest reader means the camera writes there now, and no longer
-                // into the readers before it.
-                readers.closeRetiredOnFrameFrom(frames.reader);
-                readers.setAnalyzing(true);
-                try {
-                    analyze(image, frames.configuration.orientation, frames.configuration.flipped);
-                } finally {
-                    readers.setAnalyzing(false);
-                    image.close();
                 }
             }
         } catch (InterruptedException | TimeoutException | RuntimeException error) {
@@ -527,13 +663,40 @@ public final class FrameStream implements Closeable {
     }
 
     /**
+     * Analyzes the newest frame in the readers, if there is one.
+     *
+     * @return whether there was one
+     */
+    @RequiresApi(19)
+    @WorkerThread
+    private boolean analyzeFromReader(@NonNull Readers readers) {
+        Kept kept = readers.takeKept();
+        Configured frames = kept != null ? kept.from : readers.current();
+        Image image = kept != null ? kept.image
+                : frames == null ? null : frames.reader.acquireLatestImage();
+        if (image == null) {
+            return false;
+        }
+        // A frame in the newest reader means the camera writes there now, and no longer into the
+        // readers before it.
+        readers.closeRetiredOnFrameFrom(frames.reader);
+        readers.setAnalyzing(true);
+        try {
+            analyze(image, frames.configuration.orientation, frames.configuration.flipped);
+        } finally {
+            readers.setAnalyzing(false);
+            image.close();
+        }
+        return true;
+    }
+
+    /**
      * Tells the backend the surface is going, and lets go of every frame that reaches it until
      * the backend says the camera has. The camera writes into the reader until its session
      * without it is up, and a reader nobody empties runs out of buffers, which holds up the
      * camera's requests, the preview's frames among them. A camera that never completes a
      * request it found no buffer for, as the API 37 emulator's does, then fails the next session.
      */
-    @RequiresApi(19)
     @WorkerThread
     private void detachWhileDraining(@NonNull VideoRecorder.SurfaceProvider provider,
             @NonNull Readers readers) {
@@ -568,11 +731,32 @@ public final class FrameStream implements Closeable {
     @RequiresApi(19)
     @WorkerThread
     private void analyze(@NonNull Image image, int orientation, boolean flipped) {
+        analyze(new Frame(image, orientation, flipped));
+    }
+
+    /** Hands a frame the backend handed over to the analyzer. */
+    @WorkerThread
+    private void analyze(@NonNull Offered offered) {
+        if (offered.image != null && Build.VERSION.SDK_INT >= 19) {
+            analyze((Image) offered.image, offered.orientation, offered.flipped);
+        } else if (offered.planes != null) {
+            analyze(new Frame(offered.width, offered.height, offered.format,
+                    offered.timestampNanos, offered.planes, offered.orientation,
+                    offered.flipped));
+        }
+    }
+
+    /**
+     * Hands one frame to the analyzer, which may throw without ending the stream, unless the
+     * stream has been closed.
+     */
+    @WorkerThread
+    private void analyze(@NonNull Frame frame) {
         if (!mDelivery.enter()) {
             return;
         }
         try {
-            mAnalyzer.onFrame(new Frame(image, orientation, flipped));
+            mAnalyzer.onFrame(frame);
         } catch (RuntimeException error) {
             Log.w(TAG, "Frame analysis failed", error);
         } finally {
@@ -594,7 +778,6 @@ public final class FrameStream implements Closeable {
      * with a reader then, and a backend that goes back to the surface asks for it again, and is
      * handed the reader it had, or a new one for a new size.</p>
      */
-    @RequiresApi(19)
     private static final class Readers {
         /** The pixel format every reader is made in. */
         private final int mImageFormat;
@@ -634,6 +817,7 @@ public final class FrameStream implements Closeable {
          * The surface for frames of this shape: the current reader's when the size is unchanged,
          * whose frames then report the new rotation and lens, and a new reader's otherwise.
          */
+        @RequiresApi(19)
         @AnyThread
         @NonNull
         synchronized Surface surfaceFor(@NonNull Configuration configuration) {
@@ -746,6 +930,7 @@ public final class FrameStream implements Closeable {
          * current one. The backend may have moved on since this frame's reader was picked, and
          * closing that reader now would close the frame before it is analyzed.
          */
+        @RequiresApi(19)
         @AnyThread
         synchronized void closeRetiredOnFrameFrom(@NonNull ImageReader reader) {
             if (mCurrent != null && mCurrent.reader == reader) {
@@ -761,6 +946,7 @@ public final class FrameStream implements Closeable {
         }
 
         /** The frame kept for the pump while it was busy, now the pump's, or null. */
+        @RequiresApi(19)
         @WorkerThread
         @Nullable
         synchronized Kept takeKept() {
@@ -773,6 +959,7 @@ public final class FrameStream implements Closeable {
          * Until the stream ends: while the pump analyzes a frame, takes every frame the camera
          * writes as it lands, keeping only the newest for the pump and letting the rest go.
          */
+        @RequiresApi(19)
         @WorkerThread
         synchronized void keepNewestWhileAnalyzing() {
             try {
@@ -790,6 +977,7 @@ public final class FrameStream implements Closeable {
         }
 
         /** Takes in what the camera has written since, keeping only the newest frame. */
+        @RequiresApi(19)
         private void keepNewest() {
             Configured current = mCurrent;
             if (current != null) {
@@ -814,7 +1002,7 @@ public final class FrameStream implements Closeable {
 
         /** Lets go of the frame kept for the pump, if there is one. */
         private void dropKept() {
-            if (mKept != null) {
+            if (mKept != null && Build.VERSION.SDK_INT >= 19) {
                 mKept.image.close();
                 mKept = null;
             }
@@ -828,11 +1016,13 @@ public final class FrameStream implements Closeable {
                 offered = mOffered;
                 mOffered = null;
                 dropKept();
-                if (mCurrent != null) {
-                    closeLatest(mCurrent.reader);
-                }
-                for (ImageReader reader : mRetired) {
-                    closeLatest(reader);
+                if (Build.VERSION.SDK_INT >= 19) {
+                    if (mCurrent != null) {
+                        closeLatest(mCurrent.reader);
+                    }
+                    for (ImageReader reader : mRetired) {
+                        closeLatest(reader);
+                    }
                 }
             }
             if (offered != null) {
@@ -841,6 +1031,7 @@ public final class FrameStream implements Closeable {
         }
 
         /** Closes the newest frame waiting in a reader, and with it every older one. */
+        @RequiresApi(19)
         private static void closeLatest(@NonNull ImageReader reader) {
             Image image;
             try {
@@ -856,6 +1047,10 @@ public final class FrameStream implements Closeable {
         /** Closes the readers the backend has moved on from. */
         @AnyThread
         synchronized void closeRetired() {
+            if (Build.VERSION.SDK_INT < 19) {
+                // No reader is made below API 19.
+                return;
+            }
             if (mKept != null && mRetired.contains(mKept.from.reader)) {
                 // Closed with its reader otherwise, and handed to the pump closed.
                 dropKept();
@@ -878,7 +1073,7 @@ public final class FrameStream implements Closeable {
                 notifyAll();
                 dropKept();
                 closeRetired();
-                if (mCurrent != null) {
+                if (mCurrent != null && Build.VERSION.SDK_INT >= 19) {
                     mCurrent.reader.close();
                     mCurrent = null;
                 }
@@ -905,21 +1100,54 @@ public final class FrameStream implements Closeable {
         }
     }
 
-    /** A frame the backend read itself and handed over, with what it said about it. */
-    @RequiresApi(19)
+    /**
+     * A frame the backend read itself and handed over, with what it said about it: an
+     * {@link Image}, or where the backend has none, its planes.
+     */
     private static final class Offered {
-        /** The camera's image, which stays the backend's to release. */
-        final Image image;
+        /** The camera's image, which stays the backend's to release, or null for planes. */
+        @Nullable
+        final Object image;
+        /** The frame's planes where it has no image, or null. */
+        @Nullable
+        final Plane[] planes;
+        /** The frame's width, for planes. */
+        final int width;
+        /** The frame's height, for planes. */
+        final int height;
+        /** The frame's {@link ImageFormat}, for planes. */
+        final int format;
+        /** When the frame was taken, in nanoseconds, for planes. */
+        final long timestampNanos;
         /** The clockwise turn, in degrees, that makes the frame upright. */
         final int orientation;
         /** Whether the frame comes from a user-facing lens. */
         final boolean flipped;
-        /** Gives the image back to the camera. */
+        /** Gives the frame back to the camera. */
         final Runnable release;
 
+        @RequiresApi(19)
         Offered(@NonNull Image image, int orientation, boolean flipped,
                 @NonNull Runnable release) {
             this.image = image;
+            this.planes = null;
+            this.width = image.getWidth();
+            this.height = image.getHeight();
+            this.format = image.getFormat();
+            this.timestampNanos = image.getTimestamp();
+            this.orientation = orientation;
+            this.flipped = flipped;
+            this.release = release;
+        }
+
+        Offered(int width, int height, int format, long timestampNanos, @NonNull Plane[] planes,
+                int orientation, boolean flipped, @NonNull Runnable release) {
+            this.image = null;
+            this.planes = planes;
+            this.width = width;
+            this.height = height;
+            this.format = format;
+            this.timestampNanos = timestampNanos;
             this.orientation = orientation;
             this.flipped = flipped;
             this.release = release;

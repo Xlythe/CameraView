@@ -940,6 +940,12 @@ public class VideoRecorder {
     return null;
   }
 
+  /**
+   * Where a stream's surface is attached to the camera. It needs nothing from API 18, unlike the
+   * recorder around it: frame analysis attaches to the old camera API's preview through it from
+   * API 14.
+   */
+  @RequiresApi(14)
   public interface Canvas {
     void attachSurface(SurfaceProvider surfaceProvider);
     void detachSurface(SurfaceProvider surfaceProvider);

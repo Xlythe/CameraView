@@ -108,6 +108,21 @@ final class TextReader {
     }
 
     /**
+     * Reads a frame stream's frame from its planes, which every frame has, as
+     * {@link #read(Image, int)} reads an image.
+     */
+    @WorkerThread
+    @NonNull
+    Task<Read> read(@NonNull FrameStream.Frame frame) {
+        int turn = mTurn;
+        int total = TransformMath.within360(frame.getRotationDegrees() + turn);
+        Size size = TransformMath.rotateSize(new Size(frame.getWidth(), frame.getHeight()), total);
+        Pixels pixels = new Nv21(UprightFrames.toNv21(frame, total), size.getWidth(),
+                size.getHeight());
+        return read(pixels, turn, true /* camera */, false);
+    }
+
+    /**
      * Reads a camera frame written as NV21, turning it off the calling thread. The bytes are read
      * after this returns, so they have to be left unchanged.
      *
