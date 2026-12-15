@@ -45,7 +45,7 @@ public final class HeifSmallPictureDeviceTest {
 
     @Test
     public void aShortPictureCutInTilesIsWritten() throws IOException {
-        assertEncodes(640, 60);
+        assertEncodes(1024, 80);
     }
 
     @Test
