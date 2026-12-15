@@ -16,6 +16,9 @@ internal interface QualificationHost {
     /** What the report says about the machine, such as its model, OS and camera backend. */
     val machine: Map<String, String>
 
+    /** The processors the process may run on, the most CPU time a second can hold. */
+    val processors: Int
+
     /** What the frames come from. */
     val source: QualificationSource
 
@@ -110,4 +113,9 @@ internal class ResourceSample(
     val cpuNanos: Long?,
     /** The process's memory now, in bytes, as [QualificationHost.memoryMeasure] says. */
     val memoryBytes: Long?,
+    /**
+     * Time the process has spent on work the host times itself, such as copying frames, in
+     * nanoseconds: CPU time can't believably fall far below it.
+     */
+    val workNanos: Long? = null,
 )

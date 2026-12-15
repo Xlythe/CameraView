@@ -122,6 +122,8 @@ class QualificationDeviceTest {
 
         override val noInterruption = ""
 
+        override val processors = Runtime.getRuntime().availableProcessors()
+
         override val memoryMeasure = "proportional set size"
 
         override val notes = listOf(

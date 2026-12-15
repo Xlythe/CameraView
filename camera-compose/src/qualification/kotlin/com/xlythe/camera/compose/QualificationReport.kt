@@ -120,9 +120,11 @@ internal class CheckResult(
             needsRealCamera: String?,
             observations: List<String> = emptyList(),
         ): CheckResult {
-            val all = problems + measurements.filterNot { it.withinBudget }.map {
-                "${it.name} was ${format(it.value)} ${it.unit}, over its budget of ${it.budget} ${it.unit}"
-            }
+            val all = problems +
+                measurements.mapNotNull { m -> m.doubt?.let { "${m.name} can't be trusted: $it" } } +
+                measurements.filterNot { it.withinBudget }.map {
+                    "${it.name} was ${format(it.value)} ${it.unit}, over its budget of ${it.budget} ${it.unit}"
+                }
             val status = if (all.isEmpty()) CheckStatus.PASSED else CheckStatus.FAILED
             return CheckResult(name, status, null, measurements, all, needsRealCamera, observations)
         }
@@ -139,6 +141,8 @@ internal class Measurement(
     val unit: String,
     /** The budget it's held to, or null where it's only reported. */
     val budget: Budget? = null,
+    /** Why the figure can't be trusted, or null where nothing says it's wrong. */
+    val doubt: String? = null,
 ) {
     /** Whether the figure keeps to its budget; true where it has none. */
     val withinBudget: Boolean
@@ -152,6 +156,7 @@ internal class Measurement(
         "atMost" to budget?.atMost,
         "atLeast" to budget?.atLeast,
         "withinBudget" to withinBudget,
+        "doubt" to doubt,
     )
 }
 
