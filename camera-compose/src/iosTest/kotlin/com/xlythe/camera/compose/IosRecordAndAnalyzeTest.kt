@@ -17,11 +17,16 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okio.FileSystem
 import okio.Path
+import platform.AVFoundation.AVAssetReader
+import platform.AVFoundation.AVAssetReaderTrackOutput
 import platform.AVFoundation.AVAssetTrack
 import platform.AVFoundation.AVMediaTypeVideo
 import platform.AVFoundation.AVURLAsset
 import platform.AVFoundation.loadTracksWithMediaType
 import platform.AVFoundation.naturalSize
+import platform.CoreFoundation.CFRelease
+import platform.CoreMedia.CMSampleBufferGetPresentationTimeStamp
+import platform.Foundation.NSThread
 import platform.Foundation.NSURL
 import platform.Foundation.NSUUID
 import platform.darwin.DISPATCH_TIME_FOREVER
@@ -68,12 +73,46 @@ class IosRecordAndAnalyzeTest {
         assertEquals(0, output.refusals)
     }
 
-    /** Analyzes [session]'s frames until stopped, keeping each one's timestamp. */
-    private fun CameraTest.analyze(session: CameraSession): Analysis {
+    /**
+     * A slow analyzer, started and cancelled again and again while a recording runs, holds up
+     * neither the recording nor the camera: the movie keeps every frame the camera made while it
+     * recorded, the analyzer gets the newest frame after each call rather than a queue of old
+     * ones, and a cancelled analysis is never called again.
+     */
+    @Test
+    fun aSlowAnalyzerCancelledWhileRecordingStarvesNothing() = withCamera { session, output ->
+        val path = file("slow-analysis.mov")
+        val recording = session.startRecording(MediaDestination.File(path), RecordingOptions(audio = false))
+        repeat(ROUNDS) { round ->
+            val analysis = analyze(session) { NSThread.sleepForTimeInterval(SLOW_SECONDS) }
+            analysis.awaitFrames(4)
+            analysis.stop()
+            val counted = analysis.count()
+            delay((SLOW_SECONDS * 3 * 1000).toLong())
+            assertEquals(counted, analysis.count(), "round $round: called after it was cancelled")
+            // The newest frame after a call was made about a call later; a queued one, a frame later.
+            val gaps = analysis.gapsMillis().drop(1)
+            assertTrue(gaps.all { it >= SLOW_SECONDS * 1000 / 2 }, "round $round: gaps $gaps ms")
+        }
+        recording.stop()
+        assertEquals(1, output.adds.size, "one output for both")
+        assertEquals(0, output.refusals)
+        // The camera makes a frame each 30th of a second, which the movie's times count in.
+        val recorded = sampleTimesOf(path)
+        val made = ((recorded.last() - recorded.first()) * 30 / 1_000_000_000L).toInt() + 1
+        assertTrue(recorded.size >= made * 9 / 10, "${recorded.size} of $made frames recorded")
+    }
+
+    /**
+     * Analyzes [session]'s frames until stopped, keeping each one's timestamp, and doing [work]
+     * over each.
+     */
+    private fun CameraTest.analyze(session: CameraSession, work: () -> Unit = {}): Analysis {
         val seen = Stamps()
         val job = scope.launch {
             session.analyzeFrames(FrameOptions(format = FrameFormat.BGRA_8888)) { frame ->
                 seen.add(frame.timestampNanos)
+                work()
             }
         }
         return Analysis(seen, job, made)
@@ -90,6 +129,9 @@ class IosRecordAndAnalyzeTest {
     ) {
         /** How many frames have been analyzed. */
         fun count(): Int = seen.toList().size
+
+        /** The time between each frame analyzed and the next, in milliseconds. */
+        fun gapsMillis(): List<Long> = seen.toList().zipWithNext { a, b -> (b - a) / 1_000_000 }
 
         /** Waits for [frames] frames to be analyzed. */
         suspend fun awaitFrames(frames: Int) = withTimeout(10_000) {
@@ -167,9 +209,30 @@ class IosRecordAndAnalyzeTest {
             }
         }
 
-    /** The video track of the movie at [path]. */
-    private fun videoTrackOf(path: String): AVAssetTrack {
+    /** The presentation times of the movie at [path]'s video samples, in nanoseconds, in order. */
+    private fun sampleTimesOf(path: String): List<Long> {
         val asset = AVURLAsset(NSURL.fileURLWithPath(path), null)
+        val reader = AVAssetReader.assetReaderWithAsset(asset, null)!!
+        val output = AVAssetReaderTrackOutput.assetReaderTrackOutputWithTrack(videoTrackOf(asset), null)
+        reader.addOutput(output)
+        check(reader.startReading()) { "AVAssetReader can't read it: ${reader.error?.localizedDescription}" }
+        val times = mutableListOf<Long>()
+        while (true) {
+            val buffer = output.copyNextSampleBuffer() ?: break
+            times += CMSampleBufferGetPresentationTimeStamp(buffer).useContents {
+                (value.toDouble() * 1_000_000_000L / timescale).toLong()
+            }
+            CFRelease(buffer)
+        }
+        return times.sorted()
+    }
+
+    /** The video track of the movie at [path]. */
+    private fun videoTrackOf(path: String): AVAssetTrack =
+        videoTrackOf(AVURLAsset(NSURL.fileURLWithPath(path), null))
+
+    /** The video track of [asset]. */
+    private fun videoTrackOf(asset: AVURLAsset): AVAssetTrack {
         var tracks: List<AVAssetTrack> = emptyList()
         val done = dispatch_semaphore_create(0)
         asset.loadTracksWithMediaType(AVMediaTypeVideo!!) { loaded, _ ->
@@ -192,5 +255,11 @@ class IosRecordAndAnalyzeTest {
 
         /** How long each recording runs. */
         const val RECORD_MILLIS = 1_000L
+
+        /** How many times the slow analyzer is started and cancelled while one recording runs. */
+        const val ROUNDS = 3
+
+        /** How long the slow analyzer takes over each frame, in seconds. */
+        const val SLOW_SECONDS = 0.3
     }
 }
