@@ -12,8 +12,6 @@ import platform.AVFoundation.AVCaptureVideoDataOutput
 import platform.AVFoundation.AVCaptureVideoDataOutputSampleBufferDelegateProtocol
 import platform.AVFoundation.AVMediaTypeVideo
 import platform.CoreFoundation.CFRetain
-import platform.CoreMedia.CMSampleBufferGetImageBuffer
-import platform.CoreMedia.CMSampleBufferGetPresentationTimeStamp
 import platform.CoreMedia.CMSampleBufferRef
 import platform.CoreMedia.CMTime
 import platform.CoreMedia.kCMTimeFlags_Valid
@@ -39,37 +37,44 @@ import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 /**
- * AVFoundation's video data output on [session], added while an analysis runs. It drops a frame
- * that comes while the last is still being analyzed, so the analyzer gets the newest, and its
- * frames' timestamps are their presentation times on the session's clock, the host clock.
+ * AVFoundation's video data output on [session], while it's added: it hands each frame over on a
+ * queue of its own and drops a frame that comes while the last is still being handed over, so
+ * the newest goes next. Its frames' timestamps are their presentation times on the session's
+ * clock, the host clock.
  */
-internal class AvfFrameOutput(
+internal class AvfVideoDataOutput(
     /** The session the output joins. */
     private val session: AVCaptureSession,
-) : FrameOutput {
+) : VideoDataOutput {
     /** The output while it's in the session. */
     private var output: AVCaptureVideoDataOutput? = null
 
     /** Takes the output's frames: held here, as the output doesn't keep it alive. */
     private var delegate: FrameDelegate? = null
 
-    /** Where the frames are handed over, one at a time. */
-    private val queue = dispatch_queue_create("camera.analysis", null)
+    /** The orientation the connection gives frames as the sensor reads them, to turn back to. */
+    private var sensorOrientation: Long? = null
 
-    override fun start(pixelFormat: UInt, listener: FrameListener): Boolean {
-        stop()
+    /** Where the frames are handed over, one at a time. */
+    private val queue = dispatch_queue_create("camera.video", null)
+
+    override fun add(pixelFormat: UInt?, frames: (CMSampleBufferRef) -> Unit): Boolean {
+        remove()
         val output = AVCaptureVideoDataOutput()
         output.alwaysDiscardsLateVideoFrames = true
-        output.videoSettings = mapOf<Any?, Any?>(
-            pixelFormatKey to NSNumber(unsignedInt = pixelFormat))
-        val delegate = FrameDelegate(listener)
+        if (pixelFormat != null) {
+            output.videoSettings = mapOf<Any?, Any?>(
+                pixelFormatKey to NSNumber(unsignedInt = pixelFormat))
+        }
+        val delegate = FrameDelegate(frames)
         output.setSampleBufferDelegate(delegate, queue)
         session.beginConfiguration()
         try {
             if (!session.canAddOutput(output)) return false
             session.addOutput(output)
-            // The frames as the sensor sees them: the analyzer is told to mirror them instead.
+            // The frames as the sensor sees them, until a recording turns them.
             output.connectionWithMediaType(AVMediaTypeVideo)?.let {
+                sensorOrientation = it.videoOrientation
                 if (it.isVideoMirroringSupported()) {
                     it.automaticallyAdjustsVideoMirroring = false
                     it.videoMirrored = false
@@ -83,7 +88,19 @@ internal class AvfFrameOutput(
         return true
     }
 
-    override fun stop() {
+    override fun turn(orientation: CaptureOrientation?) {
+        val connection = output?.connectionWithMediaType(AVMediaTypeVideo) ?: return
+        val videoOrientation = orientation?.videoOrientation ?: sensorOrientation
+        if (videoOrientation != null && connection.isVideoOrientationSupported()) {
+            connection.videoOrientation = videoOrientation
+        }
+        if (connection.isVideoMirroringSupported()) {
+            connection.automaticallyAdjustsVideoMirroring = false
+            connection.videoMirrored = orientation?.mirrored ?: false
+        }
+    }
+
+    override fun remove() {
         val output = output ?: return
         output.setSampleBufferDelegate(null, null)
         session.beginConfiguration()
@@ -91,21 +108,20 @@ internal class AvfFrameOutput(
         session.commitConfiguration()
         this.output = null
         delegate = null
+        sensorOrientation = null
     }
 
-    /** Hands each frame's pixels to [listener]. */
+    /** Hands each frame to [frames]. */
     private class FrameDelegate(
         /** Takes the frames. */
-        private val listener: FrameListener,
+        private val frames: (CMSampleBufferRef) -> Unit,
     ) : NSObject(), AVCaptureVideoDataOutputSampleBufferDelegateProtocol {
         override fun captureOutput(
             output: AVCaptureOutput,
             didOutputSampleBuffer: CMSampleBufferRef?,
             fromConnection: AVCaptureConnection,
         ) {
-            val sample = didOutputSampleBuffer ?: return
-            val pixels = CMSampleBufferGetImageBuffer(sample) ?: return
-            listener.onFrame(pixels, nanosOf(CMSampleBufferGetPresentationTimeStamp(sample)))
+            didOutputSampleBuffer?.let(frames)
         }
     }
 

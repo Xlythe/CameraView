@@ -217,14 +217,22 @@ private class AvfCaptureControl(
     override val hasMicrophone: Boolean
         get() = AVCaptureDevice.defaultDeviceWithMediaType(AVMediaTypeAudio) != null
 
+    /**
+     * The session's one video data output, which a recording and frame analysis share, as a
+     * session may take only one.
+     */
+    private val video =
+        SharedVideoOutput(AvfVideoDataOutput(session), dispatchQueue("camera.analysis"))
+
     override fun recordingOutputs(audio: Boolean): RecordingOutputs? {
-        val outputs = AvfRecordingOutputs(session, audio)
+        val outputs = AvfRecordingOutputs(session, audio, video)
         if (outputs.isAdded) return outputs
         outputs.close()
         return null
     }
 
-    override val frameOutput = AvfFrameOutput(session)
+    override val frameOutput: FrameOutput
+        get() = video
 
     override fun configure(): Configuration = memScoped {
         val error = alloc<ObjCObjectVar<NSError?>>()
@@ -268,7 +276,7 @@ private class AvfCaptureControl(
 
     override fun release() {
         observers.close()
-        frameOutput.stop()
+        video.close()
         photoOutput?.release()
         photoOutput = null
         if (session.isRunning()) session.stopRunning()
