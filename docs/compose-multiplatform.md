@@ -509,6 +509,10 @@ in `commonMain` (#621):
 - **Placement.** `rotationDegrees` and `mirrored` are the viewfinder's: turned clockwise, then
   mirrored, the frame shows as the preview does. `timestampNanos` grows from frame to frame on the
   platform's clock below.
+- **What it shows.** What the preview's frames show, so a point found in a frame is the same point
+  of the preview's, as the viewfinder's overlay maps it. On Android, a backend may stream analysis
+  in another shape than its preview, as Camera2 streams 4:3 frames under a phone's 20:9 preview;
+  such a frame is cut to its middle in the preview's shape, which is the part the preview shows.
 - **Lifetime.** It runs until it's cancelled, from camera to camera as the session opens them, one
   analysis to a session at a time. An analyzer that throws ends it with that exception.
 

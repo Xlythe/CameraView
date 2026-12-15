@@ -14,19 +14,27 @@ import androidx.core.content.ContextCompat
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.FrameStream
 import java.nio.ByteBuffer
+import kotlin.math.abs
 
 /**
  * The frames of [view]'s camera, through camera-view's own frame analysis, which every backend
  * streams: YUV planes on a thread of camera-view's, the newest when the analyzer is free, turned
  * and mirrored as the preview is. They're read through the frame's planes, which every frame has,
- * as the old camera API's below API 23 come without an image. They're handed over as they come where they're as asked, and
- * converted or scaled where they aren't.
+ * as the old camera API's below API 23 come without an image. They're handed over as they come
+ * where they're as asked, and converted or scaled where they aren't.
+ *
+ * Each shows what the preview's frames show. A backend may stream analysis in another shape than
+ * its preview, as Camera2 streams 4:3 under a phone's wider preview, and each of a camera's
+ * streams is the middle of what its sensor reads in that stream's shape; so a frame of another
+ * shape is cut to the middle of it in the preview's, and frame coordinates are the preview's.
  */
 internal class CameraViewFrames(
     /** Where the camera permission is checked. */
     private val context: Context,
     /** The view whose camera streams the frames. */
     private val view: CameraView,
+    /** The size of the preview's frames now, or null before they're known. From any thread. */
+    private val previewBuffer: () -> Resolution?,
 ) : FrameSource {
     /** The main thread, where camera-view is driven. */
     private val main = Handler(Looper.getMainLooper())
@@ -35,7 +43,7 @@ internal class CameraViewFrames(
     private var running: Analysis? = null
 
     override fun start(options: FrameOptions, sink: FrameSink): AutoCloseable {
-        val analysis = Analysis(options, sink)
+        val analysis = Analysis(options, sink, previewBuffer)
         onMain { begin(analysis) }
         return AutoCloseable { onMain { end(analysis) } }
     }
@@ -82,6 +90,8 @@ internal class CameraViewFrames(
         val options: FrameOptions,
         /** Where frames go. */
         private val sink: FrameSink,
+        /** The size of the preview's frames now, or null before they're known. */
+        private val previewBuffer: () -> Resolution?,
     ) : FrameStream.Analyzer {
         /** Whether it was closed, after which it's never started. Main thread only. */
         var ended = false
@@ -94,10 +104,13 @@ internal class CameraViewFrames(
 
         @WorkerThread
         override fun onFrame(frame: FrameStream.Frame) {
+            val window = previewWindow(frame.width, frame.height, previewBuffer())
+            val planes = frame.planes.map { YuvPlane(it.buffer, it.rowStride, it.pixelStride) }
+            val whole = window.width == frame.width && window.height == frame.height
             sink.onFrame(cameraFrameOf(
-                frame.format, frame.width, frame.height, frame.timestamp,
-                frame.planes.map { YuvPlane(it.buffer, it.rowStride, it.pixelStride) },
-                frame.rotationDegrees, frame.isMirrored, reshaper) { index, size ->
+                frame.format, window.width, window.height, frame.timestamp,
+                if (whole) planes else planes.inWindow(window), frame.rotationDegrees,
+                frame.isMirrored, reshaper) { index, size ->
                 if (copies[index].size < size) copies[index] = ByteArray(size)
                 copies[index]
             })
@@ -108,6 +121,67 @@ internal class CameraViewFrames(
         /** The log's tag. */
         const val TAG = "CameraViewFrames"
     }
+}
+
+/** A part of a frame, in its pixels: [width] by [height] from [left], [top]. */
+internal data class FrameWindow(
+    /** Its left edge. */
+    val left: Int,
+    /** Its top edge. */
+    val top: Int,
+    /** Its width. */
+    val width: Int,
+    /** Its height. */
+    val height: Int,
+)
+
+/**
+ * The part of a [width] by [height] analysis frame that the preview's frames, [preview] in size,
+ * show: all of it where the two are one shape, and the middle of it in the preview's shape
+ * otherwise, its edges on even pixels, where 4:2:0's colour samples start. Shapes two hundredths
+ * or less apart are one: a frame scaled from the preview's own rounds its sides.
+ */
+internal fun previewWindow(width: Int, height: Int, preview: Resolution?): FrameWindow {
+    val whole = FrameWindow(0, 0, width, height)
+    if (preview == null || width <= 0 || height <= 0) return whole
+    // The preview's shape as the frame lies, which is the sensor's way round for both.
+    val long = maxOf(preview.width, preview.height).toFloat()
+    val short = minOf(preview.width, preview.height).toFloat()
+    val shape = if (width >= height) long / short else short / long
+    val frameShape = width.toFloat() / height
+    if (abs(frameShape / shape - 1f) <= SAME_SHAPE) return whole
+    return if (frameShape > shape) {
+        val cut = (height * shape).toInt() and 1.inv()
+        FrameWindow(((width - cut) / 2) and 1.inv(), 0, cut, height)
+    } else {
+        val cut = (width / shape).toInt() and 1.inv()
+        FrameWindow(0, ((height - cut) / 2) and 1.inv(), width, cut)
+    }
+}
+
+/** How far apart two shapes may be, as a share, and be one. */
+private const val SAME_SHAPE = 0.02f
+
+/** These three 4:2:0 planes as [window] of their frame: each plane's part of it. */
+internal fun List<YuvPlane>.inWindow(window: FrameWindow): List<YuvPlane> {
+    return mapIndexed { index, plane ->
+        // The colour planes have a sample for each two pixels each way.
+        val step = if (index == 0) 1 else 2
+        plane.window(
+            window.left / step, window.top / step,
+            (window.width + step - 1) / step, (window.height + step - 1) / step)
+    }
+}
+
+/** This plane's samples [width] by [height] from [left], [top], in its own samples. */
+private fun YuvPlane.window(left: Int, top: Int, width: Int, height: Int): YuvPlane {
+    val first = top * rowStride + left * pixelStride
+    val end = (top + height - 1) * rowStride + (width - 1 + left) * pixelStride + 1
+    val start = buffer.position()
+    val part = buffer.duplicate()
+    part.limit(start + end)
+    part.position(start + first)
+    return YuvPlane(part.slice(), rowStride, pixelStride)
 }
 
 /** One plane of a camera frame, laid out as an `Image.Plane` is. */
