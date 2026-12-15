@@ -41,13 +41,23 @@ internal enum class StillFormat(
 internal enum class VideoCodec(
     /** The parser that readies the encoder's stream for the muxer. */
     val parser: String,
+    /** The parser's output as mp4mux takes it: parameter sets in the sample entry, whole frames. */
+    val muxCaps: String,
 ) {
     /** H.264, which every desktop plays. */
-    H264("h264parse"),
+    H264("h264parse", "video/x-h264,stream-format=avc,alignment=au"),
 
     /** HEVC, about half H.264's size for the same quality, where the machine encodes it. */
-    HEVC("h265parse"),
+    HEVC("h265parse", "video/x-h265,stream-format=hvc1,alignment=au"),
 }
+
+/** A video encoder a recording may use, and the codec it makes. */
+internal data class VideoEncoderChoice(
+    /** The encoder element. */
+    val element: String,
+    /** What it encodes. */
+    val codec: VideoCodec,
+)
 
 /**
  * Which encoders this machine's runtime has, picked in the order [MediaRuntime] prefers: the
@@ -96,6 +106,22 @@ internal class EncoderCatalog(
             )
             support is EncoderSupport.Supported -> EncoderSupport.Supported(listOf(encoder) + support.elements)
             else -> support
+        }
+    }
+
+    /**
+     * The encoders a recording of [codec] may use, in the order it tries them: the machine's
+     * encoders of [codec], then, for another codec, its H.264 ones, which every desktop plays. A
+     * recording whose encoder fails before any video is in its file goes on with the next.
+     */
+    fun videoChoices(codec: VideoCodec): List<VideoEncoderChoice> {
+        val fallback = if (codec != VideoCodec.H264 && video(VideoCodec.H264) is EncoderSupport.Supported) {
+            listOf(VideoCodec.H264)
+        } else {
+            emptyList()
+        }
+        return (listOf(codec) + fallback).flatMap { each ->
+            videoEncoders(each).filter(hasElement).map { VideoEncoderChoice(it, each) }
         }
     }
 

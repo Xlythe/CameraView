@@ -1,3 +1,5 @@
+import kotlinx.validation.KotlinApiBuildTask
+import kotlinx.validation.KotlinApiCompareTask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -10,6 +12,9 @@ plugins {
     // The version the other modules ask for. The compiler plugin it adds is still 2.2.10's.
     id 'org.jetbrains.kotlin.plugin.compose' version '2.3.21'
     id 'org.jetbrains.compose' version '1.10.3'
+    // camera-view's version. apiCheck holds the public API to the dumps in api/: the JVM targets'
+    // classes, and the iOS targets' klibs.
+    id 'org.jetbrains.kotlinx.binary-compatibility-validator' version '0.18.2'
     id 'maven-publish'
     id 'signing'
     id 'com.gradleup.nmcp'
@@ -30,6 +35,17 @@ group = providers.gradleProperty('bintray.groupId').get()
 // camera-view's version: the two are released together, and the Android target depends on the
 // camera-view of the same release.
 version = providers.gradleProperty('bintray.libraryVersion').get()
+
+// The published API, held by apiCheck to the dumps in api/ and rewritten by apiDump: each target's
+// own, so an API added to one platform shows as well as one added to all.
+apiValidation {
+    klib {
+        // The iOS targets' API, from their klibs. Kotlin compiles those on any machine only with
+        // kotlin.native.enableKlibsCrossCompilation=true, which CI passes; without it, a machine
+        // other than a Mac checks the JVM targets alone.
+        enabled = true
+    }
+}
 
 kotlin {
     // A declaration is public only when it says so, so the shared API holds only what was meant
@@ -140,6 +156,47 @@ kotlin {
                 implementation compose.desktop.currentOs
             }
         }
+    }
+}
+
+// BCV checks the desktop target itself but passes over the Android target of the multiplatform
+// library plugin, whose compilation is named main and not release. So the Android target's tasks
+// are registered here, over the classes it publishes, and apiCheck and apiDump run them too.
+def androidApiBuild = tasks.register('androidApiBuild', KotlinApiBuildTask) {
+    description = "Builds the public API of the Android target's classes."
+    inputClassesDirs.from({ kotlin.targets.getByName('android').compilations.getByName('main').output.classesDirs })
+    outputApiFile.set(layout.buildDirectory.file("api/android/${project.name}.api"))
+    runtimeClasspath.from(configurations.named('bcv-rt-jvm-cp-resolver'))
+}
+def androidApiCheck = tasks.register('androidApiCheck', KotlinApiCompareTask) {
+    group = 'verification'
+    description = "Fails if the Android target's public API differs from api/android."
+    projectApiFile.set(file("api/android/${project.name}.api"))
+    generatedApiFile.set(androidApiBuild.flatMap { it.outputApiFile })
+}
+def androidApiDump = tasks.register('androidApiDump', Copy) {
+    description = "Writes the Android target's public API to api/android."
+    from androidApiBuild.flatMap { it.outputApiFile }
+    into 'api/android'
+}
+tasks.named('apiCheck') { dependsOn androidApiCheck }
+tasks.named('apiDump') { dependsOn androidApiDump }
+
+// Compose's compiler gives every class a public stability marker in the klib, a `$stableprop`
+// property and its getter, internal classes included. They're nothing a caller can use, and they
+// change with every internal class, so the klib dump leaves them out. The JVM dumps still show a
+// public class's stability, as the `$stable` field the compiler puts in the class there.
+tasks.matching { it.name in ['klibApiMerge', 'klibApiMergeInferred'] }.configureEach {
+    doLast {
+        File dump = mergedApiFile.get().asFile
+        List<String> kept = []
+        dump.readLines('UTF-8').each { line ->
+            if (line.contains('$stableprop')) return
+            // One blank line stays where the markers stood between two blocks, as BCV writes it.
+            if (line.isBlank() && kept && kept.last().isBlank()) return
+            kept << line
+        }
+        dump.setText(kept.collect { it + '\n' }.join(''), 'UTF-8')
     }
 }
 

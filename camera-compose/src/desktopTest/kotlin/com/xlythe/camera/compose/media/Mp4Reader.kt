@@ -32,6 +32,11 @@ internal class Mp4Reader(file: File) {
         val handler: String,
         /** The codec's sample entry: avc1, hvc1, hev1 or mp4a. */
         val codec: String,
+        /**
+         * Every sample entry's type, in order: one, unless the stream's parameter sets changed
+         * partway, as when another encoder took over.
+         */
+        val sampleEntries: List<String>,
         /** The width tkhd gives, for video. */
         val width: Int,
         /** The height tkhd gives, for video. */
@@ -92,6 +97,12 @@ internal class Mp4Reader(file: File) {
         val boxes = children(stbl.body, stbl.end).associateBy { it.type }
         val stsd = boxes.getValue("stsd")
         val codec = type(stsd.body + 8)
+        val sampleEntries = mutableListOf<String>()
+        var entry = stsd.body + 4
+        repeat(u32(stsd.body).toInt()) {
+            sampleEntries += type(entry + 4)
+            entry += u32(entry).toInt()
+        }
 
         val decodeTimes = mutableListOf<Long>()
         val stts = boxes.getValue("stts")
@@ -120,7 +131,7 @@ internal class Mp4Reader(file: File) {
             if (fixed != 0L) fixed else u32(stsz.body + 8 + it * 4)
         }
         return Track(
-            handler, codec, u32(widthOffset).toInt() shr 16, u32(widthOffset + 4).toInt() shr 16,
+            handler, codec, sampleEntries, u32(widthOffset).toInt() shr 16, u32(widthOffset + 4).toInt() shr 16,
             timescale, decodeTimes, offsets, sizes, edits, duration)
     }
 
