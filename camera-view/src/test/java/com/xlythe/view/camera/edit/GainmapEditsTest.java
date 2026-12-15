@@ -57,6 +57,35 @@ public class GainmapEditsTest {
     }
 
     @Test
+    public void aOneChannelGainMapKeepsItsValuesWhereverItsMoved() {
+        Bitmap single = Bitmap.createBitmap(2, 1, Bitmap.Config.ALPHA_8);
+        single.setPixel(0, 0, Color.argb(20, 0, 0, 0));
+        single.setPixel(1, 0, Color.argb(200, 0, 0, 0));
+        Matrix right = new Matrix();
+        right.setTranslate(1, 0);
+        Bitmap moved = GainmapEdits.move(single, 3, 1, right, new int[] {85, 85, 85});
+        assertEquals(Bitmap.Config.ALPHA_8, moved.getConfig());
+        // Neutral where the old gain map doesn't reach, and its own values where it does.
+        assertEquals(85, Color.alpha(moved.getPixel(0, 0)));
+        assertEquals(20, Color.alpha(moved.getPixel(1, 0)));
+        assertEquals(200, Color.alpha(moved.getPixel(2, 0)));
+    }
+
+    @Test
+    public void aThreeChannelGainMapKeepsItsValuesWhereverItsMoved() {
+        Bitmap color = Bitmap.createBitmap(2, 1, Bitmap.Config.ARGB_8888);
+        color.setPixel(0, 0, Color.rgb(20, 140, 250));
+        color.setPixel(1, 0, Color.rgb(200, 0, 90));
+        Matrix right = new Matrix();
+        right.setTranslate(1, 0);
+        Bitmap moved = GainmapEdits.move(color, 3, 1, right, new int[] {85, 60, 30});
+        assertEquals(Bitmap.Config.ARGB_8888, moved.getConfig());
+        assertEquals(Color.rgb(85, 60, 30), moved.getPixel(0, 0));
+        assertEquals(Color.rgb(20, 140, 250), moved.getPixel(1, 0));
+        assertEquals(Color.rgb(200, 0, 90), moved.getPixel(2, 0));
+    }
+
+    @Test
     public void aPictureWithoutAGainMapGetsNone() {
         Bitmap picture = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);
         Bitmap output = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888);
