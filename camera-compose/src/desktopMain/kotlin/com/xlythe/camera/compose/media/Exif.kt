@@ -1,14 +1,18 @@
 package com.xlythe.camera.compose.media
 
+import com.xlythe.camera.compose.GeoLocation
 import com.xlythe.camera.compose.MediaOrientation
 import com.xlythe.camera.compose.exifValue
 import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.zip.CRC32
+import kotlin.math.abs
+import kotlin.math.roundToLong
 
 /** What a picture's EXIF says about it. */
 internal data class ExifMetadata(
@@ -31,13 +35,15 @@ internal data class ExifMetadata(
      * samples, which the standard requires of a compressed picture and other formats don't have.
      */
     val compressedYCbCr: Boolean = true,
+    /** Where the picture was taken, written as the GPS fields, or null to say nothing of it. */
+    val location: GeoLocation? = null,
 )
 
 /**
  * Writes EXIF 2.32 as the TIFF structure both containers carry it in: a JPEG's APP1 segment and a
  * PNG's eXIf chunk. Big-endian, as camera makers write it. It holds every field there's data for:
  * the orientation, the stored size, when the picture was taken with its sub-second and UTC offset,
- * and the camera's name, along with the fields EXIF requires of every picture.
+ * the camera's name and where it was taken, along with the fields EXIF requires of every picture.
  */
 internal object ExifWriter {
     /** EXIF's TIFF structure for [metadata]. */
@@ -76,15 +82,78 @@ internal object ExifWriter {
         exif += long(TAG_PIXEL_X_DIMENSION, metadata.width.toLong())
         exif += long(TAG_PIXEL_Y_DIMENSION, metadata.height.toLong())
 
-        // IFD0 follows the 8-byte header; the Exif IFD follows IFD0 and its values.
-        val primaryWithPointer = primary + long(TAG_EXIF_IFD_POINTER, 0)
-        val exifOffset = HEADER_SIZE + ifdSize(primaryWithPointer)
+        val gps = metadata.location?.let(::gpsEntries)
+
+        // IFD0 follows the 8-byte header; the Exif IFD follows IFD0 and its values, and the GPS
+        // IFD follows the Exif IFD and its.
+        val pointers = listOfNotNull(
+            long(TAG_EXIF_IFD_POINTER, 0), gps?.let { long(TAG_GPS_IFD_POINTER, 0) })
+        val exifOffset = HEADER_SIZE + ifdSize(primary + pointers)
+        val gpsOffset = exifOffset + ifdSize(exif)
         val out = Tiff()
         out.header(firstIfd = HEADER_SIZE)
-        out.ifd(primary + long(TAG_EXIF_IFD_POINTER, exifOffset.toLong()), HEADER_SIZE)
+        out.ifd(
+            primary + listOfNotNull(
+                long(TAG_EXIF_IFD_POINTER, exifOffset.toLong()),
+                gps?.let { long(TAG_GPS_IFD_POINTER, gpsOffset.toLong()) },
+            ),
+            HEADER_SIZE,
+        )
         out.ifd(exif, exifOffset)
+        gps?.let { out.ifd(it, gpsOffset) }
         return out.bytes()
     }
+
+    /**
+     * [location] as the GPS IFD's fields, as camera-view writes an Android fix: the coordinates
+     * in WGS 84, and the altitude above sea level, speed in kilometres an hour, track from true
+     * north, accuracy and the fix's UTC date and time where they're known.
+     */
+    private fun gpsEntries(location: GeoLocation): List<Entry> {
+        val gps = mutableListOf<Entry>()
+        gps += Entry(TAG_GPS_VERSION_ID, TYPE_BYTE, 4, byteArrayOf(2, 3, 0, 0))
+        gps += ascii(TAG_GPS_LATITUDE_REF, if (location.latitude < 0) "S" else "N")
+        gps += degrees(TAG_GPS_LATITUDE, location.latitude)
+        gps += ascii(TAG_GPS_LONGITUDE_REF, if (location.longitude < 0) "W" else "E")
+        gps += degrees(TAG_GPS_LONGITUDE, location.longitude)
+        location.altitude?.let {
+            gps += Entry(TAG_GPS_ALTITUDE_REF, TYPE_BYTE, 1, byteArrayOf(if (it < 0) 1 else 0))
+            gps += decimal(TAG_GPS_ALTITUDE, abs(it))
+        }
+        location.time?.let { millis ->
+            val utc = ZonedDateTime.ofInstant(Instant.ofEpochMilli(millis), ZoneOffset.UTC)
+            gps += rationals(
+                TAG_GPS_TIME_STAMP,
+                utc.hour.toLong() to 1L,
+                utc.minute.toLong() to 1L,
+                (utc.second * 1000L + utc.nano / 1_000_000) to 1000L,
+            )
+            gps += ascii(TAG_GPS_DATE_STAMP, GPS_DATE.format(utc))
+        }
+        location.speed?.let {
+            gps += ascii(TAG_GPS_SPEED_REF, "K")
+            gps += decimal(TAG_GPS_SPEED, it * 3.6)
+        }
+        location.bearing?.let {
+            gps += ascii(TAG_GPS_TRACK_REF, "T")
+            gps += decimal(TAG_GPS_TRACK, it.toDouble())
+        }
+        gps += ascii(TAG_GPS_MAP_DATUM, "WGS-84")
+        location.accuracy?.let { gps += decimal(TAG_GPS_H_POSITIONING_ERROR, it.toDouble()) }
+        return gps
+    }
+
+    /** [value]'s magnitude in degrees, minutes and seconds to a ten-thousandth, as GPS keeps it. */
+    private fun degrees(tag: Int, value: Double): Entry {
+        val tenThousandths = (abs(value) * 3600 * 10_000).roundToLong()
+        val seconds = tenThousandths % (60 * 10_000)
+        val minutes = tenThousandths / (60 * 10_000) % 60
+        val whole = tenThousandths / (3600 * 10_000)
+        return rationals(tag, whole to 1L, minutes to 1L, seconds to 10_000L)
+    }
+
+    /** [value], which isn't negative, to a thousandth. */
+    private fun decimal(tag: Int, value: Double) = rationals(tag, (value * 1000).roundToLong() to 1000L)
 
     /**
      * [jpeg] with [tiff] in an APP1 segment straight after its start of image, where EXIF puts it,
@@ -202,6 +271,15 @@ internal object ExifWriter {
     private fun rational(tag: Int, numerator: Long, denominator: Long) =
         Entry(tag, TYPE_RATIONAL, 1, int32(numerator) + int32(denominator))
 
+    private fun rationals(tag: Int, vararg values: Pair<Long, Long>) = Entry(
+        tag,
+        TYPE_RATIONAL,
+        values.size,
+        values.fold(ByteArray(0)) { bytes, (numerator, denominator) ->
+            bytes + int32(numerator) + int32(denominator)
+        },
+    )
+
     private fun undefined(tag: Int, value: ByteArray) = Entry(tag, TYPE_UNDEFINED, value.size, value)
 
     private fun int16(value: Int) = byteArrayOf((value shr 8).toByte(), value.toByte())
@@ -213,6 +291,9 @@ internal object ExifWriter {
 
     /** EXIF's local date and time. */
     private val DATE_TIME = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss", Locale.ROOT)
+
+    /** GPSDateStamp's UTC date. */
+    private val GPS_DATE = DateTimeFormatter.ofPattern("yyyy:MM:dd", Locale.ROOT)
 
     /** EXIF's offset from UTC, such as +05:30; UTC itself comes out as Z and is written +00:00. */
     private val OFFSET = DateTimeFormatter.ofPattern("XXX", Locale.ROOT)
@@ -240,6 +321,9 @@ internal object ExifWriter {
 
     /** The TIFF header's size, after which IFD0 starts. */
     private const val HEADER_SIZE = 8
+
+    /** TIFF type 1: an unsigned byte. */
+    private const val TYPE_BYTE = 1
 
     /** TIFF type 2: 7-bit text ending in NUL. */
     private const val TYPE_ASCII = 2
@@ -327,6 +411,54 @@ internal object ExifWriter {
 
     /** PixelYDimension, in the Exif IFD: the stored height. */
     private const val TAG_PIXEL_Y_DIMENSION = 0xA003
+
+    /** GPSInfo, in IFD0: where the GPS IFD starts. */
+    private const val TAG_GPS_IFD_POINTER = 0x8825
+
+    /** GPSVersionID, in the GPS IFD: 2.3, the version whose fields it holds. */
+    private const val TAG_GPS_VERSION_ID = 0x0000
+
+    /** GPSLatitudeRef, in the GPS IFD: N or S. */
+    private const val TAG_GPS_LATITUDE_REF = 0x0001
+
+    /** GPSLatitude, in the GPS IFD. */
+    private const val TAG_GPS_LATITUDE = 0x0002
+
+    /** GPSLongitudeRef, in the GPS IFD: E or W. */
+    private const val TAG_GPS_LONGITUDE_REF = 0x0003
+
+    /** GPSLongitude, in the GPS IFD. */
+    private const val TAG_GPS_LONGITUDE = 0x0004
+
+    /** GPSAltitudeRef, in the GPS IFD: 0 above sea level, 1 below. */
+    private const val TAG_GPS_ALTITUDE_REF = 0x0005
+
+    /** GPSAltitude, in the GPS IFD: metres from sea level. */
+    private const val TAG_GPS_ALTITUDE = 0x0006
+
+    /** GPSTimeStamp, in the GPS IFD: the fix's UTC time of day. */
+    private const val TAG_GPS_TIME_STAMP = 0x0007
+
+    /** GPSSpeedRef, in the GPS IFD: K for kilometres an hour. */
+    private const val TAG_GPS_SPEED_REF = 0x000C
+
+    /** GPSSpeed, in the GPS IFD. */
+    private const val TAG_GPS_SPEED = 0x000D
+
+    /** GPSTrackRef, in the GPS IFD: T for true north. */
+    private const val TAG_GPS_TRACK_REF = 0x000E
+
+    /** GPSTrack, in the GPS IFD: which way the device moved. */
+    private const val TAG_GPS_TRACK = 0x000F
+
+    /** GPSMapDatum, in the GPS IFD. */
+    private const val TAG_GPS_MAP_DATUM = 0x0012
+
+    /** GPSDateStamp, in the GPS IFD: the fix's UTC date. */
+    private const val TAG_GPS_DATE_STAMP = 0x001D
+
+    /** GPSHPositioningError, in the GPS IFD: the fix's accuracy in metres. */
+    private const val TAG_GPS_H_POSITIONING_ERROR = 0x001F
 
     /** ResolutionUnit: inches. */
     private const val RESOLUTION_UNIT_INCHES = 2

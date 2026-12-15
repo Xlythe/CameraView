@@ -2,6 +2,8 @@ package com.xlythe.camera.compose
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.location.Location
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
@@ -71,11 +73,13 @@ internal class CameraViewCapture(
             requireOpen()
             if (view.isRecording) {
                 // A picture beside a recording is a still of it, in the recording's settings,
-                // which a flash can't light.
+                // which a flash can't light. Its location is the recording's too: camera-view
+                // tags a recording again as it finishes, from the view's tagging then.
                 if (options.flash == FlashMode.ON) throw CaptureException(CaptureFailure.Unsupported)
             } else {
                 view.flash = options.flash.toCameraView()
                 setQuality(options.quality)
+                tagWith(options.location)
             }
             suspendCancellableCoroutine { continuation ->
                 view.takePicture(file) { result ->
@@ -102,6 +106,7 @@ internal class CameraViewCapture(
             // without, and a flash that must fire can't.
             if (options.flash == FlashMode.ON) throw CaptureException(CaptureFailure.Unsupported)
             setQuality(options.quality)
+            tagWith(options.location)
             // How many pictures have landed, and whether the burst has finished, after which
             // stopping it would stop another. Both on the main thread.
             var landed = 0
@@ -144,6 +149,7 @@ internal class CameraViewCapture(
                 options.maxDuration?.inWholeMilliseconds ?: CameraView.INDEFINITE_VIDEO_DURATION.toLong()
             view.maxVideoSize = options.maxBytes ?: CameraView.INDEFINITE_VIDEO_SIZE.toLong()
             view.soundWanted = options.audio
+            tagWith(options.location)
             val recording = Recording(File(path))
             view.recordingStarted = recording::started
             record(recording, options.audio)
@@ -189,6 +195,16 @@ internal class CameraViewCapture(
     /** Throws [CaptureFailure.CameraClosed] unless the camera is open and this open's. */
     private fun requireOpen() {
         if (!isCurrent() || !view.isOpen) throw CaptureException(CaptureFailure.CameraClosed)
+    }
+
+    /**
+     * Tags the captures that follow as [location] says, through camera-view's own writers: its
+     * location tagging for [CaptureLocation.Device] and [CaptureLocation.None], and the place
+     * given for [CaptureLocation.Given].
+     */
+    private fun tagWith(location: CaptureLocation) {
+        view.tagCapturesWith((location as? CaptureLocation.Given)?.location?.toAndroid())
+        view.isLocationTaggingEnabled = location != CaptureLocation.None
     }
 
     /**
@@ -326,6 +342,23 @@ internal class CameraViewCapture(
             FlashMode.OFF -> CameraView.Flash.OFF
             FlashMode.ON -> CameraView.Flash.ON
             FlashMode.AUTO -> CameraView.Flash.AUTO
+        }
+
+        /**
+         * As Android's Location, for camera-view's writers, with no provider: no fix of the
+         * system's is behind it. The altitude is above sea level on both sides.
+         */
+        fun GeoLocation.toAndroid(): Location = Location(null as String?).also { fix ->
+            fix.latitude = latitude
+            fix.longitude = longitude
+            altitude?.let {
+                fix.altitude = it
+                if (Build.VERSION.SDK_INT >= 34) fix.mslAltitudeMeters = it
+            }
+            accuracy?.let { fix.accuracy = it }
+            speed?.let { fix.speed = it }
+            bearing?.let { fix.bearing = it }
+            time?.let { fix.time = it }
         }
 
         /** As camera-view says it. */

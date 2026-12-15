@@ -2,9 +2,11 @@ package com.xlythe.camera.compose.desktop
 
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Rect as ComposeRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import com.xlythe.camera.compose.Affine
@@ -12,6 +14,7 @@ import com.xlythe.camera.compose.CameraPreview
 import com.xlythe.camera.compose.PreviewGeometry
 import com.xlythe.camera.compose.PreviewTransform
 import com.xlythe.camera.compose.Resolution
+import com.xlythe.camera.compose.media.FrameHub
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -178,6 +181,21 @@ internal class DesktopPreview(
 
     override val geometry: StateFlow<PreviewGeometry?> = mutableGeometry.asStateFlow()
 
+    /**
+     * Where the stream also hands each frame it shows, for pictures and recordings, or null where
+     * nothing captures. Set before the stream starts.
+     */
+    @Volatile
+    var captures: FrameHub? = null
+
+    /**
+     * The part of the frame the last viewfinder drawn shows, which captures keep to, or null
+     * where it shows none or none is drawn yet. Read from any thread.
+     */
+    @Volatile
+    var visibleFrame: ComposeRect? = null
+        private set
+
     /** Says the frames are now [width] by [height], from any thread. */
     fun sized(width: Int, height: Int) {
         val now = mutableGeometry.value
@@ -193,6 +211,7 @@ internal class DesktopPreview(
 
     @Composable
     override fun Content(transform: PreviewTransform?, modifier: Modifier) {
+        SideEffect { visibleFrame = transform?.visibleFrame }
         Spacer(
             modifier.drawBehind {
                 // Read, so that each new frame draws again.

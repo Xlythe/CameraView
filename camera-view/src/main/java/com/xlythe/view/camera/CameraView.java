@@ -1133,6 +1133,13 @@ public class CameraView extends FrameLayout {
     /** Follows the device's location while the camera is open, for the backend to tag captures. */
     private final LocationTracker mLocationTracker = new LocationTracker(getContext());
 
+    /**
+     * The place captures are tagged with in place of the device's, or null for the device's. Set
+     * on the main thread and read on whichever thread a capture is written on.
+     */
+    @Nullable
+    private volatile Location mGivenCaptureLocation;
+
     /** Follows the ambient sensors while the camera is open, for the backend to record. */
     private final AmbientSensors mAmbientSensors = new AmbientSensors(getContext());
 
@@ -2825,10 +2832,32 @@ public class CameraView extends FrameLayout {
         return mCameraModule.getMaxVideoSize();
     }
 
-    /** Read by {@link ICameraModule#getLocation}, for whichever backend is tagging a capture. */
-    @NonNull
-    LocationTracker getLocationTracker() {
-        return mLocationTracker;
+    /**
+     * Tags the captures that follow with {@code location}, whatever permission the app holds,
+     * through every backend's own writers, as they tag a device fix; or with the device's location
+     * again, as location tagging says, where null.
+     *
+     * <p>For camera-compose's Android bridge, whose shared API tags a capture with a place the app
+     * gives.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    protected final void setCaptureLocationForLibrary(@Nullable Location location) {
+        mGivenCaptureLocation = location == null ? null : new Location(location);
+    }
+
+    /**
+     * Where a capture is tagged as taken, as {@link ICameraModule#getLocation} hands it to every
+     * backend's writer: the place {@link #setCaptureLocationForLibrary} gave, or else the device's
+     * location while tagging is on and the app holds a location permission, and otherwise null.
+     * Asked on whichever thread a capture is written on, so it never waits for a fix.
+     */
+    @AnyThread
+    @Nullable
+    Location getCaptureLocation() {
+        Location given = mGivenCaptureLocation;
+        // A copy, as a writer may change what it's handed.
+        return given != null ? new Location(given) : mLocationTracker.getLocation();
     }
 
     /**
