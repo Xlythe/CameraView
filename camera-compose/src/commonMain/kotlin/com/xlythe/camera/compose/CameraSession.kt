@@ -147,6 +147,16 @@ public class CameraSession internal constructor(
      */
     public val controls: StateFlow<CameraControls> = mutableControls.asStateFlow()
 
+    /** Written by [setLook] only. */
+    private val mutableLook = MutableStateFlow<Look?>(null)
+
+    /**
+     * The look the session draws into the preview, the pictures and the recordings, as
+     * [setLook] last set it, or null for the camera's own colours. It stays as the session opens
+     * other cameras.
+     */
+    public val look: StateFlow<Look?> = mutableLook.asStateFlow()
+
     /**
      * Takes the setters one at a time, in the order they're called, so the camera ends on the
      * last value asked for and [controls] says the same. [focusAt] isn't one: a new point
@@ -486,6 +496,22 @@ public class CameraSession internal constructor(
     }
 
     /**
+     * Grades the camera's frames with [look], or shows the camera's own colours again for null,
+     * from the next frame on: in the preview, and in every picture and recording, which look as
+     * the preview does. The look stays set as the session opens other cameras, and [look] says
+     * which it is. Where the open camera can't draw a look, as [CameraCapabilities.look] says, its
+     * frames and captures keep the camera's own colours, and a camera opened after that can draw
+     * it does.
+     *
+     * Analysis still reads the camera's own frames, so a look never changes what a detector sees.
+     * A look set during a recording grades the rest of it.
+     */
+    public fun setLook(look: Look?) {
+        mutableLook.value = look
+        events.trySend(Event.LookChanged)
+    }
+
+    /**
      * Runs a setter, after the ones called before it, as [control] runs a control. Once it has
      * reached the camera it's let finish, even where its caller is cancelled meanwhile, so
      * [controls] says what the camera was set to.
@@ -656,6 +682,7 @@ public class CameraSession internal constructor(
     private fun handle(event: Event) {
         when (event) {
             is Event.Open -> start(event.attempt)
+            Event.LookChanged -> provider.setLook(mutableLook.value)
             is Event.GiveUp -> if (event.attempt === current) {
                 end()
                 mutableState.value = CameraSessionState.Closed
@@ -1093,6 +1120,9 @@ public class CameraSession internal constructor(
 
         /** The system's list of cameras changed. */
         data object CamerasChanged : Event
+
+        /** The app set a new look, which [look] holds. */
+        data object LookChanged : Event
 
         /** Where [permission] stands changed. */
         class PermissionChanged(val permission: Permission) : Event

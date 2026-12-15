@@ -21,6 +21,7 @@ and what each platform is to support.
 - [Faces, hands and people](#faces-hands-and-people)
 - [Pictures and recordings](#pictures-and-recordings)
 - [Showing what was captured](#showing-what-was-captured)
+- [Looks](#looks)
 - [Capability matrix](#capability-matrix)
 
 
@@ -828,6 +829,40 @@ sideways, and a picture with an Exif orientation. `PlaybackContract` plays them 
 each platform: on the JVM through GStreamer, on the iOS simulator, and on Android devices.
 
 
+Looks
+-----
+`CameraSession.setLook(look)` grades the camera's frames with a `Look`, in `commonMain` (#624):
+
+- **What a look is.** A colour matrix (Compose's 4x5 `ColorMatrix`, offsets from 0 to 255, its
+  alpha row and column ignored), then a `ColorLut`, each optional, mixed with the camera's own
+  colours by an `intensity` from 0 to 1. `ColorLut.parseCube(text)` reads a `.cube` file: every
+  keyword of the Adobe Cube LUT Specification 1.0 and Resolve's input ranges, 1D, 3D or both, as
+  camera-view's `ColorLut.fromCube` does.
+- **One meaning.** The grade is camera-view's: each colour through the matrix, held to 0 to 1, then
+  through the table, held again, mixed by the intensity, and baked into one 33x33x33 table read
+  trilinearly. Every platform draws that table, so a look is the same colour everywhere.
+- **Where it shows.** The preview, every picture and every recording, from the next frame on, so a
+  capture looks as the preview did. Analysis reads the camera's own frames.
+- **How long it lasts.** It stays as the session opens other cameras; `CameraSession.look` says
+  which it is, and null takes it off.
+- **Capability.** `CameraCapabilities.look`. Where it isn't `Supported`, the camera's own colours
+  show and are captured.
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Drawn by | camera-view's `LookFilter`, through `setFrameRenderer`, on all three backends | Not yet: `NotImplemented` | The CPU, across every core, once a frame |
+| Pictures | Drawn as the preview shows them, written as JPEG | | From the graded frame |
+| Recordings | From the drawn frames | | From the graded frames |
+| `Unsupported` | Where the device's GL won't start | | Never |
+
+On the desktop the stream grades each frame it pulls once, into a GStreamer buffer of its own,
+which the preview copies and the captures take, so a capture is the preview's frame to the byte;
+the camera's own frame goes to analysis. `LookContract`, in `src/captureContract`, holds each
+platform to the same checks through the real session: a look that makes every colour one colour,
+one that takes colour out, and one that swaps red and blue, each read back from the preview, a
+picture and a recording.
+
+
 Capability matrix
 -----------------
 What each platform is to do with each capability of the Compose API. Only the Android column
@@ -892,7 +927,9 @@ nothing to replace an Android-only capability with.
 | Face masks | Extension | Per device | #624 | #624 | #624 | #624 |
 | Photosphere viewing with the gyroscope | Extension | With a gyroscope | #626 | #626 | #626 | #626 |
 | Streaming and remote preview | Extension | `VideoStream` | #628 | #628 | #628 | #628 |
-| `FrameRenderer` and `CameraTextureProvider` | Android only | OpenGL ES | Portable looks (#624) | Portable looks (#624) | Portable looks (#624) | Portable looks (#624) |
+| Looks: a colour matrix and a `.cube` LUT | Extension | GL, from API 21 | #624 | The CPU | The CPU | The CPU |
+| Overlays, masks and background replacement drawn into captures | Extension | GL | #624 | #624 | #624 | #624 |
+| `FrameRenderer` and `CameraTextureProvider` | Android only | OpenGL ES | Looks (#624) | Looks (#624) | Looks (#624) | Looks (#624) |
 | Hardware keys and the volume-key shutter (`KeyEvent`) | Android only | Yes | The app's own key handler calls `takePicture` (#604) | The app's own key handler (#604) | The app's own key handler (#604) | The app's own key handler (#604) |
 | Actions beside suggestions, barcodes and text (`Menu`) | Android only | Yes | The app's own buttons (#604) | The app's own buttons (#604) | The app's own buttons (#604) | The app's own buttons (#604) |
 | `onView` access to the hosted view | Android only | Yes | No | No | No | No |

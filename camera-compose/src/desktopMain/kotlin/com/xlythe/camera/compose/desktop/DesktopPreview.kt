@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import com.xlythe.camera.compose.Affine
 import com.xlythe.camera.compose.CameraPreview
+import com.xlythe.camera.compose.Look
 import com.xlythe.camera.compose.PreviewGeometry
 import com.xlythe.camera.compose.PreviewTransform
 import com.xlythe.camera.compose.Resolution
@@ -99,10 +100,26 @@ internal class PreviewStats {
     /** Draw calls. */
     val draws = AtomicLong()
 
+    /** Frames graded by a look. */
+    val graded = AtomicLong()
+
+    /** Nanoseconds spent grading frames, all told. */
+    val gradeNanos = AtomicLong()
+
+    /** The longest single grade, in nanoseconds. */
+    val gradeMaxNanos = AtomicLong()
+
     /** Adds one copy that took [nanos]. */
     fun copied(nanos: Long) {
         copyNanos.addAndGet(nanos)
         copyMaxNanos.accumulateAndGet(nanos, ::maxOf)
+    }
+
+    /** Adds one frame graded in [nanos]. */
+    fun graded(nanos: Long) {
+        graded.incrementAndGet()
+        gradeNanos.addAndGet(nanos)
+        gradeMaxNanos.accumulateAndGet(nanos, ::maxOf)
     }
 }
 
@@ -187,6 +204,14 @@ internal class DesktopPreview(
      */
     @Volatile
     var captures: FrameHub? = null
+
+    /**
+     * The look the stream grades each frame it shows and hands to [captures] with, or null for
+     * the camera's own colours. Analysis takes the camera's own frames either way. Set from any
+     * thread; the next frame takes it.
+     */
+    @Volatile
+    var look: Look? = null
 
     /**
      * The part of the frame the last viewfinder drawn shows, which captures keep to, or null
