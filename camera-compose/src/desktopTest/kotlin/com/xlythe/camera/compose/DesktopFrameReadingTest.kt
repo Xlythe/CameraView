@@ -11,5 +11,7 @@ class DesktopFrameReadingTest : FrameReadingContract() {
         System.getProperty("com.xlythe.camera.tessdata") != null ||
             TextRecognizer.isAvailable(TextScript.LATIN)
 
+    override val someScriptIsMissing: Boolean = true
+
     override val platform: String = "desktop-" + System.getProperty("os.name")
 }

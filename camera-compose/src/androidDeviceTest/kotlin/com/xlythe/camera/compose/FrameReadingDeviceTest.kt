@@ -11,6 +11,8 @@ import org.junit.runner.RunWith
 class FrameReadingDeviceTest : FrameReadingContract() {
     override val latinTextAvailable: Boolean = TextRecognizer.isAvailable(TextScript.LATIN)
 
+    override val someScriptIsMissing: Boolean = true
+
     override val platform: String = "android"
 
     // ML Kit's box round the fixture's first line starts partway into its first letter, 58

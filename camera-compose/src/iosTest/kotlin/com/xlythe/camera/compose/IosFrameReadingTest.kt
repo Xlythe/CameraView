@@ -35,6 +35,9 @@ import kotlin.test.assertTrue
 class IosFrameReadingTest : FrameReadingContract() {
     override val latinTextAvailable: Boolean = TextRecognizer.isAvailable(TextScript.LATIN)
 
+    // The simulators the tests run on, iOS 26 and 27, have Vision read every script.
+    override val someScriptIsMissing: Boolean = false
+
     override val platform: String = "ios-simulator"
 
     @Test

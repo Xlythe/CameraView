@@ -33,6 +33,12 @@ abstract class FrameReadingContract {
      */
     abstract val latinTextAvailable: Boolean
 
+    /**
+     * Whether some script's model is missing here, as an app that didn't add it: on the desktop,
+     * whose tests have Latin's data alone, and on Android, whose test APK has Latin's model alone.
+     */
+    abstract val someScriptIsMissing: Boolean
+
     /** The platform's name, in the timings logged. */
     abstract val platform: String
 
@@ -107,6 +113,18 @@ abstract class FrameReadingContract {
             assertText(recognizer.recognize(bgra.frame), bgra, "as BGRA")
             val timed = ReadingFixtures.frame(scene, 90).frame
             time("text") { recognizer.recognize(timed) }
+        }
+    }
+
+    @Test
+    fun aScriptWithoutItsModelIsUnavailableAndFailsToBeRead() {
+        val missing = TextScript.entries.filterNot { TextRecognizer.isAvailable(it) }
+        assertEquals(someScriptIsMissing, missing.isNotEmpty(), "missing: $missing")
+        val frame = ReadingFixtures.frame(ReadingFixtures.text(), 0).frame
+        for (script in missing) {
+            TextRecognizer(script).use { recognizer ->
+                assertFailsWith<IllegalStateException>("$script") { recognizer.recognize(frame) }
+            }
         }
     }
 
