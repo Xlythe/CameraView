@@ -3132,6 +3132,7 @@ public class com/xlythe/view/camera/edit/VideoEditor {
 
 public abstract interface class com/xlythe/view/camera/edit/VideoEditor$OnVideoEditedListener {
 	public abstract fun onFailure ()V
+	public fun onFailure (Ljava/lang/Exception;)V
 	public abstract fun onVideoEdited (Ljava/io/File;)V
 	public fun onVideoEdited (Ljava/io/File;Lcom/xlythe/view/camera/CameraView$VideoCodec;)V
 }
