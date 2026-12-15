@@ -1,6 +1,7 @@
 package com.xlythe.camera.compose
 
 import kotlin.time.ComparableTimeMark
+import kotlin.time.Duration
 import kotlin.time.TimeSource
 
 /**
@@ -54,6 +55,18 @@ internal interface QualificationHost {
 
     /** What [ResourceSample.memoryBytes] measures, such as the resident set size. */
     val memoryMeasure: String
+
+    /**
+     * Holds the calling thread for [duration], as an analyzer's slow work does. The thread is
+     * whichever one the platform hands frames to analysis on.
+     */
+    fun stall(duration: Duration)
+
+    /**
+     * Has the open camera record without the sound the platform plays at a recording's start and
+     * end, where it plays one, since a qualification run may share its device with others.
+     */
+    fun silence()
 
     /** What else the report should say about this run, such as what its numbers leave out. */
     val notes: List<String>
