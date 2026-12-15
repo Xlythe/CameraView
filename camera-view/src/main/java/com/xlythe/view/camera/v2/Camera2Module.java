@@ -1984,11 +1984,16 @@ public class Camera2Module extends ICameraModule {
     /**
      * Rebuilds the session around the new mode: through the camera's own processing, or an
      * ordinary one, with the frames drawn or not to match.
+     *
+     * <p>A picture asked for on the line after waits for that session, as it does after a format
+     * change. The outgoing session's reader is replaced as the new one is built, so a burst begun
+     * there loses its frames, and a picture there is taken in the mode before.</p>
      */
     @MainThread
     @Override
     protected void onPhotoModeChanged() {
         updateFrameEffect();
+        mAwaitingStillSession = true;
         restartActiveSession();
     }
 

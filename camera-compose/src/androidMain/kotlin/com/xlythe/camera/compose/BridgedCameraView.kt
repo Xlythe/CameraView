@@ -27,6 +27,28 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import kotlin.math.abs
+
+/**
+ * The shape pictures and recordings take for what [transform] shows: the view's, centred, where
+ * what it shows fills the view, as a cropping placement does at its default alignment, and as any
+ * placement does of frames already in the view's shape; the camera's own where it fits frames of
+ * another shape whole between bars. Null where it shows none of the frame.
+ *
+ * Shapes within [SAME_SHAPE] of each other count as one, so frames the camera streams in the
+ * view's shape take it, though a fitted placement of them leaves bars of a pixel or so.
+ */
+internal fun captureShape(transform: PreviewTransform): CameraView.AspectRatio? {
+    val shown = transform.frameToView(transform.visibleFrame ?: return null)
+    val view = transform.viewSize
+    if (shown.height <= 0f || view.height <= 0f) return null
+    val ratio = (shown.width / shown.height) / (view.width / view.height)
+    return if (abs(ratio - 1) <= SAME_SHAPE) CameraView.AspectRatio.VIEW
+    else CameraView.AspectRatio.AUTO
+}
+
+/** How far apart, as a fraction, two shapes may be and still count as one. */
+private const val SAME_SHAPE = 0.01f
 
 /**
  * The CameraView behind a session: its backend streams the preview and lays it out as it always
@@ -225,17 +247,13 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
     }
 
     /**
-     * Takes pictures and recordings in the shape of what [transform] shows: the whole frame where
-     * it shows all of it, and otherwise the view's shape, centred, which is what a cropping
-     * placement shows at its default alignment. Left alone while a recording runs, which a new
-     * shape would reconfigure the camera under.
+     * Takes pictures and recordings in the shape of what [transform] shows, as [captureShape]
+     * says. Left alone while a recording runs, which a new shape would reconfigure the camera
+     * under.
      */
     private fun shapeCaptures(transform: PreviewTransform?) {
         if (transform == null || transform.geometry != mutableGeometry.value || isRecording) return
-        val shown = transform.visibleFrame ?: return
-        val whole = shown.left <= WHOLE && shown.top <= WHOLE &&
-            shown.right >= 1 - WHOLE && shown.bottom >= 1 - WHOLE
-        val shape = if (whole) AspectRatio.AUTO else AspectRatio.VIEW
+        val shape = captureShape(transform) ?: return
         if (aspectRatio != shape) aspectRatio = shape
     }
 
@@ -279,9 +297,6 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
     private companion object {
         /** How far inside the view, in pixels, an edge of the frames still counts as covering it. */
         const val EDGE = 0.5f
-
-        /** How far inside the frame, as a fraction of it, an edge shown still counts as its edge. */
-        const val WHOLE = 0.001f
 
         /** As Android's [Matrix]. */
         fun Affine.toAndroidMatrix(): Matrix = Matrix().apply {

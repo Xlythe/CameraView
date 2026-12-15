@@ -496,6 +496,39 @@ sealed interface com.xlythe.camera.compose/MediaSource { // com.xlythe.camera.co
     }
 }
 
+sealed interface com.xlythe.camera.compose/PlaybackStatus { // com.xlythe.camera.compose/PlaybackStatus|null[0]
+    final class Failed : com.xlythe.camera.compose/PlaybackStatus { // com.xlythe.camera.compose/PlaybackStatus.Failed|null[0]
+        constructor <init>(com.xlythe.camera.compose/MediaFailure) // com.xlythe.camera.compose/PlaybackStatus.Failed.<init>|<init>(com.xlythe.camera.compose.MediaFailure){}[0]
+
+        final val failure // com.xlythe.camera.compose/PlaybackStatus.Failed.failure|{}failure[0]
+            final fun <get-failure>(): com.xlythe.camera.compose/MediaFailure // com.xlythe.camera.compose/PlaybackStatus.Failed.failure.<get-failure>|<get-failure>(){}[0]
+
+        final fun component1(): com.xlythe.camera.compose/MediaFailure // com.xlythe.camera.compose/PlaybackStatus.Failed.component1|component1(){}[0]
+        final fun copy(com.xlythe.camera.compose/MediaFailure = ...): com.xlythe.camera.compose/PlaybackStatus.Failed // com.xlythe.camera.compose/PlaybackStatus.Failed.copy|copy(com.xlythe.camera.compose.MediaFailure){}[0]
+        final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/PlaybackStatus.Failed.equals|equals(kotlin.Any?){}[0]
+        final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/PlaybackStatus.Failed.hashCode|hashCode(){}[0]
+        final fun toString(): kotlin/String // com.xlythe.camera.compose/PlaybackStatus.Failed.toString|toString(){}[0]
+    }
+
+    final object Ended : com.xlythe.camera.compose/PlaybackStatus { // com.xlythe.camera.compose/PlaybackStatus.Ended|null[0]
+        final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/PlaybackStatus.Ended.equals|equals(kotlin.Any?){}[0]
+        final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/PlaybackStatus.Ended.hashCode|hashCode(){}[0]
+        final fun toString(): kotlin/String // com.xlythe.camera.compose/PlaybackStatus.Ended.toString|toString(){}[0]
+    }
+
+    final object Loading : com.xlythe.camera.compose/PlaybackStatus { // com.xlythe.camera.compose/PlaybackStatus.Loading|null[0]
+        final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/PlaybackStatus.Loading.equals|equals(kotlin.Any?){}[0]
+        final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/PlaybackStatus.Loading.hashCode|hashCode(){}[0]
+        final fun toString(): kotlin/String // com.xlythe.camera.compose/PlaybackStatus.Loading.toString|toString(){}[0]
+    }
+
+    final object Ready : com.xlythe.camera.compose/PlaybackStatus { // com.xlythe.camera.compose/PlaybackStatus.Ready|null[0]
+        final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/PlaybackStatus.Ready.equals|equals(kotlin.Any?){}[0]
+        final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/PlaybackStatus.Ready.hashCode|hashCode(){}[0]
+        final fun toString(): kotlin/String // com.xlythe.camera.compose/PlaybackStatus.Ready.toString|toString(){}[0]
+    }
+}
+
 sealed interface com.xlythe.camera.compose/UnavailableReason { // com.xlythe.camera.compose/UnavailableReason|null[0]
     final class Interrupted : com.xlythe.camera.compose/UnavailableReason { // com.xlythe.camera.compose/UnavailableReason.Interrupted|null[0]
         final val reason // com.xlythe.camera.compose/UnavailableReason.Interrupted.reason|{}reason[0]
@@ -777,6 +810,56 @@ final class com.xlythe.camera.compose/MediaProgress { // com.xlythe.camera.compo
     final fun toString(): kotlin/String // com.xlythe.camera.compose/MediaProgress.toString|toString(){}[0]
 }
 
+final class com.xlythe.camera.compose/PerspectiveCorners { // com.xlythe.camera.compose/PerspectiveCorners|null[0]
+    constructor <init>(androidx.compose.ui.geometry/Offset, androidx.compose.ui.geometry/Offset, androidx.compose.ui.geometry/Offset, androidx.compose.ui.geometry/Offset) // com.xlythe.camera.compose/PerspectiveCorners.<init>|<init>(androidx.compose.ui.geometry.Offset;androidx.compose.ui.geometry.Offset;androidx.compose.ui.geometry.Offset;androidx.compose.ui.geometry.Offset){}[0]
+
+    final val bottomLeft // com.xlythe.camera.compose/PerspectiveCorners.bottomLeft|{}bottomLeft[0]
+        final fun <get-bottomLeft>(): androidx.compose.ui.geometry/Offset // com.xlythe.camera.compose/PerspectiveCorners.bottomLeft.<get-bottomLeft>|<get-bottomLeft>(){}[0]
+    final val bottomRight // com.xlythe.camera.compose/PerspectiveCorners.bottomRight|{}bottomRight[0]
+        final fun <get-bottomRight>(): androidx.compose.ui.geometry/Offset // com.xlythe.camera.compose/PerspectiveCorners.bottomRight.<get-bottomRight>|<get-bottomRight>(){}[0]
+    final val topLeft // com.xlythe.camera.compose/PerspectiveCorners.topLeft|{}topLeft[0]
+        final fun <get-topLeft>(): androidx.compose.ui.geometry/Offset // com.xlythe.camera.compose/PerspectiveCorners.topLeft.<get-topLeft>|<get-topLeft>(){}[0]
+    final val topRight // com.xlythe.camera.compose/PerspectiveCorners.topRight|{}topRight[0]
+        final fun <get-topRight>(): androidx.compose.ui.geometry/Offset // com.xlythe.camera.compose/PerspectiveCorners.topRight.<get-topRight>|<get-topRight>(){}[0]
+
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/PerspectiveCorners.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/PerspectiveCorners.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/PerspectiveCorners.toString|toString(){}[0]
+}
+
+final class com.xlythe.camera.compose/PictureEdits { // com.xlythe.camera.compose/PictureEdits|null[0]
+    constructor <init>(kotlin/Int = ..., kotlin/Boolean = ..., kotlin/Boolean = ..., kotlin/Float = ..., androidx.compose.ui.geometry/Rect? = ..., com.xlythe.camera.compose/PerspectiveCorners? = ..., androidx.compose.ui.graphics/ColorMatrix? = ..., androidx.compose.ui.graphics/ImageBitmap? = ..., kotlin/Boolean = ...) // com.xlythe.camera.compose/PictureEdits.<init>|<init>(kotlin.Int;kotlin.Boolean;kotlin.Boolean;kotlin.Float;androidx.compose.ui.geometry.Rect?;com.xlythe.camera.compose.PerspectiveCorners?;androidx.compose.ui.graphics.ColorMatrix?;androidx.compose.ui.graphics.ImageBitmap?;kotlin.Boolean){}[0]
+
+    final val colorMatrix // com.xlythe.camera.compose/PictureEdits.colorMatrix|{}colorMatrix[0]
+        final fun <get-colorMatrix>(): androidx.compose.ui.graphics/ColorMatrix? // com.xlythe.camera.compose/PictureEdits.colorMatrix.<get-colorMatrix>|<get-colorMatrix>(){}[0]
+    final val crop // com.xlythe.camera.compose/PictureEdits.crop|{}crop[0]
+        final fun <get-crop>(): androidx.compose.ui.geometry/Rect? // com.xlythe.camera.compose/PictureEdits.crop.<get-crop>|<get-crop>(){}[0]
+    final val flippedHorizontally // com.xlythe.camera.compose/PictureEdits.flippedHorizontally|{}flippedHorizontally[0]
+        final fun <get-flippedHorizontally>(): kotlin/Boolean // com.xlythe.camera.compose/PictureEdits.flippedHorizontally.<get-flippedHorizontally>|<get-flippedHorizontally>(){}[0]
+    final val flippedVertically // com.xlythe.camera.compose/PictureEdits.flippedVertically|{}flippedVertically[0]
+        final fun <get-flippedVertically>(): kotlin/Boolean // com.xlythe.camera.compose/PictureEdits.flippedVertically.<get-flippedVertically>|<get-flippedVertically>(){}[0]
+    final val overlay // com.xlythe.camera.compose/PictureEdits.overlay|{}overlay[0]
+        final fun <get-overlay>(): androidx.compose.ui.graphics/ImageBitmap? // com.xlythe.camera.compose/PictureEdits.overlay.<get-overlay>|<get-overlay>(){}[0]
+    final val overlayFiltered // com.xlythe.camera.compose/PictureEdits.overlayFiltered|{}overlayFiltered[0]
+        final fun <get-overlayFiltered>(): kotlin/Boolean // com.xlythe.camera.compose/PictureEdits.overlayFiltered.<get-overlayFiltered>|<get-overlayFiltered>(){}[0]
+    final val perspective // com.xlythe.camera.compose/PictureEdits.perspective|{}perspective[0]
+        final fun <get-perspective>(): com.xlythe.camera.compose/PerspectiveCorners? // com.xlythe.camera.compose/PictureEdits.perspective.<get-perspective>|<get-perspective>(){}[0]
+    final val rotationDegrees // com.xlythe.camera.compose/PictureEdits.rotationDegrees|{}rotationDegrees[0]
+        final fun <get-rotationDegrees>(): kotlin/Int // com.xlythe.camera.compose/PictureEdits.rotationDegrees.<get-rotationDegrees>|<get-rotationDegrees>(){}[0]
+    final val straightenDegrees // com.xlythe.camera.compose/PictureEdits.straightenDegrees|{}straightenDegrees[0]
+        final fun <get-straightenDegrees>(): kotlin/Float // com.xlythe.camera.compose/PictureEdits.straightenDegrees.<get-straightenDegrees>|<get-straightenDegrees>(){}[0]
+
+    final fun copy(kotlin/Int = ..., kotlin/Boolean = ..., kotlin/Boolean = ..., kotlin/Float = ..., androidx.compose.ui.geometry/Rect? = ..., com.xlythe.camera.compose/PerspectiveCorners? = ..., androidx.compose.ui.graphics/ColorMatrix? = ..., androidx.compose.ui.graphics/ImageBitmap? = ..., kotlin/Boolean = ...): com.xlythe.camera.compose/PictureEdits // com.xlythe.camera.compose/PictureEdits.copy|copy(kotlin.Int;kotlin.Boolean;kotlin.Boolean;kotlin.Float;androidx.compose.ui.geometry.Rect?;com.xlythe.camera.compose.PerspectiveCorners?;androidx.compose.ui.graphics.ColorMatrix?;androidx.compose.ui.graphics.ImageBitmap?;kotlin.Boolean){}[0]
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/PictureEdits.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/PictureEdits.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/PictureEdits.toString|toString(){}[0]
+}
+
+final class com.xlythe.camera.compose/PictureExporter { // com.xlythe.camera.compose/PictureExporter|null[0]
+    final suspend fun export(com.xlythe.camera.compose/Media, com.xlythe.camera.compose/PictureEdits, com.xlythe.camera.compose/MediaDestination, com.xlythe.camera.compose/MimeType? = ..., kotlin/Int = ...): com.xlythe.camera.compose/Media // com.xlythe.camera.compose/PictureExporter.export|export(com.xlythe.camera.compose.Media;com.xlythe.camera.compose.PictureEdits;com.xlythe.camera.compose.MediaDestination;com.xlythe.camera.compose.MimeType?;kotlin.Int){}[0]
+    final suspend fun formats(): kotlin.collections/Set<com.xlythe.camera.compose/MimeType> // com.xlythe.camera.compose/PictureExporter.formats|formats(){}[0]
+}
+
 final class com.xlythe.camera.compose/PictureOptions { // com.xlythe.camera.compose/PictureOptions|null[0]
     constructor <init>(com.xlythe.camera.compose/FlashMode = ..., com.xlythe.camera.compose/CaptureQuality = ..., com.xlythe.camera.compose/CaptureLocation = ...) // com.xlythe.camera.compose/PictureOptions.<init>|<init>(com.xlythe.camera.compose.FlashMode;com.xlythe.camera.compose.CaptureQuality;com.xlythe.camera.compose.CaptureLocation){}[0]
 
@@ -786,6 +869,30 @@ final class com.xlythe.camera.compose/PictureOptions { // com.xlythe.camera.comp
         final fun <get-location>(): com.xlythe.camera.compose/CaptureLocation // com.xlythe.camera.compose/PictureOptions.location.<get-location>|<get-location>(){}[0]
     final val quality // com.xlythe.camera.compose/PictureOptions.quality|{}quality[0]
         final fun <get-quality>(): com.xlythe.camera.compose/CaptureQuality // com.xlythe.camera.compose/PictureOptions.quality.<get-quality>|<get-quality>(){}[0]
+}
+
+final class com.xlythe.camera.compose/PlaybackState { // com.xlythe.camera.compose/PlaybackState|null[0]
+    constructor <init>(kotlin/Boolean = ..., kotlin/Boolean = ..., kotlin/Float = ...) // com.xlythe.camera.compose/PlaybackState.<init>|<init>(kotlin.Boolean;kotlin.Boolean;kotlin.Float){}[0]
+
+    final val isPlaying // com.xlythe.camera.compose/PlaybackState.isPlaying|{}isPlaying[0]
+        final fun <get-isPlaying>(): kotlin/Boolean // com.xlythe.camera.compose/PlaybackState.isPlaying.<get-isPlaying>|<get-isPlaying>(){}[0]
+
+    final var duration // com.xlythe.camera.compose/PlaybackState.duration|{}duration[0]
+        final fun <get-duration>(): kotlin.time/Duration? // com.xlythe.camera.compose/PlaybackState.duration.<get-duration>|<get-duration>(){}[0]
+    final var looping // com.xlythe.camera.compose/PlaybackState.looping|{}looping[0]
+        final fun <get-looping>(): kotlin/Boolean // com.xlythe.camera.compose/PlaybackState.looping.<get-looping>|<get-looping>(){}[0]
+        final fun <set-looping>(kotlin/Boolean) // com.xlythe.camera.compose/PlaybackState.looping.<set-looping>|<set-looping>(kotlin.Boolean){}[0]
+    final var position // com.xlythe.camera.compose/PlaybackState.position|{}position[0]
+        final fun <get-position>(): kotlin.time/Duration // com.xlythe.camera.compose/PlaybackState.position.<get-position>|<get-position>(){}[0]
+    final var status // com.xlythe.camera.compose/PlaybackState.status|{}status[0]
+        final fun <get-status>(): com.xlythe.camera.compose/PlaybackStatus // com.xlythe.camera.compose/PlaybackState.status.<get-status>|<get-status>(){}[0]
+    final var volume // com.xlythe.camera.compose/PlaybackState.volume|{}volume[0]
+        final fun <get-volume>(): kotlin/Float // com.xlythe.camera.compose/PlaybackState.volume.<get-volume>|<get-volume>(){}[0]
+        final fun <set-volume>(kotlin/Float) // com.xlythe.camera.compose/PlaybackState.volume.<set-volume>|<set-volume>(kotlin.Float){}[0]
+
+    final fun pause() // com.xlythe.camera.compose/PlaybackState.pause|pause(){}[0]
+    final fun play() // com.xlythe.camera.compose/PlaybackState.play|play(){}[0]
+    final fun seekTo(kotlin.time/Duration) // com.xlythe.camera.compose/PlaybackState.seekTo|seekTo(kotlin.time.Duration){}[0]
 }
 
 final class com.xlythe.camera.compose/Recording { // com.xlythe.camera.compose/Recording|null[0]
@@ -896,11 +1003,18 @@ final value class com.xlythe.camera.compose/MimeType { // com.xlythe.camera.comp
             final fun <get-JPEG>(): com.xlythe.camera.compose/MimeType // com.xlythe.camera.compose/MimeType.Companion.JPEG.<get-JPEG>|<get-JPEG>(){}[0]
         final val MP4 // com.xlythe.camera.compose/MimeType.Companion.MP4|{}MP4[0]
             final fun <get-MP4>(): com.xlythe.camera.compose/MimeType // com.xlythe.camera.compose/MimeType.Companion.MP4.<get-MP4>|<get-MP4>(){}[0]
+        final val PNG // com.xlythe.camera.compose/MimeType.Companion.PNG|{}PNG[0]
+            final fun <get-PNG>(): com.xlythe.camera.compose/MimeType // com.xlythe.camera.compose/MimeType.Companion.PNG.<get-PNG>|<get-PNG>(){}[0]
         final val QUICKTIME // com.xlythe.camera.compose/MimeType.Companion.QUICKTIME|{}QUICKTIME[0]
             final fun <get-QUICKTIME>(): com.xlythe.camera.compose/MimeType // com.xlythe.camera.compose/MimeType.Companion.QUICKTIME.<get-QUICKTIME>|<get-QUICKTIME>(){}[0]
     }
 }
 
+final fun com.xlythe.camera.compose/EditedPicture(com.xlythe.camera.compose/Media, com.xlythe.camera.compose/PictureEdits, androidx.compose.ui/Modifier?, androidx.compose.ui.layout/ContentScale?, androidx.compose.ui/Alignment?, androidx.compose.runtime/Composer?, kotlin/Int, kotlin/Int) // com.xlythe.camera.compose/EditedPicture|EditedPicture(com.xlythe.camera.compose.Media;com.xlythe.camera.compose.PictureEdits;androidx.compose.ui.Modifier?;androidx.compose.ui.layout.ContentScale?;androidx.compose.ui.Alignment?;androidx.compose.runtime.Composer?;kotlin.Int;kotlin.Int){}[0]
+final fun com.xlythe.camera.compose/MediaThumbnail(com.xlythe.camera.compose/Media, androidx.compose.ui/Modifier?, kotlin.time/Duration, androidx.compose.ui.layout/ContentScale?, androidx.compose.ui/Alignment?, androidx.compose.runtime/Composer?, kotlin/Int, kotlin/Int) // com.xlythe.camera.compose/MediaThumbnail|MediaThumbnail(com.xlythe.camera.compose.Media;androidx.compose.ui.Modifier?;kotlin.time.Duration;androidx.compose.ui.layout.ContentScale?;androidx.compose.ui.Alignment?;androidx.compose.runtime.Composer?;kotlin.Int;kotlin.Int){}[0]
+final fun com.xlythe.camera.compose/MediaViewer(com.xlythe.camera.compose/Media, androidx.compose.ui/Modifier?, com.xlythe.camera.compose/PlaybackState?, androidx.compose.ui.layout/ContentScale?, androidx.compose.ui/Alignment?, androidx.compose.runtime/Composer?, kotlin/Int, kotlin/Int) // com.xlythe.camera.compose/MediaViewer|MediaViewer(com.xlythe.camera.compose.Media;androidx.compose.ui.Modifier?;com.xlythe.camera.compose.PlaybackState?;androidx.compose.ui.layout.ContentScale?;androidx.compose.ui.Alignment?;androidx.compose.runtime.Composer?;kotlin.Int;kotlin.Int){}[0]
 final fun com.xlythe.camera.compose/Viewfinder(com.xlythe.camera.compose/CameraSession, androidx.compose.ui/Modifier?, androidx.compose.ui.layout/ContentScale?, androidx.compose.ui/Alignment?, kotlin/Function3<com.xlythe.camera.compose/ViewfinderScope, androidx.compose.runtime/Composer, kotlin/Int, kotlin/Unit>?, androidx.compose.runtime/Composer?, kotlin/Int, kotlin/Int) // com.xlythe.camera.compose/Viewfinder|Viewfinder(com.xlythe.camera.compose.CameraSession;androidx.compose.ui.Modifier?;androidx.compose.ui.layout.ContentScale?;androidx.compose.ui.Alignment?;kotlin.Function3<com.xlythe.camera.compose.ViewfinderScope,androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>?;androidx.compose.runtime.Composer?;kotlin.Int;kotlin.Int){}[0]
 final fun com.xlythe.camera.compose/rememberCameraSession(androidx.compose.runtime/Composer?, kotlin/Int): com.xlythe.camera.compose/CameraSession // com.xlythe.camera.compose/rememberCameraSession|rememberCameraSession(androidx.compose.runtime.Composer?;kotlin.Int){}[0]
+final fun com.xlythe.camera.compose/rememberPictureExporter(androidx.compose.runtime/Composer?, kotlin/Int): com.xlythe.camera.compose/PictureExporter // com.xlythe.camera.compose/rememberPictureExporter|rememberPictureExporter(androidx.compose.runtime.Composer?;kotlin.Int){}[0]
+final fun com.xlythe.camera.compose/rememberPlaybackState(kotlin/Boolean, kotlin/Boolean, kotlin/Float, androidx.compose.runtime/Composer?, kotlin/Int, kotlin/Int): com.xlythe.camera.compose/PlaybackState // com.xlythe.camera.compose/rememberPlaybackState|rememberPlaybackState(kotlin.Boolean;kotlin.Boolean;kotlin.Float;androidx.compose.runtime.Composer?;kotlin.Int;kotlin.Int){}[0]
 final suspend fun (com.xlythe.camera.compose/CameraSession).com.xlythe.camera.compose/analyzeFrames(com.xlythe.camera.compose/FrameOptions = ..., kotlin/Function1<com.xlythe.camera.compose/CameraFrame, kotlin/Unit>): kotlin/Nothing // com.xlythe.camera.compose/analyzeFrames|analyzeFrames@com.xlythe.camera.compose.CameraSession(com.xlythe.camera.compose.FrameOptions;kotlin.Function1<com.xlythe.camera.compose.CameraFrame,kotlin.Unit>){}[0]

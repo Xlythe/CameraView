@@ -31,7 +31,7 @@ internal enum class StillFormat(
     JPEG(MimeType.JPEG),
 
     /** PNG, through libpng, with EXIF in an eXIf chunk. Lossless, and large. */
-    PNG(MimeType("image/png")),
+    PNG(MimeType.PNG),
 
     /** HEIF, which no desktop runtime encodes as a picture yet (#619). */
     HEIC(MimeType.HEIC),
