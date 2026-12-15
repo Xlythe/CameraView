@@ -436,7 +436,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     }
 
     /** Hears whether a file or uri the view was given is ready to play, or cannot be played. */
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
     public interface PrepareListener {
         /** The video is ready, showing its first frame. */
         @UiThread
@@ -448,7 +448,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
     }
 
     /** Hears whether each file or uri is ready to play. */
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
     public void setPrepareListener(@Nullable PrepareListener listener) {
         mPrepareListener = listener;
     }
@@ -1280,7 +1280,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
      * Whether the file is prepared, so its player can be asked its position and length. Asked
      * before then, the player has no answer, and reports an error event that is ignored.
      */
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
     @UiThread
     public boolean isPrepared() {
         return mInputType == InputType.FILE && mPreparedFile;
@@ -1290,7 +1290,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
      * Where a prepared file or uri has reached, in milliseconds from its start, from whichever
      * player plays it; 0 before it is prepared and for a stream.
      */
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
     @UiThread
     public long getPositionMillis() {
         if (!isPrepared()) {
@@ -1310,7 +1310,7 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
      * How long a prepared file or uri is, in milliseconds, from whichever player plays it; 0
      * before it is prepared, for a live feed and for a stream.
      */
-    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
     @UiThread
     public long getDurationMillis() {
         if (!isPrepared()) {
@@ -1324,6 +1324,23 @@ public class VideoView extends FrameLayout implements TextureView.SurfaceTexture
         } catch (IllegalStateException notReady) {
             return 0;
         }
+    }
+
+    /**
+     * The width a file or uri shows at, upright, once it's prepared: its stored width, or its
+     * height where it says to turn a quarter turn; 0 before then and for a stream.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @UiThread
+    public int getVideoWidth() {
+        return isPrepared() ? mVideoWidth : 0;
+    }
+
+    /** The height a prepared file or uri shows at, upright, as {@link #getVideoWidth()}. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @UiThread
+    public int getVideoHeight() {
+        return isPrepared() ? mVideoHeight : 0;
     }
 
     private void setPlayingState(boolean state) {
