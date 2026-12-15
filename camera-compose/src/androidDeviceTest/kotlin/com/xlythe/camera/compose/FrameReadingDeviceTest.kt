@@ -9,7 +9,8 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class FrameReadingDeviceTest : FrameReadingContract() {
-    override val latinTextAvailable: Boolean = TextRecognizer.isAvailable(TextScript.LATIN)
+    override val latinTextAvailable: Boolean =
+        TextRecognizer.availability(TextScript.LATIN) is Capability.Supported
 
     override val someScriptIsMissing: Boolean = true
 

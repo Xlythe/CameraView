@@ -10,9 +10,15 @@ import com.xlythe.camera.compose.desktop.ZxingBarcodes
 internal actual fun platformBarcodeEngine(formats: Set<BarcodeFormat>): BarcodeEngine? =
     ZxingBarcodes(formats)
 
+internal actual fun platformBarcodeAvailability(): Capability<Unit> = Capability.Supported(Unit)
+
 internal actual fun platformTextEngine(script: TextScript): TextEngine? = Tesseract.open(script)
 
-internal actual fun isTextScriptAvailable(script: TextScript): Boolean =
-    Tesseract.isAvailable(script)
+// Without the runtime, natives for this machine, or the script's data, the app can add them.
+internal actual fun platformTextAvailability(script: TextScript): Capability<Unit> =
+    if (Tesseract.isAvailable(script)) Capability.Supported(Unit)
+    else Capability.Unavailable(UnavailableReason.ModelMissing)
 
 internal actual fun platformDocumentEngine(): DocumentEngine? = PageFinder()
+
+internal actual fun platformDocumentAvailability(): Capability<Unit> = Capability.Supported(Unit)

@@ -107,7 +107,7 @@ class LiveReadingDeviceTest {
             val job = CoroutineScope(Dispatchers.Default).launch {
                 session.analyzeFrames(FrameOptions(maxDimension = 640)) { frame ->
                     scanner.scan(frame)
-                    if (TextRecognizer.isAvailable(TextScript.LATIN)) {
+                    if (TextRecognizer.availability(TextScript.LATIN) is Capability.Supported) {
                         recognizer.recognize(frame)
                     }
                     reads.incrementAndGet()
@@ -142,12 +142,13 @@ class LiveReadingDeviceTest {
         val scanner = BarcodeScanner()
         val recognizer = TextRecognizer()
         val finder = DocumentFinder()
+        val latin = TextRecognizer.availability(TextScript.LATIN)
         val job = CoroutineScope(Dispatchers.Default).launch {
             session.analyzeFrames(FrameOptions(maxDimension = 640)) { frame ->
                 val began = SystemClock.elapsedRealtimeNanos()
                 val count = when (detector) {
                     "barcodes" -> scanner.scan(frame).size
-                    "text" -> if (TextRecognizer.isAvailable(TextScript.LATIN)) {
+                    "text" -> if (latin is Capability.Supported) {
                         recognizer.recognize(frame).lines.size
                     } else {
                         0

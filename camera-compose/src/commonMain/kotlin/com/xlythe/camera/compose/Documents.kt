@@ -16,10 +16,12 @@ import kotlin.math.min
  * It reads a frame from inside [CameraSession.analyzeFrames]'s analyzer, on that thread:
  *
  * ```
- * LaunchedEffect(session) {
- *     DocumentFinder().use { finder ->
- *         session.analyzeFrames(FrameOptions(maxDimension = 640)) { frame ->
- *             document = finder.find(frame)
+ * if (DocumentFinder.availability is Capability.Supported) {
+ *     LaunchedEffect(session) {
+ *         DocumentFinder().use { finder ->
+ *             session.analyzeFrames(FrameOptions(maxDimension = 640)) { frame ->
+ *                 document = finder.find(frame)
+ *             }
  *         }
  *     }
  * }
@@ -39,10 +41,12 @@ public class DocumentFinder : AutoCloseable {
      * null where there's none; none once this is closed. It blocks until the platform's detector
      * is done.
      *
-     * @throws IllegalStateException where another call is finding: a finder reads one frame at a
-     *     time.
+     * @throws IllegalStateException where the finder can't run here, as [availability] says,
+     *     or where another call is finding: a finder reads one frame at a time.
      */
-    public fun find(frame: CameraFrame): Document? = gate.read(null, { null }) {
+    public fun find(frame: CameraFrame): Document? = gate.read(null, {
+        throw IllegalStateException(cantRunMessage("Document finding", availability))
+    }) {
         luma.read(frame)
         val found = it.find(luma) ?: return@read null
         val ordered = clockwiseFromTopLeft(found.corners)
@@ -62,6 +66,15 @@ public class DocumentFinder : AutoCloseable {
     }
 
     override fun toString(): String = "DocumentFinder"
+
+    public companion object {
+        /**
+         * Whether documents can be found here: [Capability.Supported] on every platform today,
+         * as each has its detector built in.
+         */
+        public val availability: Capability<Unit>
+            get() = platformDocumentAvailability()
+    }
 }
 
 /** What a [Document] is, by its shape. */
@@ -118,8 +131,11 @@ internal interface DocumentEngine : FrameEngine {
     fun find(luma: UprightLuma): FoundDocument?
 }
 
-/** This platform's document detector. */
+/** This platform's document detector, or null where it has none. */
 internal expect fun platformDocumentEngine(): DocumentEngine?
+
+/** Whether this platform has a document detector. */
+internal expect fun platformDocumentAvailability(): Capability<Unit>
 
 /**
  * The ratio of a four-sided shape's longer pair of opposite sides to its shorter pair, each pair

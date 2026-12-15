@@ -71,17 +71,26 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
 internal actual fun platformBarcodeEngine(formats: Set<BarcodeFormat>): BarcodeEngine? =
     VisionBarcodes(formats)
 
-internal actual fun platformTextEngine(script: TextScript): TextEngine? =
-    if (isTextScriptAvailable(script)) VisionText(script) else null
+internal actual fun platformBarcodeAvailability(): Capability<Unit> = Capability.Supported(Unit)
 
-internal actual fun isTextScriptAvailable(script: TextScript): Boolean {
+internal actual fun platformTextEngine(script: TextScript): TextEngine? =
+    if (readsScript(script)) VisionText(script) else null
+
+// Vision's languages come with the OS, so one it lacks is one no app can add.
+internal actual fun platformTextAvailability(script: TextScript): Capability<Unit> =
+    if (readsScript(script)) Capability.Supported(Unit) else Capability.Unsupported
+
+internal actual fun platformDocumentEngine(): DocumentEngine? = VisionDocuments()
+
+internal actual fun platformDocumentAvailability(): Capability<Unit> = Capability.Supported(Unit)
+
+/** Whether this OS's Vision reads [script]. */
+private fun readsScript(script: TextScript): Boolean {
     val supported = VNRecognizeTextRequest().apply {
         recognitionLevel = VNRequestTextRecognitionLevelAccurate
     }.supportedRecognitionLanguagesAndReturnError(null).orEmpty()
     return visionLanguages(script).first() in supported
 }
-
-internal actual fun platformDocumentEngine(): DocumentEngine? = VisionDocuments()
 
 /** The languages Vision reads [script] in, the one that decides whether it can first. */
 internal fun visionLanguages(script: TextScript): List<String> = when (script) {

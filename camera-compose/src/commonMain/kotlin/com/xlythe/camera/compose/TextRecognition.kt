@@ -12,7 +12,7 @@ import androidx.compose.ui.geometry.Rect
  * holds the platform's recognizer from the first frame until it's closed:
  *
  * ```
- * if (TextRecognizer.isAvailable(TextScript.LATIN)) {
+ * if (TextRecognizer.availability(TextScript.LATIN) is Capability.Supported) {
  *     LaunchedEffect(session) {
  *         TextRecognizer(TextScript.LATIN).use { recognizer ->
  *             session.analyzeFrames(FrameOptions(maxDimension = 1280)) { frame ->
@@ -23,7 +23,7 @@ import androidx.compose.ui.geometry.Rect
  * }
  * ```
  *
- * A script's model is on the device where [isAvailable] says so, and recognition then works
+ * A script's model is on the device where [availability] says so, and recognition then works
  * offline. Where it's missing, the app adds it: on Android, ML Kit's text recognition for the
  * script; on the desktop, Tesseract's runtime and its data for the script's languages.
  *
@@ -44,11 +44,12 @@ public class TextRecognizer(
      * this is closed. It blocks until the platform's recognizer is done, and the first call also
      * waits for the recognizer to load.
      *
-     * @throws IllegalStateException where [script]'s model isn't on the device, as [isAvailable]
-     *     says, or where another call is reading: a recognizer reads one frame at a time.
+     * @throws IllegalStateException where [script] can't be read here, as [availability] says,
+     *     or where another call is reading: a recognizer reads one frame at a time.
      */
     public fun recognize(frame: CameraFrame): RecognizedText = gate.read(RecognizedText.EMPTY, {
-        throw IllegalStateException("$script text can't be read here: its model is missing")
+        throw IllegalStateException(
+            cantRunMessage("$script text recognition", availability(script)))
     }) {
         luma.read(frame)
         RecognizedText(it.read(luma).mapNotNull { line -> line.inFrame(frame) })
@@ -66,10 +67,15 @@ public class TextRecognizer(
 
     public companion object {
         /**
-         * Whether this device has [script]'s model, so a [TextRecognizer] can read it here. It
-         * looks only on the device: it never downloads a model.
+         * Whether [script] can be read here: [Capability.Supported] where its model is on the
+         * device; [Capability.Unsupported] where the OS reads text but not in this script, as
+         * Vision on an older iOS may not; or [Capability.Unavailable] for
+         * [UnavailableReason.ModelMissing] where the app hasn't added the script's model: on
+         * Android, ML Kit's text recognition for it; on the desktop, Tesseract's runtime and
+         * its data. It looks only on the device: it never downloads a model.
          */
-        public fun isAvailable(script: TextScript): Boolean = isTextScriptAvailable(script)
+        public fun availability(script: TextScript): Capability<Unit> =
+            platformTextAvailability(script)
     }
 }
 
@@ -205,8 +211,8 @@ internal interface TextEngine : FrameEngine {
 /** This platform's recognizer of [script], or null where its model isn't on the device. */
 internal expect fun platformTextEngine(script: TextScript): TextEngine?
 
-/** Whether this platform has [script]'s model on the device. */
-internal expect fun isTextScriptAvailable(script: TextScript): Boolean
+/** Whether this platform can read [script]. */
+internal expect fun platformTextAvailability(script: TextScript): Capability<Unit>
 
 /**
  * The line in [frame]'s coordinates, its text and its words' trimmed and its spaces single, or

@@ -561,9 +561,13 @@ Viewfinder(session) {
   model. A detector reads one frame at a time, and a second call while one runs throws.
 - **Closing.** `close()` from any thread lets the detector go: at once, or as a read under way
   ends, which is asked to end early where the platform can. Reads after it find nothing.
-- **Missing models.** `TextRecognizer.isAvailable(script)` says whether the device can read a
-  script; reading one it can't throws `IllegalStateException`, as scanning does in an Android app
-  built without ML Kit's barcode scanner. Nothing is downloaded: each model is in the app or the OS.
+- **Whether each can run.** `BarcodeScanner.availability`, `DocumentFinder.availability` and
+  `TextRecognizer.availability(script)` are each a `Capability<Unit>`: `Supported`; `Unsupported`
+  where the device can't, as for a script iOS's Vision doesn't read; or
+  `Unavailable(UnavailableReason.ModelMissing)` where the app hasn't added what the platform needs,
+  as an Android app built without ML Kit's barcode scanning, or without a script's text model,
+  hasn't. A read that can't run throws `IllegalStateException` saying why. Nothing is downloaded:
+  each model is in the app or the OS.
 
 | | Android | iOS | Desktop |
 |---|---|---|---|

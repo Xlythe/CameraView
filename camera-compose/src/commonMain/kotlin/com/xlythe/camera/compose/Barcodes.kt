@@ -12,16 +12,19 @@ import androidx.compose.ui.geometry.Rect
  * holds the platform's scanner from the first frame until it's closed:
  *
  * ```
- * LaunchedEffect(session) {
- *     BarcodeScanner(setOf(BarcodeFormat.QR_CODE)).use { scanner ->
- *         session.analyzeFrames(FrameOptions(maxDimension = 1280)) { frame ->
- *             barcodes = scanner.scan(frame)
+ * if (BarcodeScanner.availability is Capability.Supported) {
+ *     LaunchedEffect(session) {
+ *         BarcodeScanner(setOf(BarcodeFormat.QR_CODE)).use { scanner ->
+ *             session.analyzeFrames(FrameOptions(maxDimension = 1280)) { frame ->
+ *                 barcodes = scanner.scan(frame)
+ *             }
  *         }
  *     }
  * }
  * ```
  *
- * Scanning works offline: every platform's scanner and its model are on the device.
+ * Scanning works offline: every platform's scanner and its model are on the device, where
+ * [availability] says so.
  *
  * @param formats The formats to look for. Fewer formats scan faster and find fewer false codes.
  */
@@ -49,12 +52,11 @@ public class BarcodeScanner(
      * once this is closed. It blocks until the platform's scanner is done, and the first call
      * also waits for the scanner to load.
      *
-     * @throws IllegalStateException where another call is scanning, as a scanner reads one frame
-     *     at a time, or where the app leaves out the platform's scanner, which only an Android app
-     *     built without ML Kit's barcode scanning can.
+     * @throws IllegalStateException where the scanner can't run here, as [availability] says,
+     *     or where another call is scanning: a scanner reads one frame at a time.
      */
     public fun scan(frame: CameraFrame): List<Barcode> = gate.read(emptyList(), {
-        throw IllegalStateException("This app has no barcode scanner")
+        throw IllegalStateException(cantRunMessage("Barcode scanning", availability))
     }) {
         luma.read(frame)
         it.scan(luma).map { found -> BarcodeBars.measured(found, luma) }.withoutRepeats()
@@ -70,6 +72,17 @@ public class BarcodeScanner(
     }
 
     override fun toString(): String = "BarcodeScanner($formats)"
+
+    public companion object {
+        /**
+         * Whether barcodes can be scanned here: [Capability.Supported] where they can, or
+         * [Capability.Unavailable] for [UnavailableReason.ModelMissing] where the app hasn't
+         * added the scanner, which only an Android app built without ML Kit's barcode scanning
+         * can do.
+         */
+        public val availability: Capability<Unit>
+            get() = platformBarcodeAvailability()
+    }
 }
 
 /** A barcode's symbology. */
@@ -161,8 +174,11 @@ internal interface BarcodeEngine : FrameEngine {
     fun scan(luma: UprightLuma): List<FoundBarcode>
 }
 
-/** This platform's barcode scanner, which looks for [formats]. */
+/** This platform's barcode scanner, which looks for [formats], or null where it has none. */
 internal expect fun platformBarcodeEngine(formats: Set<BarcodeFormat>): BarcodeEngine?
+
+/** Whether this platform has a barcode scanner. */
+internal expect fun platformBarcodeAvailability(): Capability<Unit>
 
 /**
  * [this] with each code once: a scanner that reads a code along several lines may find it more

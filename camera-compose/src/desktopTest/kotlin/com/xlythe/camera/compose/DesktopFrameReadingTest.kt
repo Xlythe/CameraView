@@ -9,7 +9,7 @@ package com.xlythe.camera.compose
 class DesktopFrameReadingTest : FrameReadingContract() {
     override val latinTextAvailable: Boolean =
         System.getProperty("com.xlythe.camera.tessdata") != null ||
-            TextRecognizer.isAvailable(TextScript.LATIN)
+            TextRecognizer.availability(TextScript.LATIN) is Capability.Supported
 
     override val someScriptIsMissing: Boolean = true
 

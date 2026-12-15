@@ -33,12 +33,16 @@ import kotlin.test.assertTrue
  * a phone does, without a camera.
  */
 class IosFrameReadingTest : FrameReadingContract() {
-    override val latinTextAvailable: Boolean = TextRecognizer.isAvailable(TextScript.LATIN)
+    override val latinTextAvailable: Boolean =
+        TextRecognizer.availability(TextScript.LATIN) is Capability.Supported
 
     // The simulators the tests run on, iOS 26 and 27, have Vision read every script.
     override val someScriptIsMissing: Boolean = false
 
     override val platform: String = "ios-simulator"
+
+    // Vision's languages come with the OS: one it lacks, no app can add.
+    override val missingScript: Capability<Unit> = Capability.Unsupported
 
     @Test
     fun aRecordingsTurnedFramesGiveTheSensorsCoordinates() {

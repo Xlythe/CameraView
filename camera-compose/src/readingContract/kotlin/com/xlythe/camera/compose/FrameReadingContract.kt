@@ -42,6 +42,13 @@ abstract class FrameReadingContract {
     /** The platform's name, in the timings logged. */
     abstract val platform: String
 
+    /**
+     * What a script without its model reports: a model the app can add, except where the OS
+     * brings every model it has.
+     */
+    open val missingScript: Capability<Unit> =
+        Capability.Unavailable(UnavailableReason.ModelMissing)
+
     /** How far a barcode's corner may land from where it is, as a share of the frame. */
     open val barcodeTolerance: Float = 0.02f
 
@@ -50,6 +57,12 @@ abstract class FrameReadingContract {
 
     /** How far a document's corner may land from where it is, as a share of the frame. */
     open val documentTolerance: Float = 0.03f
+
+    @Test
+    fun barcodesAndDocumentsCanBeReadOnEveryPlatform() {
+        assertEquals(Capability.Supported(Unit), BarcodeScanner.availability)
+        assertEquals(Capability.Supported(Unit), DocumentFinder.availability)
+    }
 
     @Test
     fun barcodesAreFoundWhereTheyAreHoweverTheCameraIsHeld() {
@@ -98,13 +111,13 @@ abstract class FrameReadingContract {
         val scene = ReadingFixtures.text()
         TextRecognizer(TextScript.LATIN).use { recognizer ->
             if (!latinTextAvailable) {
-                assertTrue(!TextRecognizer.isAvailable(TextScript.LATIN))
+                assertEquals(missingScript, TextRecognizer.availability(TextScript.LATIN))
                 assertFailsWith<IllegalStateException> {
                     recognizer.recognize(ReadingFixtures.frame(scene, 0).frame)
                 }
                 return
             }
-            assertTrue(TextRecognizer.isAvailable(TextScript.LATIN))
+            assertEquals(Capability.Supported(Unit), TextRecognizer.availability(TextScript.LATIN))
             for (turn in TURNS) {
                 val frame = ReadingFixtures.frame(scene, turn)
                 assertText(recognizer.recognize(frame.frame), frame, "turned $turn")
@@ -118,10 +131,13 @@ abstract class FrameReadingContract {
 
     @Test
     fun aScriptWithoutItsModelIsUnavailableAndFailsToBeRead() {
-        val missing = TextScript.entries.filterNot { TextRecognizer.isAvailable(it) }
+        val missing = TextScript.entries.filter {
+            TextRecognizer.availability(it) !is Capability.Supported
+        }
         assertEquals(someScriptIsMissing, missing.isNotEmpty(), "missing: $missing")
         val frame = ReadingFixtures.frame(ReadingFixtures.text(), 0).frame
         for (script in missing) {
+            assertEquals(missingScript, TextRecognizer.availability(script), "$script")
             TextRecognizer(script).use { recognizer ->
                 assertFailsWith<IllegalStateException>("$script") { recognizer.recognize(frame) }
             }

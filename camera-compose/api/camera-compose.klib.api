@@ -573,6 +573,12 @@ sealed interface com.xlythe.camera.compose/UnavailableReason { // com.xlythe.cam
         final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/UnavailableReason.Combination.hashCode|hashCode(){}[0]
         final fun toString(): kotlin/String // com.xlythe.camera.compose/UnavailableReason.Combination.toString|toString(){}[0]
     }
+
+    final object ModelMissing : com.xlythe.camera.compose/UnavailableReason { // com.xlythe.camera.compose/UnavailableReason.ModelMissing|null[0]
+        final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/UnavailableReason.ModelMissing.equals|equals(kotlin.Any?){}[0]
+        final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/UnavailableReason.ModelMissing.hashCode|hashCode(){}[0]
+        final fun toString(): kotlin/String // com.xlythe.camera.compose/UnavailableReason.ModelMissing.toString|toString(){}[0]
+    }
 }
 
 final class com.xlythe.camera.compose/Barcode { // com.xlythe.camera.compose/Barcode|null[0]
@@ -599,6 +605,11 @@ final class com.xlythe.camera.compose/BarcodeScanner : kotlin/AutoCloseable { //
     final fun close() // com.xlythe.camera.compose/BarcodeScanner.close|close(){}[0]
     final fun scan(com.xlythe.camera.compose/CameraFrame): kotlin.collections/List<com.xlythe.camera.compose/Barcode> // com.xlythe.camera.compose/BarcodeScanner.scan|scan(com.xlythe.camera.compose.CameraFrame){}[0]
     final fun toString(): kotlin/String // com.xlythe.camera.compose/BarcodeScanner.toString|toString(){}[0]
+
+    final object Companion { // com.xlythe.camera.compose/BarcodeScanner.Companion|null[0]
+        final val availability // com.xlythe.camera.compose/BarcodeScanner.Companion.availability|{}availability[0]
+            final fun <get-availability>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/BarcodeScanner.Companion.availability.<get-availability>|<get-availability>(){}[0]
+    }
 }
 
 final class com.xlythe.camera.compose/CameraCapabilities { // com.xlythe.camera.compose/CameraCapabilities|null[0]
@@ -796,6 +807,11 @@ final class com.xlythe.camera.compose/DocumentFinder : kotlin/AutoCloseable { //
     final fun close() // com.xlythe.camera.compose/DocumentFinder.close|close(){}[0]
     final fun find(com.xlythe.camera.compose/CameraFrame): com.xlythe.camera.compose/Document? // com.xlythe.camera.compose/DocumentFinder.find|find(com.xlythe.camera.compose.CameraFrame){}[0]
     final fun toString(): kotlin/String // com.xlythe.camera.compose/DocumentFinder.toString|toString(){}[0]
+
+    final object Companion { // com.xlythe.camera.compose/DocumentFinder.Companion|null[0]
+        final val availability // com.xlythe.camera.compose/DocumentFinder.Companion.availability|{}availability[0]
+            final fun <get-availability>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/DocumentFinder.Companion.availability.<get-availability>|<get-availability>(){}[0]
+    }
 }
 
 final class com.xlythe.camera.compose/FrameOptions { // com.xlythe.camera.compose/FrameOptions|null[0]
@@ -991,7 +1007,7 @@ final class com.xlythe.camera.compose/TextRecognizer : kotlin/AutoCloseable { //
     final fun toString(): kotlin/String // com.xlythe.camera.compose/TextRecognizer.toString|toString(){}[0]
 
     final object Companion { // com.xlythe.camera.compose/TextRecognizer.Companion|null[0]
-        final fun isAvailable(com.xlythe.camera.compose/TextScript): kotlin/Boolean // com.xlythe.camera.compose/TextRecognizer.Companion.isAvailable|isAvailable(com.xlythe.camera.compose.TextScript){}[0]
+        final fun availability(com.xlythe.camera.compose/TextScript): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/TextRecognizer.Companion.availability|availability(com.xlythe.camera.compose.TextScript){}[0]
     }
 }
 

@@ -30,6 +30,7 @@ public final class com/xlythe/camera/compose/BarcodeFormat : java/lang/Enum {
 
 public final class com/xlythe/camera/compose/BarcodeScanner : java/lang/AutoCloseable {
 	public static final field $stable I
+	public static final field Companion Lcom/xlythe/camera/compose/BarcodeScanner$Companion;
 	public fun <init> ()V
 	public fun <init> (Ljava/util/Set;)V
 	public synthetic fun <init> (Ljava/util/Set;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
@@ -37,6 +38,10 @@ public final class com/xlythe/camera/compose/BarcodeScanner : java/lang/AutoClos
 	public final fun getFormats ()Ljava/util/Set;
 	public final fun scan (Lcom/xlythe/camera/compose/CameraFrame;)Ljava/util/List;
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/BarcodeScanner$Companion {
+	public final fun getAvailability ()Lcom/xlythe/camera/compose/Capability;
 }
 
 public final class com/xlythe/camera/compose/CameraCapabilities {
@@ -514,10 +519,15 @@ public final class com/xlythe/camera/compose/Document {
 
 public final class com/xlythe/camera/compose/DocumentFinder : java/lang/AutoCloseable {
 	public static final field $stable I
+	public static final field Companion Lcom/xlythe/camera/compose/DocumentFinder$Companion;
 	public fun <init> ()V
 	public fun close ()V
 	public final fun find (Lcom/xlythe/camera/compose/CameraFrame;)Lcom/xlythe/camera/compose/Document;
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/DocumentFinder$Companion {
+	public final fun getAvailability ()Lcom/xlythe/camera/compose/Capability;
 }
 
 public final class com/xlythe/camera/compose/DocumentShape : java/lang/Enum {
@@ -921,7 +931,7 @@ public final class com/xlythe/camera/compose/TextRecognizer : java/lang/AutoClos
 }
 
 public final class com/xlythe/camera/compose/TextRecognizer$Companion {
-	public final fun isAvailable (Lcom/xlythe/camera/compose/TextScript;)Z
+	public final fun availability (Lcom/xlythe/camera/compose/TextScript;)Lcom/xlythe/camera/compose/Capability;
 }
 
 public final class com/xlythe/camera/compose/TextScript : java/lang/Enum {
@@ -962,6 +972,14 @@ public final class com/xlythe/camera/compose/UnavailableReason$Interrupted : com
 	public final fun component1 ()Lcom/xlythe/camera/compose/InterruptionReason;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getReason ()Lcom/xlythe/camera/compose/InterruptionReason;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/UnavailableReason$ModelMissing : com/xlythe/camera/compose/UnavailableReason {
+	public static final field $stable I
+	public static final field INSTANCE Lcom/xlythe/camera/compose/UnavailableReason$ModelMissing;
+	public fun equals (Ljava/lang/Object;)Z
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }

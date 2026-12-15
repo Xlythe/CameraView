@@ -11,13 +11,20 @@ import com.xlythe.view.camera.text.TextRecognizer as CameraViewText
 internal actual fun platformBarcodeEngine(formats: Set<BarcodeFormat>): BarcodeEngine? =
     if (FrameReaders.hasBarcodeScanner()) MlKitBarcodes(formats) else null
 
-internal actual fun platformTextEngine(script: TextScript): TextEngine? =
-    if (isTextScriptAvailable(script)) MlKitText(script) else null
+internal actual fun platformBarcodeAvailability(): Capability<Unit> =
+    if (FrameReaders.hasBarcodeScanner()) Capability.Supported(Unit)
+    else Capability.Unavailable(UnavailableReason.ModelMissing)
 
-internal actual fun isTextScriptAvailable(script: TextScript): Boolean =
-    FrameReaders.hasTextModel(script.mlKit)
+internal actual fun platformTextEngine(script: TextScript): TextEngine? =
+    if (FrameReaders.hasTextModel(script.mlKit)) MlKitText(script) else null
+
+internal actual fun platformTextAvailability(script: TextScript): Capability<Unit> =
+    if (FrameReaders.hasTextModel(script.mlKit)) Capability.Supported(Unit)
+    else Capability.Unavailable(UnavailableReason.ModelMissing)
 
 internal actual fun platformDocumentEngine(): DocumentEngine? = CameraViewDocuments()
+
+internal actual fun platformDocumentAvailability(): Capability<Unit> = Capability.Supported(Unit)
 
 /** camera-view's script for [this]. */
 private val TextScript.mlKit: Int
