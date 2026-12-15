@@ -15,6 +15,8 @@ import android.graphics.Color;
 import android.graphics.Gainmap;
 import android.graphics.Matrix;
 import android.graphics.Paint;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 import android.net.Uri;
 import android.os.Build;
@@ -221,6 +223,35 @@ public final class PictureEditorDeviceTest {
         proofGainmap("hdr-after", decoded);
     }
 
+    /**
+     * A one-channel gain map keeps its own values through an edit that draws it again, though
+     * what it holds where the picture doesn't reach, its neutral value, isn't zero: a change of
+     * colour alone, which leaves the gain map where it was.
+     */
+    @Test
+    public void aOneChannelGainMapKeepsItsGains() throws Exception {
+        assumeTrue("gain maps are Android 14's", Build.VERSION.SDK_INT >= 34);
+        // Gains from half to four times, so the neutral value, a gain of one, is 85.
+        File source = ultraHdr(800, 400, 20, 200, 0.5f);
+        File edited = temporaryFile(".jpg");
+        edit(source, edited, new PictureEdits.Builder()
+                .setColorMatrix(ColorMatrix.sepia())
+                .build(), PictureEditor.FORMAT_SAME);
+
+        Bitmap decoded = BitmapFactory.decodeFile(edited.getPath());
+        assertEquals(800, decoded.getWidth());
+        assertEquals(400, decoded.getHeight());
+        assertTrue("the gain map came through", decoded.hasGainmap());
+        Bitmap gains = decoded.getGainmap().getGainmapContents();
+        float sx = gains.getWidth() / 800f;
+        float sy = gains.getHeight() / 400f;
+        int left = gain(gains, (int) (200 * sx), (int) (200 * sy));
+        int right = gain(gains, (int) (600 * sx), (int) (200 * sy));
+        Log.i(TAG, "Gain at the left " + left + ", at the right " + right);
+        assertEquals("the left's gain", 20, left, 4);
+        assertEquals("the right's gain", 200, right, 4);
+    }
+
     /** A DNG becomes a JPEG, upright, with the camera's metadata. */
     @Test
     public void aDngBecomesAPictureAnyAppCanOpen() throws Exception {
@@ -373,14 +404,26 @@ public final class PictureEditorDeviceTest {
     /** An Ultra HDR JPEG of quarters whose gain map lights only its left half, four times over. */
     @RequiresApi(34)
     private static File ultraHdr(int width, int height) throws IOException {
+        return ultraHdr(width, height, 255, 0, 1f);
+    }
+
+    /**
+     * An Ultra HDR JPEG of quarters whose one-channel gain map holds {@code left} on its left
+     * half and {@code right} on its right, for gains from {@code ratioMin} to four times.
+     */
+    @RequiresApi(34)
+    private static File ultraHdr(int width, int height, int left, int right, float ratioMin)
+            throws IOException {
         Bitmap base = quarters(width, height);
         Bitmap contents = Bitmap.createBitmap(width / 2, height / 2, Bitmap.Config.ALPHA_8);
+        contents.eraseColor(Color.argb(right, 0, 0, 0));
         Canvas canvas = new Canvas(contents);
         Paint lit = new Paint();
-        lit.setColor(Color.argb(255, 0, 0, 0));
+        lit.setColor(Color.argb(left, 0, 0, 0));
+        lit.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC));
         canvas.drawRect(0, 0, width / 4f, height / 2f, lit);
         Gainmap gainmap = new Gainmap(contents);
-        gainmap.setRatioMin(1f, 1f, 1f);
+        gainmap.setRatioMin(ratioMin, ratioMin, ratioMin);
         gainmap.setRatioMax(4f, 4f, 4f);
         gainmap.setGamma(1f, 1f, 1f);
         gainmap.setEpsilonSdr(0f, 0f, 0f);
