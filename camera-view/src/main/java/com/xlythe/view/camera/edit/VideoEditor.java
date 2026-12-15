@@ -38,6 +38,7 @@ import androidx.media3.transformer.Effects;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.SoundPriming;
 import com.xlythe.view.camera.TransformMath;
 import com.xlythe.view.camera.VideoDescription;
 import com.xlythe.view.camera.VideoFormats;
@@ -266,6 +267,19 @@ public class VideoEditor {
         });
     }
 
+    /**
+     * How long the priming a clip's sound keeps plays, in microseconds: the priming its recording's
+     * sound starts with, at the clip's speed, where the clip starts after its recording does, and
+     * otherwise none, as media3 drops it itself.
+     */
+    private static long primingUs(@NonNull File file, long startMs, @NonNull VideoEdits edits,
+            @NonNull Durations durations) {
+        if (startMs <= 0) {
+            return 0;
+        }
+        return (long) (durations.soundPrimingUs(file) / edits.getSpeed());
+    }
+
     /** {@link #toComposition(Context, File, VideoEdits, Durations)} with nothing to read. */
     @VisibleForTesting
     static Composition toComposition(File input, VideoEdits edits) {
@@ -360,13 +374,17 @@ public class VideoEditor {
             long startMs = i == 0 ? edits.getStartMs() : clips.get(i - 1).getStartMs();
             long endMs = i == 0 ? edits.getEndMs() : clips.get(i - 1).getEndMs();
             items.add(toVideoItem(files.get(i), startMs, endMs, edits,
+                    replaced || edits.isAudioRemoved() ? 0 : primingUs(files.get(i), startMs, edits,
+                            durations),
                     timeline == null || replaced || edits.isAudioRemoved()
                             ? ImmutableList.of() : ImmutableList.of(fadesOf(timeline, i))));
         }
 
         List<EditedMediaItemSequence> sequences = new ArrayList<>();
         if (timeline == null) {
-            sequences.add(replaced
+            // A sequence with sound in its tracks gets silence for an item whose sound is removed,
+            // so a removal leaves the sequence to its video, as a replacement does.
+            sequences.add(replaced || edits.isAudioRemoved()
                     ? EditedMediaItemSequence.withVideoFrom(items)
                     : EditedMediaItemSequence.withAudioAndVideoFrom(items));
         } else {
@@ -451,7 +469,7 @@ public class VideoEditor {
     // follow the speed, and only SpeedParameters can say to keep it.
     @OptIn(markerClass = {UnstableApi.class, ExperimentalApi.class})
     private static EditedMediaItem toVideoItem(File input, long startMs, long endMs,
-            VideoEdits edits, List<AudioProcessor> audioProcessors) {
+            VideoEdits edits, long primingUs, List<AudioProcessor> audioProcessors) {
         MediaItem.Builder mediaItem = new MediaItem.Builder().setUri(Uri.fromFile(input));
         if (startMs > 0 || endMs != VideoEdits.UNSET_TIME_MS) {
             MediaItem.ClippingConfiguration.Builder clipping =
@@ -465,15 +483,18 @@ public class VideoEditor {
 
         // media3 changes the speed before these, so the pitch and the voice work on the sound at
         // its new pace, and a crossfade's fades, timed by the output, come last.
-        ImmutableList<AudioProcessor> sound = ImmutableList.<AudioProcessor>builder()
-                .addAll(toVoiceProcessors(edits))
-                .addAll(audioProcessors)
-                .build();
+        ImmutableList.Builder<AudioProcessor> sound = ImmutableList.builder();
+        if (primingUs > 0) {
+            // First, so the voices and fades after it hear the sound where it plays.
+            sound.add(new VideoEditPriming(primingUs, endMs != VideoEdits.UNSET_TIME_MS));
+        }
+        sound.addAll(toVoiceProcessors(edits)).addAll(audioProcessors);
         // Only an explicit removal is expressed here; a replacement restricts the sequence to its
         // video track instead.
         EditedMediaItem.Builder item = new EditedMediaItem.Builder(mediaItem.build())
                 .setRemoveAudio(edits.isAudioRemoved())
-                .setEffects(new Effects(sound, toVideoEffects(input, startMs, endMs, edits)));
+                .setEffects(new Effects(sound.build(),
+                        toVideoEffects(input, startMs, endMs, edits)));
         if (edits.getSpeed() != 1f) {
             // Sonic stretches the sound to the new pace without changing its pitch.
             item.setSpeed(new SpeedParameters(new ConstantSpeed(edits.getSpeed()),
@@ -627,10 +648,21 @@ public class VideoEditor {
         }
     }
 
-    /** Reads how long a recording lasts, which a crossfade needs to lay out its clips. */
+    /**
+     * Reads what laying out a recording needs: how long it lasts, for a crossfade, and the
+     * priming its sound starts with, for a clip that starts after it does.
+     */
     interface Durations {
         /** The length of a recording, in microseconds. */
         long durationUs(@NonNull File file) throws IOException;
+
+        /**
+         * How long the priming the recording's sound starts with lasts, in microseconds; see
+         * {@link SoundPriming}.
+         */
+        default long soundPrimingUs(@NonNull File file) {
+            return SoundPriming.durationUsOf(file);
+        }
     }
 
     /**
