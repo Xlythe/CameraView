@@ -14,8 +14,6 @@ import android.util.Size;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.camera.camera2.compat.quirk.DeviceQuirks;
-import androidx.camera.camera2.compat.quirk.ExtraSupportedSurfaceCombinationsQuirk;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.rule.GrantPermissionRule;
@@ -49,11 +47,12 @@ import java.util.concurrent.atomic.AtomicReference;
  * Frame analysis started during a recording, through the real pipeline, on each backend and lens.
  * The frames come while the recording runs, and the recording goes on into one file, at its size
  * and frame rate, for as long as it ran, with no gap in its frames longer than a lens switch
- * leaves. On Camera2 and CameraX the analysis used to wait for the recording to end (#745).
- * CameraX still waits on a device it holds the frames beside a recording on only by sharing a
- * stream, which it can't start under a running recording; there the recording goes on untouched
- * and the frames come once it ends. A recording in a shape of its own, which the back camera
- * writes straight into the recorder, is checked as well as one in the view's.
+ * leaves. On Camera2 and CameraX the analysis used to wait for the recording to end (#745), and
+ * CameraX went on waiting on most devices, where it holds the frames beside a recording only by
+ * sharing a stream, which it can't start under a running recording (#764). It copies them
+ * through GL instead: from the thread a recording in the view's shape is drawn by, or, for one in
+ * a shape of its own on the back lens, which the camera writes straight into the encoder, from an
+ * effect bound on the preview.
  *
  * <p>The recordings are read back with the platform's demuxer and deleted: nothing they show is
  * kept.</p>
@@ -212,30 +211,6 @@ public final class AnalysisDuringRecordingDeviceTest {
             assertTrue(name() + " would not analyze frames during the recording",
                     onMain(() -> session.camera.startFrameAnalysis(frames, params())));
             long allowed = DeviceState.isEmulator() ? EMULATOR_FRAMES_MILLIS : FRAMES_MILLIS;
-            if (framesWaitForTheRecording()) {
-                SystemClock.sleep(RECORD_MILLIS);
-                assertTrue(name() + " stopped recording for the frames",
-                        onMain(session.camera::isRecording));
-                assertEquals(name() + " analyzed frames during the recording, which it holds"
-                        + " beside one only shared", 0, frames.count.get());
-                File saved = stop(session);
-                long stoppedAt = SystemClock.elapsedRealtime();
-                assertTrue(name() + " analyzed " + frames.count.get() + " frames in the " + allowed
-                        + " ms after the recording ended", frames.await(FRAMES, allowed));
-                long firstMillis = frames.firstAt.get() - stoppedAt;
-                onMain(session.camera::stopFrameAnalysis);
-                onMain(session.camera::close);
-
-                Tracks tracks = Tracks.of(saved);
-                Log.i(TAG, String.format(Locale.US, "PROOF %s waited firstFrameAfterStopMs=%d %s",
-                        name(), firstMillis, tracks));
-                assertTrue(name() + " recorded no frames: " + tracks,
-                        tracks.frames.size() > FRAMES);
-                long maxGap = DeviceState.isEmulator() ? MAX_EMULATOR_GAP_US : MAX_GAP_US;
-                assertTrue(name() + " left a " + tracks.largestGap() / 1_000 + " ms gap: "
-                        + tracks, tracks.largestGap() <= maxGap);
-                return;
-            }
             boolean came = frames.await(FRAMES, allowed);
             boolean recording = onMain(session.camera::isRecording);
             long firstMillis = frames.firstAt.get() == 0 ? -1 : frames.firstAt.get() - askedAt;
@@ -346,16 +321,6 @@ public final class AnalysisDuringRecordingDeviceTest {
     @NonNull
     private static FrameStream.Params params() {
         return new FrameStream.Params().setMaxSize(new Size(640, 480));
-    }
-
-    /**
-     * Whether frames asked for during a recording wait for it to end: on CameraX, on a device it
-     * adds no combination of a preview, a recording and frames to analyze for, which it then
-     * holds only by sharing a stream between the preview and the recording.
-     */
-    private boolean framesWaitForTheRecording() {
-        return mBackend == CameraView.Backend.CAMERA_X
-                && DeviceQuirks.INSTANCE.get(ExtraSupportedSurfaceCombinationsQuirk.class) == null;
     }
 
     /** The backend and lens, for messages. */

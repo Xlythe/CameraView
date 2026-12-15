@@ -42,6 +42,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -358,6 +359,101 @@ public class FrameRenderThreadTest {
         thread.removeOutput("preview");
         ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
         assertEquals("nothing left to draw into", 1, renderer.frames().size());
+    }
+
+    /**
+     * A copy is asked for its surface once the frame's size is known, and gets the camera's
+     * frame alone as the camera wrote it: the renderer draws nothing into it, and the turn the
+     * camera asks a view for is left out, as a camera's own reader leaves it out.
+     */
+    @Test
+    public void aCopyIsTheCameraFrameAsTheCameraWroteIt() {
+        RecordingRenderer renderer = new RecordingRenderer();
+        FrameRenderThread thread = started(renderer);
+        thread.setInputBufferSize(LANDSCAPE);
+        float[] reported = GlMath.multiply(CAMERA_FLIP, QUARTER_TURN);
+        ShadowFrameSurfaceTexture.setFrameTransform(reported);
+        ShadowFrameSurfaceTexture.setFrameTimestamp(123_456L);
+        Copies copy = new Copies(new Size(640, 360));
+        thread.addCopy(copy, null);
+
+        ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+
+        assertEquals("asked for a surface for frames of this size",
+                Collections.singletonList(LANDSCAPE), copy.frameSizes);
+        assertTrue("the renderer draws nothing into it", renderer.frames().isEmpty());
+        List<ShadowRecordingGles20.Draw> draws = ShadowRecordingGles20.draws();
+        assertEquals(1, draws.size());
+        float[] asWritten = GlMath.withoutCameraTransform(reported);
+        assertFalse("the camera asked for a turn", Arrays.equals(reported, asWritten));
+        assertArrayEquals(asWritten, draws.get(0).textureMatrix, TOLERANCE);
+        assertArrayEquals("filling the copy", new int[] {0, 0, 640, 360}, draws.get(0).viewport);
+        assertEquals("stamped with when it was captured",
+                Collections.singletonList(123_456L), ShadowRecordingEglExt.presentationTimes());
+    }
+
+    /** A copy is asked again only when the frames change size, and drawn every frame. */
+    @Test
+    public void aCopyIsAskedAgainWhenTheFramesChangeSize() {
+        FrameRenderThread thread = started(null);
+        thread.setInputBufferSize(LANDSCAPE);
+        Copies copy = new Copies(new Size(640, 360));
+        thread.addCopy(copy, null);
+
+        ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+        ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+        thread.setInputBufferSize(new Size(1440, 1080));
+        ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+
+        assertEquals(Arrays.asList(LANDSCAPE, new Size(1440, 1080)), copy.frameSizes);
+        assertEquals(3, ShadowRecordingGles20.draws().size());
+    }
+
+    /** A copy of a second input gets that input's frames, and none of the camera's main one. */
+    @Test
+    public void aCopyOfASecondInputGetsThatInputsFrames() {
+        FrameRenderThread thread = started(null);
+        thread.setInputBufferSize(LANDSCAPE);
+        Size uhd = new Size(3840, 2160);
+        SurfaceTexture recordingInput = thread.addInput("video", uhd);
+        Copies copy = new Copies(new Size(640, 360));
+        thread.addCopy(copy, "video");
+
+        ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+        assertTrue("nothing from the main input", copy.frameSizes.isEmpty());
+        ShadowFrameSurfaceTexture.deliverFrame(recordingInput);
+
+        assertEquals(Collections.singletonList(uhd), copy.frameSizes);
+        assertEquals(1, ShadowRecordingGles20.draws().size());
+    }
+
+    /**
+     * A copy is told once when nothing more is drawn into it: when it is removed, when the thread
+     * stops, or at once where the thread isn't running.
+     */
+    @Test
+    public void aCopyIsToldWhenItEnds() {
+        FrameRenderThread thread = started(null);
+        thread.setInputBufferSize(LANDSCAPE);
+        Copies removed = new Copies(new Size(640, 360));
+        Copies stopped = new Copies(new Size(640, 360));
+        thread.addCopy(removed, null);
+        thread.addCopy(stopped, null);
+        ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+
+        thread.removeCopy(removed);
+        ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+
+        assertEquals(1, removed.ended.get());
+        assertEquals("only the copy left is drawn", 3, ShadowRecordingGles20.draws().size());
+        assertEquals(0, stopped.ended.get());
+
+        thread.stop();
+        assertEquals(1, stopped.ended.get());
+        Copies late = new Copies(new Size(640, 360));
+        thread.removeCopy(late);
+        assertEquals("told at once", 1, late.ended.get());
+        assertEquals("and nothing told twice", 1, removed.ended.get());
     }
 
     /**
@@ -1288,6 +1384,31 @@ public class FrameRenderThreadTest {
     /** A transform that draws with this matrix whatever the camera reported. */
     private static FrameRenderThread.TextureTransform copying(float[] matrix) {
         return (surfaceTextureMatrix, into) -> System.arraycopy(matrix, 0, into, 0, matrix.length);
+    }
+
+    /** A copy that hands over a new surface of one size whenever it is asked. */
+    private static final class Copies implements FrameRenderThread.FrameCopy {
+        /** The size the frames are copied at. */
+        private final Size mSize;
+        /** The frame sizes it was asked for a surface for, in order. */
+        final List<Size> frameSizes = new CopyOnWriteArrayList<>();
+        /** How many times it was told it ended. */
+        final AtomicInteger ended = new AtomicInteger();
+
+        Copies(Size size) {
+            mSize = size;
+        }
+
+        @Override
+        public Target onFrameSize(@NonNull Size frameSize) {
+            frameSizes.add(frameSize);
+            return new Target(newSurface(), mSize);
+        }
+
+        @Override
+        public void onCopyEnded() {
+            ended.incrementAndGet();
+        }
     }
 
     /** What a renderer was handed for one frame, copied, since the frame is reused. */
