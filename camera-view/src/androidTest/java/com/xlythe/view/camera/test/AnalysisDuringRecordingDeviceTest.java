@@ -13,8 +13,7 @@ import android.util.Log;
 import android.util.Size;
 
 import androidx.annotation.NonNull;
-import androidx.camera.camera2.compat.quirk.DeviceQuirks;
-import androidx.camera.camera2.compat.quirk.ExtraSupportedSurfaceCombinationsQuirk;
+import androidx.annotation.Nullable;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.rule.GrantPermissionRule;
@@ -46,11 +45,14 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Frame analysis started during a recording, through the real pipeline, on each backend and lens.
- * The frames come while the recording runs, and the recording goes on into one file, with no gap
- * in its frames longer than a lens switch leaves. On Camera2 and CameraX the analysis used to wait
- * for the recording to end (#745). CameraX still waits on a device it holds the frames beside a
- * recording on only by sharing a stream, which it can't start under a running recording; there
- * the recording goes on untouched and the frames come once it ends.
+ * The frames come while the recording runs, and the recording goes on into one file, at its size
+ * and frame rate, for as long as it ran, with no gap in its frames longer than a lens switch
+ * leaves. On Camera2 and CameraX the analysis used to wait for the recording to end (#745), and
+ * CameraX went on waiting on most devices, where it holds the frames beside a recording only by
+ * sharing a stream, which it can't start under a running recording (#764). It copies them
+ * through GL instead: from the thread a recording in the view's shape is drawn by, or, for one in
+ * a shape of its own on the back lens, which the camera writes straight into the encoder, from an
+ * effect bound on the preview.
  *
  * <p>The recordings are read back with the platform's demuxer and deleted: nothing they show is
  * kept.</p>
@@ -93,6 +95,22 @@ public final class AnalysisDuringRecordingDeviceTest {
 
     /** The same on an emulator, whose emulated cameras open slowly. */
     private static final long MAX_EMULATOR_GAP_US = 5_000_000;
+
+    /**
+     * How far into a recording its frame rate is measured from, in microseconds: a camera's
+     * first frames into an encoder can come unevenly while it settles.
+     */
+    private static final long SETTLE_US = 500_000;
+
+    /**
+     * How much shorter than the time it ran a recording's frames may span on a phone, in
+     * microseconds: the camera's first frame comes a little after the file has its first bytes,
+     * and its last a frame before the stop.
+     */
+    private static final long MAX_SHORTFALL_US = 1_000_000;
+
+    /** The same on an emulator, whose emulated cameras deliver their first frames slowly. */
+    private static final long MAX_EMULATOR_SHORTFALL_US = 2_000_000;
 
     @Parameterized.Parameters(name = "{0}-{1}")
     public static Collection<Object[]> backendsAndLenses() {
@@ -151,13 +169,40 @@ public final class AnalysisDuringRecordingDeviceTest {
 
     /**
      * Frames asked for during a recording come while it runs, and the recording runs on through
-     * the frames joining it into one file that plays from its start to past the analysis.
+     * the frames joining it into one file that plays from its start to past the analysis, at the
+     * size a recording without them has and the frame rate it had before them.
      */
     @Test
     public void framesAskedForDuringARecordingComeWhileItRuns() throws Exception {
+        askForFramesDuringARecording(null);
+    }
+
+    /**
+     * The same in a shape of the recording's own, which on the back lens has the camera write the
+     * recording straight into the recorder on Camera2 and CameraX, so nothing of ours draws it.
+     */
+    @Test
+    public void framesAskedForDuringARecordingInAShapeOfItsOwnComeWhileItRuns() throws Exception {
+        askForFramesDuringARecording(CameraView.AspectRatio.RATIO_16_9);
+    }
+
+    /**
+     * Records alone, then records again and asks for frames partway, and checks they come while
+     * the recording runs on unchanged.
+     *
+     * @param aspectRatio the recording's shape, or null for the view's
+     */
+    private void askForFramesDuringARecording(@Nullable CameraView.AspectRatio aspectRatio)
+            throws Exception {
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
             Session session = open(scenario);
+            if (aspectRatio != null) {
+                onMain(() -> session.camera.setAspectRatio(aspectRatio));
+                assertTrue(name() + " never opened in " + aspectRatio,
+                        waitFor(session.camera::isOpen));
+            }
+            Tracks alone = record(session);
             startRecording(session);
             SystemClock.sleep(RECORD_MILLIS);
 
@@ -166,30 +211,6 @@ public final class AnalysisDuringRecordingDeviceTest {
             assertTrue(name() + " would not analyze frames during the recording",
                     onMain(() -> session.camera.startFrameAnalysis(frames, params())));
             long allowed = DeviceState.isEmulator() ? EMULATOR_FRAMES_MILLIS : FRAMES_MILLIS;
-            if (framesWaitForTheRecording()) {
-                SystemClock.sleep(RECORD_MILLIS);
-                assertTrue(name() + " stopped recording for the frames",
-                        onMain(session.camera::isRecording));
-                assertEquals(name() + " analyzed frames during the recording, which it holds"
-                        + " beside one only shared", 0, frames.count.get());
-                File saved = stop(session);
-                long stoppedAt = SystemClock.elapsedRealtime();
-                assertTrue(name() + " analyzed " + frames.count.get() + " frames in the " + allowed
-                        + " ms after the recording ended", frames.await(FRAMES, allowed));
-                long firstMillis = frames.firstAt.get() - stoppedAt;
-                onMain(session.camera::stopFrameAnalysis);
-                onMain(session.camera::close);
-
-                Tracks tracks = Tracks.of(saved);
-                Log.i(TAG, String.format(Locale.US, "PROOF %s waited firstFrameAfterStopMs=%d %s",
-                        name(), firstMillis, tracks));
-                assertTrue(name() + " recorded no frames: " + tracks,
-                        tracks.frames.size() > FRAMES);
-                long maxGap = DeviceState.isEmulator() ? MAX_EMULATOR_GAP_US : MAX_GAP_US;
-                assertTrue(name() + " left a " + tracks.largestGap() / 1_000 + " ms gap: "
-                        + tracks, tracks.largestGap() <= maxGap);
-                return;
-            }
             boolean came = frames.await(FRAMES, allowed);
             boolean recording = onMain(session.camera::isRecording);
             long firstMillis = frames.firstAt.get() == 0 ? -1 : frames.firstAt.get() - askedAt;
@@ -200,18 +221,45 @@ public final class AnalysisDuringRecordingDeviceTest {
             SystemClock.sleep(RECORD_MILLIS);
             assertTrue(name() + " stopped recording", onMain(session.camera::isRecording));
             int during = frames.count.get();
+            long recordedUs = (SystemClock.elapsedRealtime() - session.startedAt) * 1_000;
             File saved = stop(session);
             onMain(session.camera::stopFrameAnalysis);
             onMain(session.camera::close);
 
             Tracks tracks = Tracks.of(saved);
             long askedAtUs = (askedAt - session.startedAt) * 1_000;
-            Log.i(TAG, String.format(Locale.US, "PROOF %s firstFrameMs=%d analyzed=%d"
-                            + " askedAtMs=%d gapAtAskMs=%d %s",
-                    name(), firstMillis, during, askedAtUs / 1_000,
-                    tracks.largestGapAfter(askedAtUs - 1_000_000) / 1_000, tracks));
-            assertTrue(name() + " recorded no frames: " + tracks, tracks.frames.size() > FRAMES);
+            long firstFrameUs = (frames.firstAt.get() - session.startedAt) * 1_000;
+            double before = tracks.framesPerSecondBetween(SETTLE_US, askedAtUs);
+            double beside = tracks.framesPerSecondBetween(firstFrameUs, Long.MAX_VALUE);
             long maxGap = DeviceState.isEmulator() ? MAX_EMULATOR_GAP_US : MAX_GAP_US;
+            // The frames the file would hold at the rate it had before the analysis, over the
+            // time it covers less the one gap a session built again under it may leave.
+            double expectedFrames = before * Math.max(0, tracks.end()
+                    - Math.min(tracks.largestGap(), maxGap)) / 1e6;
+            Log.i(TAG, String.format(Locale.US, "PROOF %s shape=%s firstFrameMs=%d analyzed=%d"
+                            + " askedAtMs=%d gapAtAskMs=%d fpsBefore=%.1f fpsBeside=%.1f"
+                            + " recordedMs=%d expectedFrames=%.0f alone=[%s] %s",
+                    name(), aspectRatio == null ? "view" : aspectRatio, firstMillis, during,
+                    askedAtUs / 1_000, tracks.largestGapAfter(askedAtUs - 1_000_000) / 1_000,
+                    before, beside, recordedUs / 1_000, expectedFrames, alone, tracks));
+            // The file runs as long as the recording did, rather than ending where the frames
+            // joined it with the recording still running.
+            long shortfall = DeviceState.isEmulator()
+                    ? MAX_EMULATOR_SHORTFALL_US : MAX_SHORTFALL_US;
+            assertTrue(name() + " recorded " + tracks.end() / 1_000 + " ms of the "
+                            + recordedUs / 1_000 + " ms it ran: " + tracks,
+                    tracks.end() >= recordedUs - shortfall);
+            assertTrue(name() + " kept " + tracks.frames.size() + " of the "
+                            + String.format(Locale.US, "%.0f", expectedFrames)
+                            + " frames it had time for: " + tracks,
+                    tracks.frames.size() >= expectedFrames * MIN_FRAME_RATE_SHARE);
+            assertEquals(name() + " recorded frames of another size beside the analysis",
+                    alone.width + "x" + alone.height, tracks.width + "x" + tracks.height);
+            assertTrue(name() + " recorded " + String.format(Locale.US, "%.1f", beside)
+                            + " fps beside the analysis, against " + String.format(Locale.US,
+                            "%.1f", before) + " before it: " + tracks,
+                    beside >= before * MIN_FRAME_RATE_SHARE);
+            assertTrue(name() + " recorded no frames: " + tracks, tracks.frames.size() > FRAMES);
             assertTrue(name() + " left a " + tracks.largestGap() / 1_000 + " ms gap: " + tracks,
                     tracks.largestGap() <= maxGap);
             // One recording from start to end, rather than one started over the file as the
@@ -273,16 +321,6 @@ public final class AnalysisDuringRecordingDeviceTest {
     @NonNull
     private static FrameStream.Params params() {
         return new FrameStream.Params().setMaxSize(new Size(640, 480));
-    }
-
-    /**
-     * Whether frames asked for during a recording wait for it to end: on CameraX, on a device it
-     * adds no combination of a preview, a recording and frames to analyze for, which it then
-     * holds only by sharing a stream between the preview and the recording.
-     */
-    private boolean framesWaitForTheRecording() {
-        return mBackend == CameraView.Backend.CAMERA_X
-                && DeviceQuirks.INSTANCE.get(ExtraSupportedSurfaceCombinationsQuirk.class) == null;
     }
 
     /** The backend and lens, for messages. */
@@ -500,6 +538,31 @@ public final class AnalysisDuringRecordingDeviceTest {
         /** The frames recorded each second, from the first frame to the last. */
         double framesPerSecond() {
             return frames.size() < 2 ? 0 : (frames.size() - 1) / (Math.max(end(), 1) / 1e6);
+        }
+
+        /**
+         * The frames recorded each second from one time to another, in microseconds from the
+         * first frame, measured from the first frame in that time to the last.
+         */
+        double framesPerSecondBetween(long fromUs, long toUs) {
+            if (frames.isEmpty()) {
+                return 0;
+            }
+            long start = frames.get(0);
+            long first = -1;
+            long last = -1;
+            int count = 0;
+            for (long frame : frames) {
+                long at = frame - start;
+                if (at >= fromUs && at < toUs) {
+                    if (first < 0) {
+                        first = at;
+                    }
+                    last = at;
+                    count++;
+                }
+            }
+            return count < 2 ? 0 : (count - 1) / (Math.max(last - first, 1) / 1e6);
         }
 
         /** Every measure, for the log. */

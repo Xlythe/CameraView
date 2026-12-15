@@ -5247,12 +5247,13 @@ public class CameraView extends FrameLayout {
      * <p>This runs alongside the preview and recording, and stays attached across a lens switch.
      * Call {@link #stopFrameAnalysis()} to let the camera give the buffers back.</p>
      *
-     * <p>Started during a recording, the recording goes on into the same file with the frames
-     * beside it, which can leave a gap in its frames about as long as a lens switch does. A camera
-     * that can't hold a still beside them stops taking pictures until the recording ends, which
-     * {@link #isSnapshotWhileRecordingSupported} then says. A recording that can't be carried on
-     * that way, such as a slow-motion or HDR one, or one on a camera that can't stream the frames
-     * beside it, goes on untouched, and the frames start once it ends.</p>
+     * <p>Started during a recording, the recording goes on into the same file and the frames come
+     * while it runs. Where the camera is set up again for them, that can leave a gap in the
+     * recording about as long as a lens switch does, and a camera that can't hold a still beside
+     * them stops taking pictures until the recording ends, which
+     * {@link #isSnapshotWhileRecordingSupported} then says. Beside a slow-motion or HDR recording,
+     * which can't be carried on that way, and on a device without OpenGL, the frames start once
+     * the recording ends.</p>
      *
      * @return whether analysis started. False on a camera that cannot produce frames to read,
      *     or not in the format asked for, while the background is being replaced, and while a

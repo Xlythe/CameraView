@@ -260,8 +260,9 @@ public final class FrameStream implements Closeable {
         }
 
         /**
-         * Whether the frame has an {@link Image} behind it. A frame from the old camera API
-         * below API 23 has only its planes.
+         * Whether the frame has an {@link Image} behind it. Below API 23, a frame from the old
+         * camera API has only its planes, as does one CameraX copies for analysis started during
+         * a recording.
          */
         public boolean hasImage() {
             return mImage != null;
