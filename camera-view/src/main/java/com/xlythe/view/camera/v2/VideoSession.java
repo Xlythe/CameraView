@@ -737,7 +737,8 @@ class VideoSession extends PictureSession {
         EFFECT,
         /**
          * A renderer of the recording's own, there to mirror it like the preview, to keep the
-         * frames a time-lapse keeps, or to cut it to the view's shape.
+         * frames a time-lapse keeps, to cut it to the view's shape, or to keep what the recorder
+         * takes the same through a lens switch.
          */
         RECORDING_RENDERER
     }
@@ -748,21 +749,27 @@ class VideoSession extends PictureSession {
      * <p>A front recording goes through GL even with nothing to draw, because its preview is
      * mirrored and an encoder ignores the mirror a camera asks for. So does a time-lapse, whose
      * renderer keeps one frame in many and stamps them to play back faster, and a recording cut
-     * to the view's shape, since the camera writes only the sizes it lists. Nothing else does:
-     * a normal back recording, or one on a device where GL will not run, stays on the camera,
-     * since a thread, a context and a copy of every frame would change nothing about the
-     * file.</p>
+     * to the view's shape, since the camera writes only the sizes it lists.</p>
+     *
+     * <p>A back SDR recording with nothing to draw goes through GL as well. A lens switch hands
+     * the recording to a renderer for the other camera, and the recorder would then take GL's
+     * RGBA frames where it had taken the camera's YUV. Some encoders take the new frames and
+     * write none of them: a Galaxy S25 Ultra's kept no video after the switch. Drawn from its
+     * first frame, the recording never changes what the recorder takes. A back HDR recording
+     * stays on the camera, as GL would draw it in 8 bits and it is never handed on. So does
+     * every recording on a device where GL will not run.</p>
      *
      * @param cropped whether the recording is cut to the view's shape
+     * @param hdr whether the recording is HDR
      */
     @NonNull
     @VisibleForTesting
     static RecordingPath recordingPath(boolean effectRunning, boolean frontFacing,
-            boolean glAvailable, boolean timeLapse, boolean cropped) {
+            boolean glAvailable, boolean timeLapse, boolean cropped, boolean hdr) {
         if (effectRunning) {
             return RecordingPath.EFFECT;
         }
-        if ((frontFacing || timeLapse || cropped) && glAvailable) {
+        if (glAvailable && (frontFacing || timeLapse || cropped || !hdr)) {
             return RecordingPath.RECORDING_RENDERER;
         }
         return RecordingPath.CAMERA;
@@ -848,7 +855,8 @@ class VideoSession extends PictureSession {
         Camera2Module module = getModule();
         FrameRenderThread effect = module.getEffect();
         mPath = recordingPath(effect != null, module.isUsingFrontFacingCamera(),
-                module.isGlAvailable(), mVideoSurface.mTimeLapseSpeed > 1, cropped);
+                module.isGlAvailable(), mVideoSurface.mTimeLapseSpeed > 1, cropped,
+                mVideoSurface.willRecordHdr());
         switch (mPath) {
             case EFFECT:
                 return effect;
@@ -1231,6 +1239,17 @@ class VideoSession extends PictureSession {
             return Arrays.asList(sizes);
         }
 
+        /**
+         * Whether the recording will be HDR once set up, which its path is chosen by before then.
+         * A time-lapse records in SDR: its schedule of kept frames is proven only with the
+         * profile's own encoder, not with HEVC Main 10. A constrained high-speed session names no
+         * dynamic range, so slow motion is SDR too.
+         */
+        @MainThread
+        boolean willRecordHdr() {
+            return mTimeLapseSpeed <= 1 && mHighSpeed == null && mCameraView.recordsHdr();
+        }
+
         private boolean mIsRecordingVideo;
         private boolean mIsInitialized;
         private boolean mAwaitingRecording;
@@ -1522,10 +1541,7 @@ class VideoSession extends PictureSession {
             super.initialize(chooseCameraSize(map, mRecordingQuality));
             mCroppedSize = null;
 
-            // A time-lapse records in SDR: its schedule of kept frames is proven only with the
-            // profile's own encoder, not with HEVC Main 10. A constrained high-speed session names
-            // no dynamic range, so slow motion is SDR too.
-            mHdr = mTimeLapseSpeed <= 1 && mHighSpeed == null && mCameraView.recordsHdr();
+            mHdr = willRecordHdr();
             if (mHdr && Build.VERSION.SDK_INT >= 34 && mCameraView.getEffect() != null) {
                 // Drawn through GL, which MediaRecorder would write as BT.601: see HlgRecorder.
                 initializeHlgRecorder();

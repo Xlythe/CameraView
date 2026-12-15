@@ -64,23 +64,32 @@ public class RecordingMirrorTest {
         }
     }
 
-    /** The back camera's preview is not mirrored, so its recording has nothing to gain from GL. */
+    /**
+     * A back recording has nothing to mirror, but is drawn all the same, so that a lens switch
+     * never changes what the recorder takes. An HDR one, which is never switched, and any where
+     * GL will not run, stay on the camera.
+     */
     @Test
-    public void aBackRecordingWithNothingToDrawStaysOnTheCamera() {
-        assertEquals(RecordingPath.CAMERA, VideoSession.recordingPath(false, false, true, false, false));
-        assertEquals(RecordingPath.CAMERA, VideoSession.recordingPath(false, false, false, false, false));
+    public void aBackRecordingIsDrawnUnlessItIsHdr() {
+        assertEquals(RecordingPath.RECORDING_RENDERER,
+                VideoSession.recordingPath(false, false, true, false, false, false));
+        assertEquals(RecordingPath.CAMERA,
+                VideoSession.recordingPath(false, false, true, false, false, true));
+        assertEquals(RecordingPath.CAMERA,
+                VideoSession.recordingPath(false, false, false, false, false, false));
     }
 
     @Test
     public void aFrontRecordingIsDrawnToBeMirrored() {
         assertEquals(RecordingPath.RECORDING_RENDERER,
-                VideoSession.recordingPath(false, true, true, false, false));
+                VideoSession.recordingPath(false, true, true, false, false, false));
     }
 
     /** Where GL will not run, the recording is made as it always was, and left unmirrored. */
     @Test
     public void aFrontRecordingStaysOnTheCameraWhereGlWillNotRun() {
-        assertEquals(RecordingPath.CAMERA, VideoSession.recordingPath(false, true, false, false, false));
+        assertEquals(RecordingPath.CAMERA,
+                VideoSession.recordingPath(false, true, false, false, false, false));
     }
 
     /**
@@ -89,13 +98,15 @@ public class RecordingMirrorTest {
      */
     @Test
     public void anEffectDrawsEveryRecording() {
-        assertEquals(RecordingPath.EFFECT, VideoSession.recordingPath(true, false, true, false, false));
-        assertEquals(RecordingPath.EFFECT, VideoSession.recordingPath(true, true, true, false, false));
+        assertEquals(RecordingPath.EFFECT,
+                VideoSession.recordingPath(true, false, true, false, false, false));
+        assertEquals(RecordingPath.EFFECT,
+                VideoSession.recordingPath(true, true, true, false, false, false));
     }
 
-    /** A back recording never brings GL up, so it costs what it always did. */
+    /** A back recording is drawn by a renderer of its own, unmirrored. */
     @Test
-    public void aBackRecordingGoesStraightToTheRecorder() {
+    public void aBackRecordingIsDrawnUnmirrored() {
         module.open();
         FakeCamera2.idleMainLooper();
 
@@ -103,8 +114,8 @@ public class RecordingMirrorTest {
         FakeCamera2.idleMainLooper();
 
         assertTrue("the recording should have started", module.isRecording());
-        assertEquals(RecordingPath.CAMERA, recordingSession().getRecordingPath());
-        assertFalse("a back recording should not start a renderer", renderers.isRunning());
+        assertEquals(RecordingPath.RECORDING_RENDERER, recordingSession().getRecordingPath());
+        assertTrue("a back recording should start a renderer", renderers.isRunning());
         assertFalse(module.isFrontVideoMirrored());
     }
 
