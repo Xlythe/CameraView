@@ -12,16 +12,6 @@ import kotlin.test.Test
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
-/** A picture's pixels: [width] by [height], each 0xAARRGGBB, row by row from the top left. */
-internal class Pixels(
-    /** Pixels across. */
-    val width: Int,
-    /** Pixels down. */
-    val height: Int,
-    /** The pixels. */
-    val argb: IntArray,
-)
-
 /**
  * An open camera of one platform's, as [CaptureScene] is, which also shows what its preview draws
  * and reads back what it captured, each in its platform's own way, for [LookContract].

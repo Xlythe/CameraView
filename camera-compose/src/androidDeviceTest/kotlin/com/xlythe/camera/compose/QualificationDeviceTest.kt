@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.roundToLong
 import kotlin.test.assertTrue
 import kotlin.time.ComparableTimeMark
+import kotlin.time.Duration
 import kotlin.time.TimeSource
 
 /**
@@ -139,6 +140,17 @@ class QualificationDeviceTest {
             TextureFrames(activity, clock)
 
         override fun collectGarbage() = Runtime.getRuntime().gc()
+
+        override fun stall(duration: Duration) = Thread.sleep(duration.inWholeMilliseconds)
+
+        override fun silence() {
+            val view = await {
+                var shown: BridgedCameraView? = null
+                instrumentation.runOnMainSync { shown = activity.window.decorView.bridged() }
+                shown
+            }
+            instrumentation.runOnMainSync { view.setShutterSoundEnabled(false) }
+        }
 
         /** The activity itself, which stays the same through the background and back. */
         private val activity: Activity = run {

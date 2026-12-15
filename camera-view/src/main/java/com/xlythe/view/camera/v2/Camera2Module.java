@@ -114,6 +114,18 @@ public class Camera2Module extends ICameraModule {
      */
     static final long STANDARD_PROFILE = 1L;
 
+    /**
+     * CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_DEFAULT: a stream the camera tunes as it
+     * sees fit. Named here because stream use cases arrived in API 33.
+     */
+    static final long DEFAULT_STREAM_USE_CASE = 0L;
+
+    /**
+     * CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD: a stream a recording is
+     * encoded from, which the camera tunes as it does the encoder's own.
+     */
+    static final long VIDEO_RECORD_STREAM_USE_CASE = 3L;
+
     /** The level {@link #main10Level()} found, once it has looked. */
     @Nullable
     private static Integer sMain10Level;
@@ -1028,6 +1040,19 @@ public class Camera2Module extends ICameraModule {
      * again: their recordings leave the stream out, and it picks up again once they end.
      */
     private final Set<String> mStreamBesideRecordingRefused = new HashSet<>();
+
+    /**
+     * The cameras that would not configure a session whose streams are named for what they are
+     * for, which are not asked again: their streams are left for the camera to tune.
+     */
+    private final Set<String> mStreamUseCasesRefused = new HashSet<>();
+
+    /**
+     * Whether a stream attached during a recording is to be carried into it once the recording
+     * runs in a session it can be handed on from: one attached as the recorder was still
+     * starting, or as a lens switch was carrying the recording to the other camera. Main thread.
+     */
+    private boolean mStreamAwaitsRecording;
 
     /**
      * The current capture session. There is one capture session per {@link Session}.
@@ -1977,11 +2002,16 @@ public class Camera2Module extends ICameraModule {
     /**
      * Rebuilds the session around the new mode: through the camera's own processing, or an
      * ordinary one, with the frames drawn or not to match.
+     *
+     * <p>A picture asked for on the line after waits for that session, as it does after a format
+     * change. The outgoing session's reader is replaced as the new one is built, so a burst begun
+     * there loses its frames, and a picture there is taken in the mode before.</p>
      */
     @MainThread
     @Override
     protected void onPhotoModeChanged() {
         updateFrameEffect();
+        mAwaitingStillSession = true;
         restartActiveSession();
     }
 
@@ -2040,6 +2070,28 @@ public class Camera2Module extends ICameraModule {
             setSession(newPictureSession());
             return true;
         }
+        if (Build.VERSION.SDK_INT >= 33 && session instanceof VideoSession
+                && mActiveCamera != null && namesStreamUseCase(session, session.getSurfaces())) {
+            // A camera that lists a use case may still refuse it beside the session's other
+            // streams, which leaves them for the camera to tune, as before they were named.
+            Log.w(TAG, "This camera would not take a recording's stream named for it");
+            mStreamUseCasesRefused.add(mActiveCamera);
+            VideoSession refusedRecording = (VideoSession) session;
+            mRegisteringSession = null;
+            VideoRecorder.SurfaceProvider stream = refusedRecording.getStream();
+            if (refusedRecording.isCarried()) {
+                VideoSession.Carried carried = refusedRecording.handOnRecordingToThisCamera();
+                closeSession(refusedRecording);
+                setSession(carried != null
+                        ? new VideoSession(this, carried, stream)
+                        : newPictureSession());
+                return true;
+            }
+            refusedRecording.closeForRetry();
+            setSession(new VideoSession(this, refusedRecording.getFile(), stream,
+                    null /* high speed */));
+            return true;
+        }
         if (session instanceof VideoSession && ((VideoSession) session).carriesStream()) {
             // The recording matters more than the frames beside it, so it goes ahead without
             // them, as it did before a recording could carry a stream.
@@ -2054,7 +2106,7 @@ public class Camera2Module extends ICameraModule {
             // on again rather than started over the file; one that cannot be is ended by the
             // close, with what it has.
             if (refusedRecording.isCarried()) {
-                VideoSession.Carried carried = refusedRecording.handOnRecording();
+                VideoSession.Carried carried = refusedRecording.handOnRecordingToThisCamera();
                 closeSession(refusedRecording);
                 setSession(carried != null
                         ? new VideoSession(this, carried, null /* stream */)
@@ -2130,10 +2182,11 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
-     * Asks the device for a session, naming a colour space when one was asked for, and the
-     * dynamic range of any output that streams HDR.
+     * Asks the device for a session, naming a colour space when one was asked for, the dynamic
+     * range of any output that streams HDR, and what an output is for where the camera tunes
+     * streams by it.
      *
-     * <p>Both belong to the session configuration, which means the newer SessionConfiguration
+     * <p>All three belong to the session configuration, which means the newer SessionConfiguration
      * form of createCaptureSession. The older call is kept for everything else rather than
      * replaced: it is the path every device this library has ever run on uses, and it has nothing
      * to gain from being rewritten for a feature that is not in play.</p>
@@ -2162,13 +2215,11 @@ public class Camera2Module extends ICameraModule {
             createTenBitSession(device, session, surfaces, callback);
             return;
         }
-        if (Build.VERSION.SDK_INT < 34 || getColorSpace() == CameraView.ColorSpace.SRGB) {
-            configure(device, session,
-                    () -> device.createCaptureSession(surfaces, callback, mHandler));
-            return;
-        }
-        ColorSpace.Named named = namedColorSpace(getColorSpace());
-        if (named == null) {
+        boolean useCases = Build.VERSION.SDK_INT >= 33 && namesStreamUseCase(session, surfaces);
+        ColorSpace.Named named = Build.VERSION.SDK_INT >= 34
+                && getColorSpace() != CameraView.ColorSpace.SRGB
+                ? namedColorSpace(getColorSpace()) : null;
+        if (!useCases && named == null) {
             configure(device, session,
                     () -> device.createCaptureSession(surfaces, callback, mHandler));
             return;
@@ -2176,12 +2227,81 @@ public class Camera2Module extends ICameraModule {
 
         List<OutputConfiguration> outputs = new ArrayList<>(surfaces.size());
         for (Surface surface : surfaces) {
-            outputs.add(new OutputConfiguration(surface));
+            OutputConfiguration output = new OutputConfiguration(surface);
+            if (useCases && Build.VERSION.SDK_INT >= 33) {
+                setStreamUseCase(output, session, surface);
+            }
+            outputs.add(output);
         }
         SessionConfiguration configuration = new SessionConfiguration(
                 SessionConfiguration.SESSION_REGULAR, outputs, mHandler::post, callback);
-        configuration.setColorSpace(named);
+        if (named != null && Build.VERSION.SDK_INT >= 34) {
+            configuration.setColorSpace(named);
+        }
         configure(device, session, () -> device.createCaptureSession(configuration));
+    }
+
+    /**
+     * Whether any of a session's outputs is for something this camera lets a stream be named
+     * for, such as a recording drawn from a renderer's input: its {@link Session#getStreamUseCase}.
+     */
+    @MainThread
+    @RequiresApi(33)
+    private boolean namesStreamUseCase(@NonNull Session session,
+            @NonNull List<Surface> surfaces) {
+        for (Surface surface : surfaces) {
+            if (streamUseCaseOf(session, surface) != DEFAULT_STREAM_USE_CASE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * What an output is for, if the camera lists it and has not refused a session that named
+     * it, or {@link #DEFAULT_STREAM_USE_CASE}.
+     */
+    @MainThread
+    @RequiresApi(33)
+    private long streamUseCaseOf(@NonNull Session session, @NonNull Surface surface) {
+        long useCase = session.getStreamUseCase(surface);
+        if (useCase == DEFAULT_STREAM_USE_CASE || mActiveCamera == null
+                || mStreamUseCasesRefused.contains(mActiveCamera)
+                || !listsStreamUseCase(getCameraCharacteristics(), useCase)) {
+            return DEFAULT_STREAM_USE_CASE;
+        }
+        return useCase;
+    }
+
+    /** Whether a camera lists a stream use case, which it does only from API 33. */
+    @RequiresApi(33)
+    static boolean listsStreamUseCase(@Nullable CameraCharacteristics characteristics,
+            long useCase) {
+        if (characteristics == null) {
+            return false;
+        }
+        long[] useCases =
+                characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES);
+        if (useCases == null) {
+            return false;
+        }
+        for (long listed : useCases) {
+            if (listed == useCase) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Names what an output is for, where the camera can be told. */
+    @MainThread
+    @RequiresApi(33)
+    private void setStreamUseCase(@NonNull OutputConfiguration output, @NonNull Session session,
+            @NonNull Surface surface) {
+        long useCase = streamUseCaseOf(session, surface);
+        if (useCase != DEFAULT_STREAM_USE_CASE) {
+            output.setStreamUseCase(useCase);
+        }
     }
 
     /**
@@ -2199,6 +2319,9 @@ public class Camera2Module extends ICameraModule {
             output.setPhysicalCameraId(physicalCameraId);
             if (tenBit && Build.VERSION.SDK_INT >= 33) {
                 setProfile(output, session.getDynamicRangeProfile(surface));
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                setStreamUseCase(output, session, surface);
             }
             outputs.add(output);
         }
@@ -2242,6 +2365,7 @@ public class Camera2Module extends ICameraModule {
         for (Surface surface : surfaces) {
             OutputConfiguration output = new OutputConfiguration(surface);
             setProfile(output, session.getDynamicRangeProfile(surface));
+            setStreamUseCase(output, session, surface);
             outputs.add(output);
         }
         SessionConfiguration configuration = new SessionConfiguration(
@@ -5906,6 +6030,8 @@ public class Camera2Module extends ICameraModule {
         }
         mIsRecording = false;
         mRecordingPaused = false;
+        // The session after the recording carries the stream.
+        mStreamAwaitsRecording = false;
         expectPreviewTransition();
         setSession(createIdleSession());
     }
@@ -5997,8 +6123,11 @@ public class Camera2Module extends ICameraModule {
 
     /**
      * Carries the stream in every session from here on, starting with one built now. A recording
-     * is left alone: the stream joins the session built when it ends, rather than cutting it
-     * short. A recording started after this carries it.
+     * under way is carried on into a session built with the stream beside it, as a lens switch
+     * carries one to the other camera, so frames asked for during a recording come while it
+     * runs. One that cannot be carried, such as a slow-motion or HDR recording, is left alone,
+     * and the stream joins the session built when it ends. A recording started after this
+     * carries it.
      */
     @MainThread
     @Override
@@ -6006,7 +6135,57 @@ public class Camera2Module extends ICameraModule {
         mStreamProvider = withFramesShared(surfaceProvider);
         if (!isRecording()) {
             setSession(newPictureSession());
+            return;
         }
+        mStreamAwaitsRecording = !carryRecordingToStream();
+    }
+
+    /**
+     * Carries the recording under way on into a session built with the attached stream beside
+     * it, unless its session feeds that stream already.
+     *
+     * @return whether the recording's session feeds the stream, or the one built in its place
+     *     will; false where the recording is not yet running in a session it can be handed on
+     *     from, or cannot be handed on at all
+     */
+    @MainThread
+    private boolean carryRecordingToStream() {
+        VideoRecorder.SurfaceProvider stream = streamBesideRecording();
+        if (stream == null) {
+            // None attached, or a camera that refused one beside a recording, whose stream
+            // joins the session after it.
+            return true;
+        }
+        if (!(mActiveSession instanceof VideoSession)) {
+            return false;
+        }
+        VideoSession recording = (VideoSession) mActiveSession;
+        if (recording.feedsStream(stream)) {
+            return true;
+        }
+        VideoSession.Carried carried = recording.handOnRecordingToThisCamera();
+        if (carried == null) {
+            return false;
+        }
+        setSession(new VideoSession(this, carried, stream));
+        return true;
+    }
+
+    /**
+     * Hears from the recording's session that the recording runs in it, its recorder started or
+     * taken over from the camera before a lens switch: a stream that was waiting for that is
+     * carried into it now. Posted, since the session is in the middle of a callback of its own.
+     */
+    @MainThread
+    void onRecordingRunning(@NonNull VideoSession session) {
+        if (!mStreamAwaitsRecording) {
+            return;
+        }
+        mHandler.post(() -> {
+            if (mStreamAwaitsRecording && mActiveSession == session && isRecording()) {
+                mStreamAwaitsRecording = !carryRecordingToStream();
+            }
+        });
     }
 
     /**
@@ -6555,6 +6734,14 @@ public class Camera2Module extends ICameraModule {
         /** The dynamic range profile an output streams in. */
         default long getDynamicRangeProfile(@NonNull Surface surface) {
             return STANDARD_PROFILE;
+        }
+
+        /**
+         * What an output's stream is for, which the camera tunes it for where it can be told, or
+         * {@link #DEFAULT_STREAM_USE_CASE} to leave that to the camera.
+         */
+        default long getStreamUseCase(@NonNull Surface surface) {
+            return DEFAULT_STREAM_USE_CASE;
         }
 
         void onLayoutChanged() throws CameraAccessException;
