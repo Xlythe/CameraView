@@ -9,6 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -250,7 +251,12 @@ class QualificationSuiteTest {
 
     /** Runs the suite on [machine], with fewer cycles than a real run, on the test's clock. */
     private suspend fun TestScope.qualify(machine: Machine, cycles: Int = 3): QualificationReport {
-        machine.session = CameraSession(machine, backgroundScope)
+        // Files are read and written on the test's dispatcher, as the frames are made: on the
+        // platform's file threads, a window of the test's time can pass before a recording's size
+        // is read once.
+        machine.session = CameraSession(
+            machine, backgroundScope, timeSource = testScheduler.timeSource,
+            io = MediaIo(library = machine.library, io = StandardTestDispatcher(testScheduler)))
         machine.clock = testScheduler.timeSource
         machine.scope = backgroundScope
         runCurrent()
