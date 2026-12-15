@@ -244,6 +244,37 @@ class DesktopCameraProviderTest {
     }
 
     @Test
+    fun anOpenThatThrowsFailsAndTheNextOneStillOpens() {
+        streams.throwing = UnsatisfiedLinkError("Unable to load library 'gstreamer-1.0'")
+        val failed = RecordingCallback()
+
+        provider.open(provider.cameras.value.single(), null, failed)
+
+        assertEquals(Event.Failed(CameraFailure.SystemError(0)), failed.next<Event.Failed>())
+        failed.assertQuiet()
+        // The provider's thread goes on to the next open.
+        val callback = RecordingCallback()
+        provider.open(provider.cameras.value.single(), null, callback)
+        assertIs<DesktopPreview>(callback.next<Event.Opened>().camera.preview).frames.close()
+    }
+
+    @Test
+    fun aRetryThatThrowsFailsTheCameraItWasBringingBack() {
+        val callback = RecordingCallback()
+        provider.open(provider.cameras.value.single(), null, callback)
+        val opened = callback.next<Event.Opened>()
+        val first = streams.started.single()
+        streams.throwing = IllegalStateException("the pipeline went away")
+
+        first.events.onFailed(StreamError(StreamError.RESOURCE, StreamError.RESOURCE_BUSY, "busy", null))
+
+        assertEquals(Event.Interrupted(InterruptionReason.IN_USE_BY_ANOTHER_APP), callback.next<Event.Interrupted>())
+        assertEquals(Event.Failed(CameraFailure.SystemError(0)), callback.next<Event.Failed>())
+        assertTrue(first.stream.closed)
+        assertIs<DesktopPreview>(opened.camera.preview).frames.close()
+    }
+
+    @Test
     fun aCameraTakenWhileStreamingIsInterruptedThenResumes() {
         val callback = RecordingCallback()
         provider.open(provider.cameras.value.single(), null, callback)
@@ -521,6 +552,10 @@ class DesktopCameraProviderTest {
         @Volatile
         var cancelledStarts = 0
 
+        /** What the next start throws, where set, as a broken binding to GStreamer would. */
+        @Volatile
+        var throwing: Throwable? = null
+
         override fun start(
             source: DeviceRecord,
             choice: StreamChoice,
@@ -530,6 +565,10 @@ class DesktopCameraProviderTest {
         ): StreamStart {
             val stream = FakeStream()
             started += Start(source, choice, events, stream)
+            throwing?.let {
+                throwing = null
+                throw it
+            }
             gate?.let {
                 waiting = true
                 it.await(WAIT_SECONDS, TimeUnit.SECONDS)

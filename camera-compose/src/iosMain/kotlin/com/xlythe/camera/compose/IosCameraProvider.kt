@@ -102,7 +102,7 @@ internal class IosCameraProvider(
         callback: CameraCallback,
     ): PendingOpen {
         val open = Open(callback)
-        queue.async { open.start(camera.id, format) }
+        queue.async { open.step { open.start(camera.id, format) } }
         return open
     }
 
@@ -271,27 +271,29 @@ internal class IosCameraProvider(
         /** Lets the camera go, as soon as whatever the queue is doing now is done. */
         private fun giveUp() {
             givenUp = true
-            queue.async { release() }
+            queue.async { step { release() } }
         }
 
         override fun onInterrupted(reason: Long?) = queue.async {
-            when (stage) {
-                // Interrupted as it started, which is as open as an interrupted camera gets.
-                Stage.WAITING -> {
-                    lastStartRan = true
-                    report()
-                    callback.onInterrupted(interruptionReasonOf(reason))
+            step {
+                when (stage) {
+                    // Interrupted as it started, which is as open as an interrupted camera gets.
+                    Stage.WAITING -> {
+                        lastStartRan = true
+                        report()
+                        callback.onInterrupted(interruptionReasonOf(reason))
+                    }
+                    Stage.OPEN -> callback.onInterrupted(interruptionReasonOf(reason))
+                    Stage.STARTING, Stage.ENDED -> Unit
                 }
-                Stage.OPEN -> callback.onInterrupted(interruptionReasonOf(reason))
-                Stage.STARTING, Stage.ENDED -> Unit
             }
         }
 
         override fun onInterruptionEnded() = queue.async {
-            if (stage == Stage.OPEN) callback.onInterruptionEnded()
+            step { if (stage == Stage.OPEN) callback.onInterruptionEnded() }
         }
 
-        override fun onRuntimeError(code: Long) = queue.async { runtimeError(code) }
+        override fun onRuntimeError(code: Long) = queue.async { step { runtimeError(code) } }
 
         /** Deals with a runtime error. On the queue. */
         private fun runtimeError(code: Long) {
@@ -306,11 +308,23 @@ internal class IosCameraProvider(
             fail(failureOf(code, ::cameraPermission))
         }
 
-        /** Ends the open with [failure], letting the session go first. */
+        /** Ends the open with [failure], letting the session go first, even where that throws. */
         private fun fail(failure: CameraFailure) {
             if (stage == Stage.ENDED) return
-            release()
+            runCatching { release() }
             callback.onFailed(failure)
+        }
+
+        /**
+         * Runs [action], a step of this open on the queue, and ends the open with a system error
+         * where it throws, which would otherwise escape the queue's block and end the app.
+         */
+        inline fun step(action: () -> Unit) {
+            try {
+                action()
+            } catch (_: Throwable) {
+                fail(CameraFailure.SystemError(0))
+            }
         }
 
         /** Stops and lets go of the session, once. On the queue. */
