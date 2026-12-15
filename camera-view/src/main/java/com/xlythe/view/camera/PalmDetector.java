@@ -150,11 +150,10 @@ public final class PalmDetector implements FrameStream.Analyzer, Closeable {
         if (mClosed.get()) {
             return;
         }
-        long timestampNanos = frame.getImage().getTimestamp();
+        long timestampNanos = frame.getTimestamp();
         Bitmap upright;
         try {
-            upright = UprightFrames.toBitmap(frame.getImage(), frame.getRotationDegrees(),
-                    MAX_FRAME_SIDE);
+            upright = UprightFrames.toBitmap(frame, MAX_FRAME_SIDE);
         } catch (RuntimeException error) {
             Log.w(TAG, "Unable to read a frame for palms", error);
             return;

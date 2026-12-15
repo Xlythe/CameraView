@@ -58,8 +58,39 @@ public final class UprightFrames {
                     + image.getFormat());
         }
         Image.Plane[] planes = image.getPlanes();
-        int width = image.getWidth();
-        int height = image.getHeight();
+        return toBitmap(planes[0].getBuffer(), planes[0].getRowStride(),
+                planes[0].getPixelStride(), planes[1].getBuffer(), planes[1].getRowStride(),
+                planes[1].getPixelStride(), planes[2].getBuffer(), planes[2].getRowStride(),
+                planes[2].getPixelStride(), image.getWidth(), image.getHeight(),
+                rotationDegrees, maxSide);
+    }
+
+    /**
+     * A frame stream's frame as an upright ARGB bitmap, as {@link #toBitmap(Image, int, int)}
+     * makes one, from its planes, which every frame has.
+     *
+     * @throws IllegalArgumentException if the frame is not YUV_420_888
+     */
+    @WorkerThread
+    @NonNull
+    public static Bitmap toBitmap(@NonNull FrameStream.Frame frame, int maxSide) {
+        if (frame.getFormat() != ImageFormat.YUV_420_888) {
+            throw new IllegalArgumentException("Only YUV_420_888 frames can be read, not format "
+                    + frame.getFormat());
+        }
+        FrameStream.Plane[] planes = frame.getPlanes();
+        return toBitmap(planes[0].getBuffer(), planes[0].getRowStride(),
+                planes[0].getPixelStride(), planes[1].getBuffer(), planes[1].getRowStride(),
+                planes[1].getPixelStride(), planes[2].getBuffer(), planes[2].getRowStride(),
+                planes[2].getPixelStride(), frame.getWidth(), frame.getHeight(),
+                frame.getRotationDegrees(), maxSide);
+    }
+
+    /** {@link #toBitmap(Image, int, int)} from a YUV_420_888 frame's three planes. */
+    @NonNull
+    private static Bitmap toBitmap(@NonNull ByteBuffer y, int yRow, int yPixel,
+            @NonNull ByteBuffer u, int uRow, int uPixel, @NonNull ByteBuffer v, int vRow,
+            int vPixel, int width, int height, int rotationDegrees, int maxSide) {
         int step = step(width, height, maxSide);
         int keptWidth = Math.max(1, width / step);
         int keptHeight = Math.max(1, height / step);
@@ -67,16 +98,6 @@ public final class UprightFrames {
         boolean sideways = turn == 90 || turn == 270;
         int outWidth = sideways ? keptHeight : keptWidth;
         int outHeight = sideways ? keptWidth : keptHeight;
-
-        ByteBuffer y = planes[0].getBuffer();
-        ByteBuffer u = planes[1].getBuffer();
-        ByteBuffer v = planes[2].getBuffer();
-        int yRow = planes[0].getRowStride();
-        int yPixel = planes[0].getPixelStride();
-        int uRow = planes[1].getRowStride();
-        int uPixel = planes[1].getPixelStride();
-        int vRow = planes[2].getRowStride();
-        int vPixel = planes[2].getPixelStride();
 
         int[] argb = new int[outWidth * outHeight];
         for (int row = 0; row < keptHeight; row++) {
@@ -132,6 +153,23 @@ public final class UprightFrames {
                 planes[0].getPixelStride(), planes[1].getBuffer(), planes[1].getRowStride(),
                 planes[1].getPixelStride(), planes[2].getBuffer(), planes[2].getRowStride(),
                 planes[2].getPixelStride(), image.getWidth(), image.getHeight(),
+                rotationDegrees);
+    }
+
+    /**
+     * A frame stream's frame copied into NV21 and turned, as {@link #toNv21(Image, int)} copies
+     * an image, from its planes, which every frame has.
+     *
+     * @param rotationDegrees the clockwise turn: 0, 90, 180 or 270
+     */
+    @AnyThread
+    @NonNull
+    static byte[] toNv21(@NonNull FrameStream.Frame frame, int rotationDegrees) {
+        FrameStream.Plane[] planes = frame.getPlanes();
+        return toNv21(planes[0].getBuffer(), planes[0].getRowStride(),
+                planes[0].getPixelStride(), planes[1].getBuffer(), planes[1].getRowStride(),
+                planes[1].getPixelStride(), planes[2].getBuffer(), planes[2].getRowStride(),
+                planes[2].getPixelStride(), frame.getWidth(), frame.getHeight(),
                 rotationDegrees);
     }
 

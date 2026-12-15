@@ -1,0 +1,47 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    // On the root classpath with AGP, as camera-compose takes them.
+    id 'org.jetbrains.kotlin.multiplatform'
+    id 'com.android.kotlin.multiplatform.library'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.3.21'
+    id 'org.jetbrains.compose' version '1.10.3'
+}
+
+// The sample's one screen, shared by its Android, iOS and desktop apps, on camera-compose's
+// public API alone.
+kotlin {
+    androidLibrary {
+        namespace = 'com.xlythe.sample.multiplatform.shared'
+        compileSdk = 37
+        minSdk = 24
+        compilerOptions {
+            jvmTarget = JvmTarget.JVM_17
+        }
+    }
+    // The framework the Xcode project links, for a device and for the simulator.
+    [iosArm64(), iosSimulatorArm64()].each { target ->
+        target.binaries.framework {
+            baseName = 'Shared'
+            setStatic(true)
+        }
+    }
+    jvm('desktop') {
+        compilerOptions {
+            jvmTarget = JvmTarget.JVM_17
+        }
+    }
+
+    sourceSets {
+        commonMain {
+            dependencies {
+                implementation project(':camera-compose')
+                // camera-compose's Compose Multiplatform and nothing more: the app draws its own
+                // controls rather than take a design library for a handful of buttons.
+                implementation 'org.jetbrains.compose.runtime:runtime:1.10.3'
+                implementation 'org.jetbrains.compose.foundation:foundation:1.10.3'
+                implementation 'org.jetbrains.compose.ui:ui:1.10.3'
+            }
+        }
+    }
+}
