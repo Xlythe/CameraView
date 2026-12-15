@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.UIKitInteropProperties
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import platform.CoreGraphics.CGRectMake
 import platform.UIKit.UIView
+import kotlin.concurrent.Volatile
 
 /**
  * An open iOS camera's frames, which AVFoundation's preview layer draws: hosted by the first
@@ -52,6 +54,48 @@ internal class IosCameraPreview(
 
     /** Whether the camera has closed, after which nothing more is made or hosted. Main thread. */
     private var released = false
+
+    /**
+     * The part of the frame the viewfinder hosting the layer shows, which captures keep to, or
+     * null where it shows none or nothing is placed yet. Read from any thread.
+     */
+    @Volatile
+    var visibleFrame: Rect? = null
+        private set
+
+    /** How the viewfinder shows the camera now, which every capture keeps to. Any thread. */
+    fun captureView(): CaptureView {
+        val geometry = mutableGeometry.value
+        return CaptureView(
+            orientation = captureOrientation(),
+            visibleFrame = visibleFrame,
+            rotationDegrees = geometry?.rotationDegrees ?: 0,
+            mirrored = geometry?.mirrored ?: false,
+        )
+    }
+
+    /**
+     * How the preview turns and mirrors the frames now, which a capture's connection copies so
+     * its picture or video stands as the preview does. Read from any thread.
+     */
+    fun captureOrientation(): CaptureOrientation {
+        val geometry = mutableGeometry.value
+            ?: return CaptureOrientation(VIDEO_PORTRAIT, facing == CameraFacing.FRONT)
+        // The shared turn runs the other way from AVFoundation's for a front camera, which
+        // AVFoundation mirrors before it turns.
+        val angle = if (facing == CameraFacing.FRONT) {
+            within360(180 - geometry.rotationDegrees)
+        } else {
+            within360(geometry.rotationDegrees)
+        }
+        val orientation = when (angle) {
+            0 -> VIDEO_LANDSCAPE_RIGHT
+            180 -> VIDEO_LANDSCAPE_LEFT
+            270 -> VIDEO_PORTRAIT_UPSIDE_DOWN
+            else -> VIDEO_PORTRAIT
+        }
+        return CaptureOrientation(orientation, geometry.mirrored)
+    }
 
     @Composable
     override fun Content(transform: PreviewTransform?, modifier: Modifier) {
@@ -92,6 +136,7 @@ internal class IosCameraPreview(
         host.transform = transform
         host.density = density
         if (host === hosts.first()) {
+            visibleFrame = transform?.visibleFrame
             val layer = layer ?: return
             layer.refresh()
             placePreviewLayer(layer.layer, transform, density)
@@ -160,3 +205,15 @@ internal class IosCameraPreview(
         var density: Float = 1f
     }
 }
+
+/** AVCaptureVideoOrientationPortrait. */
+private const val VIDEO_PORTRAIT = 1L
+
+/** AVCaptureVideoOrientationPortraitUpsideDown. */
+private const val VIDEO_PORTRAIT_UPSIDE_DOWN = 2L
+
+/** AVCaptureVideoOrientationLandscapeRight: the home button on the right. */
+private const val VIDEO_LANDSCAPE_RIGHT = 3L
+
+/** AVCaptureVideoOrientationLandscapeLeft: the home button on the left. */
+private const val VIDEO_LANDSCAPE_LEFT = 4L

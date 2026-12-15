@@ -1,0 +1,166 @@
+package com.xlythe.camera.compose
+
+import androidx.compose.ui.geometry.Rect
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+
+/** How a picture is taken. */
+internal class StillRequest(
+    /** What it's encoded as. */
+    val codec: PhotoCodec = PhotoCodec.JPEG,
+    /** Whether the flash fires. */
+    val flash: PhotoFlash = PhotoFlash.OFF,
+    /** What the app adds to its metadata. */
+    val metadata: CaptureMetadata = CaptureMetadata(),
+    /**
+     * The part of the frame to keep, in frame coordinates from (0, 0) at the top left of the
+     * sensor's frame to (1, 1) at its bottom right, as the viewfinder's visible frame gives it;
+     * null for all of it. Keeping part of it encodes the picture a second time.
+     */
+    val crop: Rect? = null,
+    /**
+     * The most pixels its shorter side may have, as the shared quality's lines say, or null for
+     * the camera's own size. A smaller picture stays as it is; shrinking one encodes it again.
+     */
+    val lines: Int? = null,
+)
+
+/** A picture taken: its file's bytes, and how to turn it upright. */
+internal class TakenPicture(
+    /** The file's bytes, metadata included. */
+    val bytes: ByteArray,
+    /** What it's encoded as. */
+    val codec: PhotoCodec,
+    /** How to turn it upright, as its EXIF orientation says. */
+    val orientation: MediaOrientation,
+)
+
+/** A picture of a burst, written into its file. */
+internal class BurstShot(
+    /** The file it was written to. */
+    val path: String,
+    /** How to turn it upright. */
+    val orientation: MediaOrientation,
+)
+
+/** Why the camera couldn't take a picture or record, which #675's CaptureException will carry. */
+internal sealed interface IosCaptureFailure {
+    /** The camera can't do [what] now. */
+    data class Unsupported(
+        /** What it can't do, to say in a message. */
+        val what: String,
+    ) : IosCaptureFailure
+
+    /** The recording ended before the camera's first frame was in it, so there's no file. */
+    data object NothingRecorded : IosCaptureFailure
+
+    /** ImageIO couldn't write the picture again, cut to the viewfinder. */
+    data object EncodeFailed : IosCaptureFailure
+
+    /** The camera failed it, with AVFoundation's error [code]. */
+    data class CameraFailed(
+        /** AVFoundation's error code. */
+        val code: Long,
+    ) : IosCaptureFailure
+}
+
+/** A picture or recording the camera couldn't take, for [failure]. */
+internal class IosCaptureException(
+    /** Why. */
+    val failure: IosCaptureFailure,
+) : Exception(failure.toString())
+
+/**
+ * Takes pictures with a camera's photo pipeline [output], turned and mirrored as [orientation]
+ * says the preview is at that moment, and writes them through [io]. The pipeline encodes each
+ * picture once, in the camera's hardware, and writes the app's metadata into it as it does, so a
+ * picture's file is exactly what the camera made.
+ */
+internal class IosStillCapture(
+    /** The camera's photo pipeline. */
+    private val output: PhotoOutput,
+    /** How the preview turns and mirrors the camera's frames now. */
+    private val orientation: () -> CaptureOrientation,
+    /** Writes the files. */
+    private val io: MediaIo = MediaIo(),
+) {
+    /** Whether the camera has a flash, which it then fires as a picture asks. */
+    val canFlash: Boolean
+        get() = PhotoFlash.ON in output.flashModes
+
+    /** Why [request] can't be taken now, or null where it can. */
+    fun unsupported(request: StillRequest): IosCaptureFailure? = when {
+        request.codec !in output.codecs -> IosCaptureFailure.Unsupported("${request.codec} pictures")
+        request.flash !in output.flashModes -> IosCaptureFailure.Unsupported("flash ${request.flash}")
+        else -> null
+    }
+
+    /**
+     * Takes a picture as [request] says and returns its file's bytes. Cancelling gives it up:
+     * AVFoundation can't stop a picture under way, so its bytes are dropped once they come.
+     *
+     * @throws IosCaptureException where the camera can't or doesn't take it.
+     */
+    suspend fun take(request: StillRequest): TakenPicture {
+        unsupported(request)?.let { throw IosCaptureException(it) }
+        val settings = PhotoSettings(request.codec, request.flash, orientation())
+        val result = suspendCancellableCoroutine { continuation ->
+            output.capture(settings, { camera -> photoMetadata(camera, request.metadata) }) {
+                if (continuation.isActive) continuation.resume(it)
+            }
+        }
+        return when (result) {
+            is PhotoResult.Taken -> {
+                // The picture as it's stored, before its orientation turns it, lies as the
+                // sensor's frame does, which the crop is in.
+                val bytes = if (request.crop == null && request.lines == null) {
+                    result.bytes
+                } else {
+                    reshapedPicture(result.bytes.toNSData(), request.crop, request.lines)
+                        ?.toByteArray()
+                        ?: throw IosCaptureException(IosCaptureFailure.EncodeFailed)
+                }
+                TakenPicture(bytes, request.codec, orientationOf(result.metadata))
+            }
+            is PhotoResult.Failed ->
+                throw IosCaptureException(IosCaptureFailure.CameraFailed(result.code))
+        }
+    }
+
+    /**
+     * Takes a picture as [request] says and writes it to [destination], which holds nothing of
+     * it should the picture or the write fail or be cancelled.
+     */
+    suspend fun capture(
+        destination: MediaDestination,
+        request: StillRequest,
+        onProgress: (MediaProgress) -> Unit = {},
+    ): Media {
+        val picture = take(request)
+        return io.write(
+            destination, picture.codec.mimeType, picture.orientation,
+            picture.bytes.size.toLong(), onProgress,
+        ) { it.write(picture.bytes, 0, picture.bytes.size) }
+    }
+
+    /**
+     * Takes a picture into a new file at [path] and says how to turn it upright, as #675's
+     * CameraCapture.takePicture does.
+     */
+    suspend fun takePicture(path: String, request: StillRequest): MediaOrientation =
+        capture(MediaDestination.File(path), request).orientation
+
+    /**
+     * Takes up to [count] pictures one after another, each into a new file in [directory], and
+     * emits each once it's written, as #675's CameraCapture.takeBurst does.
+     */
+    fun burst(directory: String, count: Int, request: StillRequest): Flow<BurstShot> = flow {
+        val extension = request.codec.mimeType.extension
+        for (index in 0 until count) {
+            val path = "${directory.trimEnd('/')}/burst-$index.$extension"
+            emit(BurstShot(path, takePicture(path, request)))
+        }
+    }
+}

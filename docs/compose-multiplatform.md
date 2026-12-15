@@ -357,14 +357,14 @@ The desktop's `CameraProvider`, in `desktopMain` (#612 to #615), runs on the
   app hear it. Flatpak's doesn't by default, so the portal is also asked every couple of seconds,
   without a dialog, whether it still says yes. Where it doesn't, the status is `REQUESTABLE`,
   since a refusal and a reset look alike from there, and asking again tells them apart.
-- **Capabilities and failures.** Capture and sound are `NotImplemented` (#616, #617). Controls
-  (#618) are a V4L2 camera's own on Linux, through its device node beside the stream: zoom as
-  UVC's ratio of focal lengths, exposure bias, focus and exposure holds and an LED torch, where
-  the camera has them, reset to the defaults as it opens. V4L2 gives these cameras no point of
-  interest, so tap to focus is unsupported. On macOS and Windows, controls are `NotImplemented`.
-  A camera another app holds is `InUse` as it opens and `Interrupted` while it streams,
-  until it's free again; one that's unplugged is `Disconnected`; a refusal is `PermissionDenied`,
-  as `RESTRICTED` where the settings read granted.
+- **Capabilities and failures.** Pictures and recordings are `Supported`, and sound where there's a
+  microphone (#616, #617; see below). Controls (#618) are a V4L2 camera's own on Linux, through its
+  device node beside the stream: zoom as UVC's ratio of focal lengths, exposure bias, focus and
+  exposure holds and an LED torch, where the camera has them, reset to the defaults as it opens.
+  V4L2 gives these cameras no point of interest, so tap to focus is unsupported. On macOS and
+  Windows, controls are `NotImplemented`. A camera another app holds is `InUse` as it opens and
+  `Interrupted` while it streams, until it's free again; one that's unplugged is `Disconnected`; a
+  refusal is `PermissionDenied`, as `RESTRICTED` where the settings read granted.
 
 
 The sample
@@ -532,7 +532,38 @@ recorder takes frames, through hooks camera-view keeps to its library group. The
 recorder takes the camera's whole frame, so its videos aren't cropped as its pictures are.
 `Library` is MediaStore, under Pictures/CameraView and Movies/CameraView as camera-view's own
 gallery captures are. A burst never fires the flash, so `FlashMode.ON` in a burst, or in a picture
-during a recording, is `Unsupported`.
+during a recording, is `Unsupported`. A capture's `CaptureLocation` sets camera-view's location
+tagging, and a given place reaches every backend's own writers through a hook camera-view keeps to
+its library group, so it's written as a device fix is: EXIF GPS in pictures, and the recorder's
+location and camera-view's ISO 6709 tag in videos. camera-view tags a recording again as it
+finishes, so a picture taken during a recording is tagged as the recording is.
+
+On iOS (#609, #610), pictures come from the session's `AVCapturePhotoOutput`, cut to what the
+viewfinder shows and shrunk to the quality's lines with ImageIO, keeping their EXIF. Recordings come
+from the session's video and audio data outputs, locked to the viewfinder's orientation, into
+`AVAssetWriter`, which crops and scales them. They're QuickTime files, as AVFoundation keeps a
+location only there. A capture's location is EXIF GPS in a picture and ISO 6709 in a video, both
+QuickTime's metadata and its user data. `CaptureLocation.Device` is Core Location's latest fix,
+followed while the camera is open and only where the app is already allowed the location; iOS 13
+says so only through a call iOS 14 deprecated, so there it tags nothing. `Library` is Photos, adding
+only. Automatic flash on a camera without one takes the picture without it.
+
+On the desktop (#616, #617), captures take the frames the preview's GStreamer stream already
+decodes, so a camera is never opened twice. The camera's pipeline runs on the system clock, as the
+microphone's does, so sound and frames share one time base. Pictures are JPEG with their pixels
+turned and mirrored as the preview shows them; recordings are H.264 or HEVC from the OS encoder, and
+AAC, in MP4. Both are cut to what the viewfinder shows and shrunk to the quality's lines before
+they're turned. A given location is EXIF GPS in a picture and the movie's `©xyz` ISO 6709 user data,
+as Android's recorder writes it, in a video; the desktop reads no location service, so
+`CaptureLocation.Device` tags nothing. `Library` is the Pictures and Videos folders. No desktop
+camera API drives a flash, so `flash` is `Unsupported`.
+
+`CaptureContract`, in `src/captureContract`, holds all three to the same checks through the real
+session, a place read back from each picture and video among them: Android on a device's camera
+through each of camera-view's three backends (`CaptureContractDeviceTest`, `-e backend`) and on
+the old-API backend under Robolectric, as the reference; iOS on synthetic frames and sound through
+AVAssetWriter; and the desktop on GStreamer's test patterns and a test tone. `commonTest` and
+`androidDeviceTest` both compile it, as the device tests don't build `commonTest`.
 
 
 Capability matrix

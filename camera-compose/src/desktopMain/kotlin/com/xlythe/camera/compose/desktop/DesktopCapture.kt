@@ -1,0 +1,256 @@
+package com.xlythe.camera.compose.desktop
+
+import com.xlythe.camera.compose.BurstPicture
+import com.xlythe.camera.compose.CameraCapture
+import com.xlythe.camera.compose.CaptureException
+import com.xlythe.camera.compose.CaptureFailure
+import com.xlythe.camera.compose.CaptureLocation
+import com.xlythe.camera.compose.CaptureQuality
+import com.xlythe.camera.compose.GeoLocation
+import com.xlythe.camera.compose.MediaException
+import com.xlythe.camera.compose.MediaIo
+import com.xlythe.camera.compose.MediaOrientation
+import com.xlythe.camera.compose.MimeType
+import com.xlythe.camera.compose.PictureOptions
+import com.xlythe.camera.compose.PlatformRecording
+import com.xlythe.camera.compose.RecordingOptions
+import com.xlythe.camera.compose.media.AudioInput
+import com.xlythe.camera.compose.media.CaptureGeometry
+import com.xlythe.camera.compose.media.CaptureUnsupportedException
+import com.xlythe.camera.compose.media.CropRect
+import com.xlythe.camera.compose.media.EncoderCatalog
+import com.xlythe.camera.compose.media.FrameHub
+import com.xlythe.camera.compose.media.MediaRuntime
+import com.xlythe.camera.compose.media.Recording
+import com.xlythe.camera.compose.media.RecordingRequest
+import com.xlythe.camera.compose.media.StillCapture
+import com.xlythe.camera.compose.media.StillEncoder
+import com.xlythe.camera.compose.media.StillRequest
+import com.xlythe.camera.compose.media.VideoRecorder
+import com.xlythe.camera.compose.media.writeNew
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import java.io.File
+import kotlin.math.ceil
+import kotlin.math.floor
+
+/**
+ * An open desktop camera's pictures and recordings, for the shared session: taken from the frames
+ * its stream hands [hub] as it shows them, shaped as [preview] shows them, mirrored as it mirrors
+ * them and cut to what its viewfinder shows. Pictures are JPEG and recordings MP4, with sound
+ * from what [microphone] gives.
+ */
+internal class DesktopCameraCapture(
+    /** The media runtime the camera streams on. */
+    runtime: MediaRuntime,
+    /** What the camera shows, which every capture keeps to. */
+    private val preview: DesktopPreview,
+    /** The microphone a recording with sound takes it from, or null where there's none. */
+    private val microphone: () -> AudioInput?,
+    /** Writes the files. */
+    io: MediaIo = MediaIo(),
+    /** What the machine can encode. */
+    catalog: EncoderCatalog = EncoderCatalog(runtime),
+) : CameraCapture, AutoCloseable {
+    /** Where the stream hands each frame it shows, and captures take frames from. */
+    val hub = FrameHub(runtime)
+
+    /** Encodes the pictures. */
+    private val encoder = StillEncoder(runtime, catalog)
+
+    /** Takes the pictures. */
+    private val stills = StillCapture(runtime, hub, encoder, io)
+
+    /** Makes the recordings. */
+    private val recorder = VideoRecorder(runtime, hub, io, catalog)
+
+    /**
+     * Where recordings run. They outlive the call that starts them and end themselves, closing
+     * included, so nothing cancels it.
+     */
+    private val recordings = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /** The recording under way, which closing the camera stops. Guarded by this. */
+    private var active: Recording? = null
+
+    /** Whether a recording can take sound from a microphone. */
+    val hasMicrophone: Boolean
+        get() = microphone() != null
+
+    override val pictureType: MimeType = MimeType.JPEG
+
+    override val videoType: MimeType = MimeType.MP4
+
+    override suspend fun takePicture(path: String, options: PictureOptions): MediaOrientation =
+        captureFailures { stills.captureTo(path, stillRequest(options)).still.orientation }
+
+    override fun takeBurst(
+        directory: String,
+        count: Int,
+        options: PictureOptions,
+    ): Flow<BurstPicture> {
+        var index = 0
+        return stills.burst(count, stillRequest(options))
+            .map { taken ->
+                val path = File(directory, "burst-${index++}.jpg").path
+                writeNew(path, taken.still.bytes)
+                BurstPicture(path, taken.still.orientation)
+            }
+            .catch { throw shared(it) }
+    }
+
+    override suspend fun startRecording(
+        path: String,
+        options: RecordingOptions,
+    ): PlatformRecording {
+        val audio = if (options.audio) {
+            microphone() ?: throw CaptureException(CaptureFailure.Unsupported)
+        } else {
+            null
+        }
+        val request = RecordingRequest(
+            geometry = geometry(options.quality),
+            audio = audio,
+            maxDurationNanos = options.maxDuration?.inWholeNanoseconds,
+            maxBytes = options.maxBytes,
+            location = placeOf(options.location),
+        )
+        val recording = captureFailures { recorder.record(path, request, recordings) }
+        try {
+            captureFailures { recording.awaitStarted() }
+        } catch (t: Throwable) {
+            recording.cancel()
+            throw t
+        }
+        synchronized(this) { active = recording }
+        return Started(recording)
+    }
+
+    /** Stops the recording under way, keeping what it recorded, and lets the frames go. */
+    override fun close() {
+        synchronized(this) { active }?.stop()
+        hub.clear()
+        encoder.close()
+    }
+
+    /** A picture's request: the preview's shape, upright as it shows it, as [options] ask. */
+    private fun stillRequest(options: PictureOptions): StillRequest =
+        StillRequest(geometry = geometry(options.quality), location = placeOf(options.location))
+
+    /**
+     * Where a capture tagged as [location] says it was taken, or null to say nothing. The
+     * desktop reads no location service, so the device's own location is never known.
+     */
+    private fun placeOf(location: CaptureLocation): GeoLocation? =
+        (location as? CaptureLocation.Given)?.location
+
+    /**
+     * How the preview shows the frames, mirrored as it mirrors them and cut to what it shows, at
+     * [quality]'s lines.
+     */
+    private fun geometry(quality: CaptureQuality): CaptureGeometry {
+        val shown = preview.geometry.value
+        val crop = shown?.let { geometry ->
+            preview.visibleFrame?.let { frame ->
+                pixelCrop(frame.left, frame.top, frame.right, frame.bottom,
+                    geometry.buffer.width, geometry.buffer.height)
+            }
+        }
+        return CaptureGeometry(
+            mirrored = shown?.mirrored ?: false, crop = crop, lines = linesOf(quality))
+    }
+
+    /** A recording the session drives. */
+    private inner class Started(
+        /** The recording. */
+        private val recording: Recording,
+    ) : PlatformRecording {
+        override suspend fun pause() {
+            if (!recording.pause() && !recording.progress.value.paused) {
+                throw CaptureException(CaptureFailure.CameraClosed)
+            }
+        }
+
+        override suspend fun resume() {
+            recording.resume()
+        }
+
+        override fun stop() {
+            recording.stop()
+        }
+
+        override suspend fun finished(): MediaOrientation {
+            try {
+                captureFailures { recording.await() }.media.close()
+                return MediaOrientation.NORMAL
+            } catch (e: CancellationException) {
+                recording.cancel()
+                throw e
+            } finally {
+                synchronized(this@DesktopCameraCapture) {
+                    if (active === recording) active = null
+                }
+            }
+        }
+    }
+
+    internal companion object {
+        /** The lines [quality] keeps along a capture's shorter side, or null for the camera's. */
+        fun linesOf(quality: CaptureQuality): Int? = when (quality) {
+            CaptureQuality.LOW -> 480
+            CaptureQuality.MEDIUM -> 720
+            CaptureQuality.HIGH -> 1080
+            CaptureQuality.MAX -> null
+        }
+
+        /**
+         * The whole pixels of a [width] x [height] frame that the region from ([left], [top]) to
+         * ([right], [bottom]), in frame coordinates, covers, or null for all of it or none.
+         */
+        fun pixelCrop(
+            left: Float,
+            top: Float,
+            right: Float,
+            bottom: Float,
+            width: Int,
+            height: Int,
+        ): CropRect? {
+            // A hair inside each edge first, so a float's rounding never grows it by a pixel.
+            val x0 = floor(left.coerceIn(0f, 1f) * width.toDouble() + EDGE).toInt()
+            val y0 = floor(top.coerceIn(0f, 1f) * height.toDouble() + EDGE).toInt()
+            val x1 = ceil(right.coerceIn(0f, 1f) * width.toDouble() - EDGE).toInt().coerceAtMost(width)
+            val y1 = ceil(bottom.coerceIn(0f, 1f) * height.toDouble() - EDGE).toInt()
+                .coerceAtMost(height)
+            if (x1 <= x0 || y1 <= y0) return null
+            if (x0 == 0 && y0 == 0 && x1 == width && y1 == height) return null
+            return CropRect(x0, y0, x1 - x0, y1 - y0)
+        }
+
+        /** How far inside a pixel's edge a crop's edge may fall and still be on it, in pixels. */
+        private const val EDGE = 1e-3
+
+        /** Runs [block], telling its failures as the shared session does. */
+        private inline fun <T> captureFailures(block: () -> T): T = try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw shared(e)
+        }
+
+        /** [e] as the shared session says it. */
+        private fun shared(e: Throwable): Throwable = when (e) {
+            is CancellationException, is CaptureException -> e
+            is CaptureUnsupportedException -> CaptureException(CaptureFailure.Unsupported)
+            is MediaException -> CaptureException(CaptureFailure.WriteFailed(e.failure))
+            // The camera gave no frame: it has stopped streaming.
+            is IllegalStateException -> CaptureException(CaptureFailure.CameraClosed)
+            else -> CaptureException(CaptureFailure.SystemError(0))
+        }
+    }
+}

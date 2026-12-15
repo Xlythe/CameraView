@@ -3,6 +3,7 @@ package com.xlythe.camera.compose.desktop
 import com.xlythe.camera.compose.CameraCallback
 import com.xlythe.camera.compose.CameraCapabilities
 import com.xlythe.camera.compose.CameraControl
+import com.xlythe.camera.compose.CameraCapture
 import com.xlythe.camera.compose.CameraFailure
 import com.xlythe.camera.compose.CameraFormat
 import com.xlythe.camera.compose.CameraInfo
@@ -10,6 +11,7 @@ import com.xlythe.camera.compose.CameraPreview
 import com.xlythe.camera.compose.CameraProvider
 import com.xlythe.camera.compose.Capability
 import com.xlythe.camera.compose.InterruptionReason
+import com.xlythe.camera.compose.MediaLibrary
 import com.xlythe.camera.compose.OpenedCamera
 import com.xlythe.camera.compose.PendingOpen
 import com.xlythe.camera.compose.Permission
@@ -55,6 +57,13 @@ internal class DesktopCameraProvider(
      * the device node on Linux, and nothing on other OSes, whose sources expose no controls.
      */
     private val v4l2Controls: (DeviceRecord) -> V4l2Controls? = ::v4l2ControlsOf,
+    /** The Pictures and Videos folders, for [com.xlythe.camera.compose.MediaDestination.Library]. */
+    override val library: MediaLibrary? = null,
+    /**
+     * Makes an open camera's pictures and recordings from what it shows, or null where nothing
+     * captures, so every capture is [Capability.NotImplemented].
+     */
+    private val captures: ((DesktopPreview) -> DesktopCameraCapture)? = null,
 ) : CameraProvider, AutoCloseable {
     /** Follows the devices and the permissions. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -177,6 +186,7 @@ internal class DesktopCameraProvider(
             return
         }
         val preview = DesktopPreview(mirrorsPreview(camera.info.facing))
+        open.capturing = captures?.invoke(preview)?.also { preview.captures = it.hub }
         open.desktopPreview = preview
         open.choice = choice
         open.sources = camera.sources
@@ -186,7 +196,7 @@ internal class DesktopCameraProvider(
                 open.v4l2 = controls
                 open.cameraControl = controls?.let { V4l2CameraControl(it).apply { reset() } }
                 open.reported = true
-                val capabilities = capabilities()
+                val capabilities = capabilities(open.capturing)
                 open.callback.onOpened(
                     open, format, controls?.let(capabilities::withV4l2Controls) ?: capabilities)
             }
@@ -225,16 +235,28 @@ internal class DesktopCameraProvider(
     }
 
     /**
-     * What a desktop camera can do: capture is #616's and #617's. Controls are a V4L2 camera's
-     * own, added where it has them, and not implemented on other OSes.
+     * What a desktop camera can do: what [capture] takes, where there's one. A desktop camera has
+     * no flash. Controls are a V4L2 camera's own, added where it has them, and not implemented on
+     * other OSes.
      */
-    private fun capabilities(): CameraCapabilities = CameraCapabilities(
-        photo = Capability.NotImplemented,
-        video = Capability.NotImplemented,
-        audio = Capability.NotImplemented,
-        zoomRatio = Capability.NotImplemented,
-        exposureCompensation = Capability.NotImplemented,
-    )
+    private fun capabilities(capture: DesktopCameraCapture?): CameraCapabilities {
+        val captures = if (capture == null) Capability.NotImplemented else Capability.Supported(Unit)
+        return CameraCapabilities(
+            photo = captures,
+            video = captures,
+            audio = when {
+                capture == null -> Capability.NotImplemented
+                capture.hasMicrophone -> Capability.Supported(Unit)
+                else -> Capability.Unsupported
+            },
+            snapshot = captures,
+            pause = captures,
+            burst = captures,
+            flash = if (capture == null) Capability.NotImplemented else Capability.Unsupported,
+            zoomRatio = Capability.NotImplemented,
+            exposureCompensation = Capability.NotImplemented,
+        )
+    }
 
     /** Takes what a running stream reports, on [worker]. */
     private fun streamFailed(open: Open, events: Events, error: StreamError?) {
@@ -373,6 +395,13 @@ internal class DesktopCameraProvider(
         override val preview: CameraPreview?
             get() = desktopPreview
 
+        /** Its pictures and recordings, made with its preview. Written on [worker]. */
+        @Volatile
+        var capturing: DesktopCameraCapture? = null
+
+        override val capture: CameraCapture?
+            get() = capturing
+
         override fun cancel() = release()
 
         override fun close() = release()
@@ -394,6 +423,8 @@ internal class DesktopCameraProvider(
         /** Stops the stream and the preview. On [worker]. */
         fun stop() {
             live -= this
+            // A recording under way ends as a stop ends it, with what it has.
+            capturing?.close()
             stream?.close()
             stream = null
             events = null

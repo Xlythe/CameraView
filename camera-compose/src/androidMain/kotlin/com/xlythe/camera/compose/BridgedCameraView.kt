@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.RectF
+import android.location.Location
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -142,6 +143,14 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
     }
 
     override fun recordsSound(): Boolean = soundWanted
+
+    /**
+     * Tags the captures that follow with [location], given by the app, or with camera-view's own
+     * tagging where null.
+     */
+    fun tagCapturesWith(location: Location?) {
+        setCaptureLocationForLibrary(location)
+    }
 
     override fun onRecordingStarted() {
         recordingStarted?.invoke()

@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose.media
 
+import com.xlythe.camera.compose.GeoLocation
 import com.xlythe.camera.compose.Media
 import com.xlythe.camera.compose.MediaDestination
 import com.xlythe.camera.compose.MediaIo
@@ -55,6 +56,8 @@ internal data class RecordingRequest(
     val maxDurationNanos: Long? = null,
     /** The largest the file may grow, after which it stops short of it; null for no limit. */
     val maxBytes: Long? = null,
+    /** Where it was recorded, written as the movie's location once it's finished, or null. */
+    val location: GeoLocation? = null,
 )
 
 /** Where a recording's sound stands. */
@@ -268,6 +271,9 @@ internal class Recording(
     /** Guards [muxedBytes] and [muxedBuffers], apart from [lock], which a streaming thread mustn't take. */
     private val budgetLock = Any()
 
+    /** What writing the location adds to the finished file, which the byte limit leaves room for. */
+    private val locationBytes = request.location?.let(Mp4Location::bytesFor)?.toLong() ?: 0L
+
     /**
      * Set once a buffer would take the file past [RecordingRequest.maxBytes]: it and every one
      * after it are dropped, and the recording stops.
@@ -278,7 +284,7 @@ internal class Recording(
     /** The probes that count what goes into the muxer, held while the encoder runs. */
     private var probes: List<PadProbe> = emptyList()
 
-    /** The video's size once known: the first frame's crop, turned upright. */
+    /** The video's size once known: the first frame's crop, shrunk and turned upright. */
     @Volatile
     private var size = 0 to 0
 
@@ -327,7 +333,10 @@ internal class Recording(
     ) {
         val supervisor = SupervisorJob(scope.coroutineContext[Job])
         job = scope.async(supervisor + Dispatchers.IO) {
-            val media = write { path -> run(path) }
+            val media = write { path ->
+                run(path)
+                request.location?.let { withContext(Dispatchers.IO) { Mp4Location.tag(File(path), it) } }
+            }
             val (width, height) = size
             RecordingResult(media, width, height, videoEncoder, progress.value)
         }
@@ -399,7 +408,8 @@ internal class Recording(
     private fun description(format: VideoFormat, withSound: Boolean): String {
         val geometry = request.geometry
         val crop = geometry.cropIn(format.width, format.height, even = true)
-        size = geometry.uprightSize(crop)
+        val scaled = geometry.scaledSize(crop, even = true)
+        size = geometry.upright(scaled)
         val queue = "queue max-size-buffers=0 max-size-bytes=0 max-size-time=$MUX_QUEUE_NANOS"
         val turn = if (direct3d) {
             "d3d11upload ! d3d11convert video-direction=${geometry.direction} ! " +
@@ -408,8 +418,8 @@ internal class Recording(
             "videoflip video-direction=${geometry.direction} ! videoconvert"
         }
         val video = "appsrc name=video format=time ! queue max-size-buffers=2 max-size-bytes=0 " +
-            "max-size-time=0 ! videoconvert ! ${geometry.videocrop(crop, format.width, format.height)} ! " +
-            "$turn ! $videoEncoder name=enc ! " +
+            "max-size-time=0 ! videoconvert ! ${geometry.videocrop(crop, format.width, format.height)}" +
+            "${geometry.videoscale(crop, scaled)} ! $turn ! $videoEncoder name=enc ! " +
             "${request.codec.parser} name=vparse ! $queue ! mp4mux name=mux ! filesink name=file"
         if (!withSound) return video
         return "$video appsrc name=audio format=time ! audioconvert ! audioresample ! " +
@@ -536,7 +546,7 @@ internal class Recording(
         val maxBytes = request.maxBytes
         if (budgetSpent) return false
         if (maxBytes != null) {
-            val index = INDEX_BYTES + INDEX_BYTES_PER_BUFFER * (muxedBuffers + 1)
+            val index = INDEX_BYTES + locationBytes + INDEX_BYTES_PER_BUFFER * (muxedBuffers + 1)
             if (muxedBytes + bytes + index > maxBytes) {
                 budgetSpent = true
                 return false

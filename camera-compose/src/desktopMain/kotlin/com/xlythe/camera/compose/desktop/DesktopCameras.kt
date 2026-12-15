@@ -5,8 +5,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import com.xlythe.camera.compose.CameraProvider
 import com.xlythe.camera.compose.NoCameras
+import com.xlythe.camera.compose.media.AudioInput
 import com.xlythe.camera.compose.media.DBusBindings
+import com.xlythe.camera.compose.media.DesktopLibrary
 import com.xlythe.camera.compose.media.DesktopOs
+import com.xlythe.camera.compose.media.EncoderCatalog
 import com.xlythe.camera.compose.media.MediaRuntime
 import com.xlythe.camera.compose.media.MediaRuntimeException
 
@@ -56,6 +59,13 @@ internal object DesktopCameras {
         } else {
             monitor
         }
-        return DesktopCameraProvider(system, devices, GstStreamFactory(runtime, devices))
+        val catalog = EncoderCatalog(runtime)
+        return DesktopCameraProvider(
+            system, devices, GstStreamFactory(runtime, devices),
+            library = DesktopLibrary.create(runtime.platform.os),
+            captures = { preview ->
+                DesktopCameraCapture(runtime, preview, { AudioInput.defaultMicrophone(catalog) })
+            },
+        )
     }
 }
