@@ -2061,7 +2061,7 @@ public class Camera2Module extends ICameraModule {
             // on again rather than started over the file; one that cannot be is ended by the
             // close, with what it has.
             if (refusedRecording.isCarried()) {
-                VideoSession.Carried carried = refusedRecording.handOnRecording();
+                VideoSession.Carried carried = refusedRecording.handOnRecordingToThisCamera();
                 closeSession(refusedRecording);
                 setSession(carried != null
                         ? new VideoSession(this, carried, null /* stream */)
@@ -6046,7 +6046,7 @@ public class Camera2Module extends ICameraModule {
         if (recording.feedsStream(stream)) {
             return true;
         }
-        VideoSession.Carried carried = recording.handOnRecording();
+        VideoSession.Carried carried = recording.handOnRecordingToThisCamera();
         if (carried == null) {
             return false;
         }

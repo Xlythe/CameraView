@@ -194,7 +194,9 @@ class VideoSession extends PictureSession {
         mStreamSurface = stream == null
                 ? null : new StreamSession.StreamSurface(camera2Module, stream, getPreviewSurface());
         mFeedsStream = stream != null;
-        if (carried.mOwnRenderer) {
+        if (carried.mRenderer == null) {
+            mPath = RecordingPath.CAMERA;
+        } else if (carried.mOwnRenderer) {
             mPath = RecordingPath.RECORDING_RENDERER;
             mRecordingRenderer = carried.mRenderer;
         } else {
@@ -204,26 +206,27 @@ class VideoSession extends PictureSession {
     }
 
     /**
-     * A recording on its way from one camera's session to the next through a lens switch: the
-     * recorder, still running, and the renderer that draws into it.
+     * A recording on its way from one session to the next, through a lens switch or a stream
+     * joining it: the recorder, still running, and the renderer that draws into it, if any.
      */
     static final class Carried {
-        /** The recorder, started, which the next camera's frames are drawn into. */
+        /** The recorder, started, which the next session's frames go into. */
         @NonNull
         final VideoSurface mRecorder;
         /**
          * The renderer that draws into the recorder: one of the recording's own, or the effect.
          * One is started for a recording the camera wrote straight into the recorder, since the
-         * next camera's frames have to be turned to the file's tag.
+         * next camera's frames have to be turned to the file's tag. Null for one the same camera
+         * goes on writing straight into the recorder.
          */
-        @NonNull
+        @Nullable
         final FrameRenderThread mRenderer;
         /** Whether {@link #mRenderer} is the recording's own, rather than the effect. */
         final boolean mOwnRenderer;
         /** Whether {@link #mRenderer} has the recorder as an output already. */
         final boolean mDrawing;
 
-        Carried(@NonNull VideoSurface recorder, @NonNull FrameRenderThread renderer,
+        Carried(@NonNull VideoSurface recorder, @Nullable FrameRenderThread renderer,
                 boolean ownRenderer, boolean drawing) {
             mRecorder = recorder;
             mRenderer = renderer;
@@ -241,10 +244,41 @@ class VideoSession extends PictureSession {
      */
     @MainThread
     boolean canHandOn() {
+        return canHandOn(false);
+    }
+
+    /**
+     * {@link #canHandOn}, for a session of the same camera when {@code thisCamera}: one the camera
+     * writes straight into the recorder goes on that way, so it needs no GL.
+     */
+    @MainThread
+    private boolean canHandOn(boolean thisCamera) {
         return !mHandedOn && mHighSpeed == null && mVideoSurface.mIsInitialized
                 && mVideoSurface.isRecording() && !mVideoSurface.mStopped
                 && !mVideoSurface.mHdr && mVideoSurface.mHlgRecorder == null
-                && (mPath != RecordingPath.CAMERA || getModule().isGlAvailable());
+                && (mPath != RecordingPath.CAMERA || thisCamera || getModule().isGlAvailable());
+    }
+
+    /**
+     * Hands the running recording on to another session of this same camera, one built with a
+     * stream beside it. A recording the camera writes straight into the recorder goes on being
+     * written that way, so the recorder keeps taking the buffers it was set up from: switched to
+     * a renderer's mid-recording, a Galaxy S25 Ultra's recorder takes them and writes none into
+     * the file. One a renderer draws goes on being drawn by it, as through a lens switch.
+     *
+     * @return the recording, or null where it cannot be handed on
+     */
+    @MainThread
+    @Nullable
+    Carried handOnRecordingToThisCamera() {
+        if (mPath != RecordingPath.CAMERA) {
+            return handOnRecording();
+        }
+        if (!canHandOn(true)) {
+            return null;
+        }
+        mHandedOn = true;
+        return new Carried(mVideoSurface, null, false, false);
     }
 
     /**
@@ -458,7 +492,11 @@ class VideoSession extends PictureSession {
     protected void onPreviewInitialized(@NonNull StreamConfigurationMap map)
             throws CameraAccessException {
         if (mCarried != null) {
-            takeOverRecording(map);
+            if (mCarried.mRenderer != null) {
+                takeOverRecording(map);
+            }
+            // Otherwise this camera goes on writing straight into the recorder, at the size the
+            // recorder was set up for.
             if (mStreamSurface != null) {
                 mStreamSurface.initialize(map);
                 mStreamTarget = mStreamSurface.getSurface();

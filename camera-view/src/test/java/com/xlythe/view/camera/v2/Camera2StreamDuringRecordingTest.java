@@ -12,13 +12,16 @@ import android.app.Application;
 import android.graphics.ImageFormat;
 import android.media.FakeImage;
 import android.media.ImageReader;
+import android.view.Surface;
 
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.CaptureResult;
 import com.xlythe.view.camera.CaptureResultsAccess;
+import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
+import com.xlythe.view.camera.v2.VideoSession.RecordingPath;
 
 import org.junit.After;
 import org.junit.Before;
@@ -40,10 +43,14 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Frame analysis started on a Camera2 view during a recording. Where GL runs, the recording is
  * carried on into a session built with the frames beside it, as a lens switch carries one to the
  * other camera, so the frames come while it runs: the same recorder writes the same file, and it
- * is reported once, when it stops. Before #745 the frames waited for the recording to end.
+ * is reported once, when it stops. Before #745 the frames waited for the recording to end. A
+ * recording the camera writes straight into the recorder goes on being written that way, rather
+ * than switched to GL's buffers mid-recording, which a phone's recorder can take without writing
+ * any of them into the file.
  *
- * <p>Where GL does not run, the frames still wait: StreamSessionTest. What the file holds across
- * the frames joining it is measured on a device, in AnalysisDuringRecordingDeviceTest.</p>
+ * <p>Where GL does not run, a recording the camera writes is carried the same way:
+ * StreamSessionTest. What the file holds across the frames joining it is measured on a device,
+ * in AnalysisDuringRecordingDeviceTest.</p>
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37}, qualifiers = "w360dp-h800dp-xxxhdpi", shadows = {
@@ -102,12 +109,21 @@ public class Camera2StreamDuringRecordingTest {
     @Test
     public void framesAskedForDuringARecordingComeWhileItRuns() throws Exception {
         record();
-        Object recorder = recorderOf(activeVideoSession());
+        VideoSession recording = activeVideoSession();
+        assertEquals("the camera writes a back recording straight into the recorder",
+                RecordingPath.CAMERA, recording.getRecordingPath());
+        Object recorder = recorderOf(recording);
 
         assertTrue(cameraView.startFrameAnalysis(frame -> analyzed.incrementAndGet()));
         awaitCarried();
 
         assertCarriedBesideTheFrames(recorder);
+        VideoSession carried = activeVideoSession();
+        assertEquals("the camera goes on writing it", RecordingPath.CAMERA,
+                carried.getRecordingPath());
+        assertTrue("into the recorder, from the recording's session",
+                carried.getSurfaces().contains(recorderSurfaceOf(carried)));
+        assertFalse("nothing draws it through GL", renderers.isRunning());
         ImageReader frames = ShadowInjectableImageReader.latestReader(ImageFormat.YUV_420_888);
         ShadowInjectableImageReader.offerImage(frames,
                 FakeImage.yuv(frames.getWidth(), frames.getHeight()));
@@ -150,6 +166,32 @@ public class Camera2StreamDuringRecordingTest {
         awaitCarried();
 
         assertCarriedBesideTheFrames(recorder);
+        stop();
+        assertOneReport();
+    }
+
+    /**
+     * A recording a renderer of its own draws, as a front one mirrored like its preview is, goes
+     * on being drawn by that renderer beside the frames.
+     */
+    @Test
+    public void aRecordingItsRendererDrawsKeepsItBesideTheFrames() throws Exception {
+        cameraView.setLensFacing(CameraView.LensFacing.FRONT);
+        CaptureResultsAccess.idleUntil(FakeCamera2::idleMainLooper,
+                () -> cameraView.getLensFacing() == CameraView.LensFacing.FRONT);
+        record();
+        VideoSession recording = activeVideoSession();
+        assertEquals(RecordingPath.RECORDING_RENDERER, recording.getRecordingPath());
+        Object recorder = recorderOf(recording);
+        FrameRenderThread renderer = rendererOf(recording);
+
+        assertTrue(cameraView.startFrameAnalysis(frame -> analyzed.incrementAndGet()));
+        awaitCarried();
+
+        assertCarriedBesideTheFrames(recorder);
+        VideoSession carried = activeVideoSession();
+        assertEquals(RecordingPath.RECORDING_RENDERER, carried.getRecordingPath());
+        assertSame("the renderer drawing it carries on", renderer, rendererOf(carried));
         stop();
         assertOneReport();
     }
@@ -215,5 +257,15 @@ public class Camera2StreamDuringRecordingTest {
 
     private static Object recorderOf(VideoSession session) {
         return ReflectionHelpers.getField(session, "mVideoSurface");
+    }
+
+    /** The surface the recorder takes its frames from. */
+    private static Surface recorderSurfaceOf(VideoSession session) {
+        VideoSession.VideoSurface recorder = ReflectionHelpers.getField(session, "mVideoSurface");
+        return recorder.getSurface();
+    }
+
+    private static FrameRenderThread rendererOf(VideoSession session) {
+        return ReflectionHelpers.getField(session, "mRecordingRenderer");
     }
 }
