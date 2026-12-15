@@ -647,8 +647,8 @@ class VideoRecorderTest {
     /**
      * Checks a file whose encoder failed and was replaced, or gave out: its video starts playing
      * by [startsBy], from the first frame recorded unless told otherwise, its timestamps go up,
-     * the only gap is the replacement's, the frames sent to an encoder that failed are all that's
-     * missing, and every frame decodes.
+     * the only gap is the replacement's, the frames sent to the encoders that failed are all that's
+     * missing, no more than [MAX_LOST_FRAMES] for each, and every frame decodes.
      */
     private fun checkGoesOn(
         file: File,
@@ -665,13 +665,18 @@ class VideoRecorderTest {
         val (decoded, firstPlays) = decode(file, video)
         println("$label: ${video.samples} of ${progress.frames} frames in the file, the first playing at " +
             "${firstPlays / NANOS_PER_MILLI} ms, longest gap ${longest / NANOS_PER_MILLI} ms, " +
-            "${progress.droppedFrames} dropped")
+            "${progress.droppedFrames} dropped, ${progress.lostFrames} lost to failed encoders")
         assertTrue(
             firstPlays in 0 until startsBy,
             "$label: the first frame plays at ${firstPlays / NANOS_PER_MILLI} ms",
         )
         assertTrue(longest < 500 * NANOS_PER_MILLI, "$label: a gap of ${longest / NANOS_PER_MILLI} ms")
-        assertTrue(missing in 0..MAX_LOST_FRAMES, "$label: $missing frames sent to an encoder aren't in the file")
+        assertEquals(progress.lostFrames, missing, "$label: frames sent to the encoders that failed are all that's missing")
+        val failures = progress.encoderFailures.size
+        assertTrue(
+            progress.lostFrames <= MAX_LOST_FRAMES * failures,
+            "$label: ${progress.lostFrames} frames lost to $failures failed encoders",
+        )
         assertEquals(video.samples, decoded, "$label: every frame decodes")
     }
 
@@ -902,7 +907,7 @@ class VideoRecorderTest {
         const val FRAME_NANOS = 33_333_333L
 
         /**
-         * The most frames sent to an encoder that failed and never reaching the file: the one it
+         * The most frames sent to each encoder that failed and never reaching the file: the one it
          * failed on, those it held, and those queued before it.
          */
         const val MAX_LOST_FRAMES = 12L
