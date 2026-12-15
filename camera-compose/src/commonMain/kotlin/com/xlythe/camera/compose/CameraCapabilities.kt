@@ -109,6 +109,12 @@ public sealed interface UnavailableReason {
      * camera. Another combination may allow it.
      */
     public data object Combination : UnavailableReason
+
+    /**
+     * The camera hasn't said yet, as a phone can take a moment to say which photo modes its
+     * maker's processing runs. The capability changes once it has.
+     */
+    public data object Pending : UnavailableReason
 }
 
 /** A range of values a setting takes. */

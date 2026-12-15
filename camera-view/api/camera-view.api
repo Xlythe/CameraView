@@ -1766,6 +1766,7 @@ public abstract class com/xlythe/view/camera/ICameraModule {
 	public fun <init> (Lcom/xlythe/view/camera/CameraView;)V
 	protected final fun activeLens ()Lcom/xlythe/view/camera/CameraLens;
 	protected final fun applyBlurFallback ()V
+	protected fun askOwnPhotoModes ()Ljava/util/concurrent/Callable;
 	protected fun attachSurface (Lcom/xlythe/view/camera/stream/VideoRecorder$SurfaceProvider;)V
 	protected fun bestStabilizationMode ()Lcom/xlythe/view/camera/CameraView$StabilizationMode;
 	public fun canPreviewBesideRecording (Lcom/xlythe/view/camera/CameraView$LensFacing;)Z

@@ -539,6 +539,12 @@ sealed interface com.xlythe.camera.compose/UnavailableReason { // com.xlythe.cam
         final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/UnavailableReason.Combination.hashCode|hashCode(){}[0]
         final fun toString(): kotlin/String // com.xlythe.camera.compose/UnavailableReason.Combination.toString|toString(){}[0]
     }
+
+    final object Pending : com.xlythe.camera.compose/UnavailableReason { // com.xlythe.camera.compose/UnavailableReason.Pending|null[0]
+        final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/UnavailableReason.Pending.equals|equals(kotlin.Any?){}[0]
+        final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/UnavailableReason.Pending.hashCode|hashCode(){}[0]
+        final fun toString(): kotlin/String // com.xlythe.camera.compose/UnavailableReason.Pending.toString|toString(){}[0]
+    }
 }
 
 final class com.xlythe.camera.compose/CameraCapabilities { // com.xlythe.camera.compose/CameraCapabilities|null[0]

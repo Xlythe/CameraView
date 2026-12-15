@@ -73,12 +73,13 @@ import kotlin.test.assertTrue
 @RunWith(AndroidJUnit4::class)
 // Composed at API 34, as the module's other host tests are: Compose's own view needs a platform
 // call Robolectric stopped standing in for after it.
-@Config(sdk = [34], shadows = [ShadowSurfaceTextureView::class])
+@Config(sdk = [34], shadows = [ShadowSurfaceTextureView::class, ShadowCameraExtensions::class])
 class CameraViewBridgeTest {
     private val app = RuntimeEnvironment.getApplication()
 
     @Before
     fun setUp() {
+        ShadowCameraExtensions.reset()
         CameraView.setDefaultBackend(CameraView.Backend.CAMERA2)
         FakeCameras.addBackAndFront(app)
         Shadows.shadowOf(app).grantPermissions(Manifest.permission.CAMERA)
@@ -87,6 +88,8 @@ class CameraViewBridgeTest {
     @After
     fun tearDown() {
         CameraView.setDefaultBackend(CameraView.Backend.AUTO)
+        // Lets a question the service held go, so it holds up no later test.
+        ShadowCameraExtensions.reset()
     }
 
     @Test
@@ -100,6 +103,65 @@ class CameraViewBridgeTest {
             ),
             harness.session.cameras.value)
     }
+
+    /**
+     * A camera opens and says what it can do at once, though the phone maker's extension service
+     * never answers which photo modes it runs: those are pending, and a mode can't be turned on,
+     * and nothing waits on the main thread for the answer.
+     */
+    @Test
+    fun aCameraWhoseExtensionServiceNeverAnswersOpensWithItsPhotoModesPending() =
+        runAndroidComposeUiTest<ComponentActivity> {
+            ShadowCameraExtensions.neverAnswer()
+            val harness = compose()
+
+            val open = harness.openAndWait("BACK")
+
+            val pending = Capability.Unavailable(UnavailableReason.Pending)
+            assertEquals(PhotoMode.entries.associateWith { pending }, open.capabilities.photoModes)
+            await("the service is asked") { ShadowCameraExtensions.asked == 1 }
+            val now = assertIs<CameraSessionState.Open>(harness.session.state.value)
+            assertEquals(PhotoMode.entries.associateWith { pending }, now.capabilities.photoModes)
+            var refused: Throwable? = null
+            harness.scope.launch {
+                refused = runCatching { harness.session.setPhotoMode(PhotoMode.NIGHT) }
+                    .exceptionOrNull()
+            }
+            await("the mode is refused") { refused != null }
+            assertEquals(
+                ControlFailure.Unavailable(UnavailableReason.Pending),
+                assertIs<ControlException>(refused).failure)
+        }
+
+    /**
+     * Once camera-view answers, off the main thread, the camera's photo modes are as it says,
+     * and each camera is asked once however often it opens.
+     */
+    @Test
+    fun aCamerasPhotoModesAreKnownOnceCameraViewAnswers() =
+        runAndroidComposeUiTest<ComponentActivity> {
+            val harness = compose()
+
+            harness.openAndWait("BACK")
+            val view = assertNotNull(cameraView())
+            await("the modes are known") {
+                (harness.session.state.value as? CameraSessionState.Open)?.capabilities
+                    ?.photoModes?.values?.none { it is Capability.Unavailable } == true
+            }
+
+            val open = assertIs<CameraSessionState.Open>(harness.session.state.value)
+            assertEquals(
+                PhotoMode.entries.associateWith {
+                    if (view.isPhotoModeSupported(it.toCameraView())) Capability.Supported(Unit)
+                    else Capability.Unsupported
+                },
+                open.capabilities.photoModes)
+            assertEquals(Capability.Supported(Unit), open.capabilities.photoModes[PhotoMode.NIGHT])
+            harness.session.close()
+            val again = harness.openAndWait("BACK")
+            assertEquals(open.capabilities.photoModes, again.capabilities.photoModes)
+            assertEquals(1, ShadowCameraExtensions.asked)
+        }
 
     @Test
     fun aCameraOpensThroughCameraViewAndStreamsIntoTheViewfinder() =

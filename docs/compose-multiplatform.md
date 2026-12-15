@@ -614,7 +614,10 @@ camera API drives a flash, so `flash` is `Unsupported`.
 
 `CameraSession.setPhotoMode` takes pictures in a `PhotoMode`: night, HDR, auto, face retouch or
 background blur, each listed in `CameraCapabilities.photoModes`. Android runs camera-view's modes,
-the phone maker's processing where the camera has it and camera-view's own where it hasn't. iOS
+the phone maker's processing where the camera has it and camera-view's own where it hasn't. Which
+modes the maker's processing runs is asked of its extension service off the main thread, once per
+camera, which some phones answer slowly or never, so the modes are `Unavailable` for
+`UnavailableReason.Pending` until it answers. iOS
 and the desktop run a port of camera-view's own processing in common code, so a mode's pictures
 come out alike: night, HDR and auto take a short burst through the camera's own burst, line its
 frames up, average them and tone-map the result, and the picture keeps the reference frame's

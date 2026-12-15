@@ -63,6 +63,7 @@ import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
 import androidx.core.content.ContextCompat;
+import androidx.core.util.Consumer;
 import androidx.core.util.ObjectsCompat;
 
 import com.xlythe.view.camera.ar.ArSupport;
@@ -7814,6 +7815,21 @@ public class CameraView extends FrameLayout {
     public boolean isPhotoModeSupported(@PhotoMode int photoMode) {
         return photoMode >= PhotoMode.NONE && photoMode <= LAST_PHOTO_MODE
                 && mCameraModule.isPhotoModeSupported(photoMode);
+    }
+
+    /**
+     * Asks which photo modes the active camera can take, as {@link #isPhotoModeSupported} says,
+     * and hands them to {@code answer} on the main thread as {@link PhotoMode} values, starting
+     * with {@link PhotoMode#NONE}. Where the camera's own modes mean asking the phone maker's
+     * extension service, which some phones answer slowly or never, that is done off the main
+     * thread, so the main thread never waits for it.
+     * <p>For camera-compose's Android bridge, which reports what a camera can do the moment it
+     * opens, without waiting on the extension service.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    protected final void askSupportedPhotoModesForLibrary(@NonNull Consumer<int[]> answer) {
+        mCameraModule.askSupportedPhotoModes(answer);
     }
 
     /**

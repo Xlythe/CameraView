@@ -170,9 +170,19 @@ class CaptureDeviceTest {
             for (camera in cameras) {
                 val (open, view) = open(scenario, camera.id)
                 val viewShape = onMain { view.width.toFloat() / view.height }
+                val pending = Capability.Unavailable(UnavailableReason.Pending)
+                val known = await("the camera says which photo modes it takes") {
+                    (session.state.value as? CameraSessionState.Open)?.capabilities
+                        ?.takeIf { pending !in it.photoModes.values }
+                }
+                report(
+                    "photoModes",
+                    "facing" to camera.facing,
+                    "atOpen" to open.capabilities.photoModes.values.toSet(),
+                    "modes" to known.photoModes,
+                )
                 val modes = listOf(PhotoMode.NIGHT, PhotoMode.HDR, PhotoMode.AUTO, PhotoMode.FACE_RETOUCH)
-                    .filter { open.capabilities.photoModes[it] is Capability.Supported }
-                report("photoModes", "facing" to camera.facing, "modes" to open.capabilities.photoModes)
+                    .filter { known.photoModes[it] is Capability.Supported }
                 for (mode in modes) {
                     runBlocking { session.setPhotoMode(mode) }
                     val inMode = assertIs<CameraSessionState.Open>(session.state.value).capabilities

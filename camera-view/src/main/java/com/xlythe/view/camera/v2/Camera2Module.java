@@ -85,6 +85,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.Callable;
 
 import androidx.annotation.AnyThread;
 import androidx.annotation.ChecksSdkIntAtLeast;
@@ -1958,6 +1959,22 @@ public class Camera2Module extends ICameraModule {
             if (DEBUG) Log.d(TAG, "Camera cannot report its photo modes", e);
             return false;
         }
+    }
+
+    /** Asks the extension service about the active camera, once, off the main thread. */
+    @MainThread
+    @NonNull
+    @Override
+    protected Callable<Set<Integer>> askOwnPhotoModes() {
+        String cameraId;
+        try {
+            cameraId = getActiveCamera();
+        } catch (CameraAccessException | RuntimeException e) {
+            if (DEBUG) Log.d(TAG, "Camera cannot report its photo modes", e);
+            return Collections::emptySet;
+        }
+        ExtensionSupport extensionSupport = mExtensionSupport;
+        return () -> extensionSupport.photoModes(cameraId);
     }
 
     @AnyThread

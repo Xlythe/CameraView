@@ -105,8 +105,9 @@ abstract class CaptureContract {
      */
     @Test
     fun eachMergingPhotoModeTakesOneProcessedPicture() = withCamera {
+        val known = photoModesKnown()
         val modes = listOf(PhotoMode.NIGHT, PhotoMode.HDR, PhotoMode.AUTO)
-            .filter { capabilities.photoModes[it] is Capability.Supported }
+            .filter { known.photoModes[it] is Capability.Supported }
         if (modes.isEmpty()) return@withCamera
         val ordinary = file("ordinary.jpg")
         session.takePicture(MediaDestination.File(ordinary), NO_FLASH)
@@ -130,7 +131,21 @@ abstract class CaptureContract {
         }
         session.setPhotoMode(null)
         val after = assertIs<CameraSessionState.Open>(session.state.value).capabilities
-        assertEquals(capabilities.video, after.video)
+        assertEquals(known.video, after.video)
+    }
+
+    /**
+     * The open camera's capabilities once it has said which photo modes it takes, which a phone
+     * can take a moment to.
+     */
+    private suspend fun CaptureScene.photoModesKnown(): CameraCapabilities {
+        val pending = Capability.Unavailable(UnavailableReason.Pending)
+        repeat((PHOTO_MODES_MILLIS / STEP_MILLIS).toInt()) {
+            val now = assertIs<CameraSessionState.Open>(session.state.value).capabilities
+            if (pending !in now.photoModes.values) return now
+            stream(STEP_MILLIS)
+        }
+        throw AssertionError("The camera never said which photo modes it takes")
     }
 
     /** A recording is a whole movie file of the platform's video type once it's stopped. */
@@ -269,6 +284,9 @@ abstract class CaptureContract {
 
         /** How long each step of streaming is while a test waits for a recording to end. */
         const val STEP_MILLIS = 100L
+
+        /** How long a camera has to say which photo modes it takes. */
+        const val PHOTO_MODES_MILLIS = 10_000L
 
         /** How long a limited recording may take to end by itself. */
         val LIMIT_TIMEOUT = 10.seconds

@@ -854,6 +854,14 @@ public final class com/xlythe/camera/compose/UnavailableReason$Interrupted : com
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class com/xlythe/camera/compose/UnavailableReason$Pending : com/xlythe/camera/compose/UnavailableReason {
+	public static final field $stable I
+	public static final field INSTANCE Lcom/xlythe/camera/compose/UnavailableReason$Pending;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class com/xlythe/camera/compose/UnavailableReason$PermissionRequired : com/xlythe/camera/compose/UnavailableReason {
 	public static final field $stable I
 	public final fun component1 ()Lcom/xlythe/camera/compose/Permission;

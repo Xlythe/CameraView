@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CameraLens as CameraViewLens
 import com.xlythe.view.camera.CameraView
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -61,6 +62,16 @@ internal class CameraViewProvider(
      * before then: its lenses, and the format it streams.
      */
     private val learned = mutableMapOf<CameraView.LensFacing, Learned>()
+
+    /**
+     * The photo modes each camera takes, by the facing and lens camera-view opens it by, once
+     * asked. Asking can wait on the phone maker's extension service, so it's done off the main
+     * thread, once for each camera, and its modes are pending until then. Main thread.
+     */
+    private val photoModes = mutableMapOf<PhotoModeCamera, Set<PhotoMode>>()
+
+    /** The cameras whose photo modes are being asked for. Main thread. */
+    private val askingPhotoModes = mutableSetOf<PhotoModeCamera>()
 
     /** Written on the main thread only. */
     private val mutableCameras = MutableStateFlow(listCameras())
@@ -351,10 +362,31 @@ internal class CameraViewProvider(
             exposureLock = supportedIf(view.isExposureLockSupported),
             torch = supportedIf(view.hasFlash()),
             lensSelection = supportedIf(view.lenses.size > 1),
-            photoModes = PhotoMode.entries.associateWith {
-                supportedIf(view.isPhotoModeSupported(it.toCameraView()))
-            },
+            photoModes = photoModesOfOpenCamera(),
         )
+    }
+
+    /**
+     * The photo modes of the camera the view has open, as camera-view says once asked, and
+     * pending until then. The first time a camera is open, this asks, and reports again once
+     * camera-view answers.
+     */
+    @MainThread
+    private fun photoModesOfOpenCamera(): Map<PhotoMode, Capability<Unit>> {
+        val camera = PhotoModeCamera(view.lensFacing, view.lens)
+        val known = photoModes[camera]
+        if (known != null) return PhotoMode.entries.associateWith { supportedIf(it in known) }
+        if (askingPhotoModes.add(camera)) {
+            view.askPhotoModes { modes ->
+                askingPhotoModes -= camera
+                photoModes[camera] = modes
+                val open = current ?: return@askPhotoModes
+                step(open) { report(open) }
+            }
+        }
+        return PhotoMode.entries.associateWith {
+            Capability.Unavailable(UnavailableReason.Pending)
+        }
     }
 
     /** Lists the cameras again, as camera-view sees them now. */
@@ -532,6 +564,14 @@ internal class CameraViewProvider(
 
         override fun close() = close(this)
     }
+
+    /** A camera whose photo modes are asked for: the facing and lens camera-view opens it by. */
+    private data class PhotoModeCamera(
+        /** The way it faces. */
+        val facing: CameraView.LensFacing,
+        /** The lens picked on it, or null for none. */
+        val lens: CameraViewLens?,
+    )
 
     /** What a camera has said of itself once open. */
     private class Learned(

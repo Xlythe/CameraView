@@ -21,6 +21,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.viewinterop.AndroidView
+import com.xlythe.camera.compose.PhotoMode as SharedPhotoMode
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraView
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -150,6 +151,17 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
      */
     fun tagCapturesWith(location: Location?) {
         setCaptureLocationForLibrary(location)
+    }
+
+    /**
+     * Asks which photo modes the active camera can take, and hands them to [answer] on the main
+     * thread, without the main thread waiting on the phone maker's extension service.
+     */
+    @MainThread
+    fun askPhotoModes(answer: (Set<SharedPhotoMode>) -> Unit) {
+        askSupportedPhotoModesForLibrary { modes ->
+            answer(SharedPhotoMode.entries.filterTo(mutableSetOf()) { it.toCameraView() in modes })
+        }
     }
 
     override fun onRecordingStarted() {
