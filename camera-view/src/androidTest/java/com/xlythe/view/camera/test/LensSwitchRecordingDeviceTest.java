@@ -111,6 +111,19 @@ public final class LensSwitchRecordingDeviceTest {
      */
     private static final long MAX_AUDIO_GAP_US = 200_000;
 
+    /**
+     * How much shorter than the time recorded a phone's file may be: its clock starts a little
+     * after the file is first written, and the last frames are still on their way at the stop.
+     */
+    private static final long MAX_SHORTFALL_MILLIS = 1_000;
+
+    /**
+     * The share of the frames the time recorded had room for, at the rate before the switch,
+     * that a phone's file has to keep, less the gap at the switch. A recording the next camera
+     * never fed keeps far fewer.
+     */
+    private static final double MIN_FRAMES_KEPT = 0.75;
+
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
         return Arrays.asList(CameraView.Backend.CAMERA2, CameraView.Backend.CAMERA_X,
@@ -247,6 +260,24 @@ public final class LensSwitchRecordingDeviceTest {
     }
 
     /**
+     * A 16:9 recording carried from the back camera to the front. The back camera's frames need
+     * no cut or mirror there, which is where Camera2 used to have the camera write the recorder
+     * and then hand it to a renderer at the switch.
+     */
+    @Test
+    public void aRecordingInAShapeOfItsOwnCarriedFromTheBackToTheFront() throws Exception {
+        carry(CameraView.LensFacing.BACK, CameraView.LensFacing.FRONT,
+                CameraView.AspectRatio.RATIO_16_9);
+    }
+
+    /** And from the front camera to the back. */
+    @Test
+    public void aRecordingInAShapeOfItsOwnCarriedFromTheFrontToTheBack() throws Exception {
+        carry(CameraView.LensFacing.FRONT, CameraView.LensFacing.BACK,
+                CameraView.AspectRatio.RATIO_16_9);
+    }
+
+    /**
      * Records on one camera and switches to the other part way through, where the view says it
      * can carry the recording, and checks the one file it reports: both cameras' stretches in
      * it, the gap at the switch, sound running through it in order, and each stretch shown as
@@ -257,12 +288,28 @@ public final class LensSwitchRecordingDeviceTest {
      * {@code FrontRecordingMirrorDeviceTest} compares a whole recording, less the system bars
      * drawn over the view; a scene that looks the same either way round decides nothing and is
      * logged as undecided.</p>
+     *
+     * <p>On a phone the file also has to cover the time recorded, and keep most of the frames
+     * that time had room for: see {@link #assertKeptThroughout}.</p>
      */
     private void carry(@NonNull CameraView.LensFacing from, @NonNull CameraView.LensFacing to)
             throws Exception {
+        carry(from, to, null);
+    }
+
+    /**
+     * {@link #carry}, in the given shape.
+     *
+     * @param aspectRatio the recording's shape, or null for the view's
+     */
+    private void carry(@NonNull CameraView.LensFacing from, @NonNull CameraView.LensFacing to,
+            @Nullable CameraView.AspectRatio aspectRatio) throws Exception {
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
             Session session = open(scenario);
+            if (aspectRatio != null) {
+                onMain(() -> session.camera.setAspectRatio(aspectRatio));
+            }
             Assume.assumeTrue("this device has no " + to + " camera",
                     onMain(() -> session.camera.hasCamera(to)));
             onMain(() -> session.camera.setLensFacing(from));
@@ -306,14 +353,20 @@ public final class LensSwitchRecordingDeviceTest {
                     fromAt - COMPARE_MARGIN_MILLIS * 1_000);
             String toMirror = mirrorOf(saved, toPreview, uncovered,
                     tracks.end() - COMPARE_MARGIN_MILLIS * 1_000);
-            Log.i(TAG, String.format(Locale.US, "PROOF %s %s>%s frames=%d (%d+%d) gapMs=%d"
-                            + " gapEndMs=%d askedAtMs=%d largestGapMs=%d"
-                            + " switchMs=%d lengthMs=%d audioSamples=%d audioGapMs=%d"
+            double fpsBefore = tracks.framesPerSecond(0, split);
+            double fpsAfter = tracks.framesPerSecond(split, tracks.video.size());
+            Log.i(TAG, String.format(Locale.US, "PROOF %s %s>%s shape=%s frames=%d (%d+%d)"
+                            + " gapMs=%d gapEndMs=%d askedAtMs=%d largestGapMs=%d"
+                            + " switchMs=%d lengthMs=%d recordedMs=%d expectedFrames=%d"
+                            + " fpsBefore=%.1f fpsAfter=%.1f audioSamples=%d audioGapMs=%d"
                             + " audioRegressions=%d audioLengthMs=%d %s=%s %s=%s",
-                    mBackend, from, to, tracks.video.size(), split, after, gapUs / 1000,
+                    mBackend, from, to, aspectRatio != null ? aspectRatio : "view",
+                    tracks.video.size(), split, after, gapUs / 1000,
                     tracks.video.get(split) / 1000, session.switchedAt - session.startedAt,
                     tracks.largestGap() / 1000,
-                    session.switchMillis, tracks.end() / 1000, tracks.audio.size(),
+                    session.switchMillis, tracks.end() / 1000, session.recordedMillis(),
+                    expectedFrames(tracks, split, session), fpsBefore, fpsAfter,
+                    tracks.audio.size(),
                     tracks.largestAudioGap() / 1000, tracks.audioRegressions(),
                     tracks.audioEnd() / 1000, from, fromMirror, to, toMirror));
 
@@ -324,6 +377,7 @@ public final class LensSwitchRecordingDeviceTest {
             // An emulator's microphone has no audio behind it and writes sound at the wrong
             // rate, so the sound is judged on a phone.
             if (!DeviceState.isEmulator()) {
+                assertKeptThroughout(tracks, split, session);
                 assertFalse(mBackend + " recorded no sound", tracks.audio.isEmpty());
                 assertEquals(mBackend + " wrote sound out of order", 0,
                         tracks.audioRegressions());
@@ -439,6 +493,7 @@ public final class LensSwitchRecordingDeviceTest {
     /** Stops the recording and returns the file it reported. */
     @NonNull
     private File stop(@NonNull Session session) throws Exception {
+        session.stoppedAt = SystemClock.elapsedRealtime();
         onMain(session.camera::stopRecording);
         assertTrue(mBackend + " never reported the recording",
                 session.finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
@@ -485,6 +540,38 @@ public final class LensSwitchRecordingDeviceTest {
         assertTrue(mBackend + " ended the recording at " + tracks.end() / 1000 + " ms, short of "
                         + needed + " ms for both cameras' stretches: " + tracks,
                 tracks.end() / 1000 >= needed);
+    }
+
+    /**
+     * Checks that a phone's file covers the time recorded, to within
+     * {@link #MAX_SHORTFALL_MILLIS}, and keeps {@link #MIN_FRAMES_KEPT} of the frames that time
+     * had room for at the rate the first camera recorded at. A file that ends at the switch, or
+     * that the next camera fed only now and then, fails one or the other.
+     *
+     * <p>An emulator is left out, as {@link #assertBothStretches} says: its back camera on the
+     * old API ends a recording seconds early, switch or not.</p>
+     */
+    private void assertKeptThroughout(@NonNull Tracks tracks, int split,
+            @NonNull Session session) {
+        long recorded = session.recordedMillis();
+        assertTrue(mBackend + " recorded " + tracks.end() / 1000 + " ms of the " + recorded
+                        + " ms it ran: " + tracks,
+                tracks.end() / 1000 >= recorded - MAX_SHORTFALL_MILLIS);
+        int expected = expectedFrames(tracks, split, session);
+        assertTrue(mBackend + " kept " + tracks.video.size() + " frames of the " + expected
+                        + " the time recorded had room for: " + tracks,
+                tracks.video.size() >= expected * MIN_FRAMES_KEPT);
+    }
+
+    /**
+     * How many frames the time recorded had room for at the first camera's rate, less the gap at
+     * the switch, which a camera reopening leaves.
+     */
+    private static int expectedFrames(@NonNull Tracks tracks, int split,
+            @NonNull Session session) {
+        double fps = tracks.framesPerSecond(0, split);
+        long streamingUs = session.recordedMillis() * 1_000 - tracks.gapAt(split);
+        return (int) (fps * Math.max(0, streamingUs) / 1_000_000);
     }
 
     /**
@@ -545,6 +632,8 @@ public final class LensSwitchRecordingDeviceTest {
         long switchedAt;
         /** How long the view took to say it was on the lens that switch asked for. */
         long switchMillis;
+        /** When the latest recording was asked to stop, on the same clock. */
+        long stoppedAt;
 
         Session(@NonNull CameraView camera) {
             this.camera = camera;
@@ -556,6 +645,12 @@ public final class LensSwitchRecordingDeviceTest {
             saved.set(null);
             switchedAt = 0;
             switchMillis = 0;
+            stoppedAt = 0;
+        }
+
+        /** How long the latest recording ran, from its file's first write to its stop. */
+        long recordedMillis() {
+            return stoppedAt - startedAt;
         }
 
         /** Listens, and opens the camera if it is not open. */
@@ -685,6 +780,15 @@ public final class LensSwitchRecordingDeviceTest {
         /** The last frame's time. */
         long end() {
             return video.isEmpty() ? 0 : video.get(video.size() - 1);
+        }
+
+        /** The rate of the frames from the first index up to the second, or 0 for too few. */
+        double framesPerSecond(int from, int to) {
+            if (to - from < 2) {
+                return 0;
+            }
+            long span = video.get(to - 1) - video.get(from);
+            return span <= 0 ? 0 : (to - from - 1) * 1_000_000.0 / span;
         }
 
         @NonNull

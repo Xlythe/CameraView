@@ -146,9 +146,45 @@ jobs:
           "${apt[@]}" install -y --no-install-recommends --no-download "${packages[@]}"
           sudo rm -rf "$debs/partial" "$debs/lock"
           sudo chown -R "$(id -u):$(id -g)" "$debs"
+      # The desktop's portrait detectors run models from OpenCV's model zoo, which the library
+      # leaves to the app. The portrait contract runs them: the files at one zoo commit, checked
+      # against their SHA-256 and kept between runs.
+      - name: Restore the portrait models
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/portrait-models
+          key: portrait-models-48b10fa505aeb51fbd127fc60a5c660040e823b7
+      - name: Download the portrait models
+        timeout-minutes: 10
+        run: |
+          zoo=https://media.githubusercontent.com/media/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models
+          dir="$HOME/portrait-models"
+          mkdir -p "$dir"
+          while read -r sha folder file; do
+            if ! echo "$sha  $dir/$file" | sha256sum -c --quiet 2>/dev/null; then
+              curl -fsSL --retry 3 --retry-all-errors -o "$dir/$file" "$zoo/$folder/$file"
+              echo "$sha  $dir/$file" | sha256sum -c --quiet
+            fi
+          done <<'MODELS'
+          8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4 face_detection_yunet face_detection_yunet_2023mar.onnx
+          78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c palm_detection_mediapipe palm_detection_mediapipe_2023feb.onnx
+          db0898ae717b76b075d9bf563af315b29562e11f8df5027a1ef07b02bef6d81c handpose_estimation_mediapipe handpose_estimation_mediapipe_2023feb.onnx
+          552d8a984054e59b5d773d24b9b12022b22046ceb2bbc4c9aaeaceb36a9ddf24 human_segmentation_pphumanseg human_segmentation_pphumanseg_2023mar.onnx
+          MODELS
+      # Tesseract's fast English model, which the desktop tests read text with: Apache 2.0, from
+      # Tesseract's own repository at a fixed commit, and checked against its hash.
+      - name: Fetch Tesseract's English model for the desktop tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/tessdata"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/tessdata/eng.traineddata" \
+            https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/923915d4ced2a7235221788285785a29c4a42d4a/eng.traineddata
+          echo "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2  $RUNNER_TEMP/tessdata/eng.traineddata" |
+            sha256sum -c -
       - name: Verify the multiplatform module
         run: >-
           gradle --no-daemon --stacktrace
+          -Pcameraview.models="$HOME/portrait-models"
+          -Pcameraview.tessdata=${{ runner.temp }}/tessdata
           :camera-compose:lint
           :camera-compose:compileCommonMainKotlinMetadata
           :camera-compose:testAndroidHostTest

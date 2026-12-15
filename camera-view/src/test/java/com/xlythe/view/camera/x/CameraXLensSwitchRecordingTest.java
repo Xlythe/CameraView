@@ -174,6 +174,10 @@ public class CameraXLensSwitchRecordingTest {
                 () -> ReflectionHelpers.getField(module, "mVideoRecording") != null));
         // What the Recorder's Start event leaves behind, which the fake camera never sends.
         ReflectionHelpers.setField(module, "mVideoStarted", true);
+        // The recording binds again, and the view counts a frame as the preview's only once that
+        // binding's camera has begun capturing, which the camera's thread posts to this one.
+        assertTrue("the back camera captures for the recording's binding",
+                FakeCameraXHost.await(module::isPreviewStreaming));
         CameraStateRecorder.showFrame(view);
         assertEquals("the back lens, told once", 1, states.previewStarts());
         CameraCaptureSession backSession = ShadowCallbackCameraCaptureSession.getLastSession();

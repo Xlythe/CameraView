@@ -249,6 +249,22 @@ final class FrameEffect extends CameraEffect {
         return new TargetedEffect(VIDEO_CAPTURE, getExecutor(), processor, getErrorListener());
     }
 
+    /**
+     * Copies the frames this effect gets into {@code copy}, as
+     * {@link FrameRenderThread#addCopy} describes: those of the recording's own stream, started
+     * by {@link #startRecordingStream}, or else those of the stream the effect is bound on.
+     */
+    @MainThread
+    void addCopy(@NonNull FrameRenderThread.FrameCopy copy, boolean fromRecordingStream) {
+        mProcessor.mRenderThread.addCopy(copy, fromRecordingStream ? mRecordingProcessor : null);
+    }
+
+    /** Stops what {@link #addCopy} started, as {@link FrameRenderThread#removeCopy} does. */
+    @MainThread
+    void removeCopy(@NonNull FrameRenderThread.FrameCopy copy) {
+        mProcessor.mRenderThread.removeCopy(copy);
+    }
+
     /** Closes what {@link #startRecordingStream} drew into and lets its stream go. */
     @MainThread
     void stopRecordingStream() {

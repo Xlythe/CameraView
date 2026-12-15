@@ -1,3 +1,49 @@
+public final class com/xlythe/camera/compose/Barcode {
+	public static final field $stable I
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBounds ()Landroidx/compose/ui/geometry/Rect;
+	public final fun getCorners ()Ljava/util/List;
+	public final fun getFormat ()Lcom/xlythe/camera/compose/BarcodeFormat;
+	public final fun getValue ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/BarcodeFormat : java/lang/Enum {
+	public static final field AZTEC Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field CODABAR Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field CODE_128 Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field CODE_39 Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field CODE_93 Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field DATA_MATRIX Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field EAN_13 Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field EAN_8 Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field ITF Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field PDF_417 Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field QR_CODE Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field UPC_A Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field UPC_E Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static fun values ()[Lcom/xlythe/camera/compose/BarcodeFormat;
+}
+
+public final class com/xlythe/camera/compose/BarcodeScanner : java/lang/AutoCloseable {
+	public static final field $stable I
+	public static final field Companion Lcom/xlythe/camera/compose/BarcodeScanner$Companion;
+	public fun <init> ()V
+	public fun <init> (Ljava/util/Set;)V
+	public synthetic fun <init> (Ljava/util/Set;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun close ()V
+	public final fun getFormats ()Ljava/util/Set;
+	public final fun scan (Lcom/xlythe/camera/compose/CameraFrame;)Ljava/util/List;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/BarcodeScanner$Companion {
+	public final fun getAvailability ()Lcom/xlythe/camera/compose/Capability;
+}
+
 public final class com/xlythe/camera/compose/CameraCapabilities {
 	public static final field $stable I
 	public final fun component1 ()Lcom/xlythe/camera/compose/Capability;
@@ -476,6 +522,88 @@ public final class com/xlythe/camera/compose/ControlFailure$Unsupported : com/xl
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class com/xlythe/camera/compose/DetectedFaces {
+	public static final field $stable I
+	public final fun getFaces ()Ljava/util/List;
+	public final fun getTimestampNanos ()J
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/DetectedHands {
+	public static final field $stable I
+	public final fun getHands ()Ljava/util/List;
+	public final fun getTimestampNanos ()J
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/Document {
+	public static final field $stable I
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBounds ()Landroidx/compose/ui/geometry/Rect;
+	public final fun getConfidence ()F
+	public final fun getCorners ()Ljava/util/List;
+	public final fun getShape ()Lcom/xlythe/camera/compose/DocumentShape;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/DocumentFinder : java/lang/AutoCloseable {
+	public static final field $stable I
+	public static final field Companion Lcom/xlythe/camera/compose/DocumentFinder$Companion;
+	public fun <init> ()V
+	public fun close ()V
+	public final fun find (Lcom/xlythe/camera/compose/CameraFrame;)Lcom/xlythe/camera/compose/Document;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/DocumentFinder$Companion {
+	public final fun getAvailability ()Lcom/xlythe/camera/compose/Capability;
+}
+
+public final class com/xlythe/camera/compose/DocumentShape : java/lang/Enum {
+	public static final field CARD Lcom/xlythe/camera/compose/DocumentShape;
+	public static final field PAGE Lcom/xlythe/camera/compose/DocumentShape;
+	public static final field RECEIPT Lcom/xlythe/camera/compose/DocumentShape;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/xlythe/camera/compose/DocumentShape;
+	public static fun values ()[Lcom/xlythe/camera/compose/DocumentShape;
+}
+
+public final class com/xlythe/camera/compose/EditedPictureKt {
+	public static final fun EditedPicture (Lcom/xlythe/camera/compose/Media;Lcom/xlythe/camera/compose/PictureEdits;Landroidx/compose/ui/Modifier;Landroidx/compose/ui/layout/ContentScale;Landroidx/compose/ui/Alignment;Landroidx/compose/runtime/Composer;II)V
+}
+
+public final class com/xlythe/camera/compose/Face {
+	public static final field $stable I
+	public final fun getBounds ()Landroidx/compose/ui/geometry/Rect;
+	public final fun getLandmarks ()Ljava/util/Map;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/FaceDetector : java/lang/AutoCloseable {
+	public static final field $stable I
+	public static final field Companion Lcom/xlythe/camera/compose/FaceDetector$Companion;
+	public fun <init> ()V
+	public fun close ()V
+	public final fun detect (Lcom/xlythe/camera/compose/CameraFrame;)Lcom/xlythe/camera/compose/DetectedFaces;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/FaceDetector$Companion {
+	public final fun getAvailability ()Lcom/xlythe/camera/compose/Capability;
+}
+
+public final class com/xlythe/camera/compose/FaceLandmark : java/lang/Enum {
+	public static final field LEFT_EYE Lcom/xlythe/camera/compose/FaceLandmark;
+	public static final field MOUTH_LEFT Lcom/xlythe/camera/compose/FaceLandmark;
+	public static final field MOUTH_RIGHT Lcom/xlythe/camera/compose/FaceLandmark;
+	public static final field NOSE Lcom/xlythe/camera/compose/FaceLandmark;
+	public static final field RIGHT_EYE Lcom/xlythe/camera/compose/FaceLandmark;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/xlythe/camera/compose/FaceLandmark;
+	public static fun values ()[Lcom/xlythe/camera/compose/FaceLandmark;
+}
+
 public final class com/xlythe/camera/compose/FlashMode : java/lang/Enum {
 	public static final field AUTO Lcom/xlythe/camera/compose/FlashMode;
 	public static final field OFF Lcom/xlythe/camera/compose/FlashMode;
@@ -533,6 +661,64 @@ public final class com/xlythe/camera/compose/GeoLocation {
 	public final fun getTime ()Ljava/lang/Long;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/Hand {
+	public static final field $stable I
+	public final fun getJoints ()Ljava/util/Map;
+	public final fun getSide ()Lcom/xlythe/camera/compose/HandSide;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/HandDetector : java/lang/AutoCloseable {
+	public static final field $stable I
+	public static final field Companion Lcom/xlythe/camera/compose/HandDetector$Companion;
+	public fun <init> ()V
+	public fun <init> (I)V
+	public synthetic fun <init> (IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun close ()V
+	public final fun detect (Lcom/xlythe/camera/compose/CameraFrame;)Lcom/xlythe/camera/compose/DetectedHands;
+	public final fun getMaxHands ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/HandDetector$Companion {
+	public final fun getAvailability ()Lcom/xlythe/camera/compose/Capability;
+}
+
+public final class com/xlythe/camera/compose/HandJoint : java/lang/Enum {
+	public static final field INDEX_END_JOINT Lcom/xlythe/camera/compose/HandJoint;
+	public static final field INDEX_KNUCKLE Lcom/xlythe/camera/compose/HandJoint;
+	public static final field INDEX_MIDDLE_JOINT Lcom/xlythe/camera/compose/HandJoint;
+	public static final field INDEX_TIP Lcom/xlythe/camera/compose/HandJoint;
+	public static final field LITTLE_END_JOINT Lcom/xlythe/camera/compose/HandJoint;
+	public static final field LITTLE_KNUCKLE Lcom/xlythe/camera/compose/HandJoint;
+	public static final field LITTLE_MIDDLE_JOINT Lcom/xlythe/camera/compose/HandJoint;
+	public static final field LITTLE_TIP Lcom/xlythe/camera/compose/HandJoint;
+	public static final field MIDDLE_END_JOINT Lcom/xlythe/camera/compose/HandJoint;
+	public static final field MIDDLE_KNUCKLE Lcom/xlythe/camera/compose/HandJoint;
+	public static final field MIDDLE_MIDDLE_JOINT Lcom/xlythe/camera/compose/HandJoint;
+	public static final field MIDDLE_TIP Lcom/xlythe/camera/compose/HandJoint;
+	public static final field RING_END_JOINT Lcom/xlythe/camera/compose/HandJoint;
+	public static final field RING_KNUCKLE Lcom/xlythe/camera/compose/HandJoint;
+	public static final field RING_MIDDLE_JOINT Lcom/xlythe/camera/compose/HandJoint;
+	public static final field RING_TIP Lcom/xlythe/camera/compose/HandJoint;
+	public static final field THUMB_BASE Lcom/xlythe/camera/compose/HandJoint;
+	public static final field THUMB_JOINT Lcom/xlythe/camera/compose/HandJoint;
+	public static final field THUMB_KNUCKLE Lcom/xlythe/camera/compose/HandJoint;
+	public static final field THUMB_TIP Lcom/xlythe/camera/compose/HandJoint;
+	public static final field WRIST Lcom/xlythe/camera/compose/HandJoint;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/xlythe/camera/compose/HandJoint;
+	public static fun values ()[Lcom/xlythe/camera/compose/HandJoint;
+}
+
+public final class com/xlythe/camera/compose/HandSide : java/lang/Enum {
+	public static final field LEFT Lcom/xlythe/camera/compose/HandSide;
+	public static final field RIGHT Lcom/xlythe/camera/compose/HandSide;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/xlythe/camera/compose/HandSide;
+	public static fun values ()[Lcom/xlythe/camera/compose/HandSide;
 }
 
 public final class com/xlythe/camera/compose/InterruptionReason : java/lang/Enum {
@@ -728,6 +914,11 @@ public final class com/xlythe/camera/compose/MediaSource$Stream : com/xlythe/cam
 	public final fun getChunks ()Lkotlinx/coroutines/flow/Flow;
 }
 
+public final class com/xlythe/camera/compose/MediaViewerKt {
+	public static final fun MediaThumbnail-KVH2U2I (Lcom/xlythe/camera/compose/Media;Landroidx/compose/ui/Modifier;JLandroidx/compose/ui/layout/ContentScale;Landroidx/compose/ui/Alignment;Landroidx/compose/runtime/Composer;II)V
+	public static final fun MediaViewer (Lcom/xlythe/camera/compose/Media;Landroidx/compose/ui/Modifier;Lcom/xlythe/camera/compose/PlaybackState;Landroidx/compose/ui/layout/ContentScale;Landroidx/compose/ui/Alignment;Landroidx/compose/runtime/Composer;II)V
+}
+
 public final class com/xlythe/camera/compose/MimeType {
 	public static final field Companion Lcom/xlythe/camera/compose/MimeType$Companion;
 	public static final synthetic fun box-impl (Ljava/lang/String;)Lcom/xlythe/camera/compose/MimeType;
@@ -748,6 +939,7 @@ public final class com/xlythe/camera/compose/MimeType$Companion {
 	public final fun getHEIC-LXoleAw ()Ljava/lang/String;
 	public final fun getJPEG-LXoleAw ()Ljava/lang/String;
 	public final fun getMP4-LXoleAw ()Ljava/lang/String;
+	public final fun getPNG-LXoleAw ()Ljava/lang/String;
 	public final fun getQUICKTIME-LXoleAw ()Ljava/lang/String;
 }
 
@@ -769,6 +961,72 @@ public final class com/xlythe/camera/compose/PermissionStatus : java/lang/Enum {
 	public static fun values ()[Lcom/xlythe/camera/compose/PermissionStatus;
 }
 
+public final class com/xlythe/camera/compose/PersonMatte {
+	public static final field $stable I
+	public final fun confidenceAt-k-4lQ0M (J)F
+	public final fun get (II)F
+	public final fun getHeight ()I
+	public final fun getTimestampNanos ()J
+	public final fun getWidth ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/PersonSegmenter : java/lang/AutoCloseable {
+	public static final field $stable I
+	public static final field Companion Lcom/xlythe/camera/compose/PersonSegmenter$Companion;
+	public fun <init> ()V
+	public fun close ()V
+	public final fun segment (Lcom/xlythe/camera/compose/CameraFrame;)Lcom/xlythe/camera/compose/PersonMatte;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/PersonSegmenter$Companion {
+	public final fun getAvailability ()Lcom/xlythe/camera/compose/Capability;
+}
+
+public final class com/xlythe/camera/compose/PerspectiveCorners {
+	public static final field $stable I
+	public synthetic fun <init> (JJJJLkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBottomLeft-F1C5BW0 ()J
+	public final fun getBottomRight-F1C5BW0 ()J
+	public final fun getTopLeft-F1C5BW0 ()J
+	public final fun getTopRight-F1C5BW0 ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/PictureEdits {
+	public static final field $stable I
+	public synthetic fun <init> (IZZFLandroidx/compose/ui/geometry/Rect;Lcom/xlythe/camera/compose/PerspectiveCorners;[FLandroidx/compose/ui/graphics/ImageBitmap;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (IZZFLandroidx/compose/ui/geometry/Rect;Lcom/xlythe/camera/compose/PerspectiveCorners;[FLandroidx/compose/ui/graphics/ImageBitmap;ZLkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun copy-vezY2hQ (IZZFLandroidx/compose/ui/geometry/Rect;Lcom/xlythe/camera/compose/PerspectiveCorners;[FLandroidx/compose/ui/graphics/ImageBitmap;Z)Lcom/xlythe/camera/compose/PictureEdits;
+	public static synthetic fun copy-vezY2hQ$default (Lcom/xlythe/camera/compose/PictureEdits;IZZFLandroidx/compose/ui/geometry/Rect;Lcom/xlythe/camera/compose/PerspectiveCorners;[FLandroidx/compose/ui/graphics/ImageBitmap;ZILjava/lang/Object;)Lcom/xlythe/camera/compose/PictureEdits;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getColorMatrix-HGoGJfc ()[F
+	public final fun getCrop ()Landroidx/compose/ui/geometry/Rect;
+	public final fun getFlippedHorizontally ()Z
+	public final fun getFlippedVertically ()Z
+	public final fun getOverlay ()Landroidx/compose/ui/graphics/ImageBitmap;
+	public final fun getOverlayFiltered ()Z
+	public final fun getPerspective ()Lcom/xlythe/camera/compose/PerspectiveCorners;
+	public final fun getRotationDegrees ()I
+	public final fun getStraightenDegrees ()F
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/PictureExportKt {
+	public static final fun rememberPictureExporter (Landroidx/compose/runtime/Composer;I)Lcom/xlythe/camera/compose/PictureExporter;
+}
+
+public final class com/xlythe/camera/compose/PictureExporter {
+	public static final field $stable I
+	public final fun export-0JfaauE (Lcom/xlythe/camera/compose/Media;Lcom/xlythe/camera/compose/PictureEdits;Lcom/xlythe/camera/compose/MediaDestination;Ljava/lang/String;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun export-0JfaauE$default (Lcom/xlythe/camera/compose/PictureExporter;Lcom/xlythe/camera/compose/Media;Lcom/xlythe/camera/compose/PictureEdits;Lcom/xlythe/camera/compose/MediaDestination;Ljava/lang/String;ILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun formats (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
 public final class com/xlythe/camera/compose/PictureOptions {
 	public static final field $stable I
 	public fun <init> ()V
@@ -777,6 +1035,76 @@ public final class com/xlythe/camera/compose/PictureOptions {
 	public final fun getFlash ()Lcom/xlythe/camera/compose/FlashMode;
 	public final fun getLocation ()Lcom/xlythe/camera/compose/CaptureLocation;
 	public final fun getQuality ()Lcom/xlythe/camera/compose/CaptureQuality;
+}
+
+public final class com/xlythe/camera/compose/PlaybackState {
+	public static final field $stable I
+	public fun <init> ()V
+	public fun <init> (ZZF)V
+	public synthetic fun <init> (ZZFILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getDuration-FghU774 ()Lkotlin/time/Duration;
+	public final fun getLooping ()Z
+	public final fun getPosition-UwyO8pc ()J
+	public final fun getStatus ()Lcom/xlythe/camera/compose/PlaybackStatus;
+	public final fun getVolume ()F
+	public final fun isPlaying ()Z
+	public final fun pause ()V
+	public final fun play ()V
+	public final fun seekTo-LRDsOJo (J)V
+	public final fun setLooping (Z)V
+	public final fun setVolume (F)V
+}
+
+public final class com/xlythe/camera/compose/PlaybackStateKt {
+	public static final fun rememberPlaybackState (ZZFLandroidx/compose/runtime/Composer;II)Lcom/xlythe/camera/compose/PlaybackState;
+}
+
+public abstract interface class com/xlythe/camera/compose/PlaybackStatus {
+}
+
+public final class com/xlythe/camera/compose/PlaybackStatus$Ended : com/xlythe/camera/compose/PlaybackStatus {
+	public static final field $stable I
+	public static final field INSTANCE Lcom/xlythe/camera/compose/PlaybackStatus$Ended;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/PlaybackStatus$Failed : com/xlythe/camera/compose/PlaybackStatus {
+	public static final field $stable I
+	public fun <init> (Lcom/xlythe/camera/compose/MediaFailure;)V
+	public final fun component1 ()Lcom/xlythe/camera/compose/MediaFailure;
+	public final fun copy (Lcom/xlythe/camera/compose/MediaFailure;)Lcom/xlythe/camera/compose/PlaybackStatus$Failed;
+	public static synthetic fun copy$default (Lcom/xlythe/camera/compose/PlaybackStatus$Failed;Lcom/xlythe/camera/compose/MediaFailure;ILjava/lang/Object;)Lcom/xlythe/camera/compose/PlaybackStatus$Failed;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getFailure ()Lcom/xlythe/camera/compose/MediaFailure;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/PlaybackStatus$Loading : com/xlythe/camera/compose/PlaybackStatus {
+	public static final field $stable I
+	public static final field INSTANCE Lcom/xlythe/camera/compose/PlaybackStatus$Loading;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/PlaybackStatus$Ready : com/xlythe/camera/compose/PlaybackStatus {
+	public static final field $stable I
+	public static final field INSTANCE Lcom/xlythe/camera/compose/PlaybackStatus$Ready;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/RecognizedText {
+	public static final field $stable I
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getLines ()Ljava/util/List;
+	public final fun getText ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class com/xlythe/camera/compose/Recording {
@@ -848,6 +1176,56 @@ public final class com/xlythe/camera/compose/SupportedRange {
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class com/xlythe/camera/compose/TextLine {
+	public static final field $stable I
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBounds ()Landroidx/compose/ui/geometry/Rect;
+	public final fun getConfidence ()F
+	public final fun getCorners ()Ljava/util/List;
+	public final fun getText ()Ljava/lang/String;
+	public final fun getWords ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/TextRecognizer : java/lang/AutoCloseable {
+	public static final field $stable I
+	public static final field Companion Lcom/xlythe/camera/compose/TextRecognizer$Companion;
+	public fun <init> ()V
+	public fun <init> (Lcom/xlythe/camera/compose/TextScript;)V
+	public synthetic fun <init> (Lcom/xlythe/camera/compose/TextScript;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun close ()V
+	public final fun getScript ()Lcom/xlythe/camera/compose/TextScript;
+	public final fun recognize (Lcom/xlythe/camera/compose/CameraFrame;)Lcom/xlythe/camera/compose/RecognizedText;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/TextRecognizer$Companion {
+	public final fun availability (Lcom/xlythe/camera/compose/TextScript;)Lcom/xlythe/camera/compose/Capability;
+}
+
+public final class com/xlythe/camera/compose/TextScript : java/lang/Enum {
+	public static final field CHINESE Lcom/xlythe/camera/compose/TextScript;
+	public static final field DEVANAGARI Lcom/xlythe/camera/compose/TextScript;
+	public static final field JAPANESE Lcom/xlythe/camera/compose/TextScript;
+	public static final field KOREAN Lcom/xlythe/camera/compose/TextScript;
+	public static final field LATIN Lcom/xlythe/camera/compose/TextScript;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/xlythe/camera/compose/TextScript;
+	public static fun values ()[Lcom/xlythe/camera/compose/TextScript;
+}
+
+public final class com/xlythe/camera/compose/TextWord {
+	public static final field $stable I
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBounds ()Landroidx/compose/ui/geometry/Rect;
+	public final fun getConfidence ()F
+	public final fun getCorners ()Ljava/util/List;
+	public final fun getText ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public abstract interface class com/xlythe/camera/compose/UnavailableReason {
 }
 
@@ -864,6 +1242,14 @@ public final class com/xlythe/camera/compose/UnavailableReason$Interrupted : com
 	public final fun component1 ()Lcom/xlythe/camera/compose/InterruptionReason;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getReason ()Lcom/xlythe/camera/compose/InterruptionReason;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/UnavailableReason$ModelMissing : com/xlythe/camera/compose/UnavailableReason {
+	public static final field $stable I
+	public static final field INSTANCE Lcom/xlythe/camera/compose/UnavailableReason$ModelMissing;
+	public fun equals (Ljava/lang/Object;)Z
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }
