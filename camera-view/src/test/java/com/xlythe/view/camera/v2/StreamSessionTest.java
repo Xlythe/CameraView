@@ -25,6 +25,7 @@ import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
 import com.xlythe.view.camera.shadow.ShadowRefusingCameraDevice;
+import com.xlythe.view.camera.shadow.ShadowUnavailableEgl;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
 import org.junit.After;
@@ -35,6 +36,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowPausedAsyncTask;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.io.File;
 import java.lang.reflect.Field;
@@ -157,23 +159,40 @@ public class StreamSessionTest {
         frames.release();
     }
 
-    /** A stream attached while recording joins the session after it, rather than ending it. */
+    /**
+     * Where GL is known not to run, a recording the camera writes straight into the recorder is
+     * still carried into a session beside a stream attached while recording: the camera goes on
+     * writing it there, with nothing to draw. A recording a renderer draws is carried with its
+     * renderer: Camera2StreamDuringRecordingTest.
+     */
     @Test
-    public void aStreamAttachedWhileRecordingWaitsForTheRecordingToEnd() {
+    @Config(shadows = {ShadowUnavailableEgl.class})
+    public void withoutGlAStreamAttachedWhileRecordingJoinsIt() {
         module.open();
         FakeCamera2.idleMainLooper();
         module.startRecording(video);
         FakeCamera2.idleMainLooper();
         Camera2Module.Session recording = activeSession();
         assertTrue(recording instanceof VideoSession);
+        VideoSession.VideoSurface recorder =
+                ReflectionHelpers.getField(recording, "mVideoSurface");
+        assertEquals("the camera writes it straight into the recorder",
+                VideoSession.RecordingPath.CAMERA, ((VideoSession) recording).getRecordingPath());
 
         module.attachSurface(stream);
         FakeCamera2.idleMainLooper();
-        assertSame("the recording's session was replaced", recording, activeSession());
-
-        module.stopRecording();
         FakeCamera2.idleMainLooper();
-        assertTrue("the stream joins the session after the recording", carriesTheStream());
+
+        Camera2Module.Session carried = activeSession();
+        assertNotSame("the recording is carried into a new session", recording, carried);
+        assertTrue(carried instanceof VideoSession);
+        assertEquals("the camera goes on writing it", VideoSession.RecordingPath.CAMERA,
+                ((VideoSession) carried).getRecordingPath());
+        assertSame("the same recorder", recorder,
+                ReflectionHelpers.getField(carried, "mVideoSurface"));
+        assertTrue("which the camera fills", carried.getSurfaces().contains(recorder.getSurface()));
+        assertTrue("beside the stream", carried.getSurfaces().contains(stream.surface));
+        assertEquals("the recording is under way", 0, videoFailures.get());
     }
 
     /**

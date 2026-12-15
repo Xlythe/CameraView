@@ -20,9 +20,11 @@ import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.graphics.ImageFormat;
 import android.graphics.Matrix;
+import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.SurfaceTexture;
+import android.hardware.display.DisplayManager;
 import android.location.Location;
 import android.media.MediaFormat;
 import android.os.AsyncTask;
@@ -35,6 +37,7 @@ import android.util.Log;
 import android.util.Range;
 import android.util.Rational;
 import android.util.Size;
+import android.view.Display;
 import android.view.Surface;
 import android.view.View;
 
@@ -418,7 +421,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private boolean mVideoStarted;
     /**
      * Whether the active recording was started persistent, so CameraX carries it on while its
-     * VideoCapture is bound to another camera.
+     * VideoCapture is bound again: to another camera, or to this one beside a stream.
      */
     private boolean mPersistent;
     /**
@@ -434,14 +437,51 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @Nullable private CameraView.AspectRatio mRecordingAspectRatio;
     /**
-     * Whether a recording's lens switch is binding the other camera, which is the one bind a
-     * recording lets through.
+     * Whether a bind is being made under a persistent recording, which keeps it going: a lens
+     * switch's, binding the other camera, or one taking in a stream attached during it. These are
+     * the binds a recording lets through.
      */
-    private boolean mSwitchingRecordingLens;
+    private boolean mBindingUnderRecording;
+    /** Whether the bind under the recording takes in streams attached during it. */
+    private boolean mTakingInStreams;
+    /**
+     * Whether the bind under the recording leaves the still out, which the camera holds beside
+     * the streams it takes in only by CameraX sharing a stream.
+     */
+    private boolean mStillGivesWay;
+    /**
+     * The streams attached during the recording that its bind has yet to take in, which it does
+     * once the recording has started. Emptied as each recording starts. Main thread.
+     */
+    private final List<VideoRecorder.SurfaceProvider> mStreamsAwaitingRecording = new ArrayList<>();
     /** Latest CameraX preview transformation metadata. */
     @Nullable private SurfaceRequest.TransformationInfo mTransformationInfo;
     /** The largest still a camera streaming beside another is promised: s1440p. */
     private static final Size CONCURRENT_STILL_SIZE = new Size(1920, 1440);
+
+    /**
+     * The fastest steady frame rate a recording carried beside analysis frames is held at
+     * unshared: the rate the camera's guaranteed stream combinations are given at.
+     */
+    private static final int STEADY_FRAME_RATE_HELD_UNSHARED = 30;
+    /** The area of VGA, the largest size a stream of that size class can be. */
+    private static final long VGA_AREA = 640L * 480L;
+    /**
+     * The Google models CameraX holds a preview, a recording and frames to analyze on without
+     * sharing a stream, by their names in capitals.
+     */
+    @VisibleForTesting
+    static final Set<String> THREE_STREAM_GOOGLE_MODELS = new HashSet<>(Arrays.asList(
+            "PIXEL 6", "PIXEL 6 PRO", "PIXEL 7", "PIXEL 7 PRO", "PIXEL 8", "PIXEL 8 PRO",
+            "PIXEL 9", "PIXEL 9 PRO", "PIXEL 9 PRO XL", "PIXEL 9 PRO FOLD"));
+    /**
+     * The beginnings of the Samsung model names CameraX holds a preview, a recording and frames
+     * to analyze on without sharing a stream: the Galaxy S24 and S25.
+     */
+    @VisibleForTesting
+    static final String[] THREE_STREAM_SAMSUNG_MODELS = {
+            "SM-S921", "SC-51E", "SCG25", "SM-S926", "SM-S928", "SC-52E", "SCG26", "SM-S931",
+            "SM-S936", "SM-S937", "SM-S938", "SCG31", "SCG32", "SC-51F", "SC-52F"};
     /**
      * Whether another CameraView streams a camera beside this one's. CameraX then binds both in
      * one call, each with its preview and one output, at the sizes cameras streaming together
@@ -1911,6 +1951,162 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         }
     }
 
+    /**
+     * Whether a recording on this camera can be carried through a bind made again under it, as a
+     * stream attached during the recording needs: nothing pins the bind, as a camera beside this
+     * one, slow motion, a time-lapse, a photo mode or frames drawn into it do, and it is SDR.
+     */
+    @MainThread
+    private boolean carriesThroughABind() {
+        if (mCameraProvider == null || mActiveCamera == null || mBesideOthers
+                || getSlowMotionFrameRate() > 0 || getTimeLapseSpeed() > 1
+                || isPhotoModeOn() || isDrawingFrames()) return false;
+        try {
+            return DynamicRange.SDR.equals(recordingRange(mActiveCamera.getCameraInfo()));
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    /**
+     * Binds the camera again under the recording, keeping it going, to take in the streams
+     * attached during it, as a lens switch binds the other camera under one. Until the recording
+     * has started, the streams wait for it to; a recording that can't be carried through a bind
+     * leaves them to the bind after it.
+     *
+     * <p>The camera takes them in only where it holds them beside the recording without CameraX
+     * sharing a stream, which it can't start under a recording already running: its bind fails
+     * partway, and the recording gets no more frames. The still gives way to them where that is
+     * what it takes; otherwise they wait for the recording to end. Should the camera refuse the
+     * bind all the same, the recording ends with what it has, and the streams are bound after
+     * it.</p>
+     */
+    @MainThread
+    private void bindStreamsUnderRecording() {
+        if (mStreamsAwaitingRecording.isEmpty() || mVideoRecording == null || !mPersistent
+                || !mVideoStarted || mState == State.STOPPING || !mOpenRequested || mPaused
+                || !isHostActive() || !carriesThroughABind()) return;
+        boolean holds = holdsStreamsUnshared(mActiveCamera.getCameraInfo());
+        mStreamsAwaitingRecording.clear();
+        if (!holds) {
+            Log.i(TAG, "The camera isn't known to hold these streams beside a recording without"
+                    + " CameraX sharing a stream, which it can't start under one, so they wait for"
+                    + " it to end");
+            return;
+        }
+        mBindingUnderRecording = true;
+        mTakingInStreams = true;
+        mStillGivesWay = mImageCapture != null;
+        try {
+            if (!reconcileUseCases(false)) {
+                // The recording ends with what it has, and the streams are bound after it.
+                stopRecordingOnMainThread();
+                return;
+            }
+            mState = State.RECORDING;
+            publishSnapshot();
+        } finally {
+            mBindingUnderRecording = false;
+            mTakingInStreams = false;
+            mStillGivesWay = false;
+        }
+    }
+
+    /**
+     * Whether the camera holds the streams awaiting the recording beside it and the preview
+     * without CameraX sharing a stream between the preview and the recording. CameraX can't be
+     * asked: about a set it holds only shared, it answers for it shared. It holds a preview, a
+     * recording and frames to analyze unshared only where it adds a combination of the three for
+     * the device (see {@link #holdsThreeStreamsUnshared}), so frames to analyze are all that's
+     * taken in, and only as that combination holds them: the recording no larger than the
+     * preview size, the preview at VGA or smaller, the preview not stabilized, at most 30 frames
+     * a second, and no still beside them, which gives way.
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @MainThread
+    private boolean holdsStreamsUnshared(@NonNull CameraInfo cameraInfo) {
+        VideoCapture<Recorder> capture = mVideoCapture;
+        ResolutionInfo recorded = capture == null ? null : capture.getResolutionInfo();
+        if (recorded == null || !holdsThreeStreamsUnshared(
+                Build.MANUFACTURER, Build.BRAND, Build.MODEL)) return false;
+        FrameStream.FrameSurfaceProvider analyzed = mFrameAnalyzer == null
+                && mStreamAnalysis == null ? streamToAnalyze(mSurfaceProviders) : null;
+        if (analyzed == null || mStreamsAwaitingRecording.size() != 1
+                || mStreamsAwaitingRecording.get(0) != analyzed
+                || steadyFrameRate() > STEADY_FRAME_RATE_HELD_UNSHARED) return false;
+        int previews = 0;
+        for (UseCase useCase : mBoundUseCases) {
+            if (useCase instanceof ImageAnalysis) return false;
+            if (useCase instanceof Preview) {
+                if (((Preview) useCase).isPreviewStabilizationEnabled()) return false;
+                previews++;
+            }
+        }
+        Size size = recorded.getResolution();
+        if (previews != 1
+                || (long) size.getWidth() * size.getHeight() > previewSizeArea(getContext())) {
+            return false;
+        }
+        try {
+            StreamConfigurationMap map = CameraInfoAnswers.camera2(cameraInfo)
+                    .getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            Size[] previewSizes = map == null ? null : map.getOutputSizes(SurfaceTexture.class);
+            if (previewSizes == null) return false;
+            for (Size previewSize : previewSizes) {
+                if ((long) previewSize.getWidth() * previewSize.getHeight() <= VGA_AREA) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (RuntimeException | LinkageError unanswered) {
+            return false;
+        }
+    }
+
+    /**
+     * Whether CameraX holds a preview, a recording and frames to analyze on this device without
+     * sharing a stream: on the models it adds three streams for on every camera, a private one
+     * of the preview size, a private one of VGA and a YUV one of any size. The combinations a
+     * camera guarantees hold those three only with a RAW stream as well, and CameraX matches a
+     * combination only with as many streams as it has. The models are CameraX 1.7's, which
+     * CameraXStreamDuringRecordingTest holds these lists to.
+     */
+    @AnyThread
+    static boolean holdsThreeStreamsUnshared(@Nullable String manufacturer,
+            @Nullable String brand, @Nullable String model) {
+        if (model == null) return false;
+        String upper = model.toUpperCase(Locale.ROOT);
+        if (("google".equalsIgnoreCase(manufacturer) || "google".equalsIgnoreCase(brand))
+                && THREE_STREAM_GOOGLE_MODELS.contains(upper)) {
+            return true;
+        }
+        if ("samsung".equalsIgnoreCase(manufacturer) || "samsung".equalsIgnoreCase(brand)) {
+            for (String prefix : THREE_STREAM_SAMSUNG_MODELS) {
+                if (upper.startsWith(prefix)) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * An area no larger than the preview size CameraX's stream combinations are given in, which
+     * it takes from the largest screen, up to 1080p: the smallest screen's, up to 1080p, which a
+     * screen CameraX leaves out can only make smaller.
+     */
+    @SuppressWarnings("deprecation")
+    @AnyThread
+    static long previewSizeArea(@NonNull Context context) {
+        long area = 1920L * 1080L;
+        DisplayManager displays = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
+        if (displays == null) return area;
+        for (Display display : displays.getDisplays()) {
+            Point size = new Point();
+            display.getRealSize(size);
+            if (size.x > 0 && size.y > 0) area = Math.min(area, (long) size.x * size.y);
+        }
+        return area;
+    }
+
     @SuppressLint("MissingPermission")
     private void setLensFacingOnMainThread(int lensFacing) {
         if (!isLensAvailable(lensFacing)) return;
@@ -1918,7 +2114,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 && lensFacing != toCameraX(CameraView.LensFacing.EXTERNAL)
                 && isLensSwitchWhileRecordingSupported()) {
             int old = mLensFacing;
-            mSwitchingRecordingLens = true;
+            mBindingUnderRecording = true;
             try {
                 setRequestedLens(lensFacing);
                 if (!reconcileUseCases(false)) {
@@ -1932,7 +2128,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 mState = State.RECORDING;
                 publishSnapshot();
             } finally {
-                mSwitchingRecordingLens = false;
+                mBindingUnderRecording = false;
             }
             return;
         }
@@ -4615,12 +4811,17 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 pending = pending.withAudioEnabled();
             }
             // For the Recorder just built, which may be in CameraX's own shape rather than the
-            // one asked for.
-            mPersistent = slowMotion == null && isLensSwitchWhileRecordingSupported(
-                    mRecordingQuality, mRecordingAspectRatio);
+            // one asked for. A recording that can't move to the other camera may still be carried
+            // through a bind of this one, for a stream attached during it, on a device that
+            // holds one beside it.
+            mPersistent = slowMotion == null && (isLensSwitchWhileRecordingSupported(
+                    mRecordingQuality, mRecordingAspectRatio)
+                    || (holdsThreeStreamsUnshared(Build.MANUFACTURER, Build.BRAND, Build.MODEL)
+                            && carriesThroughABind()));
             if (mPersistent) pending = persistent(pending);
             mVideoFile = file;
             mVideoStarted = false;
+            mStreamsAwaitingRecording.clear();
             mState = State.RECORDING;
             onRecordingStarting();
             // The Recorder starts on its own executor and says so later on this thread, by which
@@ -4661,6 +4862,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             }
             mState = State.RECORDING;
             publishSnapshot();
+            bindStreamsUnderRecording();
             return;
         }
         if (event instanceof VideoRecordEvent.Status) {
@@ -5209,7 +5411,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mState = State.WAITING_FOR_PROVIDER;
             return false;
         }
-        if (mVideoRecording != null && !mSwitchingRecordingLens) return true;
+        if (mVideoRecording != null && !mBindingUnderRecording) return true;
         // Before anything is let go, so a view that waits keeps streaming what it has.
         if (isHeldByRecordingBeside()) return holdBind(reportFailure);
         mBindHeld = false;
@@ -5321,6 +5523,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 imageCapture = null;
             }
 
+            if (mStillGivesWay && imageCapture != null) {
+                Log.i(TAG, "The camera takes no picture while it streams beside this recording");
+                requested.remove(imageCapture);
+                imageCapture = null;
+            }
             if (mVideoCapture != null) {
                 RecordingFit fit = fitBesideRecording(requested, imageCapture,
                         streamAnalysis == null ? null : streamAnalysis.useCase, imageAnalysis,
@@ -5385,6 +5592,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             try {
                 camera = bindAtomically(selector, requested, effects, colorSpace);
             } catch (IllegalArgumentException | IllegalStateException refused) {
+                if (mTakingInStreams) {
+                    // A bind refused under a persistent recording can leave CameraX feeding it
+                    // nothing more, whatever is bound next, so nothing is bound again under it:
+                    // the caller ends the recording with what it has. The streams were asked
+                    // about first, so this is a camera that answered for a set it then refused.
+                    Log.w(TAG, "The camera would not bind the streams beside the recording",
+                            refused);
+                    return false;
+                }
                 if (mVideoCapture != null && imageAnalysis != null) {
                     // The preflight can pass a set the bind then refuses, and a refused bind loses
                     // the recording, which matters more than the analysis beside it.
@@ -8176,11 +8392,21 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return getRelativeImageOrientation(getDisplayRotation(), getSensorOrientation(), mFrontFacing, false);
     }
 
+    /**
+     * Binds the stream beside whatever is bound. During a recording, the bind is made again
+     * under it, keeping it going, so the stream is fed while it runs; see
+     * {@link #bindStreamsUnderRecording}.
+     */
     @Override protected void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
         if (surfaceProvider == null) return;
         runOnMainThread(() -> {
             if (!mSurfaceProviders.add(surfaceProvider)) return;
-            if (mOpenRequested && !mPaused && mVideoRecording == null
+            if (mVideoRecording != null) {
+                mStreamsAwaitingRecording.add(surfaceProvider);
+                bindStreamsUnderRecording();
+                return;
+            }
+            if (mOpenRequested && !mPaused
                     && mCameraProvider != null && !reconcileUseCases(false)) {
                 mSurfaceProviders.remove(surfaceProvider);
                 reconcileUseCases(false);
@@ -8217,6 +8443,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (surfaceProvider == null) return;
         runOnMainThread(() -> {
             if (!mSurfaceProviders.remove(surfaceProvider)) return;
+            mStreamsAwaitingRecording.remove(surfaceProvider);
             if (!detachStreamAnalysis(surfaceProvider)) return;
             Preview streamPreview = mBoundStreamPreviews.remove(surfaceProvider);
             if (streamPreview != null && mBoundSessionConfig != null) {
