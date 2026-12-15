@@ -63,6 +63,21 @@ public class VideoEditPrimingTest {
     }
 
     @Test
+    public void theSilenceGoesOutOnceHoweverOftenTheEndIsSaid() throws Exception {
+        VideoEditPriming priming = new VideoEditPriming(5_000, true);
+        priming.configure(STEREO_16);
+        priming.flush(AudioProcessor.StreamMetadata.DEFAULT);
+        process(priming, numbered(0, 100));
+
+        short[] first = end(priming);
+        short[] again = end(priming);
+
+        assertEquals(40 * 2, first.length);
+        assertEquals(0, again.length);
+        assertTrue(priming.isEnded());
+    }
+
+    @Test
     public void aFlushStartsTheClipAgain() throws Exception {
         VideoEditPriming priming = new VideoEditPriming(5_000, false);
         priming.configure(STEREO_16);

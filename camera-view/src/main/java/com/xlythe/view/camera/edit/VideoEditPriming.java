@@ -30,6 +30,8 @@ final class VideoEditPriming extends BaseAudioProcessor {
     private long mFramesToDrop;
     /** The frames dropped since the last flush. */
     private long mDropped;
+    /** Whether the silence at the end has been handed on since the last flush. */
+    private boolean mPadded;
 
     /**
      * @param primingUs how long the priming plays, at the clip's speed, in microseconds
@@ -92,9 +94,12 @@ final class VideoEditPriming extends BaseAudioProcessor {
 
     @Override
     protected void onQueueEndOfStream() {
-        if (!mPadsEnd || mDropped == 0) {
+        // media3 ends a processor's stream again each time it looks while the one before it has
+        // ended, and the silence goes out once.
+        if (!mPadsEnd || mDropped == 0 || mPadded) {
             return;
         }
+        mPadded = true;
         // Zero is silence in either encoding. A reused buffer still holds old sound, so every
         // byte is written.
         int bytes = (int) mDropped * inputAudioFormat.bytesPerFrame;
@@ -108,11 +113,13 @@ final class VideoEditPriming extends BaseAudioProcessor {
     @Override
     protected void onFlush(@NonNull StreamMetadata streamMetadata) {
         mDropped = 0;
+        mPadded = false;
     }
 
     @Override
     protected void onReset() {
         mDropped = 0;
+        mPadded = false;
         mFramesToDrop = 0;
     }
 }
