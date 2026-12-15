@@ -36,6 +36,10 @@ jobs:
         uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
         with:
           gradle-version: '9.9.2'
+      - name: Give Gradle longer to retry Maven Central
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}"
+          cat .github/ci-gradle.properties >> "${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
       - name: Verify build, lint, tests, and coverage
         run: >-
           gradle --no-daemon --stacktrace
@@ -94,6 +98,10 @@ jobs:
         uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
         with:
           gradle-version: '9.9.2'
+      - name: Give Gradle longer to retry Maven Central
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}"
+          cat .github/ci-gradle.properties >> "${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
       # The packages are kept per runner image, since each image's release and package versions
       # differ. A new image starts from the last one's packages, so apt fetches only what changed.
       - name: Name the runner image
@@ -241,6 +249,10 @@ jobs:
         uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
         with:
           gradle-version: '9.9.2'
+      - name: Give Gradle longer to retry Maven Central
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}"
+          cat .github/ci-gradle.properties >> "${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
       - name: Build the minified sample with no optional dependencies
         run: >-
           gradle --no-daemon --stacktrace -Pcameraview.sample.optional=none
@@ -322,6 +334,10 @@ jobs:
         uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
         with:
           gradle-version: '9.9.2'
+      - name: Give Gradle longer to retry Maven Central
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}"
+          cat .github/ci-gradle.properties >> "${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
       # The pinned libjxl commit, checked out once and kept: the build checks it is that commit.
       - name: Cache the libjxl checkout
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -408,6 +424,10 @@ jobs:
         uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6.2.0
         with:
           gradle-version: '9.9.2'
+      - name: Give Gradle longer to retry Maven Central
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}"
+          cat .github/ci-gradle.properties >> "${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"
       - name: Enable KVM
         run: |
           if [ -e /dev/kvm ]; then
