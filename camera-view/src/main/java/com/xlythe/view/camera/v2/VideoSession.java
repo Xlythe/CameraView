@@ -594,6 +594,7 @@ class VideoSession extends PictureSession {
         if (mCarried != null) {
             // Its recorder started on the camera before, and records on from this one's frames.
             setRepeating(session, createCaptureRequest(device), recordingCallback(false));
+            getModule().onRecordingRunning(this);
             return;
         }
         mVideoSurface.mAwaitingRecording = true;
@@ -625,6 +626,9 @@ class VideoSession extends PictureSession {
                 if (startsRecorder && mVideoSurface.mAwaitingRecording) {
                     mVideoSurface.mAwaitingRecording = false;
                     mVideoSurface.startRecording();
+                    if (mVideoSurface.isRecording()) {
+                        getModule().onRecordingRunning(VideoSession.this);
+                    }
                 }
                 if (request.getTag() == WITHOUT_STREAM) {
                     releaseStream();

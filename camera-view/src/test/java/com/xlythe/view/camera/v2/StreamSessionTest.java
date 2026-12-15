@@ -25,6 +25,7 @@ import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
 import com.xlythe.view.camera.shadow.ShadowRefusingCameraDevice;
+import com.xlythe.view.camera.shadow.ShadowUnavailableEgl;
 import com.xlythe.view.camera.stream.VideoRecorder;
 
 import org.junit.After;
@@ -157,9 +158,15 @@ public class StreamSessionTest {
         frames.release();
     }
 
-    /** A stream attached while recording joins the session after it, rather than ending it. */
+    /**
+     * Where GL is known not to run, nothing can draw the camera's frames into a recording carried
+     * to another session, so a stream attached while recording joins the session after it, rather
+     * than ending it. Where GL runs, the recording is carried into a session beside the stream:
+     * Camera2StreamDuringRecordingTest.
+     */
     @Test
-    public void aStreamAttachedWhileRecordingWaitsForTheRecordingToEnd() {
+    @Config(shadows = {ShadowUnavailableEgl.class})
+    public void withoutGlAStreamAttachedWhileRecordingWaitsForTheRecordingToEnd() {
         module.open();
         FakeCamera2.idleMainLooper();
         module.startRecording(video);
