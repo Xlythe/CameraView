@@ -206,6 +206,54 @@ public class VideoEditorTest {
     }
 
     @Test
+    public void theRecordingsAreReadOffTheMainThreadBeforeTheExportStarts() throws Exception {
+        File second = folder.newFile("second.mp4");
+        List<Runnable> queued = new ArrayList<>();
+        List<Thread> readers = Collections.synchronizedList(new ArrayList<>());
+        VideoEditor editor = new VideoEditor(RuntimeEnvironment.getApplication(), input, output,
+                new VideoEdits.Builder().addClip(second, 0, VideoEdits.UNSET_TIME_MS)
+                        .setCrossfadeMs(500).build(),
+                exporter, file -> {
+                    readers.add(Thread.currentThread());
+                    return 4_000_000;
+                }, queued::add);
+
+        editor.start();
+        assertTrue("nothing is read on the main thread", readers.isEmpty());
+        assertEquals(0, exporter.startCount);
+
+        Thread worker = new Thread(queued.get(0));
+        worker.start();
+        worker.join();
+        assertEquals(2, readers.size());
+        for (Thread reader : readers) {
+            assertSame(worker, reader);
+        }
+        assertEquals("the export starts on the main thread", 0, exporter.startCount);
+        ShadowLooper.shadowMainLooper().idle();
+        assertEquals(1, exporter.startCount);
+    }
+
+    @Test
+    public void aCancelWhileTheRecordingsAreReadStartsNothing() throws IOException {
+        List<Runnable> queued = new ArrayList<>();
+        VideoEditor editor = new VideoEditor(RuntimeEnvironment.getApplication(), input, output,
+                new VideoEdits.Builder().setTimeRangeMs(1_000, 2_000).build(), exporter,
+                file -> 4_000_000, queued::add);
+        editor.setOnVideoEditedListener(listener);
+
+        editor.start();
+        editor.cancel();
+        queued.get(0).run();
+        ShadowLooper.shadowMainLooper().idle();
+
+        assertEquals(0, exporter.startCount);
+        assertFalse(editor.isRunning());
+        assertTrue(listener.edited.isEmpty());
+        assertEquals(0, listener.failures);
+    }
+
+    @Test
     public void aCrossfadeReadsTheLengthOfAClipThatRunsToItsEnd() throws IOException {
         File second = folder.newFile("second.mp4");
         List<File> read = new ArrayList<>();

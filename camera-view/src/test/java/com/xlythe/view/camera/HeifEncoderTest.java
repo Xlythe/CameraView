@@ -3,6 +3,7 @@ package com.xlythe.view.camera;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -14,12 +15,16 @@ import android.graphics.BitmapRegionDecoder;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.media.Image;
+import android.media.MediaCodecInfo;
+import android.media.MediaFormat;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.MediaCodecInfoBuilder;
+import org.robolectric.shadows.ShadowMediaCodecList;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -58,8 +63,126 @@ public class HeifEncoderTest {
     public void anOddSideIsCutInTwoSoTheTilesAreEven() {
         assertGrid(HeifEncoder.gridFor(301, 200), 152, 200, 2, 1);
         assertGrid(HeifEncoder.gridFor(300, 201), 300, 102, 1, 2);
-        assertGrid(HeifEncoder.gridFor(1, 1), 2, 2, 2, 1);
         assertCovers(HeifEncoder.gridFor(511, 511), 511, 511);
+    }
+
+    /** A grid's tiles are never smaller than Android decodes (#742), reaching past the edge. */
+    @Test
+    public void aGridsTilesAreAtLeastTheSmallestThatDecodes() {
+        assertGrid(HeifEncoder.gridFor(640, 60), 320, 64, 2, 1);
+        assertGrid(HeifEncoder.gridFor(1000, 1), 500, 64, 2, 1);
+        assertGrid(HeifEncoder.gridFor(65, 65), 64, 66, 2, 1);
+        // An odd side too narrow to cut is padded, and the other side is cut instead.
+        assertGrid(HeifEncoder.gridFor(33, 100), 64, 64, 1, 2);
+        assertGrid(HeifEncoder.gridFor(63, 1100), 64, 368, 1, 3);
+        for (int width = 1; width <= 1100; width += width < 140 ? 1 : 37) {
+            for (int height = 1; height <= 1100; height += height < 140 ? 1 : 37) {
+                HeifEncoder.Grid grid = HeifEncoder.gridFor(width, height);
+                if (grid != null && grid.isGrid()) {
+                    String size = width + "x" + height;
+                    assertTrue(size, grid.tileWidth >= HeifEncoder.MIN_GRID_TILE);
+                    assertTrue(size, grid.tileHeight >= HeifEncoder.MIN_GRID_TILE);
+                    assertCovers(grid, width, height);
+                }
+            }
+        }
+    }
+
+    /** A picture no grid can hold, under the smallest tile each way with an odd side, has none. */
+    @Test
+    public void aSmallPictureWithAnOddSideHasNoGrid() {
+        for (int width = 1; width <= HeifEncoder.MIN_GRID_TILE; width++) {
+            for (int height = 1; height <= HeifEncoder.MIN_GRID_TILE; height++) {
+                HeifEncoder.Grid grid = HeifEncoder.gridFor(width, height);
+                if (width % 2 == 0 && height % 2 == 0) {
+                    assertGrid(grid, width, height, 1, 1);
+                } else {
+                    assertNull(width + "x" + height, grid);
+                }
+            }
+        }
+        Bitmap small = Bitmap.createBitmap(33, 40, Bitmap.Config.ARGB_8888);
+        File never = new File("never-written.heic");
+        IOException refused = assertThrows(IOException.class,
+                () -> HeifEncoder.encode(small, 90, false, never));
+        assertTrue(refused.getMessage(), refused.getMessage().contains("33x40"));
+        assertFalse(never.exists());
+    }
+
+    /**
+     * A hardware encoder with a smallest size, as Qualcomm's is, leaves tiles under it to the
+     * software encoder, and still takes the rest.
+     */
+    @Test
+    public void tilesTooSmallForTheHardwareEncoderGoToTheSoftwareOne() {
+        ShadowMediaCodecList.reset();
+        try {
+            ShadowMediaCodecList.addCodec(hevcEncoder("test.hardware.hevc.encoder", true, 96,
+                    8192));
+            ShadowMediaCodecList.addCodec(hevcEncoder("test.software.hevc.encoder", false, 2,
+                    512));
+            String hevc = MediaFormat.MIMETYPE_VIDEO_HEVC;
+            assertEquals("test.hardware.hevc.encoder",
+                    HeifEncoder.findEncoder(hevc, 512, 384).getName());
+            assertEquals("test.software.hevc.encoder",
+                    HeifEncoder.findEncoder(hevc, 90, 128).getName());
+            assertEquals("test.software.hevc.encoder",
+                    HeifEncoder.findEncoder(hevc, 512, 60).getName());
+            // Any size takes the hardware one, as asking whether HEIF is written at all does.
+            assertEquals("test.hardware.hevc.encoder",
+                    HeifEncoder.findEncoder(hevc, 0, 0).getName());
+            assertTrue(HeifEncoder.isSupported(false));
+        } finally {
+            ShadowMediaCodecList.reset();
+        }
+    }
+
+    /** A picture whose tiles no encoder takes is refused, not handed to one that fails. */
+    @Test
+    public void tilesNoEncoderTakesFindNone() {
+        ShadowMediaCodecList.reset();
+        try {
+            ShadowMediaCodecList.addCodec(hevcEncoder("test.hardware.hevc.encoder", true, 96,
+                    8192));
+            assertNull(HeifEncoder.findEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC, 90, 128));
+            assertTrue(HeifEncoder.isSupported(false));
+            Bitmap small = Bitmap.createBitmap(90, 128, Bitmap.Config.ARGB_8888);
+            IOException refused = assertThrows(IOException.class, () -> HeifEncoder.encode(
+                    small, 90, false, new File("never-written.heic")));
+            assertTrue(refused.getMessage(), refused.getMessage().contains("90x128"));
+        } finally {
+            ShadowMediaCodecList.reset();
+        }
+    }
+
+    /**
+     * An HEVC encoder taking flexible YUV, in hardware or not, for sides from smallest to largest,
+     * which Robolectric reads from a format's width and max-width, height and max-height.
+     */
+    private static MediaCodecInfo hevcEncoder(String name, boolean hardware, int smallest,
+            int largest) {
+        MediaFormat format = new MediaFormat();
+        format.setString(MediaFormat.KEY_MIME, MediaFormat.MIMETYPE_VIDEO_HEVC);
+        format.setInteger(MediaFormat.KEY_WIDTH, smallest);
+        format.setInteger(MediaFormat.KEY_MAX_WIDTH, largest);
+        format.setInteger(MediaFormat.KEY_HEIGHT, smallest);
+        format.setInteger(MediaFormat.KEY_MAX_HEIGHT, largest);
+        MediaCodecInfo.CodecProfileLevel level = new MediaCodecInfo.CodecProfileLevel();
+        level.profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain;
+        level.level = MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51;
+        return MediaCodecInfoBuilder.newBuilder()
+                .setName(name)
+                .setIsEncoder(true)
+                .setIsHardwareAccelerated(hardware)
+                .setIsSoftwareOnly(!hardware)
+                .setCapabilities(MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+                        .setMediaFormat(format)
+                        .setIsEncoder(true)
+                        .setProfileLevels(new MediaCodecInfo.CodecProfileLevel[] {level})
+                        .setColorFormats(new int[] {
+                                MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible})
+                        .build())
+                .build();
     }
 
     @Test

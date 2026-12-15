@@ -24,6 +24,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
@@ -85,12 +86,18 @@ class FrameAnalysisDeviceTest {
                     report(
                         "frames", "camera" to facing, "format" to format,
                         "fps" to "%.1f".format(run.fps), "size" to run.size,
+                        "preview" to "${geometry.buffer.width}x${geometry.buffer.height}",
                         "turn" to run.turns, "previewTurn" to geometry.rotationDegrees,
                         "mirrored" to run.mirrored, "previewMirrored" to geometry.mirrored,
                         "cpuMsPerS" to run.cpu, "idleCpuMsPerS" to idleCpu,
                         "analyzerMsAvg" to "%.2f".format(run.analyzerMillis))
                     assertTrue(run.fps >= MIN_FPS, "$facing $format: ${run.fps} fps")
                     assertTrue(run.longest <= 640, "$facing $format: ${run.size}")
+                    // The frames show what the preview does, so they're its shape.
+                    val previewShape = shape(geometry.buffer.width, geometry.buffer.height)
+                    assertTrue(
+                        abs(run.shape / previewShape - 1f) <= 0.02f,
+                        "$facing $format: ${run.size} under ${geometry.buffer}")
                     assertEquals(setOf(geometry.rotationDegrees), run.turns, "$facing $format")
                     assertEquals(setOf(geometry.mirrored), run.mirrored, "$facing $format")
                     assertTrue(run.growing, "$facing $format: timestamps grow")
@@ -153,6 +160,7 @@ class FrameAnalysisDeviceTest {
         val fps: Double,
         val size: String,
         val longest: Int,
+        val shape: Float,
         val turns: Set<Int>,
         val mirrored: Set<Boolean>,
         val growing: Boolean,
@@ -195,6 +203,7 @@ class FrameAnalysisDeviceTest {
             fps = frames * 1000.0 / WINDOW_MILLIS,
             size = "${size.first}x${size.second}",
             longest = maxOf(size.first, size.second),
+            shape = shape(size.first, size.second),
             turns = turns.toSet(),
             mirrored = mirrored.toSet(),
             growing = all.zipWithNext().all { (a, b) -> b > a },
@@ -202,6 +211,10 @@ class FrameAnalysisDeviceTest {
             analyzerMillis = busyNanos.get() / 1e6 / all.size.coerceAtLeast(1),
         )
     }
+
+    /** A size's long side over its short one. */
+    private fun shape(width: Int, height: Int): Float =
+        maxOf(width, height).toFloat() / minOf(width, height).coerceAtLeast(1)
 
     /** Starts analyzing [session]'s frames with [analyzer], off the test thread. */
     private fun launchAnalysis(

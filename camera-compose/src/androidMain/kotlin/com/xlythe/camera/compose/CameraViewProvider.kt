@@ -54,7 +54,7 @@ internal class CameraViewProvider(
     private val preview = ViewPreview(view)
 
     /** [view]'s frames, for analysis. */
-    private val frames = CameraViewFrames(context, view)
+    private val frames = CameraViewFrames(context, view) { view.geometry.value?.buffer }
 
     /**
      * What each camera has said of itself once open, which camera-view can't say of a camera
