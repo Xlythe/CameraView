@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.graphics.Matrix
 import android.hardware.Camera
 import android.hardware.camera2.CameraAccessException
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
@@ -365,6 +366,28 @@ class CameraViewBridgeTest {
     }
 
     @Test
+    fun aCameraThatThrowsAsItOpensFailsAndTheNextStillOpens() =
+        runAndroidComposeUiTest<ComponentActivity> {
+            // A camera plugged in whose camera service throws an error, not an exception, when
+            // asked its frame rates, which only the provider asks, once the camera streams.
+            // camera-view catches runtime exceptions alone, so this one reaches the provider.
+            val characteristics =
+                Mockito.spy(FakeCameras.characteristics(CameraMetadata.LENS_FACING_EXTERNAL, 0))
+            Mockito.doThrow(AssertionError("Unsupported key type"))
+                .`when`(characteristics)
+                .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+            FakeCameras.add(app, EXTERNAL_ID, characteristics)
+            val harness = compose()
+
+            assertEquals(
+                CameraSessionState.Failed(CameraId("EXTERNAL"), CameraFailure.SystemError(0)),
+                harness.openAndSettle("EXTERNAL"))
+            assertNull(harness.session.preview.value, "nothing is shown for a camera that failed")
+            // The provider goes on to the next open.
+            harness.openAndWait("BACK")
+        }
+
+    @Test
     fun closingTheSessionClosesCameraView() = runAndroidComposeUiTest<ComponentActivity> {
         val harness = compose()
         harness.openAndWait("BACK")
@@ -473,6 +496,9 @@ class CameraViewBridgeTest {
     }
 
     private companion object {
+        /** A camera plugged in, beside the back and front ones. */
+        const val EXTERNAL_ID = "2"
+
         /**
          * The viewfinder's size, in pixels: square, a shape no camera streams, so fitting and
          * cropping the frames differ.
