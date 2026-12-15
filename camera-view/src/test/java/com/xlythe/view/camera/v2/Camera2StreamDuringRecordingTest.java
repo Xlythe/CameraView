@@ -21,6 +21,7 @@ import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
 import com.xlythe.view.camera.shadow.ShadowInjectableImageReader;
+import com.xlythe.view.camera.shadow.ShadowUnavailableEgl;
 import com.xlythe.view.camera.v2.VideoSession.RecordingPath;
 
 import org.junit.After;
@@ -44,13 +45,14 @@ import java.util.concurrent.atomic.AtomicInteger;
  * carried on into a session built with the frames beside it, as a lens switch carries one to the
  * other camera, so the frames come while it runs: the same recorder writes the same file, and it
  * is reported once, when it stops. Before #745 the frames waited for the recording to end. A
- * recording the camera writes straight into the recorder goes on being written that way, rather
- * than switched to GL's buffers mid-recording, which a phone's recorder can take without writing
- * any of them into the file.
+ * recording a renderer draws, which every SDR one is where GL runs, goes on being drawn by it. A
+ * recording the camera writes straight into the recorder, as it does where GL does not run, goes
+ * on being written that way, rather than switched to GL's buffers mid-recording, which a phone's
+ * recorder can take without writing any of them into the file.
  *
- * <p>Where GL does not run, a recording the camera writes is carried the same way:
- * StreamSessionTest. What the file holds across the frames joining it is measured on a device,
- * in AnalysisDuringRecordingDeviceTest.</p>
+ * <p>StreamSessionTest carries a stream other than frames the same way. What the file holds
+ * across the frames joining it is measured on a device, in
+ * AnalysisDuringRecordingDeviceTest.</p>
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37}, qualifiers = "w360dp-h800dp-xxxhdpi", shadows = {
@@ -105,12 +107,15 @@ public class Camera2StreamDuringRecordingTest {
     /**
      * Frames asked for once the recorder runs are read from the recording's next session, which
      * the same recorder records on from, and the analyzer is handed them during the recording.
+     * Where GL does not run, the camera writes the recording straight into the recorder, and
+     * goes on doing so beside the frames.
      */
     @Test
+    @Config(shadows = {ShadowUnavailableEgl.class})
     public void framesAskedForDuringARecordingComeWhileItRuns() throws Exception {
         record();
         VideoSession recording = activeVideoSession();
-        assertEquals("the camera writes a back recording straight into the recorder",
+        assertEquals("without GL, the camera writes the recording straight into the recorder",
                 RecordingPath.CAMERA, recording.getRecordingPath());
         Object recorder = recorderOf(recording);
 
@@ -170,15 +175,26 @@ public class Camera2StreamDuringRecordingTest {
         assertOneReport();
     }
 
-    /**
-     * A recording a renderer of its own draws, as a front one mirrored like its preview is, goes
-     * on being drawn by that renderer beside the frames.
-     */
+    /** A back recording, which a renderer of its own draws, goes on being drawn by it. */
+    @Test
+    public void aBackRecordingItsRendererDrawsKeepsItBesideTheFrames() throws Exception {
+        assertKeptByItsRenderer();
+    }
+
+    /** So does a front one, mirrored like its preview is. */
     @Test
     public void aRecordingItsRendererDrawsKeepsItBesideTheFrames() throws Exception {
         cameraView.setLensFacing(CameraView.LensFacing.FRONT);
         CaptureResultsAccess.idleUntil(FakeCamera2::idleMainLooper,
                 () -> cameraView.getLensFacing() == CameraView.LensFacing.FRONT);
+        assertKeptByItsRenderer();
+    }
+
+    /**
+     * Records, asks for frames, and checks the recording goes on being drawn by its renderer, in
+     * a session beside the frames.
+     */
+    private void assertKeptByItsRenderer() throws Exception {
         record();
         VideoSession recording = activeVideoSession();
         assertEquals(RecordingPath.RECORDING_RENDERER, recording.getRecordingPath());
