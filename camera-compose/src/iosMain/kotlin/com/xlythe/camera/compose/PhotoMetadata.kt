@@ -152,15 +152,17 @@ internal fun croppedPicture(file: NSData, frame: Rect): NSData? = reshapedPictur
 
 /**
  * [file], a picture's file, cut to [frame] where there's one, as [croppedPicture] cuts it, then
- * shrunk until its shorter side is [lines] pixels where it's longer, then graded by [look] where
- * there's one: encoded again in its own format with its metadata. [file] itself where none of
- * them changes it, and null where ImageIO or Core Image can't read or write it.
+ * shrunk until its shorter side is [lines] pixels where it's longer, then drawn on by [effects]
+ * where there are some, as it's seen once [orientation] turns it: encoded again in its own format
+ * with its metadata. [file] itself where none of them changes it, and null where ImageIO or Core
+ * Image can't read or write it.
  */
 internal fun reshapedPicture(
     file: NSData,
     frame: Rect?,
     lines: Int?,
-    look: CoreImageLook? = null,
+    effects: CoreImageEffects? = null,
+    orientation: MediaOrientation = MediaOrientation.NORMAL,
 ): NSData? {
     val data = CFBridgingRetain(file) ?: return null
     val out = NSMutableData()
@@ -176,7 +178,7 @@ internal fun reshapedPicture(
                     ?: PixelRect(0, 0, width, height)
                 val shorter = minOf(rect.width, rect.height)
                 val scale = if (lines != null && shorter > lines) lines.toDouble() / shorter else 1.0
-                if (rect.width == width && rect.height == height && scale == 1.0 && look == null) {
+                if (rect.width == width && rect.height == height && scale == 1.0 && effects == null) {
                     return file
                 }
                 val cut = if (rect.width == width && rect.height == height) {
@@ -202,11 +204,11 @@ internal fun reshapedPicture(
                         CGImageRelease(cut)
                     }
                 }
-                val shaped = if (look == null) {
+                val shaped = if (effects == null) {
                     sized
                 } else {
                     try {
-                        look.gradedImage(sized) ?: return null
+                        effects.drawnImage(sized, orientation.rotationDegrees, orientation.isMirrored) ?: return null
                     } finally {
                         CGImageRelease(sized)
                     }

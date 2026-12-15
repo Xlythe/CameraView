@@ -41,6 +41,15 @@ internal interface CameraProvider {
      * look the app last set; a platform that doesn't grade yet ignores it.
      */
     fun setLook(look: Look?) {}
+
+    /**
+     * Draws [overlays] over the frames of the open camera, and of every camera opened after, the
+     * first at the bottom, from the next frame on, or none for an empty list: in the preview and
+     * the captures alike, at the same place in each, never in analysis. Where a camera can't, its
+     * [CameraCapabilities.overlays] says so. Called from the session's loop, with the overlays the
+     * app last set; a platform that doesn't draw them yet ignores them.
+     */
+    fun setOverlays(overlays: List<CameraOverlay>) {}
 }
 
 /** An open that hasn't reported yet. */

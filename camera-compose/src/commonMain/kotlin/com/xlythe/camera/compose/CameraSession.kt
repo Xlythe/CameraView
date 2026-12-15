@@ -157,6 +157,15 @@ public class CameraSession internal constructor(
      */
     public val look: StateFlow<Look?> = mutableLook.asStateFlow()
 
+    /** Written by [setOverlays] only. */
+    private val mutableOverlays = MutableStateFlow<List<CameraOverlay>>(emptyList())
+
+    /**
+     * The overlays the session draws over the preview, the pictures and the recordings, as
+     * [setOverlays] last set them, bottom first. They stay as the session opens other cameras.
+     */
+    public val overlays: StateFlow<List<CameraOverlay>> = mutableOverlays.asStateFlow()
+
     /**
      * Takes the setters one at a time, in the order they're called, so the camera ends on the
      * last value asked for and [controls] says the same. [focusAt] isn't one: a new point
@@ -512,6 +521,22 @@ public class CameraSession internal constructor(
     }
 
     /**
+     * Draws [overlays] over what the camera sees, the first at the bottom, from the next frame on:
+     * in the preview, and at the same place in every picture and recording, so a capture shows
+     * them as the viewfinder did; none takes them off. They're drawn over the look, and stay set
+     * as the session opens other cameras, and [overlays] says which they are. Where the open
+     * camera can't draw them, as [CameraCapabilities.overlays] says, neither its preview nor its
+     * captures show them.
+     *
+     * Analysis reads the camera's own frames, without them. Overlays set during a recording are
+     * drawn into the rest of it.
+     */
+    public fun setOverlays(overlays: List<CameraOverlay>) {
+        mutableOverlays.value = overlays.toList()
+        events.trySend(Event.OverlaysChanged)
+    }
+
+    /**
      * Runs a setter, after the ones called before it, as [control] runs a control. Once it has
      * reached the camera it's let finish, even where its caller is cancelled meanwhile, so
      * [controls] says what the camera was set to.
@@ -683,6 +708,7 @@ public class CameraSession internal constructor(
         when (event) {
             is Event.Open -> start(event.attempt)
             Event.LookChanged -> provider.setLook(mutableLook.value)
+            Event.OverlaysChanged -> provider.setOverlays(mutableOverlays.value)
             is Event.GiveUp -> if (event.attempt === current) {
                 end()
                 mutableState.value = CameraSessionState.Closed
@@ -1123,6 +1149,9 @@ public class CameraSession internal constructor(
 
         /** The app set a new look, which [look] holds. */
         data object LookChanged : Event
+
+        /** The app set new overlays, which [overlays] holds. */
+        data object OverlaysChanged : Event
 
         /** Where [permission] stands changed. */
         class PermissionChanged(val permission: Permission) : Event

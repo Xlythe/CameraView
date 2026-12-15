@@ -80,15 +80,15 @@ internal class IosCameraCapture(
     private val deviceLocation: DeviceLocation = NoDeviceLocation,
 ) : CameraCapture, AutoCloseable {
     /**
-     * The look the preview draws, which every picture and every frame recorded from now on is
-     * graded by, or null for none. Set from any thread.
+     * The look and overlays the preview draws, which every picture and every frame recorded from
+     * now on is drawn on by, or null for none. Set from any thread.
      */
     @Volatile
-    var look: CoreImageLook? = null
+    var effects: CoreImageEffects? = null
 
     /** Takes the pictures, or null without a photo pipeline. */
     private val stills = photos?.let { output ->
-        IosStillCapture(output, { view().orientation }, io) { look }
+        IosStillCapture(output, { view().orientation }, io) { effects }
     }
 
     /** Whether it takes pictures. */
@@ -139,7 +139,7 @@ internal class IosCameraCapture(
         options: RecordingOptions,
     ): PlatformRecording {
         val added = outputs(options.audio) ?: throw CaptureException(CaptureFailure.Unsupported)
-        // The recording's graded frames, while a look grades them.
+        // The recording's drawn frames, while effects draw on them.
         val grades = PixelPool()
         try {
             val audio = if (options.audio) {
@@ -149,20 +149,19 @@ internal class IosCameraCapture(
             }
             val shown = view()
             added.lock(shown.orientation)
+            // The outputs turn the frames upright, so the crop is turned with them.
+            val crop = shown.visibleFrame?.let { uprightRect(it, shown.rotationDegrees, shown.mirrored) }
             val request = MovieRequest(
                 audio = audio,
                 maxDurationNanos = options.maxDuration?.inWholeNanoseconds,
                 maxBytes = options.maxBytes,
-                // The outputs turn the frames upright, so the crop is turned with them.
-                crop = shown.visibleFrame?.let {
-                    uprightRect(it, shown.rotationDegrees, shown.mirrored)
-                },
+                crop = crop,
                 lines = linesOf(options.quality),
                 metadata = CaptureMetadata(placeOf(options.location)),
             )
             val recording = captureFailures {
                 recorder.startRecording(path, request, recordings) {
-                    added.send(GradedSink(it, grades) { look })
+                    added.send(DrawnSink(it, grades, crop) { effects })
                 }
             }
             lock.lock()
@@ -209,21 +208,26 @@ internal class IosCameraCapture(
     }
 
     /**
-     * Hands [sink] each frame graded by the look [look] gives as it comes, so a look set during a
-     * recording grades the rest of it, and the sound as it is. A frame Core Image can't grade,
-     * which a camera whose capabilities say it draws looks doesn't make, goes as it is rather
-     * than leave a gap in the movie.
+     * Hands [sink] each frame drawn on by the effects [effects] gives as it comes, so a look or
+     * overlays set during a recording draw on the rest of it, and the sound as it is. A frame Core
+     * Image can't draw on, which a camera whose capabilities say it draws them doesn't make, goes
+     * as it is rather than leave a gap in the movie.
      */
-    private class GradedSink(
+    private class DrawnSink(
         /** Where the buffers go. */
         private val sink: SampleSink,
-        /** Where the graded frames are drawn. */
+        /** Where the drawn frames are drawn. */
         private val pool: PixelPool,
-        /** The look now, or null for none. */
-        private val look: () -> CoreImageLook?,
+        /**
+         * The part of each upright frame the recording keeps, which the viewfinder shows, in
+         * fractions of it, or null for all of it.
+         */
+        private val visible: Rect?,
+        /** The effects now, or null for none. */
+        private val effects: () -> CoreImageEffects?,
     ) : SampleSink {
         override fun video(buffer: MediaBuffer) {
-            val graded = look()?.let { buffer.graded(it, pool) }
+            val graded = effects()?.let { buffer.drawn(it, visible, pool) }
             if (graded == null) {
                 sink.video(buffer)
                 return

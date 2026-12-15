@@ -64,7 +64,13 @@ class DesktopLookContractTest : LookContract() {
                 override suspend fun previewPixels(): Pixels {
                     val preview = assertIs<DesktopPreview>(cameraSession.preview.value)
                     val frame = assertNotNull(preview.frames.current(), "a frame shown")
-                    return pixelsOf(frame.image)
+                    val stored = pixelsOf(frame.image)
+                    // As the viewfinder draws it: mirrored, where the preview is.
+                    if (!preview.mirrored) return stored
+                    return Pixels(stored.width, stored.height, IntArray(stored.argb.size) {
+                        val y = it / stored.width
+                        stored.argb[y * stored.width + stored.width - 1 - it % stored.width]
+                    })
                 }
 
                 override fun picturePixels(path: String): Pixels =

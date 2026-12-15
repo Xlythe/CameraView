@@ -2,6 +2,8 @@
 
 package com.xlythe.camera.compose
 
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.ImageBitmap
 import com.xlythe.camera.compose.Devices.wide
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.CoroutineScope
@@ -32,9 +34,10 @@ import kotlin.test.assertNull
  */
 class IosLookContractTest : LookContract() {
     @Test
-    fun aLookIsSupportedWhereCoreImageDraws() = withCamera { _, capabilities, _, _ ->
-        val expected = if (CoreImageLook.available) Capability.Supported(Unit) else Capability.Unsupported
+    fun aLookAndOverlaysAreSupportedWhereCoreImageDraws() = withCamera { _, capabilities, _, _ ->
+        val expected = if (CoreImageEffects.available) Capability.Supported(Unit) else Capability.Unsupported
         assertEquals(expected, capabilities.look)
+        assertEquals(expected, capabilities.overlays)
     }
 
     @Test
@@ -44,7 +47,7 @@ class IosLookContractTest : LookContract() {
         session.setLook(look)
         delay(SETTLE_MILLIS)
         // Where Core Image can't draw, the look is drawn nowhere and takes no frames.
-        assertEquals(CoreImageLook.available, output.isAdded, "the frames are taken while a look is drawn")
+        assertEquals(CoreImageEffects.available, output.isAdded, "the frames are taken while a look is drawn")
         session.setLook(null)
         delay(SETTLE_MILLIS)
         assertFalse(output.isAdded, "the frames are let go once the look is")
@@ -54,7 +57,22 @@ class IosLookContractTest : LookContract() {
         delay(SETTLE_MILLIS)
         assertFalse(output.isAdded, "the frames are let go once the camera closes")
         val preview = assertIs<IosCameraPreview?>(session.preview.value)
-        assertNull(preview?.lookFrame(), "the last graded frame is let go")
+        assertNull(preview?.effectsFrame(), "the last graded frame is let go")
+    }
+
+    @Test
+    fun overlaysTakeTheFramesOnlyWhileTheyreSet() = withCamera { session, _, _, output ->
+        val overlay = CameraOverlay(ImageBitmap(4, 4), Rect(0.1f, 0.1f, 0.4f, 0.4f))
+        session.setOverlays(listOf(overlay))
+        delay(SETTLE_MILLIS)
+        assertEquals(CoreImageEffects.available, output.isAdded, "the frames are taken while overlays are drawn")
+        // A look that grades nothing leaves the overlays drawn.
+        session.setLook(Look(intensity = 0f))
+        delay(SETTLE_MILLIS)
+        assertEquals(CoreImageEffects.available, output.isAdded, "the overlays stay drawn without a grade")
+        session.setOverlays(emptyList())
+        delay(SETTLE_MILLIS)
+        assertFalse(output.isAdded, "the frames are let go once nothing is drawn")
     }
 
     override fun withLookCamera(test: suspend LookScene.() -> Unit) {
@@ -68,10 +86,10 @@ class IosLookContractTest : LookContract() {
 
                 override suspend fun previewPixels(): Pixels {
                     val preview = assertIs<IosCameraPreview>(cameraSession.preview.value)
-                    // Without a look, AVFoundation's own layer shows the camera's frames as
-                    // they are.
-                    if (cameraSession.look.value == null) return scene()
-                    val frame = assertNotNull(preview.lookFrame(), "a graded frame shown")
+                    // Without a look or overlays, AVFoundation's own layer shows the camera's
+                    // frames as they are.
+                    if (cameraSession.look.value == null && cameraSession.overlays.value.isEmpty()) return scene()
+                    val frame = assertNotNull(preview.effectsFrame(), "a drawn frame shown")
                     try {
                         return pixelsOf(frame)
                     } finally {

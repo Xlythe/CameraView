@@ -2,6 +2,7 @@
 
 package com.xlythe.camera.compose
 
+import androidx.compose.ui.geometry.Rect
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -92,10 +93,11 @@ internal interface MediaBuffer : AutoCloseable {
     fun copy(first: Int, count: Int, time: Long, timescale: Int, crop: PixelRect? = null): MediaBuffer?
 
     /**
-     * A video frame graded by [look] into a buffer from [pool] of its size, format and timing.
-     * Null for sound, and where Core Image can't grade it.
+     * A video frame, upright, whose [visible] part the viewfinder shows, in fractions of it, or
+     * all of it for null, drawn on by [effects] into a buffer from [pool] of its size, format and
+     * timing. Null for sound, and where Core Image can't draw it.
      */
-    fun graded(look: CoreImageLook, pool: PixelPool): MediaBuffer?
+    fun drawn(effects: CoreImageEffects, visible: Rect?, pool: PixelPool): MediaBuffer?
 }
 
 /** A Core Media sample buffer, held until closed. */
@@ -169,9 +171,9 @@ internal class SampleBuffer private constructor(
         copy.value?.let { adopt(it) }
     }
 
-    override fun graded(look: CoreImageLook, pool: PixelPool): SampleBuffer? = memScoped {
+    override fun drawn(effects: CoreImageEffects, visible: Rect?, pool: PixelPool): SampleBuffer? = memScoped {
         val source = CMSampleBufferGetImageBuffer(ref) ?: return null
-        val pixels = look.gradedPixels(source, pool) ?: return null
+        val pixels = effects.drawnPixels(source, visible, pool) ?: return null
         try {
             val format = alloc<CMFormatDescriptionRefVar>()
             val described =

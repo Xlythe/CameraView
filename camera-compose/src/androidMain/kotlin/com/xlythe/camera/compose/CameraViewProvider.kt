@@ -61,10 +61,14 @@ internal class CameraViewProvider(
     private val frames = CameraViewFrames(context, view) { view.geometry.value?.buffer }
 
     /**
-     * The session's look on [view], for every camera it opens. Whether the camera can draw it is
-     * read again as it starts drawing, since GL that won't start on a device says so only then.
+     * The session's look and overlays on [view], for every camera it opens. Whether the camera can
+     * draw them is read again as it starts drawing, since GL that won't start on a device says so
+     * only then.
      */
-    private val looks = CameraViewLook(view) { current?.let { open -> step(open) { report(open) } } }
+    private val effects = CameraViewEffects(view) { current?.let { open -> step(open) { report(open) } } }
+
+    /** Turns the session's looks into camera-view's for [effects]. */
+    private val looks = CameraViewLook(effects)
 
     /**
      * What each camera has said of itself once open, which camera-view can't say of a camera
@@ -140,9 +144,12 @@ internal class CameraViewProvider(
         current = null
         closeView()
         looks.release()
+        effects.release()
     }
 
     override fun setLook(look: Look?) = looks.set(look)
+
+    override fun setOverlays(overlays: List<CameraOverlay>) = effects.setOverlays(overlays)
 
     override fun permissionStatus(permission: Permission): StateFlow<PermissionStatus> {
         // Read again on every ask, since a permission granted from the system's prompt is told
@@ -365,6 +372,8 @@ internal class CameraViewProvider(
             lensSelection = supportedIf(view.lenses.size > 1),
             // Every backend draws through GL, from API 21 on, unless the device's GL won't start.
             look = supportedIf(view.isFrameEffectSupported),
+            // Drawn by the same renderer as the look.
+            overlays = supportedIf(view.isFrameEffectSupported),
         )
     }
 

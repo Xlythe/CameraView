@@ -16,6 +16,7 @@ import com.xlythe.camera.compose.PreviewGeometry
 import com.xlythe.camera.compose.PreviewTransform
 import com.xlythe.camera.compose.Resolution
 import com.xlythe.camera.compose.media.FrameHub
+import com.xlythe.camera.compose.media.PreparedOverlay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -186,7 +187,7 @@ internal class FrameQueue(
  */
 internal class DesktopPreview(
     /** Whether the frames show mirrored. */
-    private val mirrored: Boolean,
+    val mirrored: Boolean,
     /** The frames. */
     val frames: FrameQueue = FrameQueue(),
 ) : CameraPreview {
@@ -212,6 +213,14 @@ internal class DesktopPreview(
      */
     @Volatile
     var look: Look? = null
+
+    /**
+     * The overlays the stream draws over each frame it shows and hands to [captures], bottom
+     * first, where the viewfinder shows them. Analysis takes the camera's own frames either way.
+     * Set from any thread; the next frame takes them.
+     */
+    @Volatile
+    var overlays: List<PreparedOverlay> = emptyList()
 
     /**
      * The part of the frame the last viewfinder drawn shows, which captures keep to, or null

@@ -28,7 +28,7 @@ import kotlin.concurrent.Volatile
  * geometry is read back from where AVFoundation says the frame's corners land on the layer, so a
  * tap the viewfinder maps to the frame is the point AVFoundation's own mapping gives.
  *
- * While a look is drawn, its [LookPreview]'s layer lies over AVFoundation's, in the same place,
+ * While a look is drawn, its [EffectsPreview]'s layer lies over AVFoundation's, in the same place,
  * showing the frames graded; AVFoundation's layer still maps points and follows the display.
  */
 internal class IosCameraPreview(
@@ -43,18 +43,18 @@ internal class IosCameraPreview(
     private val makeLayer: (mirrored: Boolean, turnsWithDevice: Boolean) -> PreviewLayer,
     /** Runs blocks on the main thread, where the layer lives. */
     private val main: SerialQueue,
-    /** Where the camera's frames come out for a look, or null where it draws none. */
-    lookFrames: LookFrames? = null,
-    /** The interface's orientation, which a look's frames turn with. */
+    /** Where the camera's frames come out for a look or overlays, or null where it draws none. */
+    effectFrames: EffectFrames? = null,
+    /** The interface's orientation, which the effects' frames turn with. */
     orientation: InterfaceOrientation = UiInterfaceOrientation,
 ) : CameraPreview {
-    /** Draws a look over the preview, where the camera gives frames for one. */
-    private val looks = lookFrames?.let {
-        LookPreview(it, facing == CameraFacing.FRONT, orientation, main)
+    /** Draws a look and overlays over the preview, where the camera gives frames for them. */
+    private val effects = effectFrames?.let {
+        EffectsPreview(it, facing == CameraFacing.FRONT, orientation, main) { shownVisibleFrame() }
     }
 
-    /** Whether the look's layer is shown over AVFoundation's. Main thread only. */
-    private var lookShown = false
+    /** Whether the effects' layer is shown over AVFoundation's. Main thread only. */
+    private var effectsShown = false
 
     /** How the frames lie, once a viewfinder has shown the camera. */
     private val mutableGeometry = MutableStateFlow<PreviewGeometry?>(null)
@@ -79,17 +79,26 @@ internal class IosCameraPreview(
         private set
 
     /**
-     * Draws [look] over the preview from the next frame on, or AVFoundation's own preview again
+     * Draws [drawn] over the preview from the next frame on, or AVFoundation's own preview again
      * for null. Any thread.
      */
-    fun setLook(look: CoreImageLook?) {
-        val looks = looks ?: return
-        val on = looks.set(look)
-        main.async { showLook(on) }
+    fun setEffects(drawn: CoreImageEffects?) {
+        val effects = effects ?: return
+        val on = effects.set(drawn)
+        main.async { showEffects(on) }
     }
 
-    /** The graded frame the preview showed last, retained for the caller, or null for none. */
-    internal fun lookFrame() = looks?.shownFrame()
+    /**
+     * The part of the frame the viewfinder shows, in fractions of the frame turned and mirrored as
+     * the preview shows it, or null for all of it. Any thread.
+     */
+    private fun shownVisibleFrame(): Rect? {
+        val view = captureView()
+        return view.visibleFrame?.let { uprightRect(it, view.rotationDegrees, view.mirrored) }
+    }
+
+    /** The drawn frame the preview showed last, retained for the caller, or null for none. */
+    internal fun effectsFrame() = effects?.shownFrame()
 
     /** How the viewfinder shows the camera now, which every capture keeps to. Any thread. */
     fun captureView(): CaptureView {
@@ -180,17 +189,17 @@ internal class IosCameraPreview(
         val layer = layer ?: return
         layer.stopFollowing()
         layer.layer.removeFromSuperlayer()
-        if (lookShown) looks?.layer?.removeFromSuperlayer()
+        if (effectsShown) effects?.layer?.removeFromSuperlayer()
         hosts.firstOrNull()?.let { show(it) }
     }
 
     /** Lets go of the layer, from any thread, as the camera closes. */
     fun release() {
-        looks?.stop()
+        effects?.stop()
         main.async {
             released = true
-            if (lookShown) looks?.layer?.removeFromSuperlayer()
-            lookShown = false
+            if (effectsShown) effects?.layer?.removeFromSuperlayer()
+            effectsShown = false
             layer?.release()
             layer = null
         }
@@ -209,31 +218,31 @@ internal class IosCameraPreview(
             layer = it
         }
         host.view.layer.addSublayer(layer.layer)
-        if (lookShown) looks?.let { host.view.layer.addSublayer(it.layer) }
+        if (effectsShown) effects?.let { host.view.layer.addSublayer(it.layer) }
         layer.follow(host.view, ::turned)
         turned()
         placeLayers(layer, host.transform, host.density)
     }
 
-    /** Shows the look's layer over AVFoundation's where [on] says, or takes it away. */
-    private fun showLook(on: Boolean) {
-        val looks = looks ?: return
-        if (released || on == lookShown) return
-        lookShown = on
+    /** Shows the effects' layer over AVFoundation's where [on] says, or takes it away. */
+    private fun showEffects(on: Boolean) {
+        val effects = effects ?: return
+        if (released || on == effectsShown) return
+        effectsShown = on
         if (!on) {
-            looks.layer.removeFromSuperlayer()
+            effects.layer.removeFromSuperlayer()
             return
         }
         val host = hosts.firstOrNull() ?: return
         val layer = layer ?: return
-        host.view.layer.addSublayer(looks.layer)
+        host.view.layer.addSublayer(effects.layer)
         placeLayers(layer, host.transform, host.density)
     }
 
-    /** Places AVFoundation's layer, and the look's over it while one is shown, as [transform] says. */
+    /** Places AVFoundation's layer, and the effects' over it while they're shown, as [transform] says. */
     private fun placeLayers(layer: PreviewLayer, transform: PreviewTransform?, density: Float) {
         placePreviewLayer(layer.layer, transform, density)
-        if (lookShown) looks?.let { placePreviewLayer(it.layer, transform, density) }
+        if (effectsShown) effects?.let { placePreviewLayer(it.layer, transform, density) }
     }
 
     /** Reads how the frames lie now, after the display turns or the layer is first shown. */

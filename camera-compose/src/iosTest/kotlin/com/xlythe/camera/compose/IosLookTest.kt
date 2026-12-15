@@ -60,11 +60,11 @@ class IosLookTest {
     fun coreImageGradesEachColourAsTheSharedTableDoes() {
         if (!drawsHere("coreImage")) return
         for (look in LOOKS) {
-            val drawn = assertNotNull(CoreImageLook.of(look))
+            val drawn = assertNotNull(CoreImageEffects.of(look))
             val table = assertNotNull(LookTable.of(look))
             SampleBuffer.adopt(syntheticVideoBuffer(SIDE * SIDE, SIDE, 0L, FRAME) { x, y -> spectrum(x, y) }).use { frame ->
                 val source = assertNotNull(CMSampleBufferGetImageBuffer(frame.ref))
-                val graded = assertNotNull(drawn.gradedPixels(source, PixelPool()))
+                val graded = assertNotNull(drawn.drawnPixels(source, null, PixelPool()))
                 try {
                     val pixels = pixelsOf(graded)
                     val out = FloatArray(3)
@@ -91,7 +91,7 @@ class IosLookTest {
     @Test
     fun aShownFrameIsTurnedAndThenMirroredAsThePreviewIs() {
         if (!drawsHere("shown")) return
-        val drawn = assertNotNull(CoreImageLook.of(Look(ColorMatrix().apply { setToScale(0.98f, 0.98f, 0.98f, 1f) })))
+        val drawn = assertNotNull(CoreImageEffects.of(Look(ColorMatrix().apply { setToScale(0.98f, 0.98f, 0.98f, 1f) })))
         // Red, green, blue and white from the top left clockwise, read as corners top left, top
         // right, bottom left and bottom right.
         val expected = mapOf(
@@ -108,7 +108,7 @@ class IosLookTest {
             val source = assertNotNull(CMSampleBufferGetImageBuffer(frame.ref))
             for ((placement, corners) in expected) {
                 val (turn, mirror) = placement
-                val shown = assertNotNull(drawn.gradedShown(source, turn, mirror, PixelPool()))
+                val shown = assertNotNull(drawn.drawnShown(source, turn, mirror, null, PixelPool()))
                 try {
                     val pixels = pixelsOf(shown)
                     val (width, height) = if (turn % 180 == 0) 64 to 48 else 48 to 64
@@ -125,14 +125,14 @@ class IosLookTest {
     @Test
     fun aGradedFrameKeepsItsSizeFormatAndTiming() {
         if (!drawsHere("frame")) return
-        val drawn = assertNotNull(CoreImageLook.of(LOOKS.first()))
+        val drawn = assertNotNull(CoreImageEffects.of(LOOKS.first()))
         val frames = listOf(
             syntheticVideoBuffer(64, 48, 1_234_567_890L, FRAME) { x, y -> spectrum(x, y) },
             synthetic420Buffer(64, 48, 1_234_567_890L, FRAME) { _, _ -> Triple(120, 100, 160) },
         )
         for (made in frames) {
             SampleBuffer.adopt(made).use { frame ->
-                val graded = assertNotNull(frame.graded(drawn, PixelPool()))
+                val graded = assertNotNull(frame.drawn(drawn, null, PixelPool()))
                 graded.use {
                     val source = assertNotNull(CMSampleBufferGetImageBuffer(frame.ref))
                     val pixels = assertNotNull(CMSampleBufferGetImageBuffer(graded.ref))
@@ -157,7 +157,7 @@ class IosLookTest {
             ))
         CGImageRelease(image)
         val look = Look(lut = ColorLut.parseCube("LUT_3D_SIZE 2\n" + "0.2 0.6 0.9\n".repeat(8)))
-        val graded = assertNotNull(reshapedPicture(bytes.toNSData(), null, null, CoreImageLook.of(look)))
+        val graded = assertNotNull(reshapedPicture(bytes.toNSData(), null, null, CoreImageEffects.of(look)))
         val read = readImage(graded.toByteArray())
         assertEquals("public.jpeg", read.type)
         assertEquals(64 to 48, read.width to read.height)
@@ -171,9 +171,9 @@ class IosLookTest {
 
     @Test
     fun aLookThatGradesNothingIsNotDrawn() {
-        assertNull(CoreImageLook.of(null))
-        assertNull(CoreImageLook.of(Look()))
-        assertNull(CoreImageLook.of(Look(ColorMatrix(), intensity = 0f)))
+        assertNull(CoreImageEffects.of(null))
+        assertNull(CoreImageEffects.of(Look()))
+        assertNull(CoreImageEffects.of(Look(ColorMatrix(), intensity = 0f)))
     }
 
     @Test
@@ -230,7 +230,7 @@ class IosLookTest {
  * can't, says so for [test], whose checks of what it draws stop there.
  */
 internal fun drawsHere(test: String): Boolean {
-    if (CoreImageLook.available) return true
+    if (CoreImageEffects.available) return true
     println(
         "look-ios skipped test=$test: no Core Image context in a simulator without a GPU; " +
             "-Pcameraview.ios.simulator=<booted simulator> runs it")

@@ -1,7 +1,13 @@
 package com.xlythe.camera.compose.desktop
 
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
 import com.sun.management.OperatingSystemMXBean
+import com.xlythe.camera.compose.CameraOverlay
 import com.xlythe.camera.compose.ColorLut
 import com.xlythe.camera.compose.FrameFormat
 import com.xlythe.camera.compose.FrameOptions
@@ -10,6 +16,7 @@ import com.xlythe.camera.compose.LookTable
 import com.xlythe.camera.compose.media.DesktopOs
 import com.xlythe.camera.compose.media.FrameGrade
 import com.xlythe.camera.compose.media.MediaRuntime
+import com.xlythe.camera.compose.media.PreparedOverlay
 import com.xlythe.camera.compose.media.graded
 import com.xlythe.camera.compose.media.ptsOf
 import java.lang.management.ManagementFactory
@@ -66,7 +73,7 @@ class DesktopLookTest {
             val sample = assertNotNull(pipeline.appSink("out").pull(5_000_000_000L))
             sample.use {
                 val look = LOOKS.first()
-                val graded = runtime.graded(sample, FrameGrade(LookTable.of(look)!!), 64, 48)
+                val graded = runtime.graded(sample, FrameGrade(LookTable.of(look)!!), emptyList(), 64, 48)
                 graded.use {
                     assertEquals(sample.caps, graded.caps)
                     assertEquals(runtime.ptsOf(sample), runtime.ptsOf(graded))
@@ -111,6 +118,7 @@ class DesktopLookTest {
      * What grading costs at the desktop's usual preview sizes, at 30 fps: the frames that come
      * through with a look and without one, the milliseconds a frame takes to grade, and the cores
      * the process keeps busy. The frames are BGRA from the source, so nothing else converts them.
+     * Then the same with a translucent frame over the whole picture and a sticker over the look.
      * Printed, for the numbers; keeping up is checked. Opt-in, with
      * -Pcameraview.desktop.lookBenchmark, since it measures the machine as much as the code.
      */
@@ -148,8 +156,31 @@ class DesktopLookTest {
                         "gradeMsMax=${"%.2f".format(stats.gradeMaxNanos.get() / 1e6)} " +
                         "coresBusyWithout=${"%.2f".format(plainCores)} coresBusyWith=${"%.2f".format(gradedCores)}")
                 assertTrue(graded >= plain * 9 / 10, "${width}x$height: $graded frames graded, $plain without")
+
+                // A frame over the whole picture, the most an overlay can cover, and a sticker
+                // over the look.
+                camera.preview.overlays = listOf(
+                    CameraOverlay(solid(640, 360, Color(0x80FFFFFF.toInt())), Rect(0f, 0f, 1f, 1f)),
+                    CameraOverlay(solid(256, 128, Color.Magenta), Rect(0.7f, 0.8f, 0.95f, 0.95f), alpha = 0.8f),
+                ).map(::PreparedOverlay)
+                Thread.sleep(SETTLE_MILLIS)
+                stats.gradeMaxNanos.set(0)
+                val (overlaid, overlaidPerFrame, overlaidCores) = window()
+                println(
+                    "overlay-cost platform=desktop os=${runtime.platform.os} arch=${System.getProperty("os.arch")} " +
+                        "cores=$cores size=${width}x$height fpsWithout=${plain / WINDOW_SECONDS} " +
+                        "fpsWith=${"%.1f".format(overlaid.toDouble() / WINDOW_SECONDS)} " +
+                        "drawMsMean=${"%.2f".format(overlaidPerFrame)} " +
+                        "drawMsMax=${"%.2f".format(stats.gradeMaxNanos.get() / 1e6)} " +
+                        "coresBusyWith=${"%.2f".format(overlaidCores)}")
+                assertTrue(overlaid >= plain * 9 / 10, "${width}x$height: $overlaid frames overlaid, $plain without")
             }
         }
+    }
+
+    /** A [width] x [height] picture all [color]. */
+    private fun solid(width: Int, height: Int, color: Color): ImageBitmap = ImageBitmap(width, height).also {
+        Canvas(it).drawRect(0f, 0f, width.toFloat(), height.toFloat(), Paint().apply { this.color = color })
     }
 
     /**

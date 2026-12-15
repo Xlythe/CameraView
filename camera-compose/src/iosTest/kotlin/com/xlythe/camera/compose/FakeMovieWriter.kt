@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose
 
+import androidx.compose.ui.geometry.Rect
 import okio.FileSystem
 import okio.Path.Companion.toPath
 import okio.buffer
@@ -61,8 +62,8 @@ internal class FakeBuffer(
             ptsNanos, durationNanos, if (sampleRate > 0) count else 1, sampleRate,
             crop?.width ?: width, crop?.height ?: height, ledger, firstFrame + first, time, timescale)
 
-    /** The frame as it is, since it has no pixels to grade. */
-    override fun graded(look: CoreImageLook, pool: PixelPool): MediaBuffer? =
+    /** The frame as it is, since it has no pixels to draw on. */
+    override fun drawn(effects: CoreImageEffects, visible: Rect?, pool: PixelPool): MediaBuffer? =
         if (sampleRate > 0) null else retain()
 
     override fun close() {

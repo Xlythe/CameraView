@@ -5,7 +5,6 @@ import android.os.Looper
 import androidx.annotation.AnyThread
 import androidx.annotation.MainThread
 import androidx.annotation.WorkerThread
-import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.gl.LookFilter
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -13,26 +12,21 @@ import com.xlythe.view.camera.gl.ColorLut as GlColorLut
 import com.xlythe.view.camera.gl.Look as GlLook
 
 /**
- * Draws the session's [Look] on [view] through camera-view's own [LookFilter], which grades
- * every frame on its way to the preview, the recording and the pictures on each backend, so a
- * capture looks as the preview does. A look that grades nothing takes the filter off, so the
- * camera's frames go to each as they do without one.
+ * Draws the session's [Look] through [effects], whose renderer grades every frame with
+ * camera-view's own [LookFilter] on its way to the preview, the recording and the pictures on
+ * each backend, so a capture looks as the preview does. A look that grades nothing grades no
+ * frame, so the camera's frames go to each as they do without one.
  *
  * A look is turned into camera-view's on a thread of its own, since reading a table again takes
- * a moment, and put on the view from the main thread. Each look replaces the one before, so a
+ * a moment, and handed over on the main thread. Each look replaces the one before, so a
  * slider's quick changes end on the last.
  */
 internal class CameraViewLook(
-    /** The view the looks are drawn on. */
-    private val view: CameraView,
-    /** Called on the main thread once the view draws a look or stops, as its support may change. */
-    private val onChanged: () -> Unit,
+    /** Draws the looks into the frames. */
+    private val effects: CameraViewEffects,
 ) {
     /** The main thread, where the view is changed. */
     private val main = Handler(Looper.getMainLooper())
-
-    /** The filter on the view while a look grades, which takes each new look between frames. */
-    private val filter = LookFilter()
 
     /** Turns looks into camera-view's, one at a time, in the order set. */
     private val converter: ExecutorService = Executors.newSingleThreadExecutor { task ->
@@ -57,24 +51,16 @@ internal class CameraViewLook(
         }
     }
 
-    /** Stops converting and takes the filter off the view, for good. */
+    /** Stops converting, for good. */
     @MainThread
     fun release() {
         wanted = null
         converter.shutdownNow()
-        view.setFrameRenderer(null)
     }
 
-    /** Puts [look] on the view, or takes the filter off for null. */
+    /** Grades with [look] from the next frame on, or not at all for null. */
     @MainThread
-    private fun draw(look: GlLook?) {
-        filter.setLook(look)
-        val renderer = if (look == null) null else filter
-        if (view.frameRenderer !== renderer) view.setFrameRenderer(renderer)
-        onChanged()
-        // A device whose GL won't start says so only once the filter has tried.
-        main.postDelayed(onChanged, GL_START_MILLIS)
-    }
+    private fun draw(look: GlLook?) = effects.setLook(look)
 
     /** [look] as camera-view's, reading its table again only where it's a new one. */
     @WorkerThread
@@ -85,11 +71,6 @@ internal class CameraViewLook(
         }
         if (lut != null && read != null) converted = lut to read
         return cameraViewLook(look, read)
-    }
-
-    private companion object {
-        /** How long a filter's first frames take to show whether GL runs on the device. */
-        const val GL_START_MILLIS = 1_000L
     }
 }
 

@@ -1,6 +1,11 @@
 package com.xlythe.camera.compose
 
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Paint
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.test.Test
@@ -32,6 +37,8 @@ internal interface LookScene : CaptureScene {
  * sees, a dark room or a moving scene included: one look makes every pixel one colour, one takes
  * all colour out, and one swaps red and blue over set levels, which the captures have to agree
  * with the preview on.
+ * Overlays land at the same place, the same way round and as opaque, in the preview and every
+ * capture.
  * Each checks the preview, then a picture, then a recording, so a platform that can't record
  * still has the first two checked.
  */
@@ -106,12 +113,85 @@ abstract class LookContract {
         }
     }
 
+    /**
+     * Overlays over a grey look land where they're set in the preview and in every capture, the
+     * same way round: a picture whose left half is magenta and right half yellow, so a turn or a
+     * mirror shows, and white at half strength, which has to come out half way to white.
+     */
+    @Test
+    fun overlaysLandAtTheSamePlaceInThePreviewAndEveryCapture() = withLookCamera {
+        assertIs<Capability.Supported<Unit>>(capabilities.overlays)
+        // A grey scene, so whatever isn't grey is an overlay.
+        session.setLook(Look(lut = ColorLut.parseCube(constantCube(MID_GREY))))
+        session.setOverlays(listOf(
+            CameraOverlay(halves(), HALVES),
+            CameraOverlay(white(), TRANSLUCENT, alpha = 0.5f),
+        ))
+        stream(SETTLE_MILLIS)
+
+        for (what in CAPTURES) {
+            val pixels = captureWhole(what, "overlaid")
+            val magenta = pixels.boundsOf(::isMagenta)
+            val yellow = pixels.boundsOf(::isYellow)
+            val translucent = pixels.within(inset(TRANSLUCENT)).mean()
+            report(
+                "overlaid", "of" to what, "size" to "${pixels.width}x${pixels.height}",
+                "magenta" to magenta?.fractions(), "yellow" to yellow?.fractions(),
+                "translucent" to translucent.levels(),
+                "magentaOff" to magenta?.let { offBy(it, LEFT_HALF) },
+                "yellowOff" to yellow?.let { offBy(it, RIGHT_HALF) })
+            assertTrue(magenta != null && offBy(magenta, LEFT_HALF) <= EDGE, "$what: magenta at $LEFT_HALF, not $magenta")
+            assertTrue(yellow != null && offBy(yellow, RIGHT_HALF) <= EDGE, "$what: yellow at $RIGHT_HALF, not $yellow")
+            val tolerance = if (what == "recording") RECORDING_LEVELS.toFloat() else MEAN_LEVELS
+            val off = distance(translucent, HALF_WHITE)
+            assertTrue(off <= tolerance, "$what: half white over grey is ${HALF_WHITE.levels()}, not ${translucent.levels()}")
+        }
+
+        session.setOverlays(emptyList())
+        stream(SETTLE_MILLIS)
+        val cleared = previewPixels()
+        assertTrue(cleared.boundsOf(::isMagenta) == null, "the overlays come off the preview")
+    }
+
+    /**
+     * An opaque overlay covers whatever the camera sees, with no look, in the preview and every
+     * capture: all of it plainly its colours. The preview and pictures keep them to a JPEG's
+     * levels; a recording's go through its platform's YUV matrices, which move colours this
+     * saturated further than [RECORDING_LEVELS], so it's held to being plainly them.
+     */
+    @Test
+    fun anOverlayAloneCoversWhateverTheCameraSees() = withLookCamera {
+        assertIs<Capability.Supported<Unit>>(capabilities.overlays)
+        session.setOverlays(listOf(CameraOverlay(halves(), HALVES)))
+        stream(SETTLE_MILLIS)
+
+        for (what in CAPTURES) {
+            val pixels = captureWhole(what, "alone")
+            val left = pixels.within(inset(LEFT_HALF))
+            val right = pixels.within(inset(RIGHT_HALF))
+            val magenta = left.share(::isMagenta)
+            val yellow = right.share(::isYellow)
+            report(
+                "alone", "of" to what, "left" to left.mean().levels(), "right" to right.mean().levels(),
+                "magentaShare" to magenta, "yellowShare" to yellow)
+            assertTrue(magenta >= 0.99f, "$what: the left is magenta, not ${left.mean().levels()}")
+            assertTrue(yellow >= 0.99f, "$what: the right is yellow, not ${right.mean().levels()}")
+            if (what != "recording") {
+                assertTrue(distance(left.mean(), MAGENTA) <= MEAN_LEVELS, "$what: magenta is ${left.mean().levels()}")
+                assertTrue(distance(right.mean(), YELLOW) <= MEAN_LEVELS, "$what: yellow is ${right.mean().levels()}")
+            }
+        }
+    }
+
     /** The middle of the preview, or of a picture or recording made now, named after [test]. */
-    private suspend fun LookScene.capture(what: String, test: String): Pixels = when (what) {
+    private suspend fun LookScene.capture(what: String, test: String): Pixels = captureWhole(what, test).centre()
+
+    /** All of the preview, or of a picture or recording made now, named after [test]. */
+    private suspend fun LookScene.captureWhole(what: String, test: String): Pixels = when (what) {
         "preview" -> previewPixels()
         "picture" -> picturePixels(takePicture("$test.jpg"))
         else -> recordingPixels(record("$test.video"))
-    }.centre()
+    }
 
     /** Takes a picture into a new file called [name], and returns its path. */
     private suspend fun LookScene.takePicture(name: String): String {
@@ -171,6 +251,108 @@ abstract class LookContract {
             0.25f, 0f, 0f, 0f, 10f,
             0f, 0f, 0f, 1f, 0f,
         ))
+
+        /** Grey half way, which the overlays' test makes the scene. */
+        val MID_GREY = floatArrayOf(0.5f, 0.5f, 0.5f)
+
+        /** Magenta, the overlay's left half. */
+        val MAGENTA = floatArrayOf(1f, 0f, 1f)
+
+        /** Yellow, the overlay's right half. */
+        val YELLOW = floatArrayOf(1f, 1f, 0f)
+
+        /** White at half strength over [MID_GREY]. */
+        val HALF_WHITE = floatArrayOf(0.75f, 0.75f, 0.75f)
+
+        /** Where the magenta and yellow overlay goes: high and left, so a turn or a mirror moves it. */
+        val HALVES = Rect(0.1f, 0.15f, 0.5f, 0.45f)
+
+        /** Where its magenta half lands. */
+        val LEFT_HALF = Rect(0.1f, 0.15f, 0.3f, 0.45f)
+
+        /** Where its yellow half lands. */
+        val RIGHT_HALF = Rect(0.3f, 0.15f, 0.5f, 0.45f)
+
+        /** Where the half-strength white goes. */
+        val TRANSLUCENT = Rect(0.6f, 0.55f, 0.9f, 0.85f)
+
+        /**
+         * How far an overlay's edge may land from where it's set, as a fraction of the picture
+         * across or down: a few pixels of a codec's blur and a scaler's rounding.
+         */
+        const val EDGE = 0.03f
+
+        /** A picture whose left half is magenta and right half yellow. */
+        fun halves(): ImageBitmap = ImageBitmap(64, 32).also { image ->
+            val canvas = Canvas(image)
+            canvas.drawRect(0f, 0f, 32f, 32f, Paint().apply { color = Color.Magenta })
+            canvas.drawRect(32f, 0f, 64f, 32f, Paint().apply { color = Color.Yellow })
+        }
+
+        /** A white picture. */
+        fun white(): ImageBitmap = ImageBitmap(16, 16).also { image ->
+            Canvas(image).drawRect(0f, 0f, 16f, 16f, Paint().apply { color = Color.White })
+        }
+
+        /** Whether a pixel is plainly magenta. */
+        fun isMagenta(pixel: Int): Boolean {
+            val c = channels(pixel)
+            return c[0] > 0.75f && c[1] < 0.3f && c[2] > 0.75f
+        }
+
+        /** Whether a pixel is plainly yellow. */
+        fun isYellow(pixel: Int): Boolean {
+            val c = channels(pixel)
+            return c[0] > 0.75f && c[1] > 0.75f && c[2] < 0.3f
+        }
+
+        /** The middle three fifths of [rect] across and down, away from its edges. */
+        fun inset(rect: Rect): Rect = Rect(
+            rect.left + rect.width / 5, rect.top + rect.height / 5,
+            rect.right - rect.width / 5, rect.bottom - rect.height / 5)
+
+        /** The pixels within [fractions] of the picture across and down. */
+        fun Pixels.within(fractions: Rect): Pixels {
+            val left = (fractions.left * width).roundToInt()
+            val top = (fractions.top * height).roundToInt()
+            val w = ((fractions.right * width).roundToInt() - left).coerceAtLeast(1)
+            val h = ((fractions.bottom * height).roundToInt() - top).coerceAtLeast(1)
+            return Pixels(w, h, IntArray(w * h) { argb[(top + it / w) * width + left + it % w] })
+        }
+
+        /**
+         * The bounds of the pixels [matches] takes, in pixels, or null for none. A pixel with too
+         * few like it around is a codec's speck, and left out.
+         */
+        fun Pixels.boundsOf(matches: (Int) -> Boolean): Rect? {
+            val rows = IntArray(height)
+            val columns = IntArray(width)
+            for (y in 0 until height) for (x in 0 until width) {
+                if (matches(argb[y * width + x])) {
+                    rows[y]++
+                    columns[x]++
+                }
+            }
+            val least = 3
+            val top = rows.indexOfFirst { it >= least }
+            val left = columns.indexOfFirst { it >= least }
+            if (top < 0 || left < 0) return null
+            val bottom = rows.indexOfLast { it >= least } + 1
+            val right = columns.indexOfLast { it >= least } + 1
+            return Rect(left / width.toFloat(), top / height.toFloat(), right / width.toFloat(), bottom / height.toFloat())
+        }
+
+        /** The share of the pixels [matches] takes, from 0 to 1. */
+        fun Pixels.share(matches: (Int) -> Boolean): Float = argb.count(matches) / argb.size.toFloat()
+
+        /** How far apart two rectangles' edges are at most, as a fraction of the picture. */
+        fun offBy(found: Rect, expected: Rect): Float = maxOf(
+            abs(found.left - expected.left), abs(found.top - expected.top),
+            abs(found.right - expected.right), abs(found.bottom - expected.bottom))
+
+        /** A rectangle of fractions, for a log. */
+        fun Rect.fractions(): String =
+            listOf(left, top, right, bottom).joinToString(",") { ((it * 1000).roundToInt() / 1000.0).toString() }
 
         /** A 2x2x2 table that makes every colour [rgb]. */
         fun constantCube(rgb: FloatArray): String = "LUT_3D_SIZE 2\n" + "${rgb[0]} ${rgb[1]} ${rgb[2]}\n".repeat(8)

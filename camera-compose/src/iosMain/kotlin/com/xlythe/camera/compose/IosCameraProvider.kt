@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import platform.AVFoundation.AVErrorMediaServicesWereReset
+import platform.Foundation.NSLock
 
 /**
  * AVFoundation's cameras, behind the shared provider. It lists the cameras AVFoundation discovers,
@@ -66,8 +67,17 @@ internal class IosCameraProvider(
     /** Follows the system's cameras and the app, from [watch] until [unwatch]. */
     private var watching: AutoCloseable? = null
 
-    /** The look every camera draws, or null for none. The queue's. */
-    private var look: CoreImageLook? = null
+    /** Guards [look] and [overlays]. */
+    private val effectsLock = NSLock()
+
+    /** The look every camera draws, or null for none. */
+    private var look: Look? = null
+
+    /** The overlays every camera draws, bottom first. */
+    private var overlays: List<CameraOverlay> = emptyList()
+
+    /** What every camera draws, the look and overlays as Core Image draws them. The queue's. */
+    private var effects: CoreImageEffects? = null
 
     /** The opens whose cameras are configured and not yet released. The queue's. */
     private val live = mutableSetOf<Open>()
@@ -112,13 +122,27 @@ internal class IosCameraProvider(
         return open
     }
 
-    override fun setLook(look: Look?) {
-        // Read into Core Image's table here, off the queue, which opens cameras. None where Core
-        // Image can't draw, whose cameras say they draw no look, so no frames are taken for one.
-        val drawn = if (CoreImageLook.available) CoreImageLook.of(look) else null
-        queue.async {
-            this.look = drawn
-            for (open in live) open.draw(drawn)
+    override fun setLook(look: Look?) = redraw { this.look = look }
+
+    override fun setOverlays(overlays: List<CameraOverlay>) = redraw { this.overlays = overlays }
+
+    /**
+     * Has every camera draw the look and overlays as [change] leaves them. They're read into Core
+     * Image here, off the queue, which opens cameras; none where Core Image can't draw, whose
+     * cameras say they draw neither, so no frames are taken for them. Calls from two threads at
+     * once reach the queue in the order they read the effects.
+     */
+    private fun redraw(change: () -> Unit) {
+        effectsLock.lock()
+        try {
+            change()
+            val drawn = if (CoreImageEffects.available) CoreImageEffects.of(look, overlays) else null
+            queue.async {
+                effects = drawn
+                for (open in live) open.draw(drawn)
+            }
+        } finally {
+            effectsLock.unlock()
         }
     }
 
@@ -261,20 +285,21 @@ internal class IosCameraProvider(
                         .withControlsOf(settings)
                         // Drawn by Core Image from the session's frames, which every camera
                         // gives, wherever there's a GPU for it to draw with.
-                        .copy(
-                            look = if (control.lookFrames != null && CoreImageLook.available) {
+                        .let {
+                            val drawn = if (control.effectFrames != null && CoreImageEffects.available) {
                                 Capability.Supported(Unit)
                             } else {
                                 Capability.Unsupported
-                            },
-                        )
+                            }
+                            it.copy(look = drawn, overlays = drawn)
+                        }
                     val preview = IosCameraPreview(
                         opened.resolution, camera.info.facing, control::previewLayer, main,
-                        control.lookFrames, interfaceOrientation)
+                        control.effectFrames, interfaceOrientation)
                     viewfinderFrames = preview
                     captures = newCapture(control) { preview.captureView() }
                     live += this
-                    draw(look)
+                    draw(effects)
                 }
             }
             if (givenUp) return release()
@@ -355,10 +380,10 @@ internal class IosCameraProvider(
             }
         }
 
-        /** Draws [look] in the preview and every capture from now on, or none for null. On the queue. */
-        fun draw(look: CoreImageLook?) {
-            captures?.look = look
-            viewfinderFrames?.setLook(look)
+        /** Draws [drawn] in the preview and every capture from now on, or none for null. On the queue. */
+        fun draw(drawn: CoreImageEffects?) {
+            captures?.effects = drawn
+            viewfinderFrames?.setEffects(drawn)
         }
 
         /** Stops and lets go of the session, once. On the queue. */
