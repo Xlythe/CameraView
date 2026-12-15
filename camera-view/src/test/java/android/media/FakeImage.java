@@ -178,6 +178,15 @@ public final class FakeImage extends Image {
                 new Plane[] {new FakePlane(ByteBuffer.wrap(pixels), pixelStride, rowStride)});
     }
 
+    /**
+     * An RGBA_8888 frame holding these pixels, rows {@code rowStride} bytes apart, as an
+     * ImageReader holds what GL drew.
+     */
+    public static FakeImage rgbaPixels(int width, int height, int rowStride, byte[] pixels) {
+        return new FakeImage(PixelFormat.RGBA_8888, width, height,
+                new Plane[] {new FakePlane(ByteBuffer.wrap(pixels), 4, rowStride)});
+    }
+
     /** Opaque green, which stands in for row padding that nothing should read as picture. */
     public static final byte[] POISON_RGBA = {0, (byte) 0xFF, 0, (byte) 0xFF};
 
