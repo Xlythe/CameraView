@@ -156,6 +156,13 @@ them, which HEVC on Linux needs. GPL plugins such as x264enc are never picked. A
 an encoder reports the format as unsupported, and names the plugin or package that provides it.
 Pictures are JPEG and PNG, through GStreamer's libjpeg and libpng plugins.
 
+An encoder that fails partway through a recording, as VideoToolbox's can on a single frame
+(#725), is started again once, and the file goes on with a short gap. Before any video is in the
+file, an encoder that fails twice gives way to the next one, in H.264 where the codec asked for
+has none left. After that, only the encoder that started the file goes on: Apple's decoders stop
+where a track switches to another encoder's stream. If it fails again, the recording stops and
+keeps what it has.
+
 What a bundled runtime needs, with sizes measured on GStreamer 1.28.9's own builds:
 
 | OS and architecture | Files | Size |
