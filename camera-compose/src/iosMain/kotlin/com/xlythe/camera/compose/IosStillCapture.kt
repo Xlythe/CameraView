@@ -76,7 +76,8 @@ internal class IosCaptureException(
  * Takes pictures with a camera's photo pipeline [output], turned and mirrored as [orientation]
  * says the preview is at that moment, and writes them through [io]. The pipeline encodes each
  * picture once, in the camera's hardware, and writes the app's metadata into it as it does, so a
- * picture's file is exactly what the camera made.
+ * picture's file is exactly what the camera made, unless it's cut to the viewfinder, shrunk or
+ * graded by a look, each of which encodes it again.
  */
 internal class IosStillCapture(
     /** The camera's photo pipeline. */
@@ -85,6 +86,8 @@ internal class IosStillCapture(
     private val orientation: () -> CaptureOrientation,
     /** Writes the files. */
     private val io: MediaIo = MediaIo(),
+    /** The look the preview draws now, which each picture is graded by, or null for none. */
+    private val look: () -> CoreImageLook? = { null },
 ) {
     /** Whether the camera has a flash, which it then fires as a picture asks. */
     val canFlash: Boolean
@@ -106,6 +109,8 @@ internal class IosStillCapture(
     suspend fun take(request: StillRequest): TakenPicture {
         unsupported(request)?.let { throw IosCaptureException(it) }
         val settings = PhotoSettings(request.codec, request.flash, orientation())
+        // Read as the picture is asked for, so it's graded as the preview was then.
+        val grade = look()
         val result = suspendCancellableCoroutine { continuation ->
             output.capture(settings, { camera -> photoMetadata(camera, request.metadata) }) {
                 if (continuation.isActive) continuation.resume(it)
@@ -115,10 +120,10 @@ internal class IosStillCapture(
             is PhotoResult.Taken -> {
                 // The picture as it's stored, before its orientation turns it, lies as the
                 // sensor's frame does, which the crop is in.
-                val bytes = if (request.crop == null && request.lines == null) {
+                val bytes = if (request.crop == null && request.lines == null && grade == null) {
                     result.bytes
                 } else {
-                    reshapedPicture(result.bytes.toNSData(), request.crop, request.lines)
+                    reshapedPicture(result.bytes.toNSData(), request.crop, request.lines, grade)
                         ?.toByteArray()
                         ?: throw IosCaptureException(IosCaptureFailure.EncodeFailed)
                 }

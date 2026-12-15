@@ -236,6 +236,17 @@ tasks.named('desktopTest') {
     }
 }
 
+// The iOS tests run in a simulator of their own, which has no GPU, so Core Image draws nothing
+// there and the tests of the looks it draws say so and stop. -Pcameraview.ios.simulator=<udid>
+// runs them in that booted simulator instead, whose GPU Core Image draws with.
+tasks.named('iosSimulatorArm64Test') {
+    def simulator = providers.gradleProperty('cameraview.ios.simulator')
+    if (simulator.isPresent()) {
+        device.set(simulator.get())
+        standalone.set(false)
+    }
+}
+
 publishing {
     // The Kotlin plugin makes a publication for each target, and kotlinMultiplatform for the
     // Gradle module that sends a consumer to its platform's. Each takes the same POM, and a javadoc

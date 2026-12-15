@@ -61,6 +61,10 @@ internal class FakeBuffer(
             ptsNanos, durationNanos, if (sampleRate > 0) count else 1, sampleRate,
             crop?.width ?: width, crop?.height ?: height, ledger, firstFrame + first, time, timescale)
 
+    /** The frame as it is, since it has no pixels to grade. */
+    override fun graded(look: CoreImageLook, pool: PixelPool): MediaBuffer? =
+        if (sampleRate > 0) null else retain()
+
     override fun close() {
         if (closed) return
         closed = true

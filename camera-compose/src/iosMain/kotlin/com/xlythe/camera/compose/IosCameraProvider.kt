@@ -66,6 +66,12 @@ internal class IosCameraProvider(
     /** Follows the system's cameras and the app, from [watch] until [unwatch]. */
     private var watching: AutoCloseable? = null
 
+    /** The look every camera draws, or null for none. The queue's. */
+    private var look: CoreImageLook? = null
+
+    /** The opens whose cameras are configured and not yet released. The queue's. */
+    private val live = mutableSetOf<Open>()
+
     init {
         refreshCameras()
     }
@@ -104,6 +110,16 @@ internal class IosCameraProvider(
         val open = Open(callback)
         queue.async { open.step { open.start(camera.id, format) } }
         return open
+    }
+
+    override fun setLook(look: Look?) {
+        // Read into Core Image's table here, off the queue, which opens cameras. None where Core
+        // Image can't draw, whose cameras say they draw no look, so no frames are taken for one.
+        val drawn = if (CoreImageLook.available) CoreImageLook.of(look) else null
+        queue.async {
+            this.look = drawn
+            for (open in live) open.draw(drawn)
+        }
     }
 
     /** Lists the cameras again, leaving out [gone], which the system says has just gone. */
@@ -241,12 +257,24 @@ internal class IosCameraProvider(
                     format = opened
                     val settings = control.settings(camera.mainZoomFactor)
                     cameraControl = IosCameraControl(settings)
-                    capabilities =
-                        capabilitiesOf(configuration, camera.mainZoomFactor).withControlsOf(settings)
+                    capabilities = capabilitiesOf(configuration, camera.mainZoomFactor)
+                        .withControlsOf(settings)
+                        // Drawn by Core Image from the session's frames, which every camera
+                        // gives, wherever there's a GPU for it to draw with.
+                        .copy(
+                            look = if (control.lookFrames != null && CoreImageLook.available) {
+                                Capability.Supported(Unit)
+                            } else {
+                                Capability.Unsupported
+                            },
+                        )
                     val preview = IosCameraPreview(
-                        opened.resolution, camera.info.facing, control::previewLayer, main)
+                        opened.resolution, camera.info.facing, control::previewLayer, main,
+                        control.lookFrames, interfaceOrientation)
                     viewfinderFrames = preview
                     captures = newCapture(control) { preview.captureView() }
+                    live += this
+                    draw(look)
                 }
             }
             if (givenUp) return release()
@@ -327,9 +355,16 @@ internal class IosCameraProvider(
             }
         }
 
+        /** Draws [look] in the preview and every capture from now on, or none for null. On the queue. */
+        fun draw(look: CoreImageLook?) {
+            captures?.look = look
+            viewfinderFrames?.setLook(look)
+        }
+
         /** Stops and lets go of the session, once. On the queue. */
         private fun release() {
             stage = Stage.ENDED
+            live -= this
             // A recording under way ends as a stop ends it, with what it has, before the camera
             // goes.
             captures?.close()
