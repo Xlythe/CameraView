@@ -150,6 +150,54 @@ public final class AspectRatioDeviceTest {
     }
 
     /**
+     * By default, {@link CameraView.AspectRatio#AUTO} with the preview's aspect ratio matched, a
+     * picture and a recording take the view's shape, which is what its preview shows.
+     */
+    @Test
+    public void byDefaultPicturesAndRecordingsTakeTheViewsShape() throws Exception {
+        try (ActivityScenario<CameraTestActivity> scenario =
+                     ActivityScenario.launch(CameraTestActivity.class)) {
+            AtomicReference<Float> viewShape = new AtomicReference<>();
+            scenario.onActivity(activity -> {
+                CameraView camera = activity.getCameraView();
+                camera.setFlash(CameraView.Flash.OFF);
+                camera.setShutterSoundEnabled(false);
+                camera.setImageConfirmationEnabled(false);
+                camera.setVideoConfirmationEnabled(false);
+                if (!camera.isOpen()) {
+                    camera.open();
+                }
+            });
+            assertTrue("the camera did not open on " + backend,
+                    waitFor(scenario, activity -> activity.getCameraView().isOpen()));
+            scenario.onActivity(activity -> {
+                CameraView camera = activity.getCameraView();
+                assertEquals(CameraView.AspectRatio.AUTO, camera.getAspectRatio());
+                viewShape.set(shape(camera.getWidth(), camera.getHeight()));
+            });
+
+            File picture = take(scenario, file(CameraView.AspectRatio.AUTO, "jpg"));
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(picture.getPath(), bounds);
+            Log.i(TAG, String.format(Locale.US, "%s AUTO: view %.3f, picture %dx%d", backend,
+                    viewShape.get(), bounds.outWidth, bounds.outHeight));
+            assertEquals(backend + "'s picture", viewShape.get(),
+                    shape(bounds.outWidth, bounds.outHeight), 0.02f);
+
+            if (!DeviceState.canRecord(backend)) {
+                Log.i(TAG, backend + ": this emulator dies when the old API records");
+                return;
+            }
+            int[] video = videoSize(record(scenario, file(CameraView.AspectRatio.AUTO, "mp4")));
+            Log.i(TAG, String.format(Locale.US, "%s AUTO: view %.3f, recording %dx%d", backend,
+                    viewShape.get(), video[0], video[1]));
+            assertEquals(backend + "'s recording", viewShape.get(), shape(video[0], video[1]),
+                    0.02f);
+        }
+    }
+
+    /**
      * A MAX picture takes the largest size of the ratio asked for, not the largest of any shape:
      * at 16:9 on the API 37 emulator, which lists 1280x720 and 1280x960, CameraX took 1280x960.
      */

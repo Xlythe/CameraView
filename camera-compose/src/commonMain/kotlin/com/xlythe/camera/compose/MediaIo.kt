@@ -373,8 +373,7 @@ internal val MimeType.extension: String
         MimeType.DNG -> "dng"
         MimeType.MP4 -> "mp4"
         MimeType.QUICKTIME -> "mov"
-        // The desktop's lossless pictures, which no shared constant names yet.
-        MimeType("image/png") -> "png"
+        MimeType.PNG -> "png"
         else -> "bin"
     }
 

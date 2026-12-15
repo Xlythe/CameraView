@@ -15,7 +15,11 @@ and what each platform is to support.
 - [The sample](#the-sample)
 - [The Compose API today](#the-compose-api-today)
 - [Media in and out](#media-in-and-out)
+- [Editing pictures](#editing-pictures)
 - [Frames for analysis](#frames-for-analysis)
+- [Barcodes, text and documents](#barcodes-text-and-documents)
+- [Pictures and recordings](#pictures-and-recordings)
+- [Showing what was captured](#showing-what-was-captured)
 - [Capability matrix](#capability-matrix)
 
 
@@ -492,6 +496,42 @@ the common `FolderLibrary`, given the folders and item names by the desktop targ
 platform has its library, a write to `Library` fails with `NotImplemented`.
 
 
+Editing pictures
+----------------
+A picture a capture returned is edited and written again in `commonMain` (#625), with the edits
+camera-view's `PictureEditor` makes on Android:
+
+- **Edits.** `PictureEdits` holds a quarter turn, horizontal and vertical flips, straightening by
+  up to 45 degrees, a crop, a perspective (`PerspectiveCorners`, four corners squared up into the
+  picture), a 4x5 `ColorMatrix` and an overlay drawn over the picture before it's turned. They
+  apply in that order to the upright picture; each is a fraction of the picture, so they mean the
+  same at any resolution.
+- **Preview.** `EditedPicture(media, edits)` shows the edit as it will be written, decoded at the
+  detail its space needs and decoded again only when a crop or a larger space needs more. It's
+  placed by `contentScale` and `alignment`, as `Image` places a picture, and draws nothing else.
+- **Export.** `rememberPictureExporter().export(media, edits, destination)` writes the edit at the
+  picture's full resolution to any `MediaDestination`, and returns the new `Media`. `formats()`
+  says what it writes. A picture too large for the memory there is, or damaged, fails with
+  `IoError`; a format the platform doesn't write or read fails with `NotImplemented`. Cancelling
+  the call writes nothing.
+- **Metadata.** Every EXIF field the original has comes through, its place included, with the
+  picture marked upright and its new size; a thumbnail the original carries is made again from the
+  edit. Turns and flips alone, written in the picture's own format, change only its orientation,
+  so every pixel stays as it was.
+
+Each platform draws the edit and writes it with what it has:
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Draws the edit | camera-view's `PictureEditor` | Compose's canvas, as the preview draws it | Compose's canvas, as the preview draws it |
+| Reads | The system's decoders | ImageIO | Skia: JPEG, PNG, WebP, GIF and BMP |
+| Writes | JPEG, PNG, and HEIF where the device has an encoder | JPEG, PNG, and HEIF where ImageIO lists it | JPEG and PNG |
+| Metadata | camera-view's EXIF code | ImageIO's properties | The original's EXIF block, rewritten |
+
+A HEIF or RAW picture can't be edited on the desktop, which has no decoder for either that every
+machine has; `export` fails with `NotImplemented` and `EditedPicture` shows nothing.
+
+
 Frames for analysis
 -------------------
 `CameraSession.analyzeFrames(options) { frame -> ... }` hands an analyzer the open camera's frames,
@@ -525,6 +565,64 @@ in `commonMain` (#621):
 
 Exposure and ISO per frame aren't given: the desktop's cameras report none, and camera-view's
 analysis frames carry none.
+
+Barcodes, text and documents
+----------------------------
+Detectors an analyzer runs on the frames it's given, in `commonMain` (#622):
+
+```kotlin
+val scanner = remember { BarcodeScanner(setOf(BarcodeFormat.QR_CODE, BarcodeFormat.EAN_13)) }
+DisposableEffect(scanner) { onDispose { scanner.close() } }
+LaunchedEffect(session) {
+    session.analyzeFrames(FrameOptions(maxDimension = 1280)) { frame ->
+        codes = scanner.scan(frame)
+    }
+}
+Viewfinder(session) {
+    for (code in codes) {
+        val corners = code.corners.mapNotNull { toView(it) }
+        // Draw the outline through corners.
+    }
+}
+```
+
+- **What each gives.** `BarcodeScanner.scan` gives each `Barcode`'s format and raw value.
+  `TextRecognizer.recognize` gives `RecognizedText`: its lines, each with its words, text and
+  confidence. `DocumentFinder.find` gives the one `Document` in view, or null: its shape (`PAGE`,
+  `RECEIPT` or `CARD`, by its sides' ratio, as camera-view tells them apart) and confidence. Each
+  has four corners in frame coordinates, clockwise from the one nearest the top left of the upright
+  scene, and their bounds; `toView` puts them on the viewfinder.
+- **The same everywhere.** Every platform reads the frame's brightness turned upright, so each
+  finds the same things however the device is held. A 1D code's corners are measured from its bars
+  in common code, as platforms give anything from the line they read to a loose box. UPC-A is
+  UPC-A's 12 digits where it's asked for, and EAN-13's 13 where only EAN-13 is.
+- **One frame at a time.** Each call blocks the analyzer until it's done; the first also loads the
+  model. A detector reads one frame at a time, and a second call while one runs throws.
+- **Closing.** `close()` from any thread lets the detector go: at once, or as a read under way
+  ends, which is asked to end early where the platform can. Reads after it find nothing.
+- **Whether each can run.** `BarcodeScanner.availability`, `DocumentFinder.availability` and
+  `TextRecognizer.availability(script)` are each a `Capability<Unit>`: `Supported`; `Unsupported`
+  where the device can't, as for a script iOS's Vision doesn't read; or
+  `Unavailable(UnavailableReason.ModelMissing)` where the app hasn't added what the platform needs,
+  as an Android app built without ML Kit's barcode scanning, or without a script's text model,
+  hasn't. A read that can't run throws `IllegalStateException` saying why. Nothing is downloaded:
+  each model is in the app or the OS.
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Barcodes | ML Kit, as camera-view's scanner runs it (optional on the core build) | Vision | [ZXing](https://github.com/zxing/zxing) 3.5, in the library |
+| Text | ML Kit's models for the scripts the app adds | Vision, on the device | Tesseract 5 through bytedeco's JavaCPP, where the app adds it and a model (below) |
+| Documents | camera-view's document finder | Vision's rectangle detection | camera-view's document finder, in common code |
+
+Text on the desktop needs `org.bytedeco:tesseract:5.5.3-1.5.14` with its natives for each OS
+(`tesseract`, `leptonica` and `javacpp` with the `macosx-arm64`, `windows-x86_64` or
+`linux-x86_64` classifier: 6 to 10 MB per OS; bytedeco builds none for Windows on Arm), and a
+model from [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast), such as
+`eng.traineddata` (4 MB) for Latin. The folder holding it is `-Dcom.xlythe.camera.tessdata=<folder>`,
+`TESSDATA_PREFIX`, or the OS's usual one (`/opt/homebrew/share/tessdata`,
+`/usr/share/tesseract-ocr/5/tessdata`, `C:\Program Files\Tesseract-OCR\tessdata`). The desktop
+tests read text when Gradle is given `-Pcameraview.tessdata=<folder>`, and otherwise hold it to
+failing as a missing model does.
 
 Pictures and recordings
 -----------------------
@@ -632,6 +730,46 @@ through each of camera-view's three backends (`CaptureContractDeviceTest`, `-e b
 the old-API backend under Robolectric, as the reference; iOS on synthetic frames and sound through
 AVAssetWriter; and the desktop on GStreamer's test patterns and a test tone. `commonTest` and
 `androidDeviceTest` both compile it, as the device tests don't build `commonTest`.
+
+
+Showing what was captured
+-------------------------
+How an app shows the `Media` a capture returns, in `commonMain` (#626):
+
+- **`MediaViewer(media, modifier, state, contentScale, alignment)`** shows a picture upright, as its
+  `MediaOrientation` says, or plays a video. It's placed as Compose's `Image` places a picture:
+  `ContentScale.Fit` and centred by default, nothing drawn outside the viewer.
+- **`PlaybackState`**, from `rememberPlaybackState(playing, looping, volume)`, plays the video and
+  says where it is: `status` (`Loading`, `Ready`, `Ended`, `Failed(MediaFailure)`), `isPlaying`,
+  `position`, `duration`, `looping` and `volume`, as Compose state; `play`, `pause` and
+  `seekTo(position)`, which may come before the video is open. A video stops on its last frame at
+  its end, and `play` starts it again from the beginning. A picture never plays.
+- **`MediaThumbnail(media, modifier, position, contentScale, alignment)`** shows a picture, or a
+  video's frame at `position`, decoded no larger than covers its space, so a grid of them stays
+  light. `ContentScale.Crop` by default.
+- **No UI of its own.** Neither has a background, controls or text. Taps reach the app, which draws
+  its own controls from `PlaybackState`. A video that can't be read is `Failed(IoError)`; a file
+  that isn't there, or `Media` with no source, `Failed(NotFound)`; a thumbnail that can't be decoded
+  shows nothing. A picture the platform has no decoder for, such as DNG on Android and the desktop,
+  is `Failed(NotImplemented)`.
+- **Lifetime.** A video's player opens when the viewer enters the composition and closes when it
+  leaves or `media` changes; resizing or seeking keeps it. `Media` that isn't a file (memory, a
+  stream, a library item) is copied to a temporary file, deleted when the player closes. Closing
+  `media` stays the app's.
+- **Which frame.** Every platform shows the frame showing at a time: the latest that starts at or
+  before it, by its presentation time, for variable frame rates too.
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Video | camera-view's `VideoView` (`MediaPlayer`, on a `TextureView`) | `AVPlayer`, in an `AVPlayerLayer` | GStreamer's `playbin`, its frames drawn by Skia |
+| Frames | `MediaMetadataRetriever`, at the sample time `MediaExtractor` gives | `AVAssetImageGenerator`, with no tolerance | GStreamer's decoders, prerolled after an accurate seek |
+| Pictures | `BitmapFactory`, sampled down by powers of two; HEIF from API 28 | ImageIO's thumbnails, at the size needed, DNG included | GStreamer's decoders, scaled by Skia; JPEG and PNG, and HEIF where a plugin decodes it |
+| A video's rotation | From its metadata | From its track's transform | `videoflip video-direction=auto` |
+
+The shared corpus in `camera-compose/src/playbackContract` holds two-second clips whose frames
+show their own numbers as a barcode, at 30 frames a second, at a variable rate, and stored
+sideways, and a picture with an Exif orientation. `PlaybackContract` plays them the same way on
+each platform: on the JVM through GStreamer, on the iOS simulator, and on Android devices.
 
 
 Capability matrix

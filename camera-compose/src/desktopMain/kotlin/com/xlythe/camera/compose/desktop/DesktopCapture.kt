@@ -74,10 +74,7 @@ internal class DesktopCameraCapture(
      * The EXIF of the pictures written lately, by their paths, for a photo mode's processing to
      * carry over. Only the last few are kept, which is a mode's burst. Guarded by itself.
      */
-    private val written = object : LinkedHashMap<String, ExifMetadata>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ExifMetadata>) =
-            size > KEPT_EXIF
-    }
+    private val written = LinkedHashMap<String, ExifMetadata>()
 
     /** Reads and writes the pictures the session processes for a photo mode. */
     val processing = DesktopPictureProcessing { path -> synchronized(written) { written[path] } }
@@ -158,7 +155,12 @@ internal class DesktopCameraCapture(
 
     /** Keeps the EXIF written into the picture at [path]. */
     private fun remember(path: String, exif: ExifMetadata) {
-        synchronized(written) { written[path] = exif }
+        synchronized(written) {
+            written.remove(path)
+            written[path] = exif
+            // In the order written, so the first is the oldest.
+            if (written.size > KEPT_EXIF) written.remove(written.keys.first())
+        }
     }
 
     /** A picture's request: the preview's shape, upright as it shows it, as [options] ask. */
