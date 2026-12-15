@@ -234,6 +234,9 @@ private class AvfCaptureControl(
     override val frameOutput: FrameOutput
         get() = video
 
+    override val effectFrames: EffectFrames
+        get() = video
+
     override fun configure(): Configuration = memScoped {
         val error = alloc<ObjCObjectVar<NSError?>>()
         val input = AVCaptureDeviceInput.deviceInputWithDevice(device, error.ptr)

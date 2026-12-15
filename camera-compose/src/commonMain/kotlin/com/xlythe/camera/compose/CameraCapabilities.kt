@@ -43,6 +43,16 @@ public data class CameraCapabilities internal constructor(
     public val torch: Capability<Unit> = Capability.NotImplemented,
     /** Holding to one of the camera's [CameraInfo.lenses], as [CameraSession.setLens] does. */
     public val lensSelection: Capability<Unit> = Capability.NotImplemented,
+    /**
+     * Grading the preview and the captures with a [Look], as [CameraSession.setLook] asks. Where
+     * it's anything but supported, the camera's own colours show and are captured.
+     */
+    public val look: Capability<Unit> = Capability.NotImplemented,
+    /**
+     * Drawing [CameraOverlay]s over the preview and into the captures, as
+     * [CameraSession.setOverlays] asks. Where it's anything but supported, neither shows them.
+     */
+    public val overlays: Capability<Unit> = Capability.NotImplemented,
 )
 
 /**
@@ -98,6 +108,12 @@ public sealed interface UnavailableReason {
      * camera. Another combination may allow it.
      */
     public data object Combination : UnavailableReason
+
+    /**
+     * A detector's model, or a runtime that runs it on this machine, isn't in the app. The
+     * detector's own documentation names what the app adds on each platform.
+     */
+    public data object ModelMissing : UnavailableReason
 }
 
 /** A range of values a setting takes. */
@@ -131,4 +147,17 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         exposureLock = exposureLock.unavailableFor(reason),
         torch = torch.unavailableFor(reason),
         lensSelection = lensSelection.unavailableFor(reason),
+        look = look.unavailableFor(reason),
+        overlays = overlays.unavailableFor(reason),
     )
+
+/**
+ * Why [what], a detector, can't read where [availability] isn't [Capability.Supported]: the
+ * message of the [IllegalStateException] its read throws.
+ */
+internal fun cantRunMessage(what: String, availability: Capability<*>): String =
+    when (availability) {
+        Capability.Unsupported -> "$what can't run on this device"
+        Capability.NotImplemented -> "$what isn't implemented on this platform yet"
+        else -> "$what can't run here: its model is missing"
+    }

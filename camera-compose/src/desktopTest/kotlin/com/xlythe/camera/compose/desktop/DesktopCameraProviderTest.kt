@@ -128,6 +128,8 @@ class DesktopCameraProviderTest {
                 audio = Capability.NotImplemented,
                 zoomRatio = Capability.NotImplemented,
                 exposureCompensation = Capability.NotImplemented,
+                look = Capability.Supported(Unit),
+                overlays = Capability.Supported(Unit),
             ),
             opened.capabilities)
         val start = streams.started.single()

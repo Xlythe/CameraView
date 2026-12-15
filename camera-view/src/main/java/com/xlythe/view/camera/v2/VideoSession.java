@@ -194,7 +194,9 @@ class VideoSession extends PictureSession {
         mStreamSurface = stream == null
                 ? null : new StreamSession.StreamSurface(camera2Module, stream, getPreviewSurface());
         mFeedsStream = stream != null;
-        if (carried.mOwnRenderer) {
+        if (carried.mRenderer == null) {
+            mPath = RecordingPath.CAMERA;
+        } else if (carried.mOwnRenderer) {
             mPath = RecordingPath.RECORDING_RENDERER;
             mRecordingRenderer = carried.mRenderer;
         } else {
@@ -204,26 +206,27 @@ class VideoSession extends PictureSession {
     }
 
     /**
-     * A recording on its way from one camera's session to the next through a lens switch: the
-     * recorder, still running, and the renderer that draws into it.
+     * A recording on its way from one session to the next, through a lens switch or a stream
+     * joining it: the recorder, still running, and the renderer that draws into it, if any.
      */
     static final class Carried {
-        /** The recorder, started, which the next camera's frames are drawn into. */
+        /** The recorder, started, which the next session's frames go into. */
         @NonNull
         final VideoSurface mRecorder;
         /**
          * The renderer that draws into the recorder: one of the recording's own, or the effect.
          * One is started for a recording the camera wrote straight into the recorder, since the
-         * next camera's frames have to be turned to the file's tag.
+         * next camera's frames have to be turned to the file's tag. Null for one the same camera
+         * goes on writing straight into the recorder.
          */
-        @NonNull
+        @Nullable
         final FrameRenderThread mRenderer;
         /** Whether {@link #mRenderer} is the recording's own, rather than the effect. */
         final boolean mOwnRenderer;
         /** Whether {@link #mRenderer} has the recorder as an output already. */
         final boolean mDrawing;
 
-        Carried(@NonNull VideoSurface recorder, @NonNull FrameRenderThread renderer,
+        Carried(@NonNull VideoSurface recorder, @Nullable FrameRenderThread renderer,
                 boolean ownRenderer, boolean drawing) {
             mRecorder = recorder;
             mRenderer = renderer;
@@ -241,10 +244,41 @@ class VideoSession extends PictureSession {
      */
     @MainThread
     boolean canHandOn() {
+        return canHandOn(false);
+    }
+
+    /**
+     * {@link #canHandOn}, for a session of the same camera when {@code thisCamera}: one the camera
+     * writes straight into the recorder goes on that way, so it needs no GL.
+     */
+    @MainThread
+    private boolean canHandOn(boolean thisCamera) {
         return !mHandedOn && mHighSpeed == null && mVideoSurface.mIsInitialized
                 && mVideoSurface.isRecording() && !mVideoSurface.mStopped
                 && !mVideoSurface.mHdr && mVideoSurface.mHlgRecorder == null
-                && (mPath != RecordingPath.CAMERA || getModule().isGlAvailable());
+                && (mPath != RecordingPath.CAMERA || thisCamera || getModule().isGlAvailable());
+    }
+
+    /**
+     * Hands the running recording on to another session of this same camera, one built with a
+     * stream beside it. A recording the camera writes straight into the recorder goes on being
+     * written that way, so the recorder keeps taking the buffers it was set up from: switched to
+     * a renderer's mid-recording, a Galaxy S25 Ultra's recorder takes them and writes none into
+     * the file. One a renderer draws goes on being drawn by it, as through a lens switch.
+     *
+     * @return the recording, or null where it cannot be handed on
+     */
+    @MainThread
+    @Nullable
+    Carried handOnRecordingToThisCamera() {
+        if (mPath != RecordingPath.CAMERA) {
+            return handOnRecording();
+        }
+        if (!canHandOn(true)) {
+            return null;
+        }
+        mHandedOn = true;
+        return new Carried(mVideoSurface, null, false, false);
     }
 
     /**
@@ -301,6 +335,13 @@ class VideoSession extends PictureSession {
     /** Whether this session was built to carry a stream beside the recording. */
     boolean carriesStream() {
         return mStreamSurface != null;
+    }
+
+    /** The stream this session was built to carry beside the recording, or null. */
+    @MainThread
+    @Nullable
+    VideoRecorder.SurfaceProvider getStream() {
+        return mStreamSurface == null ? null : mStreamSurface.mSurfaceProvider;
     }
 
     /** A recording keeps the lens's shifts beside the gyroscope, so it always asks for them. */
@@ -432,6 +473,21 @@ class VideoSession extends PictureSession {
         return super.getDynamicRangeProfile(surface);
     }
 
+    /**
+     * A renderer's input is a SurfaceTexture, which a camera tunes as one more preview unless it
+     * is told the stream is a recording's: the Galaxy S25 Ultra wrote a 1080p recording drawn
+     * from one about a fifth larger than one it wrote into the recorder itself. The recorder's
+     * own surface says so through its usage.
+     */
+    @MainThread
+    @Override
+    public long getStreamUseCase(@NonNull Surface surface) {
+        if (mPath == RecordingPath.RECORDING_RENDERER && surface == mRecordingInput) {
+            return Camera2Module.VIDEO_RECORD_STREAM_USE_CASE;
+        }
+        return super.getStreamUseCase(surface);
+    }
+
     /** The profile the preview streams in, which an HDR recording shares. */
     private long getPreviewSurfaceProfile() {
         return super.getDynamicRangeProfile(getPreviewSurface().getSurface());
@@ -458,7 +514,11 @@ class VideoSession extends PictureSession {
     protected void onPreviewInitialized(@NonNull StreamConfigurationMap map)
             throws CameraAccessException {
         if (mCarried != null) {
-            takeOverRecording(map);
+            if (mCarried.mRenderer != null) {
+                takeOverRecording(map);
+            }
+            // Otherwise this camera goes on writing straight into the recorder, at the size the
+            // recorder was set up for.
             if (mStreamSurface != null) {
                 mStreamSurface.initialize(map);
                 mStreamTarget = mStreamSurface.getSurface();
@@ -594,6 +654,7 @@ class VideoSession extends PictureSession {
         if (mCarried != null) {
             // Its recorder started on the camera before, and records on from this one's frames.
             setRepeating(session, createCaptureRequest(device), recordingCallback(false));
+            getModule().onRecordingRunning(this);
             return;
         }
         mVideoSurface.mAwaitingRecording = true;
@@ -625,6 +686,9 @@ class VideoSession extends PictureSession {
                 if (startsRecorder && mVideoSurface.mAwaitingRecording) {
                     mVideoSurface.mAwaitingRecording = false;
                     mVideoSurface.startRecording();
+                    if (mVideoSurface.isRecording()) {
+                        getModule().onRecordingRunning(VideoSession.this);
+                    }
                 }
                 if (request.getTag() == WITHOUT_STREAM) {
                     releaseStream();
@@ -722,7 +786,7 @@ class VideoSession extends PictureSession {
         mVideoSurface.close();
     }
 
-    /** Closes this session for one that records the same file without the stream. */
+    /** Closes this session for one that records the same file with less asked of the camera. */
     @MainThread
     void closeForRetry() {
         mRetrying = true;
@@ -737,7 +801,8 @@ class VideoSession extends PictureSession {
         EFFECT,
         /**
          * A renderer of the recording's own, there to mirror it like the preview, to keep the
-         * frames a time-lapse keeps, or to cut it to the view's shape.
+         * frames a time-lapse keeps, to cut it to the view's shape, or to keep what the recorder
+         * takes the same through a lens switch.
          */
         RECORDING_RENDERER
     }
@@ -748,21 +813,27 @@ class VideoSession extends PictureSession {
      * <p>A front recording goes through GL even with nothing to draw, because its preview is
      * mirrored and an encoder ignores the mirror a camera asks for. So does a time-lapse, whose
      * renderer keeps one frame in many and stamps them to play back faster, and a recording cut
-     * to the view's shape, since the camera writes only the sizes it lists. Nothing else does:
-     * a normal back recording, or one on a device where GL will not run, stays on the camera,
-     * since a thread, a context and a copy of every frame would change nothing about the
-     * file.</p>
+     * to the view's shape, since the camera writes only the sizes it lists.</p>
+     *
+     * <p>A back SDR recording with nothing to draw goes through GL as well. A lens switch hands
+     * the recording to a renderer for the other camera, and the recorder would then take GL's
+     * RGBA frames where it had taken the camera's YUV. Some encoders take the new frames and
+     * write none of them: a Galaxy S25 Ultra's kept no video after the switch. Drawn from its
+     * first frame, the recording never changes what the recorder takes. A back HDR recording
+     * stays on the camera, as GL would draw it in 8 bits and it is never handed on. So does
+     * every recording on a device where GL will not run.</p>
      *
      * @param cropped whether the recording is cut to the view's shape
+     * @param hdr whether the recording is HDR
      */
     @NonNull
     @VisibleForTesting
     static RecordingPath recordingPath(boolean effectRunning, boolean frontFacing,
-            boolean glAvailable, boolean timeLapse, boolean cropped) {
+            boolean glAvailable, boolean timeLapse, boolean cropped, boolean hdr) {
         if (effectRunning) {
             return RecordingPath.EFFECT;
         }
-        if ((frontFacing || timeLapse || cropped) && glAvailable) {
+        if (glAvailable && (frontFacing || timeLapse || cropped || !hdr)) {
             return RecordingPath.RECORDING_RENDERER;
         }
         return RecordingPath.CAMERA;
@@ -848,7 +919,8 @@ class VideoSession extends PictureSession {
         Camera2Module module = getModule();
         FrameRenderThread effect = module.getEffect();
         mPath = recordingPath(effect != null, module.isUsingFrontFacingCamera(),
-                module.isGlAvailable(), mVideoSurface.mTimeLapseSpeed > 1, cropped);
+                module.isGlAvailable(), mVideoSurface.mTimeLapseSpeed > 1, cropped,
+                mVideoSurface.willRecordHdr());
         switch (mPath) {
             case EFFECT:
                 return effect;
@@ -1231,6 +1303,17 @@ class VideoSession extends PictureSession {
             return Arrays.asList(sizes);
         }
 
+        /**
+         * Whether the recording will be HDR once set up, which its path is chosen by before then.
+         * A time-lapse records in SDR: its schedule of kept frames is proven only with the
+         * profile's own encoder, not with HEVC Main 10. A constrained high-speed session names no
+         * dynamic range, so slow motion is SDR too.
+         */
+        @MainThread
+        boolean willRecordHdr() {
+            return mTimeLapseSpeed <= 1 && mHighSpeed == null && mCameraView.recordsHdr();
+        }
+
         private boolean mIsRecordingVideo;
         private boolean mIsInitialized;
         private boolean mAwaitingRecording;
@@ -1522,10 +1605,7 @@ class VideoSession extends PictureSession {
             super.initialize(chooseCameraSize(map, mRecordingQuality));
             mCroppedSize = null;
 
-            // A time-lapse records in SDR: its schedule of kept frames is proven only with the
-            // profile's own encoder, not with HEVC Main 10. A constrained high-speed session names
-            // no dynamic range, so slow motion is SDR too.
-            mHdr = mTimeLapseSpeed <= 1 && mHighSpeed == null && mCameraView.recordsHdr();
+            mHdr = willRecordHdr();
             if (mHdr && Build.VERSION.SDK_INT >= 34 && mCameraView.getEffect() != null) {
                 // Drawn through GL, which MediaRecorder would write as BT.601: see HlgRecorder.
                 initializeHlgRecorder();

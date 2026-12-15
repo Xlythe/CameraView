@@ -15,7 +15,14 @@ and what each platform is to support.
 - [The sample](#the-sample)
 - [The Compose API today](#the-compose-api-today)
 - [Media in and out](#media-in-and-out)
+- [Editing pictures](#editing-pictures)
 - [Frames for analysis](#frames-for-analysis)
+- [Barcodes, text and documents](#barcodes-text-and-documents)
+- [Faces, hands and people](#faces-hands-and-people)
+- [Pictures and recordings](#pictures-and-recordings)
+- [Showing what was captured](#showing-what-was-captured)
+- [Looks](#looks)
+- [Overlays](#overlays)
 - [Capability matrix](#capability-matrix)
 
 
@@ -492,6 +499,42 @@ the common `FolderLibrary`, given the folders and item names by the desktop targ
 platform has its library, a write to `Library` fails with `NotImplemented`.
 
 
+Editing pictures
+----------------
+A picture a capture returned is edited and written again in `commonMain` (#625), with the edits
+camera-view's `PictureEditor` makes on Android:
+
+- **Edits.** `PictureEdits` holds a quarter turn, horizontal and vertical flips, straightening by
+  up to 45 degrees, a crop, a perspective (`PerspectiveCorners`, four corners squared up into the
+  picture), a 4x5 `ColorMatrix` and an overlay drawn over the picture before it's turned. They
+  apply in that order to the upright picture; each is a fraction of the picture, so they mean the
+  same at any resolution.
+- **Preview.** `EditedPicture(media, edits)` shows the edit as it will be written, decoded at the
+  detail its space needs and decoded again only when a crop or a larger space needs more. It's
+  placed by `contentScale` and `alignment`, as `Image` places a picture, and draws nothing else.
+- **Export.** `rememberPictureExporter().export(media, edits, destination)` writes the edit at the
+  picture's full resolution to any `MediaDestination`, and returns the new `Media`. `formats()`
+  says what it writes. A picture too large for the memory there is, or damaged, fails with
+  `IoError`; a format the platform doesn't write or read fails with `NotImplemented`. Cancelling
+  the call writes nothing.
+- **Metadata.** Every EXIF field the original has comes through, its place included, with the
+  picture marked upright and its new size; a thumbnail the original carries is made again from the
+  edit. Turns and flips alone, written in the picture's own format, change only its orientation,
+  so every pixel stays as it was.
+
+Each platform draws the edit and writes it with what it has:
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Draws the edit | camera-view's `PictureEditor` | Compose's canvas, as the preview draws it | Compose's canvas, as the preview draws it |
+| Reads | The system's decoders | ImageIO | Skia: JPEG, PNG, WebP, GIF and BMP |
+| Writes | JPEG, PNG, and HEIF where the device has an encoder | JPEG, PNG, and HEIF where ImageIO lists it | JPEG and PNG |
+| Metadata | camera-view's EXIF code | ImageIO's properties | The original's EXIF block, rewritten |
+
+A HEIF or RAW picture can't be edited on the desktop, which has no decoder for either that every
+machine has; `export` fails with `NotImplemented` and `EditedPicture` shows nothing.
+
+
 Frames for analysis
 -------------------
 `CameraSession.analyzeFrames(options) { frame -> ... }` hands an analyzer the open camera's frames,
@@ -525,6 +568,133 @@ in `commonMain` (#621):
 
 Exposure and ISO per frame aren't given: the desktop's cameras report none, and camera-view's
 analysis frames carry none.
+
+Barcodes, text and documents
+----------------------------
+Detectors an analyzer runs on the frames it's given, in `commonMain` (#622):
+
+```kotlin
+val scanner = remember { BarcodeScanner(setOf(BarcodeFormat.QR_CODE, BarcodeFormat.EAN_13)) }
+DisposableEffect(scanner) { onDispose { scanner.close() } }
+LaunchedEffect(session) {
+    session.analyzeFrames(FrameOptions(maxDimension = 1280)) { frame ->
+        codes = scanner.scan(frame)
+    }
+}
+Viewfinder(session) {
+    for (code in codes) {
+        val corners = code.corners.mapNotNull { toView(it) }
+        // Draw the outline through corners.
+    }
+}
+```
+
+- **What each gives.** `BarcodeScanner.scan` gives each `Barcode`'s format and raw value.
+  `TextRecognizer.recognize` gives `RecognizedText`: its lines, each with its words, text and
+  confidence. `DocumentFinder.find` gives the one `Document` in view, or null: its shape (`PAGE`,
+  `RECEIPT` or `CARD`, by its sides' ratio, as camera-view tells them apart) and confidence. Each
+  has four corners in frame coordinates, clockwise from the one nearest the top left of the upright
+  scene, and their bounds; `toView` puts them on the viewfinder.
+- **The same everywhere.** Every platform reads the frame's brightness turned upright, so each
+  finds the same things however the device is held. A 1D code's corners are measured from its bars
+  in common code, as platforms give anything from the line they read to a loose box. UPC-A is
+  UPC-A's 12 digits where it's asked for, and EAN-13's 13 where only EAN-13 is.
+- **One frame at a time.** Each call blocks the analyzer until it's done; the first also loads the
+  model. A detector reads one frame at a time, and a second call while one runs throws.
+- **Closing.** `close()` from any thread lets the detector go: at once, or as a read under way
+  ends, which is asked to end early where the platform can. Reads after it find nothing.
+- **Whether each can run.** `BarcodeScanner.availability`, `DocumentFinder.availability` and
+  `TextRecognizer.availability(script)` are each a `Capability<Unit>`: `Supported`; `Unsupported`
+  where the device can't, as for a script iOS's Vision doesn't read; or
+  `Unavailable(UnavailableReason.ModelMissing)` where the app hasn't added what the platform needs,
+  as an Android app built without ML Kit's barcode scanning, or without a script's text model,
+  hasn't. A read that can't run throws `IllegalStateException` saying why. Nothing is downloaded:
+  each model is in the app or the OS.
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Barcodes | ML Kit, as camera-view's scanner runs it (optional on the core build) | Vision | [ZXing](https://github.com/zxing/zxing) 3.5, in the library |
+| Text | ML Kit's models for the scripts the app adds | Vision, on the device | Tesseract 5 through bytedeco's JavaCPP, where the app adds it and a model (below) |
+| Documents | camera-view's document finder | Vision's rectangle detection | camera-view's document finder, in common code |
+
+Text on the desktop needs `org.bytedeco:tesseract:5.5.3-1.5.14` with its natives for each OS
+(`tesseract`, `leptonica` and `javacpp` with the `macosx-arm64`, `windows-x86_64` or
+`linux-x86_64` classifier: 6 to 10 MB per OS; bytedeco builds none for Windows on Arm), and a
+model from [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast), such as
+`eng.traineddata` (4 MB) for Latin. The folder holding it is `-Dcom.xlythe.camera.tessdata=<folder>`,
+`TESSDATA_PREFIX`, or the OS's usual one (`/opt/homebrew/share/tessdata`,
+`/usr/share/tesseract-ocr/5/tessdata`, `C:\Program Files\Tesseract-OCR\tessdata`). The desktop
+tests read text when Gradle is given `-Pcameraview.tessdata=<folder>`, and otherwise hold it to
+failing as a missing model does.
+
+Faces, hands and people
+-----------------------
+Three readers, in `commonMain` (#623), find people in the frames `analyzeFrames` hands an analyzer.
+Each takes a frame inside the analyzer call, blocks until the platform's detector is done, and
+returns what it found with the frame's `timestampNanos`, so an overlay can tell how old it is:
+
+- **`FaceDetector`.** `detect(frame)` gives `DetectedFaces`: each `Face` has its bounds and five
+  `FaceLandmark`s, the eyes, the nose and the corners of the mouth. Left and right are the
+  person's own.
+- **`HandDetector(maxHands)`.** `detect(frame)` gives `DetectedHands`: each `Hand` has 21
+  `HandJoint`s, the wrist and four along each finger, and its `HandSide` where the platform tells.
+- **`PersonSegmenter`.** `segment(frame)` gives a `PersonMatte`, a grid over the frame of how sure
+  it is of a person at each cell, from 0 to 1. `confidenceAt(framePoint)` reads the cell under a
+  point.
+
+Points, bounds and the matte are in frame coordinates, as the frame's buffer lies before it's
+turned, so `ViewfinderScope.toView` puts them on the viewfinder and `toFrame` finds the matte's
+cell under a point of it. A reader is `AutoCloseable`: it holds the platform's detector from its
+first frame until it's closed, and closing it during a read ends that read; one that's closed finds
+nothing. One reads one frame at a time.
+
+Each has an `availability`: `Supported`, `Unsupported` where the device can't, or
+`Unavailable(UnavailableReason.ModelMissing)` where the app hasn't added what the platform's
+detector needs. A reader that can't run throws `IllegalStateException` on its first read, saying
+why.
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Faces | ML Kit's face detection, which the app adds (`com.google.mlkit:face-detection`) | Vision's face landmarks | YuNet |
+| Hands | MediaPipe's gesture recognizer, API 24 and up: camera-view's `tasks-vision` and the app's `gesture_recognizer.task` asset | Vision's hand pose | MediaPipe's palm detector and hand landmarks |
+| People | ML Kit's selfie segmenter, which camera-view brings | Vision's person segmentation, fast | PP-HumanSeg |
+| Where it can't run | `Unavailable` without the dependency or asset; hands `Unsupported` before API 24 | `Unsupported` in the simulator, which runs Vision's portrait requests without their models' engine, and where the iOS lacks the request: hands before iOS 14, people before 15 | `Unavailable` without the runtime or the model |
+
+On Android, the detectors are camera-view's own: `SmileDetector`'s ML Kit face detection,
+`PalmDetector`'s gesture recognizer and `SegmentationAnalyzer`'s selfie segmenter, through a reader
+camera-view keeps to its library group. camera-compose takes the app's `Context` from AndroidX
+Startup to open the gesture recognizer's asset.
+
+On iOS, the simulator is told apart when camera-compose is compiled: its iosSimulatorArm64 build
+reports each detector `Unsupported`, and the iosArm64 build a device runs never does for that
+reason.
+
+On the desktop, the detectors are models from [OpenCV's model zoo](https://github.com/opencv/opencv_zoo),
+run by [ONNX Runtime](https://onnxruntime.ai), which the app adds:
+`com.microsoft.onnxruntime:onnxruntime:1.32.0`, one jar with the natives for macOS on Apple
+silicon, Windows on x64 and Linux on x64 and arm64. Elsewhere, as on an Intel Mac or Windows on
+Arm, the detectors are unavailable unless the app brings a runtime built for the machine. The
+models aren't in the library. An app puts them, by their names in the zoo, on its
+classpath under `com/xlythe/camera/compose/models/`, or in a folder the system property
+`com.xlythe.camera.models` names:
+
+| Model | Zoo folder | License |
+|---|---|---|
+| `face_detection_yunet_2023mar.onnx` | `models/face_detection_yunet` | MIT |
+| `palm_detection_mediapipe_2023feb.onnx` | `models/palm_detection_mediapipe` | Apache 2.0 |
+| `handpose_estimation_mediapipe_2023feb.onnx` | `models/handpose_estimation_mediapipe` | Apache 2.0 |
+| `human_segmentation_pphumanseg_2023mar.onnx` | `models/human_segmentation_pphumanseg` | Apache 2.0 |
+
+The portrait contract in `src/portraitContract` holds every platform to the same pictures: three
+faces in a crew, one behind glasses, a waving right hand and a person's outline, each as YUV and
+BGRA frames turned 0, 90, 180 and 270 degrees. It runs in `desktopTest` with the models named by
+`-Pcameraview.models=<folder>`, which CI downloads, and without them, where each detector reports
+its model missing; in the iOS simulator, where each reports `Unsupported`; and on Android devices
+in `androidDeviceTest`. On iOS, `VisionReadingTest` reads what Vision on Apple silicon gave for the
+same pictures.
+
+Anchors, ARCore's and ARKit's, are a session of their own rather than a reader of frames, so they
+come with the AR session (#744).
 
 Pictures and recordings
 -----------------------
@@ -620,6 +790,116 @@ AVAssetWriter; and the desktop on GStreamer's test patterns and a test tone. `co
 `androidDeviceTest` both compile it, as the device tests don't build `commonTest`.
 
 
+Showing what was captured
+-------------------------
+How an app shows the `Media` a capture returns, in `commonMain` (#626):
+
+- **`MediaViewer(media, modifier, state, contentScale, alignment)`** shows a picture upright, as its
+  `MediaOrientation` says, or plays a video. It's placed as Compose's `Image` places a picture:
+  `ContentScale.Fit` and centred by default, nothing drawn outside the viewer.
+- **`PlaybackState`**, from `rememberPlaybackState(playing, looping, volume)`, plays the video and
+  says where it is: `status` (`Loading`, `Ready`, `Ended`, `Failed(MediaFailure)`), `isPlaying`,
+  `position`, `duration`, `looping` and `volume`, as Compose state; `play`, `pause` and
+  `seekTo(position)`, which may come before the video is open. A video stops on its last frame at
+  its end, and `play` starts it again from the beginning. A picture never plays.
+- **`MediaThumbnail(media, modifier, position, contentScale, alignment)`** shows a picture, or a
+  video's frame at `position`, decoded no larger than covers its space, so a grid of them stays
+  light. `ContentScale.Crop` by default.
+- **No UI of its own.** Neither has a background, controls or text. Taps reach the app, which draws
+  its own controls from `PlaybackState`. A video that can't be read is `Failed(IoError)`; a file
+  that isn't there, or `Media` with no source, `Failed(NotFound)`; a thumbnail that can't be decoded
+  shows nothing. A picture the platform has no decoder for, such as DNG on Android and the desktop,
+  is `Failed(NotImplemented)`.
+- **Lifetime.** A video's player opens when the viewer enters the composition and closes when it
+  leaves or `media` changes; resizing or seeking keeps it. `Media` that isn't a file (memory, a
+  stream, a library item) is copied to a temporary file, deleted when the player closes. Closing
+  `media` stays the app's.
+- **Which frame.** Every platform shows the frame showing at a time: the latest that starts at or
+  before it, by its presentation time, for variable frame rates too.
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Video | camera-view's `VideoView` (`MediaPlayer`, on a `TextureView`) | `AVPlayer`, in an `AVPlayerLayer` | GStreamer's `playbin`, its frames drawn by Skia |
+| Frames | `MediaMetadataRetriever`, at the sample time `MediaExtractor` gives | `AVAssetImageGenerator`, with no tolerance | GStreamer's decoders, prerolled after an accurate seek |
+| Pictures | `BitmapFactory`, sampled down by powers of two; HEIF from API 28 | ImageIO's thumbnails, at the size needed, DNG included | GStreamer's decoders, scaled by Skia; JPEG and PNG, and HEIF where a plugin decodes it |
+| A video's rotation | From its metadata | From its track's transform | `videoflip video-direction=auto` |
+
+The shared corpus in `camera-compose/src/playbackContract` holds two-second clips whose frames
+show their own numbers as a barcode, at 30 frames a second, at a variable rate, and stored
+sideways, and a picture with an Exif orientation. `PlaybackContract` plays them the same way on
+each platform: on the JVM through GStreamer, on the iOS simulator, and on Android devices.
+
+
+Looks
+-----
+`CameraSession.setLook(look)` grades the camera's frames with a `Look`, in `commonMain` (#624):
+
+- **What a look is.** A colour matrix (Compose's 4x5 `ColorMatrix`, offsets from 0 to 255, its
+  alpha row and column ignored), then a `ColorLut`, each optional, mixed with the camera's own
+  colours by an `intensity` from 0 to 1. `ColorLut.parseCube(text)` reads a `.cube` file: every
+  keyword of the Adobe Cube LUT Specification 1.0 and Resolve's input ranges, 1D, 3D or both, as
+  camera-view's `ColorLut.fromCube` does.
+- **One meaning.** The grade is camera-view's: each colour through the matrix, held to 0 to 1, then
+  through the table, held again, mixed by the intensity, and baked into one 33x33x33 table read
+  trilinearly. Every platform draws that table, so a look is the same colour everywhere.
+- **Where it shows.** The preview, every picture and every recording, from the next frame on, so a
+  capture looks as the preview did. Analysis reads the camera's own frames.
+- **How long it lasts.** It stays as the session opens other cameras; `CameraSession.look` says
+  which it is, and null takes it off.
+- **Capability.** `CameraCapabilities.look`. Where it isn't `Supported`, the camera's own colours
+  show and are captured.
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Drawn by | camera-view's `LookFilter`, through `setFrameRenderer`, on all three backends | Core Image's `CIColorCube`, on the GPU | The CPU, across every core, once a frame |
+| Preview | The drawn frames | The graded frames, over AVFoundation's preview layer | The graded frames |
+| Pictures | Drawn as the preview shows them, written as JPEG | The camera's picture graded, in its own format, with its metadata | From the graded frame |
+| Recordings | From the drawn frames | Each frame graded before the writer takes it | From the graded frames |
+| `Unsupported` | Where the device's GL won't start | Where Core Image has no GPU: never on an iPhone or iPad | Never |
+
+On the desktop the stream grades each frame it pulls once, into a GStreamer buffer of its own,
+which the preview copies and the captures take, so a capture is the preview's frame to the byte;
+the camera's own frame goes to analysis. On iOS, Core Image grades the session's video frames on
+the GPU, with its colour management off so it reads the colours as they're stored, as
+camera-view's shader does. While a look is set the preview shows them through an
+`AVSampleBufferDisplayLayer` laid over AVFoundation's preview layer, which still maps points; a
+picture is graded once the camera has made it, and a recording's frames before its writer takes
+them. A simulator run without the Simulator app has no GPU, so Core Image draws nothing there;
+`-Pcameraview.ios.simulator=<udid>` runs the iOS tests in a booted simulator, which has one.
+`LookContract`, in `src/captureContract`, holds each
+platform to the same checks through the real session: a look that makes every colour one colour,
+one that takes colour out, and one that swaps red and blue, each read back from the preview, a
+picture and a recording.
+
+
+Overlays
+--------
+`CameraSession.setOverlays(overlays)` draws pictures over the camera's frames, in `commonMain`
+(#624), for a watermark, a frame or a sticker that every capture keeps:
+
+- **What an overlay is.** A `CameraOverlay`: a Compose `ImageBitmap`, the `bounds` it fills in
+  fractions of the picture the viewfinder shows, from (0, 0) at its top left to (1, 1) at its
+  bottom right as it's seen (upright, and mirrored where the preview is), and an `alpha` from 0
+  to 1. The list is drawn bottom first, over the look, the picture read between its pixels.
+- **Where it shows.** The preview, every picture and every recording, from the next frame on, at
+  the same place on each, since every capture is cut to what the viewfinder shows. Analysis reads
+  the camera's own frames.
+- **How long it lasts.** It stays as the session opens other cameras; `CameraSession.overlays`
+  says which they are, and an empty list takes them off.
+- **Capability.** `CameraCapabilities.overlays`. Where it isn't `Supported`, nothing is drawn.
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Drawn by | GL quads after the look, in the one renderer camera-view takes | Core Image, source over, on the GPU | The CPU, across every core, into the graded frame |
+| Placed on | Each output, which camera-view draws as the preview shows it | The preview's frame once turned and mirrored; a picture as its orientation shows it; a recording's upright frames, within the part it keeps | The frame, within the part the viewfinder shows, mirrored as the preview is |
+| `Unsupported` | Where the device's GL won't start | Where Core Image has no GPU | Never |
+
+On Android a look and overlays share one `FrameRenderer`, as camera-view takes one at a time: the
+look draws the camera's frame and the overlays go over it. `LookContract` places a magenta and
+yellow picture over a grey look and a white one at half strength, and finds each in the preview,
+a picture and a recording, where it was set and the same way round.
+
+
 Capability matrix
 -----------------
 What each platform is to do with each capability of the Compose API. Only the Android column
@@ -677,13 +957,17 @@ nothing to replace an Android-only capability with.
 | Barcodes | Extension | ML Kit | Vision (#622) | Vision (#622) | #622 | #622 |
 | Text recognition | Extension | ML Kit, added by the app | Vision (#622) | Vision (#622) | Windows.Media.Ocr (#622) | #622 |
 | Documents in view | Extension | Yes | Vision (#622) | Vision (#622) | #622 | #622 |
-| Faces and subject tracking | Extension | ML Kit, added by the app | Vision (#623) | Vision (#623) | #623 | #623 |
-| Background replacement and object selection | Extension | ML Kit or MediaPipe, added by the app | Vision (#623) | Vision (#623) | #623 | #623 |
-| AR | Extension | ARCore, added by the app | ARKit (#623) | No | No | No |
+| Faces and hands | Extension | ML Kit and MediaPipe, added by the app | Vision (#623) | ONNX Runtime and OpenCV's models, added by the app (#623) | ONNX Runtime and OpenCV's models, added by the app (#623) | ONNX Runtime and OpenCV's models, added by the app (#623) |
+| People's mattes, for background replacement | Extension | ML Kit | Vision (#623) | ONNX Runtime and OpenCV's models, added by the app (#623) | ONNX Runtime and OpenCV's models, added by the app (#623) | ONNX Runtime and OpenCV's models, added by the app (#623) |
+| Object selection in pictures, camera-view's editing | Extension | ML Kit or MediaPipe, added by the app | #625 | #625 | #625 | #625 |
+| AR | Extension | ARCore, added by the app | ARKit (#744) | No | No | No |
 | Face masks | Extension | Per device | #624 | #624 | #624 | #624 |
 | Photosphere viewing with the gyroscope | Extension | With a gyroscope | #626 | #626 | #626 | #626 |
 | Streaming and remote preview | Extension | `VideoStream` | #628 | #628 | #628 | #628 |
-| `FrameRenderer` and `CameraTextureProvider` | Android only | OpenGL ES | Portable looks (#624) | Portable looks (#624) | Portable looks (#624) | Portable looks (#624) |
+| Looks: a colour matrix and a `.cube` LUT | Extension | GL, from API 21 | Core Image | The CPU | The CPU | The CPU |
+| Overlays drawn into captures | Extension | GL | Core Image | The CPU | The CPU | The CPU |
+| Masks and background replacement drawn into captures | Extension | GL | #624 | #624 | #624 | #624 |
+| `FrameRenderer` and `CameraTextureProvider` | Android only | OpenGL ES | Looks and overlays (#624) | Looks and overlays (#624) | Looks and overlays (#624) | Looks and overlays (#624) |
 | Hardware keys and the volume-key shutter (`KeyEvent`) | Android only | Yes | The app's own key handler calls `takePicture` (#604) | The app's own key handler (#604) | The app's own key handler (#604) | The app's own key handler (#604) |
 | Actions beside suggestions, barcodes and text (`Menu`) | Android only | Yes | The app's own buttons (#604) | The app's own buttons (#604) | The app's own buttons (#604) | The app's own buttons (#604) |
 | `onView` access to the hosted view | Android only | Yes | No | No | No | No |

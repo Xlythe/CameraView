@@ -17,6 +17,7 @@ import platform.AVFoundation.AVErrorDeviceNotConnected
 import platform.AVFoundation.AVErrorDeviceWasDisconnected
 import platform.AVFoundation.AVErrorSessionNotRunning
 import platform.Foundation.NSLock
+import kotlin.concurrent.Volatile
 
 /**
  * What a recording takes from the capture session: the camera's frames and, where it was added
@@ -78,8 +79,17 @@ internal class IosCameraCapture(
     /** Where the device is, for captures tagged with it, which closing the camera stops. */
     private val deviceLocation: DeviceLocation = NoDeviceLocation,
 ) : CameraCapture, AutoCloseable {
+    /**
+     * The look and overlays the preview draws, which every picture and every frame recorded from
+     * now on is drawn on by, or null for none. Set from any thread.
+     */
+    @Volatile
+    var effects: CoreImageEffects? = null
+
     /** Takes the pictures, or null without a photo pipeline. */
-    private val stills = photos?.let { output -> IosStillCapture(output, { view().orientation }, io) }
+    private val stills = photos?.let { output ->
+        IosStillCapture(output, { view().orientation }, io) { effects }
+    }
 
     /** Whether it takes pictures. */
     val takesPictures: Boolean
@@ -129,6 +139,8 @@ internal class IosCameraCapture(
         options: RecordingOptions,
     ): PlatformRecording {
         val added = outputs(options.audio) ?: throw CaptureException(CaptureFailure.Unsupported)
+        // The recording's drawn frames, while effects draw on them.
+        val grades = PixelPool()
         try {
             val audio = if (options.audio) {
                 added.audioFormat ?: throw CaptureException(CaptureFailure.Unsupported)
@@ -137,26 +149,28 @@ internal class IosCameraCapture(
             }
             val shown = view()
             added.lock(shown.orientation)
+            // The outputs turn the frames upright, so the crop is turned with them.
+            val crop = shown.visibleFrame?.let { uprightRect(it, shown.rotationDegrees, shown.mirrored) }
             val request = MovieRequest(
                 audio = audio,
                 maxDurationNanos = options.maxDuration?.inWholeNanoseconds,
                 maxBytes = options.maxBytes,
-                // The outputs turn the frames upright, so the crop is turned with them.
-                crop = shown.visibleFrame?.let {
-                    uprightRect(it, shown.rotationDegrees, shown.mirrored)
-                },
+                crop = crop,
                 lines = linesOf(options.quality),
                 metadata = CaptureMetadata(placeOf(options.location)),
             )
             val recording = captureFailures {
-                recorder.startRecording(path, request, recordings) { added.send(it) }
+                recorder.startRecording(path, request, recordings) {
+                    added.send(DrawnSink(it, grades, crop) { effects })
+                }
             }
             lock.lock()
             active = recording
             lock.unlock()
-            return Started(recording, added)
+            return Started(recording, added, grades)
         } catch (t: Throwable) {
             added.close()
+            grades.close()
             throw t
         }
     }
@@ -193,12 +207,45 @@ internal class IosCameraCapture(
         )
     }
 
+    /**
+     * Hands [sink] each frame drawn on by the effects [effects] gives as it comes, so a look or
+     * overlays set during a recording draw on the rest of it, and the sound as it is. A frame Core
+     * Image can't draw on, which a camera whose capabilities say it draws them doesn't make, goes
+     * as it is rather than leave a gap in the movie.
+     */
+    private class DrawnSink(
+        /** Where the buffers go. */
+        private val sink: SampleSink,
+        /** Where the drawn frames are drawn. */
+        private val pool: PixelPool,
+        /**
+         * The part of each upright frame the recording keeps, which the viewfinder shows, in
+         * fractions of it, or null for all of it.
+         */
+        private val visible: Rect?,
+        /** The effects now, or null for none. */
+        private val effects: () -> CoreImageEffects?,
+    ) : SampleSink {
+        override fun video(buffer: MediaBuffer) {
+            val graded = effects()?.let { buffer.drawn(it, visible, pool) }
+            if (graded == null) {
+                sink.video(buffer)
+                return
+            }
+            graded.use { sink.video(it) }
+        }
+
+        override fun audio(buffer: MediaBuffer) = sink.audio(buffer)
+    }
+
     /** A recording the session drives, with the outputs it takes from, which it closes. */
     private inner class Started(
         /** The recording. */
         private val recording: IosRecording,
         /** Its outputs. */
         private val added: RecordingOutputs,
+        /** Where its graded frames are drawn. */
+        private val grades: PixelPool,
     ) : PlatformRecording {
         override suspend fun pause() {
             if (!recording.pause() && recording.state.value != MovieState.PAUSED) {
@@ -222,6 +269,7 @@ internal class IosCameraCapture(
             } finally {
                 added.send(null)
                 added.close()
+                grades.close()
                 lock.lock()
                 if (active === recording) active = null
                 lock.unlock()

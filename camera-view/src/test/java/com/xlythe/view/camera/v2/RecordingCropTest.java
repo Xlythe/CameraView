@@ -78,11 +78,11 @@ public class RecordingCropTest {
     @Test
     public void aCutRecordingIsDrawnByARenderer() {
         assertEquals(RecordingPath.RECORDING_RENDERER,
-                VideoSession.recordingPath(false, false, true, false, true));
-        assertEquals("without GL it stays whole, on the camera",
-                RecordingPath.CAMERA, VideoSession.recordingPath(false, false, false, false, true));
+                VideoSession.recordingPath(false, false, true, false, true, false));
+        assertEquals("without GL it stays whole, on the camera", RecordingPath.CAMERA,
+                VideoSession.recordingPath(false, false, false, false, true, false));
         assertEquals(RecordingPath.EFFECT,
-                VideoSession.recordingPath(true, false, true, false, true));
+                VideoSession.recordingPath(true, false, true, false, true, false));
     }
 
     /** A full-screen 20:9 view records 9:20 upright: 1920x864 as the camera's frame lies. */
@@ -169,12 +169,12 @@ public class RecordingCropTest {
         assertEquals(1f, crop[5], 1e-4f);
     }
 
-    /** A view the shape of the camera's frame needs no cut, so the camera writes the file. */
+    /** A view the shape of the camera's frame needs no cut, so the file is the whole frame. */
     @Test
-    public void aRecordingThroughAViewOfTheFramesShapeStaysOnTheCamera() throws Exception {
+    public void aRecordingThroughAViewOfTheFramesShapeIsWhole() throws Exception {
         record(1080, 1920);
 
-        assertEquals(RecordingPath.CAMERA, session().getRecordingPath());
+        assertEquals(RecordingPath.RECORDING_RENDERER, session().getRecordingPath());
         assertEquals(new Size(1920, 1080), recordedSize());
         assertEquals(new Size(1920, 1080), recorderSize());
     }
@@ -187,7 +187,7 @@ public class RecordingCropTest {
         module.setMatchPreviewAspectRatio(false);
         startRecording();
 
-        assertEquals(RecordingPath.CAMERA, session().getRecordingPath());
+        assertEquals(RecordingPath.RECORDING_RENDERER, session().getRecordingPath());
         assertEquals(cameraSize(), recorderSize());
     }
 
@@ -202,7 +202,7 @@ public class RecordingCropTest {
         module.setAspectRatio(CameraView.AspectRatio.RATIO_16_9);
         startRecording();
 
-        assertEquals(RecordingPath.CAMERA, session().getRecordingPath());
+        assertEquals(RecordingPath.RECORDING_RENDERER, session().getRecordingPath());
         assertEquals(cameraSize(), recorderSize());
     }
 

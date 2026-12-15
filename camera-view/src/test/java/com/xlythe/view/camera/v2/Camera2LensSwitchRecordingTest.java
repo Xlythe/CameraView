@@ -110,16 +110,19 @@ public class Camera2LensSwitchRecordingTest {
     }
 
     /**
-     * A back recording, which the camera writes straight into the recorder, is drawn from the
-     * front camera into the same recorder after a toggle, mirrored as the front preview is, and
-     * reported once, when it stops.
+     * A back recording is drawn by a renderer from its first frame, so after a toggle the same
+     * renderer draws the front camera into the same recorder, mirrored as the front preview is.
+     * The recorder never goes from the camera's frames to a renderer's, which some encoders take
+     * without writing them. It is reported once, when it stops.
      */
     @Test
     public void aToggleCarriesTheRecordingToTheFrontCamera() throws Exception {
         record();
         VideoSession before = activeVideoSession();
-        assertEquals(RecordingPath.CAMERA, before.getRecordingPath());
+        assertEquals("drawn from its first frame",
+                RecordingPath.RECORDING_RENDERER, before.getRecordingPath());
         Object recorder = recorderOf(before);
+        FrameRenderThread renderer = rendererOf(before);
 
         cameraView.toggleCamera();
         awaitCarriedOnto(CameraView.LensFacing.FRONT);
@@ -128,6 +131,7 @@ public class Camera2LensSwitchRecordingTest {
         VideoSession after = activeVideoSession();
         assertSame("the same recorder writes the same file", recorder, recorderOf(after));
         assertEquals(RecordingPath.RECORDING_RENDERER, after.getRecordingPath());
+        assertSame("the renderer drawing it carries on", renderer, rendererOf(after));
         assertTrue("the front camera's frames are drawn", renderers.isRunning());
         assertTrue("the file holds a mirrored stretch", module.isFrontVideoMirrored());
         assertTrue(results.isEmpty());
