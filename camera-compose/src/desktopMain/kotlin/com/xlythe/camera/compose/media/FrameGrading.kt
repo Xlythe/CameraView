@@ -1,6 +1,7 @@
 package com.xlythe.camera.compose.media
 
 import com.sun.jna.Memory
+import com.xlythe.camera.compose.Affine
 import com.xlythe.camera.compose.Look
 import com.xlythe.camera.compose.LookTable
 import java.nio.ByteBuffer
@@ -149,11 +150,18 @@ internal class FrameGrader {
 }
 
 /**
- * A new sample of [sample]'s frame, [width] by [height] BGRA pixels, graded by [grade]: its own
- * buffer, with the caps, segment and timestamps of [sample], which stays the caller's. The caller
- * closes the new sample.
+ * A new sample of [sample]'s frame, [width] by [height] BGRA pixels, graded by [grade] where
+ * there's one and then with each of [overlays] drawn over it where its placement puts it, in the
+ * frame's pixels: its own buffer, with the caps, segment and timestamps of [sample], which stays
+ * the caller's. The caller closes the new sample.
  */
-internal fun MediaRuntime.graded(sample: MediaSample, grade: FrameGrade, width: Int, height: Int): MediaSample =
+internal fun MediaRuntime.graded(
+    sample: MediaSample,
+    grade: FrameGrade?,
+    overlays: List<Pair<PreparedOverlay, Affine>>,
+    width: Int,
+    height: Int,
+): MediaSample =
     sample.read { data, length ->
         val stride = (length / height).toInt()
         check(stride >= width * FrameGrade.BYTES_PER_PIXEL) { "A ${width}x$height frame of $length bytes" }
@@ -166,7 +174,9 @@ internal fun MediaRuntime.graded(sample: MediaSample, grade: FrameGrade, width: 
             check(gst.gst_buffer_map(buffer, info, GstConstants.MAP_WRITE)) { "GStreamer couldn't map a new buffer" }
             try {
                 val target = info.getPointer(GstConstants.MAP_INFO_DATA_OFFSET).getByteBuffer(0, length)
-                grade.grade(data.getByteBuffer(0, length), target, stride, width, height)
+                val source = data.getByteBuffer(0, length)
+                if (grade != null) grade.grade(source, target, stride, width, height) else target.put(0, source, 0, length.toInt())
+                for ((overlay, placement) in overlays) overlay.draw(target, stride, width, height, placement)
             } finally {
                 gst.gst_buffer_unmap(buffer, info)
             }

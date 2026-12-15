@@ -36,16 +36,16 @@ internal interface VideoDataOutput {
 }
 
 /** Where a camera's frames come out for the preview a look draws. */
-internal interface LookFrames {
+internal interface EffectFrames {
     /**
      * Starts handing [listener] the camera's frames, in the camera's own pixel format, on a queue
      * of the output's own, one at a time: a frame that comes while [listener] runs is dropped.
      * Says whether the session took the output.
      */
-    fun startLook(listener: FrameListener): Boolean
+    fun startEffects(listener: FrameListener): Boolean
 
     /** Stops handing frames over, and takes the output out of the session unless it's in use. */
-    fun stopLook()
+    fun stopEffects()
 }
 
 /**
@@ -59,7 +59,7 @@ internal interface LookFrames {
  * takes one format for the whole file; an analyzer that asked for another converts the frames.
  *
  * Each frame goes to the recording first, on the output's queue, and then to the analyzer on
- * [analysisQueue] and the look on [lookQueue], where a frame that comes while either is still at
+ * [analysisQueue] and the look on [effectsQueue], where a frame that comes while either is still at
  * the last is dropped for it: neither holds up the recording or the other. While a recording has
  * turned and mirrored the frames as its preview shows them, each frame tells them so.
  */
@@ -69,8 +69,8 @@ internal class SharedVideoOutput(
     /** Where the analyzer is handed each frame, one at a time. */
     private val analysisQueue: SerialQueue,
     /** Where the look is handed each frame, one at a time. */
-    private val lookQueue: SerialQueue = dispatchQueue("camera.look"),
-) : FrameOutput, LookFrames {
+    private val effectsQueue: SerialQueue = dispatchQueue("camera.effects"),
+) : FrameOutput, EffectFrames {
     /**
      * Serializes adding, turning and removing the output. Never held while a frame is handed
      * over, so a session waiting on its frames' queue as it changes can't wait on this.
@@ -112,13 +112,13 @@ internal class SharedVideoOutput(
         leaveIfUnused()
     }
 
-    override fun startLook(listener: FrameListener): Boolean = changes {
+    override fun startEffects(listener: FrameListener): Boolean = changes {
         if (!join(null)) return@changes false
         locked { look = listener }
         true
     }
 
-    override fun stopLook() = changes {
+    override fun stopEffects() = changes {
         locked { look = null }
         leaveIfUnused()
     }
@@ -191,7 +191,7 @@ internal class SharedVideoOutput(
         }
         take?.let { SampleBuffer.retain(sample).use(it) }
         analyzer?.let { hand(sample, it, turned, analyzing, analysisQueue) { analysis } }
-        grader?.let { hand(sample, it, turned, grading, lookQueue) { look } }
+        grader?.let { hand(sample, it, turned, grading, effectsQueue) { look } }
     }
 
     /**

@@ -17,6 +17,7 @@ and what each platform is to support.
 - [Media in and out](#media-in-and-out)
 - [Frames for analysis](#frames-for-analysis)
 - [Looks](#looks)
+- [Overlays](#overlays)
 - [Capability matrix](#capability-matrix)
 
 
@@ -663,6 +664,34 @@ one that takes colour out, and one that swaps red and blue, each read back from 
 picture and a recording.
 
 
+Overlays
+--------
+`CameraSession.setOverlays(overlays)` draws pictures over the camera's frames, in `commonMain`
+(#624), for a watermark, a frame or a sticker that every capture keeps:
+
+- **What an overlay is.** A `CameraOverlay`: a Compose `ImageBitmap`, the `bounds` it fills in
+  fractions of the picture the viewfinder shows, from (0, 0) at its top left to (1, 1) at its
+  bottom right as it's seen (upright, and mirrored where the preview is), and an `alpha` from 0
+  to 1. The list is drawn bottom first, over the look, the picture read between its pixels.
+- **Where it shows.** The preview, every picture and every recording, from the next frame on, at
+  the same place on each, since every capture is cut to what the viewfinder shows. Analysis reads
+  the camera's own frames.
+- **How long it lasts.** It stays as the session opens other cameras; `CameraSession.overlays`
+  says which they are, and an empty list takes them off.
+- **Capability.** `CameraCapabilities.overlays`. Where it isn't `Supported`, nothing is drawn.
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Drawn by | GL quads after the look, in the one renderer camera-view takes | Core Image, source over, on the GPU | The CPU, across every core, into the graded frame |
+| Placed on | Each output, which camera-view draws as the preview shows it | The preview's frame once turned and mirrored; a picture as its orientation shows it; a recording's upright frames, within the part it keeps | The frame, within the part the viewfinder shows, mirrored as the preview is |
+| `Unsupported` | Where the device's GL won't start | Where Core Image has no GPU | Never |
+
+On Android a look and overlays share one `FrameRenderer`, as camera-view takes one at a time: the
+look draws the camera's frame and the overlays go over it. `LookContract` places a magenta and
+yellow picture over a grey look and a white one at half strength, and finds each in the preview,
+a picture and a recording, where it was set and the same way round.
+
+
 Capability matrix
 -----------------
 What each platform is to do with each capability of the Compose API. Only the Android column
@@ -727,8 +756,9 @@ nothing to replace an Android-only capability with.
 | Photosphere viewing with the gyroscope | Extension | With a gyroscope | #626 | #626 | #626 | #626 |
 | Streaming and remote preview | Extension | `VideoStream` | #628 | #628 | #628 | #628 |
 | Looks: a colour matrix and a `.cube` LUT | Extension | GL, from API 21 | Core Image | The CPU | The CPU | The CPU |
-| Overlays, masks and background replacement drawn into captures | Extension | GL | #624 | #624 | #624 | #624 |
-| `FrameRenderer` and `CameraTextureProvider` | Android only | OpenGL ES | Looks (#624) | Looks (#624) | Looks (#624) | Looks (#624) |
+| Overlays drawn into captures | Extension | GL | Core Image | The CPU | The CPU | The CPU |
+| Masks and background replacement drawn into captures | Extension | GL | #624 | #624 | #624 | #624 |
+| `FrameRenderer` and `CameraTextureProvider` | Android only | OpenGL ES | Looks and overlays (#624) | Looks and overlays (#624) | Looks and overlays (#624) | Looks and overlays (#624) |
 | Hardware keys and the volume-key shutter (`KeyEvent`) | Android only | Yes | The app's own key handler calls `takePicture` (#604) | The app's own key handler (#604) | The app's own key handler (#604) | The app's own key handler (#604) |
 | Actions beside suggestions, barcodes and text (`Menu`) | Android only | Yes | The app's own buttons (#604) | The app's own buttons (#604) | The app's own buttons (#604) | The app's own buttons (#604) |
 | `onView` access to the hosted view | Android only | Yes | No | No | No | No |

@@ -1,6 +1,7 @@
 package com.xlythe.camera.compose
 
 import android.Manifest
+import android.graphics.Bitmap
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
 import android.view.View
@@ -13,7 +14,9 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.AndroidComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -24,7 +27,6 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.xlythe.view.camera.CameraView
-import com.xlythe.view.camera.gl.LookFilter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.junit.After
@@ -184,8 +186,8 @@ class CameraViewControlTest {
         harness.session.setLook(look)
         harness.openAndWait("BACK")
         val view = assertNotNull(harness.view())
-        await("the look is drawn") { (view.frameRenderer as? LookFilter)?.look != null }
-        assertEquals(cameraViewLook(look, null), (view.frameRenderer as LookFilter).look)
+        await("the look is drawn") { (view.frameRenderer as? EffectsRenderer)?.filter?.look != null }
+        assertEquals(cameraViewLook(look, null), (view.frameRenderer as EffectsRenderer).filter.look)
         // Once GL has had its chance to start, the camera says whether it draws the look.
         idleFor(1_100)
         assertEquals(
@@ -193,7 +195,7 @@ class CameraViewControlTest {
             assertIs<CameraSessionState.Open>(harness.session.state.value).capabilities.look)
 
         harness.openAndWait("FRONT")
-        assertEquals(cameraViewLook(look, null), (view.frameRenderer as? LookFilter)?.look)
+        assertEquals(cameraViewLook(look, null), (view.frameRenderer as? EffectsRenderer)?.filter?.look)
 
         harness.session.setLook(Look(intensity = 0.5f))
         await("the filter comes off") { view.frameRenderer == null }
@@ -202,6 +204,42 @@ class CameraViewControlTest {
         harness.session.setLook(null)
         await("the filter comes off again") { view.frameRenderer == null }
         assertEquals(null, harness.session.look.value)
+    }
+
+    /**
+     * The session's overlays are drawn on the view by the look's renderer, which stays on while
+     * either is set and comes off once neither is; the camera says it draws them where it draws
+     * a look.
+     */
+    @Test
+    fun theSessionsOverlaysAreDrawnOnTheViewBesideTheLook() = runAndroidComposeUiTest<ComponentActivity> {
+        FakeCameras.addBackAndFront(app)
+        val harness = compose()
+        // A bitmap made as an app makes one, which Robolectric can make.
+        val image = Bitmap.createBitmap(8, 4, Bitmap.Config.ARGB_8888).asImageBitmap()
+        val overlay = CameraOverlay(image, Rect(0.5f, 0.5f, 1f, 1f), alpha = 0.5f)
+        harness.session.setOverlays(listOf(overlay))
+        harness.openAndWait("BACK")
+        val view = assertNotNull(harness.view())
+        await("the overlays are drawn") { view.frameRenderer is EffectsRenderer }
+        assertEquals(null, (view.frameRenderer as EffectsRenderer).filter.look, "with no look")
+        idleFor(1_100)
+        val capabilities = assertIs<CameraSessionState.Open>(harness.session.state.value).capabilities
+        assertEquals(supportedIf(view.isFrameEffectSupported), capabilities.overlays)
+        assertEquals(capabilities.look, capabilities.overlays)
+
+        val look = Look(ColorMatrix().apply { setToSaturation(0f) })
+        harness.session.setLook(look)
+        await("the look joins them") { (view.frameRenderer as? EffectsRenderer)?.filter?.look != null }
+        harness.session.setOverlays(emptyList())
+        idleFor(200)
+        assertIs<EffectsRenderer>(view.frameRenderer, "the look still draws")
+        harness.session.setLook(null)
+        await("the renderer comes off once nothing is drawn") { view.frameRenderer == null }
+        harness.session.setOverlays(listOf(overlay))
+        await("the overlays are drawn again") { view.frameRenderer is EffectsRenderer }
+        harness.openAndWait("FRONT")
+        assertIs<EffectsRenderer>(view.frameRenderer, "for every camera")
     }
 
     /** The back camera, with a flash. */

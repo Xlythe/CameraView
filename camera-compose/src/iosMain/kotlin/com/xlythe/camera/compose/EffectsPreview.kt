@@ -2,6 +2,7 @@
 
 package com.xlythe.camera.compose
 
+import androidx.compose.ui.geometry.Rect
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
@@ -35,31 +36,37 @@ import platform.CoreVideo.CVPixelBufferRetain
 import platform.Foundation.NSLock
 
 /**
- * The preview while a look is drawn: the camera's frames from [frames], graded by Core Image,
- * turned and mirrored as the preview shows them, and shown by an AVSampleBufferDisplayLayer laid
- * over AVFoundation's preview layer, which still follows the display and maps points beneath it.
- * AVFoundation's layer can't draw a look itself, as layers take no filters on iOS.
+ * The preview while a look or overlays are drawn: the camera's frames from [frames], graded by
+ * Core Image, turned and mirrored as the preview shows them, overlaid, and shown by an
+ * AVSampleBufferDisplayLayer laid over AVFoundation's preview layer, which still follows the
+ * display and maps points beneath it. AVFoundation's layer can't draw them itself, as layers take
+ * no filters on iOS.
  *
  * Frames come one at a time on the output's own queue: one that comes while the last is still
- * being graded is dropped, so a slow grade never holds up the camera.
+ * being drawn is dropped, so a slow one never holds up the camera.
  */
-internal class LookPreview(
+internal class EffectsPreview(
     /** Where the camera's frames come out. */
-    private val frames: LookFrames,
+    private val frames: EffectFrames,
     /** Whether the camera faces the user, whose preview is mirrored. */
     private val front: Boolean,
     /** The interface's orientation, which the frames turn with as the preview's do. */
     private val orientation: InterfaceOrientation,
     /** The main thread, where the layer lives. */
     private val main: SerialQueue,
+    /**
+     * The part of the frame the viewfinder shows, in fractions of the frame as the preview shows
+     * it, turned and mirrored, or null for all of it. Any thread.
+     */
+    private val visible: () -> Rect?,
 ) : FrameListener {
-    /** Guards [look], [pool], [following] and [lastShown]. */
+    /** Guards [effects], [pool], [following] and [lastShown]. */
     private val lock = NSLock()
 
-    /** The look drawn now, or null while none is. */
-    private var look: CoreImageLook? = null
+    /** The effects drawn now, or null while none are. */
+    private var effects: CoreImageEffects? = null
 
-    /** Where the graded frames are drawn while a look is, or null while none is. */
+    /** Where the frames are drawn while effects are, or null while none are. */
     private var pool: PixelPool? = null
 
     /** Keeps [orientation] up to date while frames come. */
@@ -74,16 +81,16 @@ internal class LookPreview(
     }
 
     /**
-     * Draws [look] from the next frame on, starting the frames where none came, or stops them
+     * Draws [effects] from the next frame on, starting the frames where none came, or stops them
      * for null. Says whether frames come. Any thread.
      */
-    fun set(look: CoreImageLook?): Boolean {
+    fun set(effects: CoreImageEffects?): Boolean {
         val wasOn = locked {
-            val on = this.look != null
-            this.look = look
+            val on = this.effects != null
+            this.effects = effects
             on
         }
-        if (look == null) {
+        if (effects == null) {
             if (wasOn) stop()
             return false
         }
@@ -92,16 +99,16 @@ internal class LookPreview(
             following = orientation.follow()
             pool = PixelPool()
         }
-        if (frames.startLook(this)) return true
+        if (frames.startEffects(this)) return true
         stop()
         return false
     }
 
     /** Stops the frames and lets go of the last one. Any thread. */
     fun stop() {
-        frames.stopLook()
+        frames.stopEffects()
         locked {
-            look = null
+            effects = null
             pool?.close()
             pool = null
             following?.close()
@@ -116,16 +123,16 @@ internal class LookPreview(
     fun shownFrame(): CVPixelBufferRef? = locked { lastShown?.also { CVPixelBufferRetain(it) } }
 
     override fun onFrame(pixels: CVPixelBufferRef, timestampNanos: Long, turnedTo: CaptureOrientation?) {
-        val (look, pool) = locked { look to pool }
-        if (look == null || pool == null) return
+        val (effects, pool) = locked { effects to pool }
+        if (effects == null || pool == null) return
         val (turn, mirror) = if (turnedTo == null) {
             iosFrameTurn(orientation.value, front) to front
         } else {
             iosTurnedFrameTurn(orientation.value, turnedTo, front)
         }
-        val shown = look.gradedShown(pixels, turn, mirror, pool) ?: return
+        val shown = effects.drawnShown(pixels, turn, mirror, visible(), pool) ?: return
         val kept = locked {
-            // Not where the look stopped while the frame was graded: its stop has let go.
+            // Not where the effects stopped while the frame was drawn: their stop has let go.
             if (this.pool !== pool) return@locked false
             lastShown?.let { CVPixelBufferRelease(it) }
             lastShown = shown

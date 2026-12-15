@@ -103,7 +103,7 @@ internal interface CaptureControl {
      * Where the session's frames come out for the preview a look draws, or null where it gives
      * none, and so draws no look.
      */
-    val lookFrames: LookFrames?
+    val effectFrames: EffectFrames?
         get() = null
 }
 

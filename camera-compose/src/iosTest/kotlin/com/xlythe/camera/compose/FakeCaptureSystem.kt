@@ -135,7 +135,7 @@ internal class FakeControl(
     override val frameOutput: FrameOutput?
         get() = video
 
-    override val lookFrames: LookFrames?
+    override val effectFrames: EffectFrames?
         get() = video
 
     override fun recordingOutputs(audio: Boolean): RecordingOutputs? {

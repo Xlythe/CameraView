@@ -7,6 +7,7 @@ import com.xlythe.camera.compose.CameraCapture
 import com.xlythe.camera.compose.CameraFailure
 import com.xlythe.camera.compose.CameraFormat
 import com.xlythe.camera.compose.CameraInfo
+import com.xlythe.camera.compose.CameraOverlay
 import com.xlythe.camera.compose.CameraPreview
 import com.xlythe.camera.compose.CameraProvider
 import com.xlythe.camera.compose.Capability
@@ -18,6 +19,7 @@ import com.xlythe.camera.compose.OpenedCamera
 import com.xlythe.camera.compose.PendingOpen
 import com.xlythe.camera.compose.Permission
 import com.xlythe.camera.compose.PermissionStatus
+import com.xlythe.camera.compose.media.PreparedOverlay
 import com.xlythe.camera.compose.mirrorsPreview
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -96,6 +98,9 @@ internal class DesktopCameraProvider(
     /** The look every stream grades its frames with, or null for none. [worker]'s. */
     private var look: Look? = null
 
+    /** The overlays every stream draws over its frames, bottom first. [worker]'s. */
+    private var overlays: List<PreparedOverlay> = emptyList()
+
     /** Where each permission stands, as last read. */
     private val permissions: Map<Permission, MutableStateFlow<PermissionStatus>> =
         Permission.entries.associateWith { MutableStateFlow(system.permission(it)) }
@@ -144,6 +149,15 @@ internal class DesktopCameraProvider(
         post {
             this.look = look
             for (open in live) open.desktopPreview?.look = look
+        }
+    }
+
+    override fun setOverlays(overlays: List<CameraOverlay>) {
+        // Their pictures read now, as the session's API says.
+        val prepared = overlays.map(::PreparedOverlay)
+        post {
+            this.overlays = prepared
+            for (open in live) open.desktopPreview?.overlays = prepared
         }
     }
 
@@ -197,7 +211,10 @@ internal class DesktopCameraProvider(
             open.fail(CameraFailure.UnsupportedFormat)
             return
         }
-        val preview = DesktopPreview(mirrorsPreview(camera.info.facing)).also { it.look = look }
+        val preview = DesktopPreview(mirrorsPreview(camera.info.facing)).also {
+            it.look = look
+            it.overlays = overlays
+        }
         open.capturing = captures?.invoke(preview)?.also { preview.captures = it.hub }
         open.desktopPreview = preview
         open.choice = choice
@@ -269,6 +286,8 @@ internal class DesktopCameraProvider(
             exposureCompensation = Capability.NotImplemented,
             // Graded on the CPU, which every desktop has.
             look = Capability.Supported(Unit),
+            // Drawn on the CPU too, with the look.
+            overlays = Capability.Supported(Unit),
         )
     }
 

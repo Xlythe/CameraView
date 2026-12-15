@@ -48,6 +48,11 @@ public data class CameraCapabilities internal constructor(
      * it's anything but supported, the camera's own colours show and are captured.
      */
     public val look: Capability<Unit> = Capability.NotImplemented,
+    /**
+     * Drawing [CameraOverlay]s over the preview and into the captures, as
+     * [CameraSession.setOverlays] asks. Where it's anything but supported, neither shows them.
+     */
+    public val overlays: Capability<Unit> = Capability.NotImplemented,
 )
 
 /**
@@ -137,4 +142,5 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         torch = torch.unavailableFor(reason),
         lensSelection = lensSelection.unavailableFor(reason),
         look = look.unavailableFor(reason),
+        overlays = overlays.unavailableFor(reason),
     )

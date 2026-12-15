@@ -2,6 +2,8 @@ package com.xlythe.camera.compose.desktop
 
 import com.sun.jna.Pointer
 import com.sun.jna.ptr.PointerByReference
+import com.xlythe.camera.compose.Affine
+import com.xlythe.camera.compose.CameraOverlay
 import com.xlythe.camera.compose.media.AppSink
 import com.xlythe.camera.compose.media.DesktopOs
 import com.xlythe.camera.compose.media.FrameGrader
@@ -14,6 +16,7 @@ import com.xlythe.camera.compose.media.PipelineEnd
 import com.xlythe.camera.compose.media.devices
 import com.xlythe.camera.compose.media.graded
 import com.xlythe.camera.compose.media.useSystemClock
+import com.xlythe.camera.compose.overlayPlacement
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -256,11 +259,17 @@ internal class GstStreamFactory(
                 var graded: MediaSample? = null
                 try {
                     val (width, height) = sizeOf(sample.caps) ?: continue
-                    // Graded once, for the preview and the captures alike, so a capture is
-                    // what the preview shows; analysis reads the camera's own frame.
+                    // Graded and overlaid once, for the preview and the captures alike, so a
+                    // capture is what the preview shows; analysis reads the camera's own frame.
                     val grading = System.nanoTime()
-                    graded = grader.gradeFor(preview.look)?.let { runtime.graded(sample, it, width, height) }
-                    if (graded != null) preview.frames.stats.graded(System.nanoTime() - grading)
+                    val grade = grader.gradeFor(preview.look)
+                    val overlays = preview.overlays.map { prepared ->
+                        prepared to placed(prepared.overlay, width, height)
+                    }
+                    if (grade != null || overlays.isNotEmpty()) {
+                        graded = runtime.graded(sample, grade, overlays, width, height)
+                        preview.frames.stats.graded(System.nanoTime() - grading)
+                    }
                     val shown = graded ?: sample
                     val began = System.nanoTime()
                     var stride = 0
@@ -284,6 +293,14 @@ internal class GstStreamFactory(
                 }
             }
         }
+
+        /**
+         * Where [overlay] lands on a [width] x [height] frame, in its pixels: on the part the
+         * viewfinder shows, which captures keep to, mirrored as the preview is.
+         */
+        private fun placed(overlay: CameraOverlay, width: Int, height: Int): Affine =
+            overlayPlacement(overlay.bounds, preview.visibleFrame, 0, preview.mirrored)
+                .then(Affine(width.toDouble(), 0.0, 0.0, height.toDouble(), 0.0, 0.0))
 
         /** The size a BGRA frame's [caps] give, or null for caps of another kind. */
         private fun sizeOf(caps: String): Pair<Int, Int>? {
