@@ -143,8 +143,15 @@ class MediaViewerDeviceTest {
                 val window = checkNotNull(root)
                 val video = onMain { window.findVideo() }
                 assertNotNull(video, "the viewer shows the video in a VideoView")
-                val (width, height) = onMain { video.width to video.height }
                 val (windowWidth, windowHeight) = onMain { window.width to window.height }
+                // The view is placed in the frame after the one that heard the video's size.
+                var size = onMain { video.width to video.height }
+                val placed = System.currentTimeMillis() + 5_000
+                while (abs(size.first * 3 - size.second * 4) > 8 && System.currentTimeMillis() < placed) {
+                    Thread.sleep(16)
+                    size = onMain { video.width to video.height }
+                }
+                val (width, height) = size
                 assertTrue(abs(width * 3 - height * 4) <= 8, "${width}x$height keeps 4:3")
                 assertTrue(width == windowWidth || height == windowHeight, "fits ${windowWidth}x$windowHeight: ${width}x$height")
 
