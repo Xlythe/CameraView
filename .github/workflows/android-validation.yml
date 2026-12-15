@@ -153,6 +153,12 @@ jobs:
           :camera-compose:compileCommonMainKotlinMetadata
           :camera-compose:testAndroidHostTest
           :camera-compose:desktopTest
+      # The module's published API against its dumps in camera-compose/api: the Android and
+      # desktop classes, and the iOS klibs, which Kotlin compiles off a Mac only when asked to.
+      - name: Verify the multiplatform API
+        run: >-
+          gradle --no-daemon --stacktrace -Pkotlin.native.enableKlibsCrossCompilation=true
+          :camera-compose:apiCheck
       # The module as an app gets it: published unsigned into a Maven repository of its own, then
       # resolved from there alone by consumer-fixture's Android and desktop apps, which build and
       # show a session. The fixture's iOS app builds only on macOS.

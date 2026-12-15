@@ -65,10 +65,19 @@ module, so an app that doesn't add it resolves exactly what it did before.
 | iOS device and simulator, on Apple silicon | `iosMain` | On a Mac for each change, with the tests in the simulator |
 
 CI runs `:camera-compose:lint`, `:camera-compose:compileCommonMainKotlinMetadata`,
-`:camera-compose:testAndroidHostTest` and `:camera-compose:desktopTest`. A change also runs
-`:camera-compose:desktopTest`, `:camera-compose:iosSimulatorArm64Test` and
-`:camera-compose:linkDebugTestIosArm64` on a Mac and `:camera-compose:desktopTest` on Windows, and
-its PR gives the results.
+`:camera-compose:testAndroidHostTest`, `:camera-compose:desktopTest` and
+`:camera-compose:apiCheck`. A change also runs `:camera-compose:desktopTest`,
+`:camera-compose:iosSimulatorArm64Test` and `:camera-compose:linkDebugTestIosArm64` on a Mac and
+`:camera-compose:desktopTest` on Windows, and its PR gives the results.
+
+**The published API.** `camera-compose/api` lists it per target, as Kotlin's
+binary-compatibility-validator reads it: `android/camera-compose.api` and
+`desktop/camera-compose.api` each JVM target's public classes and members, and
+`camera-compose.klib.api` the iOS targets' klib ABI. `:camera-compose:apiCheck` fails when the
+build differs from them, and `:camera-compose:apiDump` rewrites them; a change to the public API
+commits them, so the change shows in review on each platform it reaches. Off a Mac, Kotlin
+compiles the iOS klibs only with `-Pkotlin.native.enableKlibsCrossCompilation=true`, which CI
+passes: without it, apiCheck there leaves the iOS ABI out, so run apiDump on a Mac or with it.
 
 Every module compiles with the Kotlin that AGP puts on the root classpath, 2.2.10, so this one does
 too. Compose Multiplatform is pinned at 1.10.3, the newest whose iOS libraries that Kotlin can
