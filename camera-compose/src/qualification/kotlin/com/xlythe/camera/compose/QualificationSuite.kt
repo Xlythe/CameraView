@@ -1,12 +1,20 @@
 package com.xlythe.camera.compose
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.AtomicLong
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.math.min
 import kotlin.time.ComparableTimeMark
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.nanoseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.DurationUnit
 import kotlin.time.TimeSource
@@ -27,6 +35,13 @@ internal class QualificationConfig(
     val timeout: Duration = 15.seconds,
     /** How long discovery has to list a camera. */
     val discovery: Duration = 3.seconds,
+    /**
+     * How many times frames are analyzed while the camera records and the analysis is cancelled
+     * with the recording running on, each time with a recording of its own.
+     */
+    val analysisRounds: Int = 3,
+    /** How long the slow analyzer takes over each frame. */
+    val slowAnalyzer: Duration = 300.milliseconds,
 )
 
 /**
@@ -58,12 +73,20 @@ internal class QualificationBudgets(
     val previewMemoryMb: Double = 192.0,
     /** The most the process's memory may grow with each open and close, in megabytes; 1.0 so far. */
     val memoryPerCycleMb: Double = 2.0,
+    /**
+     * The share of a recording's preview frames the preview must still show while a slow
+     * analyzer reads the frames: an analyzer that holds up the camera starves the preview too.
+     */
+    val framesShownWhileAnalyzing: Double = 0.8,
+    /** The most the process's memory may grow with each analysis started and cancelled, in megabytes. */
+    val memoryPerAnalysisMb: Double = 2.0,
 )
 
 /**
  * Qualifies the multiplatform session on the machine [host] runs on: discovery, an absent
  * camera, open and close cycles, switching, interruptions, the preview's frame rate and first-frame
- * latency, and what the process costs. Every platform runs the same checks through its own
+ * latency, what the process costs, and recordings while a slow analyzer reads the frames and is
+ * cancelled. Every platform runs the same checks through its own
  * provider; what a platform can't do, it skips with the host's reason, and the report says what a
  * real camera would still have to show.
  */
@@ -116,6 +139,7 @@ internal class QualificationSuite(
             val preview = frameRate(first)
             checks += preview.result
             checks += resources(baseline, preview, cycles)
+            checks += recordingAnalysis(first)
         }
         closeAndWait()
         return QualificationReport(
@@ -427,6 +451,228 @@ internal class QualificationSuite(
     }
 
     /**
+     * A slow analyzer reads the frames while the camera records, and is cancelled with the
+     * recording still running, round after round, each round with a recording of its own. The
+     * analysis starts before its recording, as an app's that reads every frame does. The preview
+     * keeps its rate and the recording keeps growing while the analyzer runs and after it's
+     * cancelled, the analyzer gets the newest frame rather than a queue of old ones, a cancelled
+     * analysis never calls its analyzer again, and a round leaves nothing held.
+     */
+    private suspend fun recordingAnalysis(camera: CameraInfo): CheckResult {
+        val opened = timedOpen(camera.id)
+        val open = opened.state as? CameraSessionState.Open
+        if (open == null) {
+            closeAndWait()
+            return CheckResult.ran(RECORDING_ANALYSIS, emptyList(), opened.problems("the open", camera.id), null)
+        }
+        val unable = when {
+            open.capabilities.video !is Capability.Supported -> "the camera doesn't record: ${open.capabilities.video}"
+            session.frameSource.value == null -> "the platform gives no frames to analyze"
+            else -> null
+        }
+        if (unable != null) {
+            closeAndWait()
+            return CheckResult.skipped(RECORDING_ANALYSIS, unable, "a camera that records and gives frames to analyze")
+        }
+        host.silence()
+        val problems = mutableListOf<String>()
+        val observations = mutableListOf<String>()
+        val alone = recorded("the recording with nothing analyzed", problems) { recording ->
+            delay(config.warm)
+            measureRecording(recording, null)
+        }
+        if (alone == null) {
+            closeAndWait()
+            return CheckResult.ran(RECORDING_ANALYSIS, emptyList(), problems, null)
+        }
+        // A file written in chunks larger than a window's worth can't show a starved recording.
+        val growsInAWindow = alone.bytes > 0
+        if (!growsInAWindow) {
+            observations += "The recording's file didn't grow over ${config.measure} with nothing analyzed, " +
+                "so its size can't show whether analysis starves it"
+        }
+        val rounds = mutableListOf<AnalysisRound>()
+        val memory = mutableListOf<Long>()
+        repeat(config.analysisRounds) { index ->
+            val round = "round ${index + 1}"
+            analysisRound(round, problems)?.let { measured ->
+                if (measured.during.analyzed == 0) {
+                    problems += "$round: no frame reached the analyzer while the camera recorded"
+                }
+                if (growsInAWindow && measured.during.bytes <= 0) {
+                    problems += "$round: the recording wrote nothing while frames were analyzed"
+                }
+                if (growsInAWindow && measured.after.bytes <= 0) {
+                    problems += "$round: the recording wrote nothing after its analysis was cancelled"
+                }
+                rounds += measured
+            }
+            host.collectGarbage()
+            host.resources().memoryBytes?.let { memory += it }
+        }
+        closeAndWait()
+        return CheckResult.ran(
+            RECORDING_ANALYSIS,
+            recordingAnalysisMeasurements(alone, rounds, memory),
+            problems,
+            testPatternNeeds("a camera's own frames and encoder, which a test pattern's solid colour barely loads"),
+            observations,
+        )
+    }
+
+    /**
+     * One round of [recordingAnalysis]: a slow analysis that has begun getting frames, a recording
+     * started under it, and the analysis cancelled while the recording runs on. Null where the
+     * round couldn't run, with what stopped it in [problems].
+     */
+    private suspend fun analysisRound(round: String, problems: MutableList<String>): AnalysisRound? {
+        val analysis = SlowAnalysis()
+        var failure: Throwable? = null
+        val measured = coroutineScope {
+            val job = launch {
+                try {
+                    session.analyzeFrames(FrameOptions(maxDimension = ANALYSIS_SIZE)) { frame ->
+                        analysis.onFrame(frame.timestampNanos)
+                        host.stall(config.slowAnalyzer)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failure = e
+                }
+            }
+            withTimeoutOrNull(config.timeout) {
+                while (analysis.frames == 0 && job.isActive) delay(POLL)
+            }
+            if (analysis.frames == 0) {
+                job.cancelAndJoin()
+                if (failure == null) problems += "$round: no frame reached the analyzer within ${config.timeout}"
+                return@coroutineScope null
+            }
+            recorded(round, problems) { recording ->
+                delay(config.warm)
+                val during = measureRecording(recording, analysis)
+                job.cancelAndJoin()
+                val counted = analysis.frames
+                // Long enough for several of the slow analyzer's calls to have come, were any to.
+                val after = measureRecording(recording, null)
+                if (analysis.frames != counted) {
+                    problems += "$round: the analyzer was called ${analysis.frames - counted} times after its analysis was cancelled"
+                }
+                AnalysisRound(during, after)
+            }.also { job.cancelAndJoin() }
+        }
+        failure?.let { problems += "$round: the analysis failed: $it" }
+        return measured
+    }
+
+    /**
+     * Records while [block] runs, and returns what it gives once the recording has finished and
+     * its file is let go of. Null where the recording didn't start or didn't finish, with why in
+     * [problems], named as [what].
+     */
+    private suspend fun <T> recorded(
+        what: String,
+        problems: MutableList<String>,
+        block: suspend (Recording) -> T,
+    ): T? {
+        val recording = try {
+            withTimeoutOrNull(config.timeout) {
+                session.startRecording(MediaDestination.Temporary, RecordingOptions(audio = false))
+            }
+        } catch (e: CaptureException) {
+            problems += "$what: the recording didn't start: ${e.failure}"
+            return null
+        }
+        if (recording == null) {
+            problems += "$what: the recording didn't start within ${config.timeout}"
+            return null
+        }
+        val result = block(recording)
+        try {
+            val media = withTimeoutOrNull(config.timeout) { recording.stop() }
+            if (media == null) {
+                problems += "$what: the recording didn't finish within ${config.timeout}"
+                return null
+            }
+            media.close()
+        } catch (e: CaptureException) {
+            problems += "$what: the recording failed: ${e.failure}"
+            return null
+        }
+        return result
+    }
+
+    /** What [recordingAnalysis] measured, held to its budgets. */
+    private fun recordingAnalysisMeasurements(
+        alone: RecordingWindow,
+        rounds: List<AnalysisRound>,
+        memory: List<Long>,
+    ): List<Measurement> {
+        val during = rounds.map { it.during }
+        val after = rounds.map { it.after }
+        val measurements = mutableListOf(
+            Measurement("rounds", rounds.size.toDouble(), "rounds"),
+            Measurement("analyzedFrames", during.sumOf { it.analyzed }.toDouble(), "frames"),
+            Measurement("recordingBytesPerSecond", alone.bytesPerSecond, "B/s"),
+        )
+        during.minOfOrNull { it.bytesPerSecond }?.let {
+            measurements += Measurement("recordingBytesPerSecondWhileAnalyzingLeast", it, "B/s")
+        }
+        after.minOfOrNull { it.bytesPerSecond }?.let {
+            measurements += Measurement("recordingBytesPerSecondAfterAnalysisLeast", it, "B/s")
+        }
+        if (alone.fps != null && alone.fps > 0) {
+            measurements += Measurement("previewFpsRecording", alone.fps, "fps")
+            for ((name, windows) in listOf("WhileAnalyzing" to during, "AfterAnalysis" to after)) {
+                val fps = windows.mapNotNull { it.fps }
+                if (fps.size != windows.size || fps.isEmpty()) continue
+                measurements += Measurement("previewFps${name}Least", fps.min(), "fps")
+                measurements += Measurement(
+                    "framesShown$name", fps.min() * PERCENT / alone.fps, "%",
+                    Budget.atLeast(budgets.framesShownWhileAnalyzing * PERCENT))
+            }
+        }
+        during.mapNotNull { it.shortestGap }.minOrNull()?.let {
+            // The newest frame after a stall was taken about a stall after the last; a frame
+            // queued behind the last follows it by a frame interval.
+            measurements += Measurement(
+                "analyzerGapMillisShortest", it.millis, "ms",
+                Budget.atLeast(config.slowAnalyzer.millis / 2))
+        }
+        // From the second round: the first loads what an analysis and a recording load once.
+        if (memory.size >= 3) {
+            val perRound = (memory.last() - memory[1]).toDouble() / (memory.size - 2) / BYTES_PER_MB
+            measurements += Measurement(
+                "memoryGrowthPerAnalysis", perRound, "MB", Budget.atMost(budgets.memoryPerAnalysisMb))
+        }
+        return measurements
+    }
+
+    /**
+     * Measures [recording] for [QualificationConfig.measure]: the preview's frames, where the host
+     * counts them, the recording's bytes, and what [analysis] got meanwhile, where one runs.
+     */
+    private suspend fun measureRecording(recording: Recording, analysis: SlowAnalysis?): RecordingWindow {
+        val count = host.countFrames(clock)
+        val bytesBefore = recording.progress.value.bytesWritten
+        val analyzedBefore = analysis?.frames ?: 0
+        val mark = clock.markNow()
+        delay(config.measure)
+        val seconds = mark.elapsedNow().toDouble(DurationUnit.SECONDS)
+        val frames = count?.frames
+        count?.stop()
+        val bytes = recording.progress.value.bytesWritten - bytesBefore
+        return RecordingWindow(
+            fps = frames?.let { it / seconds },
+            bytes = bytes,
+            bytesPerSecond = bytes / seconds,
+            analyzed = (analysis?.frames ?: 0) - analyzedBefore,
+            shortestGap = analysis?.shortestGap,
+        )
+    }
+
+    /**
      * Why a CPU reading of [cores] can't be trusted, where something says so: a counter that went
      * backwards, more than the processors hold, or well under the [work] the host timed itself, in
      * cores, as a counter charged by sampling rather than by the time each thread runs reads.
@@ -525,9 +771,70 @@ internal class QualificationSuite(
         val elapsed: Duration?,
     )
 
+    /** What the preview, the recording and an analysis did over one measured window. */
+    private class RecordingWindow(
+        /** The preview's frame rate, or null where the host can't count its frames. */
+        val fps: Double?,
+        /** The bytes the recording wrote. */
+        val bytes: Long,
+        /** The bytes the recording wrote a second. */
+        val bytesPerSecond: Double,
+        /** The frames the analyzer got. */
+        val analyzed: Int,
+        /** The shortest time between two frames the analyzer got, bar its first two, or null. */
+        val shortestGap: Duration?,
+    )
+
+    /** What one round of [recordingAnalysis] measured. */
+    private class AnalysisRound(
+        /** While the analyzer read the frames. */
+        val during: RecordingWindow,
+        /** Once its analysis was cancelled, with the recording running on. */
+        val after: RecordingWindow,
+    )
+
+    /**
+     * What a slow analyzer has got so far. The platform calls it on a thread of its own, one
+     * call at a time, and the suite reads it from another.
+     */
+    @OptIn(ExperimentalAtomicApi::class)
+    private class SlowAnalysis {
+        /** How many frames it has got. */
+        private val count = AtomicInt(0)
+
+        /** The timestamp of the last frame it got, in nanoseconds. */
+        private val last = AtomicLong(0)
+
+        /** The shortest time between two frames it got, bar its first two, in nanoseconds. */
+        private val shortest = AtomicLong(Long.MAX_VALUE)
+
+        /** How many frames it has got. */
+        val frames: Int
+            get() = count.load()
+
+        /** The shortest time between two frames it got, bar its first two, or null before there's one. */
+        val shortestGap: Duration?
+            get() = shortest.load().takeIf { it != Long.MAX_VALUE }?.nanoseconds
+
+        /** Notes a frame taken at [timestampNanos]. */
+        fun onFrame(timestampNanos: Long) {
+            val frames = count.addAndFetch(1)
+            val before = last.exchange(timestampNanos)
+            // The frame after the first may have been waiting when the analysis began.
+            if (frames > 2) shortest.store(min(shortest.load(), timestampNanos - before))
+        }
+    }
+
     private companion object {
+        /** The check that records while frames are analyzed. */
+        const val RECORDING_ANALYSIS = "recording-analysis"
+
         /** The checks that need a camera the app may open. */
-        val CAMERA_CHECKS = listOf("open-close", "switching", "interruption", "frame-rate", "resources")
+        val CAMERA_CHECKS = listOf(
+            "open-close", "switching", "interruption", "frame-rate", "resources", RECORDING_ANALYSIS)
+
+        /** The longest side of the frames analyzed, as a detector asks for. */
+        const val ANALYSIS_SIZE = 640
 
         /** The least share of its own timed work a believable CPU reading shows. */
         const val TIMED_WORK_SHARE = 0.5

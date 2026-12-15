@@ -15,6 +15,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import platform.Foundation.NSProcessInfo
+import platform.Foundation.NSThread
 import platform.UIKit.UIDevice
 import platform.darwin.KERN_SUCCESS
 import platform.darwin.TASK_VM_INFO
@@ -31,6 +32,8 @@ import kotlin.native.runtime.NativeRuntimeApi
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration
+import kotlin.time.DurationUnit
 import kotlin.time.TimeSource
 
 /**
@@ -56,7 +59,9 @@ class QualificationIosTest : PlatformTest() {
             if (report.cameras.isEmpty()) {
                 // Where nothing can be opened, every check that needs a camera says so.
                 assertEquals(
-                    listOf("open-close", "switching", "interruption", "frame-rate", "resources"),
+                    listOf(
+                        "open-close", "switching", "interruption", "frame-rate", "resources",
+                        "recording-analysis"),
                     report.checks.filter { it.status == CheckStatus.SKIPPED }.map { it.name })
             }
         } finally {
@@ -103,6 +108,13 @@ class QualificationIosTest : PlatformTest() {
         override fun resources() = ResourceSample(cpuNanos(), footprintBytes())
 
         override fun collectGarbage() = GC.collect()
+
+        override fun stall(duration: Duration) {
+            NSThread.sleepForTimeInterval(duration.toDouble(DurationUnit.SECONDS))
+        }
+
+        // A recording written through AVAssetWriter plays no sound.
+        override fun silence() = Unit
     }
 
     private companion object {

@@ -3,9 +3,12 @@ package com.xlythe.camera.compose
 import com.xlythe.camera.compose.FakeCameraProvider.Companion.BACK
 import com.xlythe.camera.compose.FakeCameraProvider.Companion.FRONT
 import com.xlythe.camera.compose.FakeCameraProvider.Companion.PHONE_CAPABILITIES
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -40,6 +43,12 @@ class QualificationSuiteTest {
         assertEquals(30.0, report.measured("frame-rate", "previewFps"), 0.5)
         assertEquals(0.25, report.measured("resources", "cpuWhilePreviewing"), 0.01)
         assertEquals(0.0, report.measured("resources", "memoryGrowthPerCycle"))
+        // The camera's frames come on while the analyzer stalls, and it gets the newest.
+        assertEquals(100.0, report.measured("recording-analysis", "framesShownWhileAnalyzing"), 0.5)
+        assertEquals(100.0, report.measured("recording-analysis", "framesShownAfterAnalysis"), 0.5)
+        assertTrue(report.measured("recording-analysis", "analyzerGapMillisShortest") >= 300.0, report.toJson())
+        assertTrue(report.measured("recording-analysis", "analyzedFrames") > 0, report.toJson())
+        assertEquals(0.0, report.measured("recording-analysis", "memoryGrowthPerAnalysis"))
     }
 
     @Test
@@ -48,7 +57,9 @@ class QualificationSuiteTest {
 
         assertTrue(report.passed, report.toJson())
         assertEquals(
-            listOf("discovery", "open-close", "switching", "interruption", "frame-rate", "resources"),
+            listOf(
+                "discovery", "open-close", "switching", "interruption", "frame-rate", "resources",
+                "recording-analysis"),
             report.needsRealCamera.map { it.substringBefore(':') })
     }
 
@@ -59,7 +70,9 @@ class QualificationSuiteTest {
         assertTrue(report.passed, report.toJson())
         assertEquals(CheckStatus.PASSED, report.check("absent-camera").status)
         assertEquals(
-            listOf("open-close", "switching", "interruption", "frame-rate", "resources"),
+            listOf(
+                "open-close", "switching", "interruption", "frame-rate", "resources",
+                "recording-analysis"),
             report.checks.filter { it.status == CheckStatus.SKIPPED }.map { it.name })
         assertEquals("no camera is listed", report.check("open-close").reason)
         assertTrue(report.needsRealCamera.first().startsWith("discovery: "))
@@ -150,6 +163,29 @@ class QualificationSuiteTest {
     }
 
     @Test
+    fun anAnalyzerHandedQueuedFramesFails() = runTest {
+        val report = qualify(Machine(listOf(BACK, FRONT), queuesFrames = true))
+
+        val check = report.check("recording-analysis")
+        assertEquals(CheckStatus.FAILED, check.status)
+        // A frame time, which the test's clock delays in whole milliseconds.
+        assertEquals(
+            listOf("analyzerGapMillisShortest was 34.0 ms, over its budget of at least 150.0 ms"),
+            check.problems)
+    }
+
+    @Test
+    fun aRecordingStarvedWhileFramesAreAnalyzedFails() = runTest {
+        val report = qualify(Machine(listOf(BACK, FRONT), recordsWhileAnalyzing = false))
+
+        val check = report.check("recording-analysis")
+        assertEquals(CheckStatus.FAILED, check.status)
+        assertEquals(
+            (1..3).map { "round $it: the recording wrote nothing while frames were analyzed" },
+            check.problems)
+    }
+
+    @Test
     fun aCameraListingNoFormatBeforeItOpensLetsThePlatformChoose() = runTest {
         val report = qualify(Machine(listOf(BACK.copy(formats = emptyList()), FRONT)))
 
@@ -216,6 +252,7 @@ class QualificationSuiteTest {
     private suspend fun TestScope.qualify(machine: Machine, cycles: Int = 3): QualificationReport {
         machine.session = CameraSession(machine, backgroundScope)
         machine.clock = testScheduler.timeSource
+        machine.scope = backgroundScope
         runCurrent()
         val config = QualificationConfig(openCloseCycles = cycles, switches = 2, interruptions = 2)
         return QualificationSuite(machine, config, clock = testScheduler.timeSource).run()
@@ -246,6 +283,13 @@ class QualificationSuiteTest {
         private val workCores: Double? = null,
         /** The reason the platform gives for an interruption. */
         private val reason: InterruptionReason = InterruptionReason.BACKGROUND,
+        /**
+         * Whether the analyzer gets every frame the camera makes, queued behind a slow one,
+         * rather than the newest once it's free.
+         */
+        private val queuesFrames: Boolean = false,
+        /** Whether the camera goes on recording while its frames are analyzed. */
+        private val recordsWhileAnalyzing: Boolean = true,
     ) : CameraProvider, QualificationHost {
         /** The listed cameras. */
         private val listed = MutableStateFlow(cameras)
@@ -265,6 +309,12 @@ class QualificationSuiteTest {
         /** The test's clock, which frames and CPU time follow. */
         lateinit var clock: TimeSource.WithComparableMarks
 
+        /** Where the open camera makes its frames and records, on the test's clock. */
+        lateinit var scope: CoroutineScope
+
+        /** Until when the analyzer is busy, or null before it first stalls. */
+        private var busyUntil: ComparableTimeMark? = null
+
         /** When the run started, on [clock]. */
         private val started: ComparableTimeMark by lazy { clock.markNow() }
 
@@ -279,9 +329,47 @@ class QualificationSuiteTest {
             open = callback
             if (answers) {
                 val streamed = format ?: camera.formats.firstOrNull() ?: FRONT.formats.first()
-                callback.onOpened(OpenedCamera { }, streamed, PHONE_CAPABILITIES)
+                callback.onOpened(ScriptedCamera(), streamed, PHONE_CAPABILITIES)
             }
             return PendingOpen { }
+        }
+
+        /**
+         * An open camera that makes a frame each frame time: it records the frame into a
+         * recording under way, and hands it to an analysis where the analyzer is free.
+         */
+        private inner class ScriptedCamera : OpenedCamera {
+            override val frames = FakeFrameSource()
+
+            override val capture = FakeCapture()
+
+            /** Makes the frames until the camera closes. */
+            private val making = scope.launch {
+                while (true) {
+                    delay(FRAME)
+                    makeFrame()
+                }
+            }
+
+            /** Makes one frame. */
+            private fun makeFrame() {
+                val analyzing = frames.starts.any { !it.closed }
+                capture.recordings.lastOrNull()?.let { recording ->
+                    if (!recording.start.isCompleted) recording.begin()
+                    if (recording.stops == 0 && (recordsWhileAnalyzing || !analyzing)) {
+                        recording.record(ByteArray(BYTES_PER_FRAME))
+                    }
+                }
+                val now = clock.markNow()
+                if (queuesFrames || busyUntil.let { it == null || it <= now }) {
+                    val stamp = (now - started).inWholeNanoseconds
+                    frames.starts.forEach { it.offer(stamp) }
+                }
+            }
+
+            override fun close() {
+                making.cancel()
+            }
         }
 
         override val platform = "test"
@@ -334,6 +422,12 @@ class QualificationSuiteTest {
 
         override fun collectGarbage() = Unit
 
+        override fun stall(duration: Duration) {
+            busyUntil = clock.markNow() + duration
+        }
+
+        override fun silence() = Unit
+
         override fun resources(): ResourceSample {
             samples++
             // A steady share of a core, and memory that grows only where the test leaks.
@@ -350,7 +444,10 @@ class QualificationSuiteTest {
         /** Every check, in the order the suite runs them. */
         val ALL_CHECKS = listOf(
             "discovery", "absent-camera", "open-close", "switching", "interruption", "frame-rate",
-            "resources")
+            "resources", "recording-analysis")
+
+        /** How much video the scripted camera records each frame. */
+        const val BYTES_PER_FRAME = 1_000
 
         /** A frame's time at 30 frames a second, to the microsecond. */
         val FRAME = 33_333.0.milliseconds / 1000
