@@ -460,6 +460,51 @@ public final class com/xlythe/camera/compose/ControlFailure$Unsupported : com/xl
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class com/xlythe/camera/compose/DetectedFaces {
+	public static final field $stable I
+	public final fun getFaces ()Ljava/util/List;
+	public final fun getTimestampNanos ()J
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/DetectedHands {
+	public static final field $stable I
+	public final fun getHands ()Ljava/util/List;
+	public final fun getTimestampNanos ()J
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/Face {
+	public static final field $stable I
+	public final fun getBounds ()Landroidx/compose/ui/geometry/Rect;
+	public final fun getLandmarks ()Ljava/util/Map;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/FaceDetector : java/lang/AutoCloseable {
+	public static final field $stable I
+	public static final field Companion Lcom/xlythe/camera/compose/FaceDetector$Companion;
+	public fun <init> ()V
+	public fun close ()V
+	public final fun detect (Lcom/xlythe/camera/compose/CameraFrame;)Lcom/xlythe/camera/compose/DetectedFaces;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/FaceDetector$Companion {
+	public final fun getAvailability ()Lcom/xlythe/camera/compose/Capability;
+}
+
+public final class com/xlythe/camera/compose/FaceLandmark : java/lang/Enum {
+	public static final field LEFT_EYE Lcom/xlythe/camera/compose/FaceLandmark;
+	public static final field MOUTH_LEFT Lcom/xlythe/camera/compose/FaceLandmark;
+	public static final field MOUTH_RIGHT Lcom/xlythe/camera/compose/FaceLandmark;
+	public static final field NOSE Lcom/xlythe/camera/compose/FaceLandmark;
+	public static final field RIGHT_EYE Lcom/xlythe/camera/compose/FaceLandmark;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/xlythe/camera/compose/FaceLandmark;
+	public static fun values ()[Lcom/xlythe/camera/compose/FaceLandmark;
+}
+
 public final class com/xlythe/camera/compose/FlashMode : java/lang/Enum {
 	public static final field AUTO Lcom/xlythe/camera/compose/FlashMode;
 	public static final field OFF Lcom/xlythe/camera/compose/FlashMode;
@@ -517,6 +562,64 @@ public final class com/xlythe/camera/compose/GeoLocation {
 	public final fun getTime ()Ljava/lang/Long;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/Hand {
+	public static final field $stable I
+	public final fun getJoints ()Ljava/util/Map;
+	public final fun getSide ()Lcom/xlythe/camera/compose/HandSide;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/HandDetector : java/lang/AutoCloseable {
+	public static final field $stable I
+	public static final field Companion Lcom/xlythe/camera/compose/HandDetector$Companion;
+	public fun <init> ()V
+	public fun <init> (I)V
+	public synthetic fun <init> (IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun close ()V
+	public final fun detect (Lcom/xlythe/camera/compose/CameraFrame;)Lcom/xlythe/camera/compose/DetectedHands;
+	public final fun getMaxHands ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/HandDetector$Companion {
+	public final fun getAvailability ()Lcom/xlythe/camera/compose/Capability;
+}
+
+public final class com/xlythe/camera/compose/HandJoint : java/lang/Enum {
+	public static final field INDEX_END_JOINT Lcom/xlythe/camera/compose/HandJoint;
+	public static final field INDEX_KNUCKLE Lcom/xlythe/camera/compose/HandJoint;
+	public static final field INDEX_MIDDLE_JOINT Lcom/xlythe/camera/compose/HandJoint;
+	public static final field INDEX_TIP Lcom/xlythe/camera/compose/HandJoint;
+	public static final field LITTLE_END_JOINT Lcom/xlythe/camera/compose/HandJoint;
+	public static final field LITTLE_KNUCKLE Lcom/xlythe/camera/compose/HandJoint;
+	public static final field LITTLE_MIDDLE_JOINT Lcom/xlythe/camera/compose/HandJoint;
+	public static final field LITTLE_TIP Lcom/xlythe/camera/compose/HandJoint;
+	public static final field MIDDLE_END_JOINT Lcom/xlythe/camera/compose/HandJoint;
+	public static final field MIDDLE_KNUCKLE Lcom/xlythe/camera/compose/HandJoint;
+	public static final field MIDDLE_MIDDLE_JOINT Lcom/xlythe/camera/compose/HandJoint;
+	public static final field MIDDLE_TIP Lcom/xlythe/camera/compose/HandJoint;
+	public static final field RING_END_JOINT Lcom/xlythe/camera/compose/HandJoint;
+	public static final field RING_KNUCKLE Lcom/xlythe/camera/compose/HandJoint;
+	public static final field RING_MIDDLE_JOINT Lcom/xlythe/camera/compose/HandJoint;
+	public static final field RING_TIP Lcom/xlythe/camera/compose/HandJoint;
+	public static final field THUMB_BASE Lcom/xlythe/camera/compose/HandJoint;
+	public static final field THUMB_JOINT Lcom/xlythe/camera/compose/HandJoint;
+	public static final field THUMB_KNUCKLE Lcom/xlythe/camera/compose/HandJoint;
+	public static final field THUMB_TIP Lcom/xlythe/camera/compose/HandJoint;
+	public static final field WRIST Lcom/xlythe/camera/compose/HandJoint;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/xlythe/camera/compose/HandJoint;
+	public static fun values ()[Lcom/xlythe/camera/compose/HandJoint;
+}
+
+public final class com/xlythe/camera/compose/HandSide : java/lang/Enum {
+	public static final field LEFT Lcom/xlythe/camera/compose/HandSide;
+	public static final field RIGHT Lcom/xlythe/camera/compose/HandSide;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/xlythe/camera/compose/HandSide;
+	public static fun values ()[Lcom/xlythe/camera/compose/HandSide;
 }
 
 public final class com/xlythe/camera/compose/InterruptionReason : java/lang/Enum {
@@ -739,6 +842,29 @@ public final class com/xlythe/camera/compose/PermissionStatus : java/lang/Enum {
 	public static fun values ()[Lcom/xlythe/camera/compose/PermissionStatus;
 }
 
+public final class com/xlythe/camera/compose/PersonMatte {
+	public static final field $stable I
+	public final fun confidenceAt-k-4lQ0M (J)F
+	public final fun get (II)F
+	public final fun getHeight ()I
+	public final fun getTimestampNanos ()J
+	public final fun getWidth ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/PersonSegmenter : java/lang/AutoCloseable {
+	public static final field $stable I
+	public static final field Companion Lcom/xlythe/camera/compose/PersonSegmenter$Companion;
+	public fun <init> ()V
+	public fun close ()V
+	public final fun segment (Lcom/xlythe/camera/compose/CameraFrame;)Lcom/xlythe/camera/compose/PersonMatte;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/PersonSegmenter$Companion {
+	public final fun getAvailability ()Lcom/xlythe/camera/compose/Capability;
+}
+
 public final class com/xlythe/camera/compose/PictureOptions {
 	public static final field $stable I
 	public fun <init> ()V
@@ -834,6 +960,14 @@ public final class com/xlythe/camera/compose/UnavailableReason$Interrupted : com
 	public final fun component1 ()Lcom/xlythe/camera/compose/InterruptionReason;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getReason ()Lcom/xlythe/camera/compose/InterruptionReason;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/UnavailableReason$ModelMissing : com/xlythe/camera/compose/UnavailableReason {
+	public static final field $stable I
+	public static final field INSTANCE Lcom/xlythe/camera/compose/UnavailableReason$ModelMissing;
+	public fun equals (Ljava/lang/Object;)Z
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }

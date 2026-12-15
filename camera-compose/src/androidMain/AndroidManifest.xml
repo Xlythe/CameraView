@@ -1,5 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- A session opens the camera, which every app using one asks the user for. -->
     <uses-permission android:name="android.permission.CAMERA" />
+
+    <application>
+        <!-- Keeps the app's context as it starts, for the portrait detectors, which an app makes
+             without one. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="com.xlythe.camera.compose.AppContext"
+                android:value="androidx.startup" />
+        </provider>
+    </application>
 </manifest>

@@ -98,6 +98,12 @@ public sealed interface UnavailableReason {
      * camera. Another combination may allow it.
      */
     public data object Combination : UnavailableReason
+
+    /**
+     * A detector's model, or a runtime that runs it on this machine, isn't in the app. The
+     * detector's own documentation names what the app adds on each platform.
+     */
+    public data object ModelMissing : UnavailableReason
 }
 
 /** A range of values a setting takes. */
