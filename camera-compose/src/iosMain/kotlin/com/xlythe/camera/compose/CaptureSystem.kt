@@ -94,6 +94,10 @@ internal interface CaptureControl {
      * wide lens's zoom factor, is a zoom ratio of 1.
      */
     fun settings(mainLensFactor: Double): DeviceSettings
+
+    /** Where the session's frames come out for analysis, or null where it gives none. */
+    val frameOutput: FrameOutput?
+        get() = null
 }
 
 /** How adding a camera to a session went. */
