@@ -407,19 +407,18 @@ public final class HeifEncoder {
     private static void encode(@NonNull Pixels picture, int quality, boolean avif,
             long budgetBytes, @NonNull File output) throws IOException {
         String mime = videoMime(avif);
-        MediaCodecInfo info = findEncoder(mime);
-        if (info == null) {
-            throw new IOException("This device has no " + mime + " encoder");
-        }
         int width = picture.width();
         int height = picture.height();
         Grid grid = gridFor(width, height);
+        MediaCodecInfo info = findEncoder(mime, grid.tileWidth, grid.tileHeight);
+        if (info == null) {
+            throw new IOException(findEncoder(mime) == null
+                    ? "This device has no " + mime + " encoder"
+                    : "No " + mime + " encoder takes " + grid.tileWidth + "x" + grid.tileHeight
+                            + " tiles");
+        }
         MediaCodecInfo.CodecCapabilities capabilities = info.getCapabilitiesForType(mime);
         MediaCodecInfo.VideoCapabilities video = capabilities.getVideoCapabilities();
-        if (video != null && !video.isSizeSupported(grid.tileWidth, grid.tileHeight)) {
-            throw new IOException(info.getName() + " cannot encode " + grid.tileWidth + "x"
-                    + grid.tileHeight + " tiles");
-        }
 
         MediaFormat format = MediaFormat.createVideoFormat(mime, grid.tileWidth, grid.tileHeight);
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT,
@@ -579,6 +578,17 @@ public final class HeifEncoder {
     /** An encoder for the MIME type that takes flexible YUV input, or null. */
     @Nullable
     private static MediaCodecInfo findEncoder(@NonNull String mime) {
+        return findEncoder(mime, 0 /* tileWidth */, 0 /* tileHeight */);
+    }
+
+    /**
+     * An encoder for the MIME type that takes flexible YUV input and tiles of a size, or null. A
+     * size of 0 takes any encoder. A hardware encoder can have a smallest size, as Qualcomm's
+     * 96x96 is, so a small picture goes to the software encoder, which takes 2x2 and up.
+     */
+    @VisibleForTesting
+    @Nullable
+    static MediaCodecInfo findEncoder(@NonNull String mime, int tileWidth, int tileHeight) {
         MediaCodecInfo found = null;
         for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS)
                 .getCodecInfos()) {
@@ -586,6 +596,10 @@ public final class HeifEncoder {
                 continue;
             }
             MediaCodecInfo.CodecCapabilities capabilities = info.getCapabilitiesForType(mime);
+            MediaCodecInfo.VideoCapabilities video = capabilities.getVideoCapabilities();
+            if (tileWidth > 0 && video != null && !video.isSizeSupported(tileWidth, tileHeight)) {
+                continue;
+            }
             boolean flexible = false;
             for (int color : capabilities.colorFormats) {
                 flexible |= color
