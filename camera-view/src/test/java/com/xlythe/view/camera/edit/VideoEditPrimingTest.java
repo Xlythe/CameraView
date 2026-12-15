@@ -75,6 +75,19 @@ public class VideoEditPrimingTest {
     }
 
     @Test
+    public void anEmptyBufferPassesThrough() throws Exception {
+        VideoEditPriming priming = new VideoEditPriming(5_000, false);
+        priming.configure(STEREO_16);
+        priming.flush(AudioProcessor.StreamMetadata.DEFAULT);
+
+        // media3 hands on its one shared empty buffer, which is also what an empty output is.
+        priming.queueInput(AudioProcessor.EMPTY_BUFFER);
+
+        assertFalse(priming.getOutput().hasRemaining());
+        assertArrayEquals(numbered(40, 60), process(priming, numbered(0, 100)));
+    }
+
+    @Test
     public void noPrimingChangesNothing() throws Exception {
         VideoEditPriming priming = new VideoEditPriming(0, true);
         priming.configure(STEREO_16);
