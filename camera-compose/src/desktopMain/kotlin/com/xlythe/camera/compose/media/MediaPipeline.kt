@@ -47,6 +47,14 @@ internal class MediaPipeline internal constructor(
         runtime.gst.gst_util_set_object_arg(element(name), property, value)
     }
 
+    /**
+     * Sets [property] of the pipeline itself from its string form, for a pipeline that is one
+     * element, such as playbin.
+     */
+    fun setOwn(property: String, value: String) {
+        runtime.gst.gst_util_set_object_arg(checkOpen(), property, value)
+    }
+
     /** The appsrc named [name], for pushing buffers in. */
     fun appSource(name: String): AppSource = AppSource(this, runtime, element(name))
 
