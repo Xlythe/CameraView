@@ -121,7 +121,7 @@ internal class DesktopCameraProvider(
 
     override fun open(camera: CameraInfo, format: CameraFormat?, callback: CameraCallback): PendingOpen {
         val open = Open(camera, format, callback)
-        if (!post { start(open) }) callback.onFailed(CameraFailure.NotFound)
+        if (!post { open.step { start(open) } }) callback.onFailed(CameraFailure.NotFound)
         return open
     }
 
@@ -285,14 +285,16 @@ internal class DesktopCameraProvider(
     /** Tries [open]'s stream again in a while, until it streams or the open is given up. */
     private fun retry(open: Open) {
         val again = Runnable {
-            if (open.done) return@Runnable
-            when (val failure = stream(open)) {
-                null -> if (!open.done && open.interruption != null) {
-                    open.interruption = null
-                    open.callback.onInterruptionEnded()
+            open.step {
+                if (open.done) return@step
+                when (val failure = stream(open)) {
+                    null -> if (!open.done && open.interruption != null) {
+                        open.interruption = null
+                        open.callback.onInterruptionEnded()
+                    }
+                    CameraFailure.InUse -> retry(open)
+                    else -> open.fail(failure)
                 }
-                CameraFailure.InUse -> retry(open)
-                else -> open.fail(failure)
             }
         }
         try {
@@ -340,11 +342,11 @@ internal class DesktopCameraProvider(
         private val open: Open,
     ) : StreamEvents {
         override fun onFailed(error: StreamError) {
-            post { streamFailed(open, this, error) }
+            post { open.step { streamFailed(open, this, error) } }
         }
 
         override fun onEnded() {
-            post { streamFailed(open, this, null) }
+            post { open.step { streamFailed(open, this, null) } }
         }
     }
 
@@ -410,12 +412,25 @@ internal class DesktopCameraProvider(
 
         override fun close() = release()
 
-        /** Ends the open with [failure]. On [worker]. */
+        /** Ends the open with [failure], which it hears even where stopping throws. On [worker]. */
         fun fail(failure: CameraFailure) {
             if (done) return
             done = true
-            stop()
+            runCatching { stop() }
             callback.onFailed(failure)
+        }
+
+        /**
+         * Runs [action], a step of this open on [worker], and ends the open with a system error
+         * where it throws. The worker keeps what a task throws in the task's future, which nothing
+         * reads, so the open would otherwise never hear back.
+         */
+        inline fun step(action: () -> Unit) {
+            try {
+                action()
+            } catch (_: Throwable) {
+                fail(CameraFailure.SystemError(0))
+            }
         }
 
         /** Lets the camera go, from any thread. */

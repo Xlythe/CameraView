@@ -345,6 +345,41 @@ class IosCameraProviderTest {
         assertEquals(0, session.releases)
     }
 
+    /**
+     * A session that throws as it starts fails the open instead of escaping the queue's block,
+     * which would end the app, and the queue goes on to the next open.
+     */
+    @Test
+    fun anOpenThatThrowsFailsAndTheQueueGoesOnToTheNext() {
+        system.nextStart = { throw IllegalStateException("the session couldn't start") }
+
+        val failed = openNow()
+
+        assertEquals(listOf<Any>(CameraFailure.SystemError(0)), failed.reports)
+        assertEquals(1, system.sessions.single().releases)
+        system.nextStart = null
+        assertEquals(listOf<Any>(OPENED), openNow().reports)
+    }
+
+    /** A reset session that throws as it starts again fails, and is let go. */
+    @Test
+    fun aResetSessionThatThrowsAsItStartsAgainFails() {
+        // Runs the first time, and throws the second.
+        system.nextStart = { control ->
+            check(control.starts == 1) { "the media services are still resetting" }
+            control.isRunning = true
+        }
+        val callback = openNow()
+        val session = system.sessions.single()
+        session.isRunning = false
+
+        session.events.onRuntimeError(AVErrorMediaServicesWereReset)
+        queue.runAll()
+
+        assertEquals(listOf<Any>(OPENED, CameraFailure.SystemError(0)), callback.reports)
+        assertEquals(1, session.releases)
+    }
+
     /** A reset session that won't start again fails, and is let go. */
     @Test
     fun aResetSessionThatWillNotStartFails() {
