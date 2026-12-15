@@ -38,7 +38,7 @@ private fun fractions(corners: FloatArray, luma: UprightLuma): List<Offset> =
 /** Reads barcodes with ML Kit. */
 internal class MlKitBarcodes(formats: Set<BarcodeFormat>) : BarcodeEngine {
     /** The scanner. */
-    private val scanner = FrameReaders.Barcodes(formats.map { it.mlKit }.distinct().toIntArray())
+    private val scanner = FrameReaders.Barcodes(mlKitFormats(formats))
 
     override fun scan(luma: UprightLuma): List<FoundBarcode> =
         scanner.scan(luma.bytes, luma.width, luma.height).mapNotNull { code ->
@@ -52,6 +52,7 @@ internal class MlKitBarcodes(formats: Set<BarcodeFormat>) : BarcodeEngine {
 
     private companion object {
         /** ML Kit's format for [this]. */
+        @get:Barcode.Format
         val BarcodeFormat.mlKit: Int
             get() = when (this) {
                 BarcodeFormat.AZTEC -> Barcode.Format.AZTEC
@@ -68,6 +69,13 @@ internal class MlKitBarcodes(formats: Set<BarcodeFormat>) : BarcodeEngine {
                 BarcodeFormat.UPC_A -> Barcode.Format.UPC_A
                 BarcodeFormat.UPC_E -> Barcode.Format.UPC_E
             }
+
+        /** ML Kit's formats for [formats], one each. */
+        @Barcode.Format
+        fun mlKitFormats(formats: Set<BarcodeFormat>): IntArray {
+            val mlKit = formats.map { it.mlKit }.distinct()
+            return IntArray(mlKit.size) { mlKit[it] }
+        }
 
         /** The format ML Kit's [format] is, or null for one we don't read. */
         fun formatOf(format: Int): BarcodeFormat? =
