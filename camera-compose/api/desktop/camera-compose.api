@@ -1,3 +1,44 @@
+public final class com/xlythe/camera/compose/Barcode {
+	public static final field $stable I
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBounds ()Landroidx/compose/ui/geometry/Rect;
+	public final fun getCorners ()Ljava/util/List;
+	public final fun getFormat ()Lcom/xlythe/camera/compose/BarcodeFormat;
+	public final fun getValue ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/BarcodeFormat : java/lang/Enum {
+	public static final field AZTEC Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field CODABAR Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field CODE_128 Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field CODE_39 Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field CODE_93 Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field DATA_MATRIX Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field EAN_13 Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field EAN_8 Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field ITF Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field PDF_417 Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field QR_CODE Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field UPC_A Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static final field UPC_E Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/xlythe/camera/compose/BarcodeFormat;
+	public static fun values ()[Lcom/xlythe/camera/compose/BarcodeFormat;
+}
+
+public final class com/xlythe/camera/compose/BarcodeScanner : java/lang/AutoCloseable {
+	public static final field $stable I
+	public fun <init> ()V
+	public fun <init> (Ljava/util/Set;)V
+	public synthetic fun <init> (Ljava/util/Set;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun close ()V
+	public final fun getFormats ()Ljava/util/Set;
+	public final fun scan (Lcom/xlythe/camera/compose/CameraFrame;)Ljava/util/List;
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class com/xlythe/camera/compose/CameraCapabilities {
 	public static final field $stable I
 	public final fun component1 ()Lcom/xlythe/camera/compose/Capability;
@@ -460,6 +501,34 @@ public final class com/xlythe/camera/compose/ControlFailure$Unsupported : com/xl
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class com/xlythe/camera/compose/Document {
+	public static final field $stable I
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBounds ()Landroidx/compose/ui/geometry/Rect;
+	public final fun getConfidence ()F
+	public final fun getCorners ()Ljava/util/List;
+	public final fun getShape ()Lcom/xlythe/camera/compose/DocumentShape;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/DocumentFinder : java/lang/AutoCloseable {
+	public static final field $stable I
+	public fun <init> ()V
+	public fun close ()V
+	public final fun find (Lcom/xlythe/camera/compose/CameraFrame;)Lcom/xlythe/camera/compose/Document;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/DocumentShape : java/lang/Enum {
+	public static final field CARD Lcom/xlythe/camera/compose/DocumentShape;
+	public static final field PAGE Lcom/xlythe/camera/compose/DocumentShape;
+	public static final field RECEIPT Lcom/xlythe/camera/compose/DocumentShape;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/xlythe/camera/compose/DocumentShape;
+	public static fun values ()[Lcom/xlythe/camera/compose/DocumentShape;
+}
+
 public final class com/xlythe/camera/compose/FlashMode : java/lang/Enum {
 	public static final field AUTO Lcom/xlythe/camera/compose/FlashMode;
 	public static final field OFF Lcom/xlythe/camera/compose/FlashMode;
@@ -749,6 +818,15 @@ public final class com/xlythe/camera/compose/PictureOptions {
 	public final fun getQuality ()Lcom/xlythe/camera/compose/CaptureQuality;
 }
 
+public final class com/xlythe/camera/compose/RecognizedText {
+	public static final field $stable I
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getLines ()Ljava/util/List;
+	public final fun getText ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class com/xlythe/camera/compose/Recording {
 	public static final field $stable I
 	public final fun await (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -814,6 +892,56 @@ public final class com/xlythe/camera/compose/SupportedRange {
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getRange ()Lkotlin/ranges/ClosedFloatingPointRange;
 	public final fun getStep ()F
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/TextLine {
+	public static final field $stable I
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBounds ()Landroidx/compose/ui/geometry/Rect;
+	public final fun getConfidence ()F
+	public final fun getCorners ()Ljava/util/List;
+	public final fun getText ()Ljava/lang/String;
+	public final fun getWords ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/TextRecognizer : java/lang/AutoCloseable {
+	public static final field $stable I
+	public static final field Companion Lcom/xlythe/camera/compose/TextRecognizer$Companion;
+	public fun <init> ()V
+	public fun <init> (Lcom/xlythe/camera/compose/TextScript;)V
+	public synthetic fun <init> (Lcom/xlythe/camera/compose/TextScript;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun close ()V
+	public final fun getScript ()Lcom/xlythe/camera/compose/TextScript;
+	public final fun recognize (Lcom/xlythe/camera/compose/CameraFrame;)Lcom/xlythe/camera/compose/RecognizedText;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/TextRecognizer$Companion {
+	public final fun isAvailable (Lcom/xlythe/camera/compose/TextScript;)Z
+}
+
+public final class com/xlythe/camera/compose/TextScript : java/lang/Enum {
+	public static final field CHINESE Lcom/xlythe/camera/compose/TextScript;
+	public static final field DEVANAGARI Lcom/xlythe/camera/compose/TextScript;
+	public static final field JAPANESE Lcom/xlythe/camera/compose/TextScript;
+	public static final field KOREAN Lcom/xlythe/camera/compose/TextScript;
+	public static final field LATIN Lcom/xlythe/camera/compose/TextScript;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/xlythe/camera/compose/TextScript;
+	public static fun values ()[Lcom/xlythe/camera/compose/TextScript;
+}
+
+public final class com/xlythe/camera/compose/TextWord {
+	public static final field $stable I
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBounds ()Landroidx/compose/ui/geometry/Rect;
+	public final fun getConfidence ()F
+	public final fun getCorners ()Ljava/util/List;
+	public final fun getText ()Ljava/lang/String;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }

@@ -47,6 +47,18 @@ apiValidation {
     }
 }
 
+// JavaCPP's name for the machine running the build, whose natives the desktop tests load.
+def javacppPlatform = {
+    String os = System.getProperty('os.name').toLowerCase()
+    String arch = System.getProperty('os.arch') in ['aarch64', 'arm64'] ? 'arm64' : 'x86_64'
+    String platform =
+            (os.contains('mac') ? 'macosx' : os.contains('win') ? 'windows' : 'linux') + '-' + arch
+    // The platforms bytedeco builds Tesseract for; Windows on Arm isn't one, so its tests run
+    // without text, as an app without Tesseract does.
+    platform in ['macosx-arm64', 'macosx-x86_64', 'linux-arm64', 'linux-x86_64',
+            'windows-x86_64'] ? platform : null
+}()
+
 kotlin {
     // A declaration is public only when it says so, so the shared API holds only what was meant
     // to be in it.
@@ -86,6 +98,9 @@ kotlin {
     // device runner, whose tests don't build commonTest.
     sourceSets.matching { it.name in ['commonTest', 'androidDeviceTest'] }.configureEach {
         kotlin.srcDir('src/qualification/kotlin')
+        // What every platform's barcode, text and document detectors find in the same frames,
+        // which Android's device tests hold ML Kit and camera-view's finder to.
+        kotlin.srcDir('src/readingContract/kotlin')
     }
 
     sourceSets {
@@ -140,6 +155,11 @@ kotlin {
                 implementation 'androidx.test:core:1.7.0'
                 implementation 'androidx.test.ext:junit:1.3.0'
                 implementation 'org.jetbrains.kotlin:kotlin-test'
+                // The reading contract's runTest, as commonTest has it.
+                implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0'
+                // ML Kit's Latin text model, which camera-view leaves to the app, for the reading
+                // contract; its barcode scanner comes with camera-view.
+                implementation 'com.google.mlkit:text-recognition:16.0.1'
             }
         }
         desktopMain {
@@ -148,12 +168,26 @@ kotlin {
                 // carries its native part for every desktop OS and architecture, and it works on
                 // the JDK 17 that Compose desktop apps may run on. Licensed Apache 2.0 or LGPL 2.1.
                 implementation 'net.java.dev.jna:jna:5.19.1'
+                // Reads barcodes: ZXing's readers, pure Java, 0.6 MB. Licensed Apache 2.0.
+                implementation 'com.google.zxing:core:3.5.4'
+                // Reads text: Tesseract, through JavaCPP's build of it. Compiled against only, as
+                // camera-view compiles against ML Kit's text recognition: an app that reads text
+                // adds it, with the natives for each OS it runs on, about 7 MB each, and the
+                // language data. Licensed Apache 2.0.
+                compileOnly 'org.bytedeco:tesseract:5.5.3-1.5.14'
             }
         }
         desktopTest {
             dependencies {
                 // Skia's native library for the machine running the tests.
                 implementation compose.desktop.currentOs
+                // Tesseract, with its natives for the machine running the tests.
+                implementation 'org.bytedeco:tesseract:5.5.3-1.5.14'
+                if (javacppPlatform != null) {
+                    runtimeOnly "org.bytedeco:tesseract:5.5.3-1.5.14:${javacppPlatform}"
+                    runtimeOnly "org.bytedeco:leptonica:1.87.0-1.5.14:${javacppPlatform}"
+                    runtimeOnly "org.bytedeco:javacpp:1.5.14:${javacppPlatform}"
+                }
             }
         }
     }
@@ -213,6 +247,13 @@ tasks.named('desktopTest') {
     def gstreamerRoot = providers.gradleProperty('cameraview.gstreamer.root')
     if (gstreamerRoot.isPresent()) {
         systemProperty 'com.xlythe.camera.gstreamer.root', gstreamerRoot.get()
+    }
+    // Tesseract's language data, such as tessdata_fast's eng.traineddata, is named with
+    // -Pcameraview.tessdata=<folder>. Without it, the tests hold text recognition to what it does
+    // where the data is missing.
+    def tessdata = providers.gradleProperty('cameraview.tessdata')
+    if (tessdata.isPresent()) {
+        systemProperty 'com.xlythe.camera.tessdata', tessdata.get()
     }
     // The desktop camera tests' options, such as -Pcameraview.desktop.expectedCameras=0 on a
     // machine known to have no camera, or the opt-in window benchmark.
