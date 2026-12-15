@@ -7,6 +7,7 @@ public final class com/xlythe/camera/compose/CameraCapabilities {
 	public final fun component13 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component14 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component15 ()Lcom/xlythe/camera/compose/Capability;
+	public final fun component16 ()Ljava/util/Map;
 	public final fun component2 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component3 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component4 ()Lcom/xlythe/camera/compose/Capability;
@@ -27,6 +28,7 @@ public final class com/xlythe/camera/compose/CameraCapabilities {
 	public final fun getMeteringPoint ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getPause ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getPhoto ()Lcom/xlythe/camera/compose/Capability;
+	public final fun getPhotoModes ()Ljava/util/Map;
 	public final fun getSnapshot ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getTorch ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getVideo ()Lcom/xlythe/camera/compose/Capability;
@@ -44,11 +46,13 @@ public final class com/xlythe/camera/compose/CameraControls {
 	public final fun component4 ()Z
 	public final fun component5 ()Z
 	public final fun component6 ()Lcom/xlythe/camera/compose/CameraLens;
+	public final fun component7 ()Lcom/xlythe/camera/compose/PhotoMode;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getExposureCompensation ()F
 	public final fun getExposureLocked ()Z
 	public final fun getFocusLocked ()Z
 	public final fun getLens ()Lcom/xlythe/camera/compose/CameraLens;
+	public final fun getPhotoMode ()Lcom/xlythe/camera/compose/PhotoMode;
 	public final fun getTorchEnabled ()Z
 	public final fun getZoomRatio ()F
 	public fun hashCode ()I
@@ -194,6 +198,7 @@ public final class com/xlythe/camera/compose/CameraSession {
 	public final fun setExposureLocked (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setFocusLocked (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setLens (Lcom/xlythe/camera/compose/CameraLens;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun setPhotoMode (Lcom/xlythe/camera/compose/PhotoMode;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setTorchEnabled (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setZoomRatio (FLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun startRecording (Lcom/xlythe/camera/compose/MediaDestination;Lcom/xlythe/camera/compose/RecordingOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -737,6 +742,17 @@ public final class com/xlythe/camera/compose/PermissionStatus : java/lang/Enum {
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public static fun valueOf (Ljava/lang/String;)Lcom/xlythe/camera/compose/PermissionStatus;
 	public static fun values ()[Lcom/xlythe/camera/compose/PermissionStatus;
+}
+
+public final class com/xlythe/camera/compose/PhotoMode : java/lang/Enum {
+	public static final field AUTO Lcom/xlythe/camera/compose/PhotoMode;
+	public static final field BACKGROUND_BLUR Lcom/xlythe/camera/compose/PhotoMode;
+	public static final field FACE_RETOUCH Lcom/xlythe/camera/compose/PhotoMode;
+	public static final field HDR Lcom/xlythe/camera/compose/PhotoMode;
+	public static final field NIGHT Lcom/xlythe/camera/compose/PhotoMode;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/xlythe/camera/compose/PhotoMode;
+	public static fun values ()[Lcom/xlythe/camera/compose/PhotoMode;
 }
 
 public final class com/xlythe/camera/compose/PictureOptions {
