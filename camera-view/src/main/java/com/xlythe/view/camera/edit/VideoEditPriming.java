@@ -80,6 +80,11 @@ final class VideoEditPriming extends BaseAudioProcessor {
         int dropping = (int) Math.min(frames, mFramesToDrop - mDropped);
         mDropped += dropping;
         input.position(input.position() + dropping * bytesPerFrame);
+        if (!input.hasRemaining()) {
+            // An empty output buffer can be the very one media3 handed in, which can't be
+            // copied into itself.
+            return;
+        }
         ByteBuffer output = replaceOutputBuffer(input.remaining());
         output.put(input);
         output.flip();
