@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -89,7 +90,10 @@ internal data class RecordingProgress(
     val bytes: Long = 0,
     /** Frames sent to the encoder. */
     val frames: Long = 0,
-    /** Frames dropped because the encoder was behind, or because they didn't match the first. */
+    /**
+     * Frames dropped because the encoder was behind, because they didn't match the first, or
+     * because they came while a failed encoder was being replaced.
+     */
     val droppedFrames: Long = 0,
     /** Sound buffers sent to the encoder. */
     val audioBuffers: Long = 0,
@@ -99,7 +103,31 @@ internal data class RecordingProgress(
     val audio: AudioState = AudioState.None,
     /** Whether the recording stopped itself at its longest duration or largest size. */
     val reachedLimit: Boolean = false,
+    /**
+     * Why each video encoder that failed, or didn't start, did, oldest first. The recording went
+     * on after each where an encoder was left that could; see [stoppedByEncoder].
+     */
+    val encoderFailures: List<String> = emptyList(),
+    /**
+     * Whether the recording stopped itself because the encoder that made the file's video failed
+     * again, and no other may go on in the file. What it recorded before is kept.
+     */
+    val stoppedByEncoder: Boolean = false,
 )
+
+/** Makes video encoders fail on purpose, for tests, as an OS encoder can partway through a file. */
+internal fun interface EncoderFaults {
+    /**
+     * The encoded frame, counted from 1, on which [encoder]'s [attempt], counted from 0, fails,
+     * or null for none.
+     */
+    fun failAt(encoder: String, attempt: Int): Int?
+
+    companion object {
+        /** No failures: every recording outside tests. */
+        val NONE: EncoderFaults = EncoderFaults { _, _ -> null }
+    }
+}
 
 /** A finished recording. */
 internal class RecordingResult(
@@ -109,8 +137,13 @@ internal class RecordingResult(
     val width: Int,
     /** The video's height, in pixels. */
     val height: Int,
-    /** The encoder that made the video. */
+    /** The encoder that made the end of the video: the first tried, unless another took over. */
     val videoEncoder: String,
+    /**
+     * What the video is encoded as: what was asked for, unless its encoders all failed before any
+     * video was written and H.264's took over.
+     */
+    val videoCodec: VideoCodec,
     /** How far it got when it ended. */
     val progress: RecordingProgress,
 )
@@ -124,6 +157,14 @@ internal class RecordingResult(
  * two line up however late either arrives, pauses are cut out, and timestamps only go up. Frames
  * reach the encoder as references to the camera's buffers, not copies; sound is copied, as it's
  * processed on the way.
+ *
+ * The video encoder runs in a pipeline of its own, apart from the muxer's, so one that fails
+ * partway, as VideoToolbox's can, is started again while the file goes on, once; frames captured
+ * meanwhile are dropped. Before any video is in the file, the next encoder the catalog lists
+ * takes over from one that fails twice, in H.264 where the codec asked for has none left. After,
+ * only the encoder that made the file's video goes on in it: Apple's decoders stop where a track
+ * switches to another encoder's stream. Where it fails again, the recording stops and keeps what
+ * it has.
  */
 internal class VideoRecorder(
     /** The media runtime. */
@@ -134,6 +175,8 @@ internal class VideoRecorder(
     private val io: MediaIo,
     /** What the machine can encode. */
     private val catalog: EncoderCatalog = EncoderCatalog(runtime),
+    /** Encoder failures to make on purpose, for tests. */
+    private val faults: EncoderFaults = EncoderFaults.NONE,
 ) {
     /**
      * Starts recording to [destination] in [scope], whose end cancels it.
@@ -180,9 +223,10 @@ internal class VideoRecorder(
             if (support !is EncoderSupport.Supported) throw CaptureUnsupportedException(support)
             support.elements.first()
         }
-        val encoder = video.elements.first()
-        val direct3d = catalog.direct3d && encoder.startsWith("mf")
-        return Recording(runtime, hub, request, encoder, audio, direct3d, runtime.clockNanos())
+        return Recording(
+            runtime, hub, request, catalog.videoChoices(request.codec), audio, catalog.direct3d,
+            faults, runtime.clockNanos(),
+        )
     }
 }
 
@@ -197,15 +241,17 @@ internal class Recording(
     private val hub: FrameHub,
     /** What was asked for. */
     private val request: RecordingRequest,
-    /** The video encoder element. */
-    val videoEncoder: String,
+    /** The video encoders it may use, in the order it tries them; the first is what was asked for. */
+    private val choices: List<VideoEncoderChoice>,
     /** The AAC encoder element, or null when no sound was asked for. */
     private val audioEncoder: String?,
     /**
-     * Whether frames are converted and turned on the GPU, through Direct3D 11, and reach the
-     * encoder in GPU memory, as Media Foundation's encoders take them.
+     * Whether frames for Media Foundation's encoders are converted and turned on the GPU, through
+     * Direct3D 11, and reach the encoder in GPU memory, as those encoders take them.
      */
     private val direct3d: Boolean,
+    /** Encoder failures to make on purpose, for tests. */
+    private val faults: EncoderFaults,
     /** When the recording was asked to start, on the capture clock. */
     requestedAt: Long,
 ) {
@@ -215,14 +261,37 @@ internal class Recording(
     /** Turns capture times into the file's timestamps. */
     private val timeline = RecordingTimeline(requestedAt)
 
-    /** The encoding pipeline, once it's built, until it's closed. */
-    private var encoder: MediaPipeline? = null
+    /** The muxing pipeline, once it's built, until it's closed. */
+    private var muxer: MediaPipeline? = null
+
+    /** The video encoder at work; null while a failed one is replaced, and once closed. */
+    private var encoding: Encoding? = null
+
+    /** How many times each encoder has been started. Used on the recording's coroutine only. */
+    private val attempts = mutableMapOf<VideoEncoderChoice, Int>()
+
+    /**
+     * The encoder whose video is in the file, once any has gone in: only it may go on, so the
+     * track is one encoder's stream.
+     */
+    @Volatile
+    private var muxedChoice: VideoEncoderChoice? = null
+
+    /** The encoder last started, which made the end of the video so far. */
+    @Volatile
+    private var lastChoice: VideoEncoderChoice = choices.first()
+
+    /** Whether the file's video has been ended. */
+    private var videoEnded = false
 
     /** The encoder's sound input, while sound is going in. */
     private var audioSource: AppSource? = null
 
     /** The caps of the first frame, which every frame recorded has. */
     private var caps: String? = null
+
+    /** The camera's frame rate. */
+    private var fps = DEFAULT_FPS
 
     /** A frame's nominal duration, from the camera's rate. */
     private var frameNanos = DEFAULT_FRAME_NANOS
@@ -281,7 +350,7 @@ internal class Recording(
     @Volatile
     private var budgetSpent = false
 
-    /** The probes that count what goes into the muxer, held while the encoder runs. */
+    /** The probe that counts the sound going into the muxer, held while the muxer runs. */
     private var probes: List<PadProbe> = emptyList()
 
     /** The video's size once known: the first frame's crop, shrunk and turned upright. */
@@ -338,7 +407,8 @@ internal class Recording(
                 request.location?.let { withContext(Dispatchers.IO) { Mp4Location.tag(File(path), it) } }
             }
             val (width, height) = size
-            RecordingResult(media, width, height, videoEncoder, progress.value)
+            val last = lastChoice
+            RecordingResult(media, width, height, last.element, last.codec, progress.value)
         }
         job.invokeOnCompletion { cause ->
             supervisor.complete()
@@ -370,28 +440,39 @@ internal class Recording(
             }
         }
         try {
-            val pipeline = runtime.pipeline(description(format, sound != null))
+            readFirstFrame(firstCaps, format)
+            val pipeline = runtime.pipeline(muxDescription(sound != null))
             try {
-                configure(pipeline, path, firstCaps, format, withSound = sound != null)
+                pipeline.set("file", "location", path)
+                if (sound != null) pipeline.set("audio", "caps", AudioCapture.CAPS)
                 probes = listOfNotNull(
-                    runtime.probeBuffers(pipeline, "vparse", ::admit),
                     if (sound != null) runtime.probeBuffers(pipeline, "aparse", ::admit) else null,
                 )
-                check(pipeline.play()) { "The encoder didn't start: ${reason(pipeline.awaitEnd(0))}" }
+                check(pipeline.play()) { "The muxer didn't start: ${reason(pipeline.awaitEnd(0))}" }
+                val input = pipeline.appSource("video")
                 synchronized(lock) {
-                    encoder = pipeline
+                    muxer = pipeline
                     audioSource = if (sound != null) pipeline.appSource("audio") else null
                 }
-                val frames = hub.subscribe(::onFrame)
+                val video = VideoInput(this, input, format)
+                var frames: AutoCloseable? = null
                 val pump = sound?.let { launch(Dispatchers.IO) { pumpAudio(it) } }
                 try {
-                    supervise(pipeline, path, startedAt = runtime.clockNanos())
+                    startNext(video, why = null)
+                    frames = hub.subscribe(::onFrame)
+                    supervise(pipeline, video, path, startedAt = runtime.clockNanos())
                 } finally {
-                    frames.close()
-                    withContext(NonCancellable) { pump?.cancelAndJoin() }
-                    synchronized(lock) {
+                    frames?.close()
+                    val last = synchronized(lock) {
                         closed = true
-                        encoder = null
+                        encoding.also { encoding = null }
+                    }
+                    withContext(NonCancellable) {
+                        pump?.cancelAndJoin()
+                        last?.let { retire(it, into = null) }
+                    }
+                    synchronized(lock) {
+                        muxer = null
                         audioSource = null
                     }
                     publishBytes(path)
@@ -405,53 +486,196 @@ internal class Recording(
         }
     }
 
-    private fun description(format: VideoFormat, withSound: Boolean): String {
+    /**
+     * Reads what every encoder needs from the first frame: the video's size, its crop shrunk and
+     * turned upright, its frame rate, and the caps every frame recorded has.
+     */
+    private fun readFirstFrame(caps: String, format: VideoFormat) {
+        val geometry = request.geometry
+        val crop = geometry.cropIn(format.width, format.height, even = true)
+        size = geometry.upright(geometry.scaledSize(crop, even = true))
+        fps = format.framesPerSecond ?: DEFAULT_FPS
+        frameNanos = (NANOS_PER_SECOND / fps).roundToLong()
+        synchronized(lock) { this.caps = caps }
+    }
+
+    /** The muxing pipeline: the encoders' video, and sound encoded here, into an MP4 file. */
+    private fun muxDescription(withSound: Boolean): String {
+        val queue = "queue max-size-buffers=0 max-size-bytes=0 max-size-time=$MUX_QUEUE_NANOS"
+        // The muxer's pads are asked for by name: the video's caps aren't known when the pipeline
+        // is linked, so mp4mux can't tell from them which pad it needs.
+        val video = "mp4mux name=mux ! filesink name=file " +
+            "appsrc name=video format=time handle-segment-change=true ! $queue ! mux.video_0"
+        if (!withSound) return video
+        return "$video appsrc name=audio format=time ! audioconvert ! audioresample ! " +
+            "$audioEncoder ! aacparse name=aparse ! $queue ! mux.audio_0"
+    }
+
+    /**
+     * [choice]'s pipeline: the camera's frames cropped, shrunk and turned, then encoded and
+     * handed out as mp4mux takes them. Where [failAt] isn't null, a test's identity fails on that
+     * encoded frame, as an encoder that fails partway does.
+     */
+    private fun encodingDescription(choice: VideoEncoderChoice, format: VideoFormat, failAt: Int?): String {
         val geometry = request.geometry
         val crop = geometry.cropIn(format.width, format.height, even = true)
         val scaled = geometry.scaledSize(crop, even = true)
-        size = geometry.upright(scaled)
-        val queue = "queue max-size-buffers=0 max-size-bytes=0 max-size-time=$MUX_QUEUE_NANOS"
-        val turn = if (direct3d) {
+        val turn = if (direct3d && choice.element.startsWith("mf")) {
             "d3d11upload ! d3d11convert video-direction=${geometry.direction} ! " +
                 "video/x-raw(memory:D3D11Memory),format=NV12"
         } else {
             "videoflip video-direction=${geometry.direction} ! videoconvert"
         }
-        val video = "appsrc name=video format=time ! queue max-size-buffers=2 max-size-bytes=0 " +
+        val fault = failAt?.let { " ! identity error-after=$it" }.orEmpty()
+        return "appsrc name=video format=time ! queue max-size-buffers=2 max-size-bytes=0 " +
             "max-size-time=0 ! videoconvert ! ${geometry.videocrop(crop, format.width, format.height)}" +
-            "${geometry.videoscale(crop, scaled)} ! $turn ! $videoEncoder name=enc ! " +
-            "${request.codec.parser} name=vparse ! $queue ! mp4mux name=mux ! filesink name=file"
-        if (!withSound) return video
-        return "$video appsrc name=audio format=time ! audioconvert ! audioresample ! " +
-            "$audioEncoder ! aacparse name=aparse ! $queue ! mux."
-    }
-
-    private fun configure(
-        pipeline: MediaPipeline,
-        path: String,
-        caps: String,
-        format: VideoFormat,
-        withSound: Boolean,
-    ) {
-        pipeline.set("file", "location", path)
-        pipeline.set("video", "caps", caps)
-        val fps = format.framesPerSecond ?: DEFAULT_FPS
-        frameNanos = (NANOS_PER_SECOND / fps).roundToLong()
-        val (width, height) = size
-        val bitRate = request.bitRate ?: defaultBitRate(width, height, fps, request.codec)
-        encoderSettings(videoEncoder, bitRate, fps).forEach { (name, value) ->
-            pipeline.set("enc", name, value)
-        }
-        if (withSound) pipeline.set("audio", "caps", AudioCapture.CAPS)
-        synchronized(lock) { this.caps = caps }
+            "${geometry.videoscale(crop, scaled)} ! $turn ! ${choice.element} name=enc$fault ! " +
+            "${choice.codec.parser} ! ${choice.codec.muxCaps} ! " +
+            "appsink name=encoded sync=false enable-last-sample=false"
     }
 
     /**
-     * Watches the encoder until the file is finished: ends the streams once the recording has
-     * stopped and what was captured before has come in, gives up on sound that never comes, and
-     * counts the file's bytes. Returns once the muxer has written the file's index.
+     * Starts the next encoder that may go on, after [why] the last one failed, or the first where
+     * [why] is null. Where none is left, a file that has video stops there and keeps it, and one
+     * without fails.
      */
-    private suspend fun supervise(pipeline: MediaPipeline, path: String, startedAt: Long) {
+    private fun startNext(video: VideoInput, why: String?) {
+        var failure = why
+        while (true) {
+            val last = failure
+            synchronized(lock) {
+                if (last != null) publish { copy(encoderFailures = encoderFailures + last) }
+                if (ending) {
+                    // The recording was ending anyway: what the failed encoder made is the end.
+                    endVideo(video.input)
+                    return
+                }
+            }
+            val next = nextChoice()
+            if (next == null) {
+                giveOut(last ?: "No video encoder")
+                return
+            }
+            try {
+                startEncoding(video, next)
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failure = "${next.element} didn't start: ${e.message}"
+            }
+        }
+    }
+
+    /**
+     * The next encoder to try: the first started fewer than [MAX_ATTEMPTS] times, and once there's
+     * video in the file, the one that made it.
+     */
+    private fun nextChoice(): VideoEncoderChoice? {
+        val muxed = muxedChoice
+        return choices.firstOrNull {
+            attempts.getOrDefault(it, 0) < MAX_ATTEMPTS && (muxed == null || it == muxed)
+        }
+    }
+
+    /**
+     * Ends the recording for [why] its last encoder failed, with no other left: a file with video
+     * keeps it and stops; one without fails.
+     */
+    private fun giveOut(why: String) {
+        if (muxedChoice == null) throw IllegalStateException("The recording failed: $why")
+        synchronized(lock) {
+            if (timeline.stop(runtime.clockNanos())) publish { copy(stoppedByEncoder = true) }
+        }
+    }
+
+    /**
+     * Starts [choice] encoding the camera's frames from now on into [video]'s file.
+     *
+     * @throws Exception where it won't start
+     */
+    private fun startEncoding(video: VideoInput, choice: VideoEncoderChoice) {
+        val attempt = attempts.getOrDefault(choice, 0)
+        attempts[choice] = attempt + 1
+        val description = encodingDescription(choice, video.format, faults.failAt(choice.element, attempt))
+        val pipeline = runtime.pipeline(description)
+        try {
+            pipeline.set("video", "caps", synchronized(lock) { caps }.orEmpty())
+            val (width, height) = size
+            val bitRate = request.bitRate ?: defaultBitRate(width, height, fps, choice.codec)
+            encoderSettings(choice.element, bitRate, fps).forEach { (name, value) ->
+                pipeline.set("enc", name, value)
+            }
+            check(pipeline.play()) { "It refused to play: ${reason(pipeline.awaitEnd(0))}" }
+        } catch (e: Throwable) {
+            pipeline.close()
+            throw e
+        }
+        val started = Encoding(choice, pipeline)
+        started.forwarder = video.scope.launch(Dispatchers.IO) { forward(started, video.input) }
+        synchronized(lock) {
+            encoding = started
+            lastChoice = choice
+        }
+    }
+
+    /**
+     * Hands [encoding]'s video into the file as it comes, until its stream ends or it's retired.
+     * Its end ends the file's video only where the recording is ending: an encoder that failed
+     * can end its stream too, and the next one goes on in the file.
+     */
+    private suspend fun forward(encoding: Encoding, into: AppSource) {
+        val sink = encoding.pipeline.appSink("encoded")
+        while (coroutineContext.isActive) {
+            val sample = sink.pull(TICK_NANOS)
+            if (sample == null) {
+                if (!runtime.isEndOfStream(encoding.pipeline, "encoded")) continue
+                synchronized(lock) { if (ending) endVideo(into) }
+                return
+            }
+            sample.use { handOver(it, encoding.choice, into) }
+        }
+    }
+
+    /**
+     * Puts one encoded frame into the file as the encoder made it, unless it would take the file
+     * past its size.
+     */
+    private fun handOver(sample: MediaSample, choice: VideoEncoderChoice, into: AppSource) {
+        if (!admit(runtime.bytesOf(sample))) return
+        if (into.push(sample) == GstConstants.FLOW_OK) muxedChoice = choice
+    }
+
+    /**
+     * Stops [retired]: where [into] isn't null, what it encoded before it failed goes into the
+     * file first. Then its pipeline is closed.
+     */
+    private suspend fun retire(retired: Encoding, into: AppSource?) {
+        withContext(NonCancellable) { retired.forwarder.cancelAndJoin() }
+        if (into != null) {
+            val sink = retired.pipeline.appSink("encoded")
+            while (true) {
+                val sample = sink.pull(0) ?: break
+                sample.use { handOver(it, retired.choice, into) }
+            }
+        }
+        retired.pipeline.close()
+    }
+
+    /** Ends the file's video, once. Called under [lock]. */
+    private fun endVideo(into: AppSource) {
+        if (videoEnded) return
+        videoEnded = true
+        into.endOfStream()
+    }
+
+    /**
+     * Watches the muxer and the encoder until the file is finished: replaces an encoder that
+     * fails, ends the streams once the recording has stopped and what was captured before has
+     * come in, gives up on sound that never comes, and counts the file's bytes. Returns once the
+     * muxer has written the file's index.
+     */
+    private suspend fun supervise(pipeline: MediaPipeline, video: VideoInput, path: String, startedAt: Long) {
         var endedAt = -1L
         var lastBytes = 0L
         while (true) {
@@ -461,6 +685,19 @@ internal class Recording(
                 PipelineEnd.TimedOut -> Unit
             }
             coroutineContext.ensureActive()
+            synchronized(lock) { encoding }?.let { current ->
+                val why = when (val end = current.pipeline.awaitEnd(0)) {
+                    is PipelineEnd.Failed -> reason(end)
+                    // Its own end, which only the recording's ending asks for.
+                    PipelineEnd.EndOfStream -> if (synchronized(lock) { ending }) null else "It ended its stream"
+                    PipelineEnd.TimedOut -> null
+                }
+                if (why != null) {
+                    synchronized(lock) { if (encoding === current) encoding = null }
+                    retire(current, video.input)
+                    startNext(video, "${current.choice.element}: $why")
+                }
+            }
             val now = runtime.clockNanos()
             if (now - lastBytes > BYTES_EVERY_NANOS) {
                 publishBytes(path)
@@ -478,7 +715,9 @@ internal class Recording(
                     }
                     ending = true
                     endedAt = now
-                    pipeline.appSource("video").endOfStream()
+                    // The encoder drains into the file and ends its video; with none, it ends here.
+                    val current = encoding
+                    if (current != null) current.source.endOfStream() else endVideo(video.input)
                     audioSource?.endOfStream()
                     audioSource = null
                 }
@@ -504,8 +743,7 @@ internal class Recording(
     /** Takes a frame from the camera's thread. */
     private fun onFrame(frame: CameraFrame) {
         synchronized(lock) {
-            val pipeline = encoder ?: return
-            if (closed || ending) return
+            if (muxer == null || closed || ending) return
             lastFrameCapture = maxOf(lastFrameCapture, frame.captureNanos)
             if (frame.sample.caps != caps) {
                 if (!timeline.isStopped) publish { copy(droppedFrames = droppedFrames + 1) }
@@ -519,11 +757,17 @@ internal class Recording(
                 publish { copy(reachedLimit = true) }
                 return
             }
-            if (runtime.queuedBuffers(pipeline, "video") >= request.maxQueuedFrames) {
+            val current = encoding
+            if (current == null) {
+                // A failed encoder is being replaced.
                 publish { copy(droppedFrames = droppedFrames + 1) }
                 return
             }
-            val flow = runtime.pushRestamped(pipeline, "video", frame.sample, timestamp, frameNanos)
+            if (runtime.queuedBuffers(current.pipeline, "video") >= request.maxQueuedFrames) {
+                publish { copy(droppedFrames = droppedFrames + 1) }
+                return
+            }
+            val flow = runtime.pushRestamped(current.pipeline, "video", frame.sample, timestamp, frameNanos)
             if (flow != GstConstants.FLOW_OK) {
                 // The encoder has failed or ended; supervise() reads why from its bus.
                 publish { copy(droppedFrames = droppedFrames + 1) }
@@ -534,6 +778,33 @@ internal class Recording(
             }
             started.complete(Unit)
         }
+    }
+
+    /**
+     * What each encoder needs to start: where its video goes and the scope its forwarding runs
+     * in, and the camera's format.
+     */
+    private class VideoInput(
+        /** The recording's scope, where each encoder's forwarding runs. */
+        val scope: CoroutineScope,
+        /** Where the file's video goes in: the muxer's appsrc. */
+        val input: AppSource,
+        /** The camera's frames' format. */
+        val format: VideoFormat,
+    )
+
+    /** One encoder's turn at the video: its pipeline, from the camera's frames to encoded video. */
+    private class Encoding(
+        /** The encoder. */
+        val choice: VideoEncoderChoice,
+        /** Its pipeline, which the recording closes. */
+        val pipeline: MediaPipeline,
+    ) {
+        /** Where the camera's frames go in. */
+        val source: AppSource = pipeline.appSource("video")
+
+        /** Hands its video into the file, until its stream ends or it's retired. */
+        lateinit var forwarder: Job
     }
 
     /**
@@ -679,6 +950,12 @@ internal class Recording(
     }
 
     companion object {
+        /**
+         * How many times each encoder is started at most: once, and once more after it fails, as
+         * VideoToolbox's can fail on a frame once and then work.
+         */
+        private const val MAX_ATTEMPTS = 2
+
         /** How often the supervisor wakes, and how long a sound read waits. */
         private const val TICK_NANOS = 50_000_000L
 
@@ -738,13 +1015,18 @@ internal class Recording(
          * Settings for [encoder] to reach [bitRate] with a key frame every second, each in the
          * property and unit that encoder takes. Set after the pipeline's built, so a runtime
          * whose encoder lacks one skips it rather than failing.
+         *
+         * Frames are encoded in the order they're shown, as every encoder but VideoToolbox's does
+         * by default: where an encoder fails partway, a frame held back for reordering would
+         * leave one in the file that's shown out of turn, or after the movie's end.
          */
         fun encoderSettings(encoder: String, bitRate: Int, fps: Double): Map<String, String> {
             val kbps = (bitRate / 1000).toString()
             val gop = fps.roundToInt().coerceAtLeast(1).toString()
             return when {
                 encoder.startsWith("vtenc_") -> mapOf(
-                    "bitrate" to kbps, "max-keyframe-interval-duration" to "$NANOS_PER_SECOND")
+                    "bitrate" to kbps, "max-keyframe-interval-duration" to "$NANOS_PER_SECOND",
+                    "allow-frame-reordering" to "false")
                 encoder.startsWith("mfh26") -> mapOf("bitrate" to kbps, "gop-size" to gop)
                 encoder == "openh264enc" -> mapOf(
                     "bitrate" to bitRate.toString(), "rate-control" to "bitrate", "gop-size" to gop)

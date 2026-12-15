@@ -36,6 +36,7 @@ internal interface GstCaptureLibrary : Library {
 
     /** Returns a gsize, which is 64 bits on every desktop the runtime supports. */
     fun gst_buffer_get_size(buffer: Pointer): Long
+
 }
 
 /** GStreamer's GstPadProbeCallback, which it calls on a streaming thread. */
@@ -63,6 +64,11 @@ private val PROBE_INFO_DATA_OFFSET = 2L * Native.LONG_SIZE
 internal interface GstAppCaptureLibrary : Library {
     /** Since GStreamer 1.20, below [MediaRuntime.MINIMUM_VERSION]. */
     fun gst_app_src_get_current_level_buffers(source: Pointer): Long
+
+    /** Doesn't take the sample's reference. */
+    fun gst_app_src_push_sample(source: Pointer, sample: Pointer): Int
+
+    fun gst_app_sink_is_eos(sink: Pointer): Boolean
 }
 
 /**
@@ -149,6 +155,12 @@ internal fun MediaRuntime.durationOf(sample: MediaSample): Long {
     return buffer.getLong(GstConstants.BUFFER_DURATION_OFFSET)
 }
 
+/** The size of [sample]'s buffer, in bytes. */
+internal fun MediaRuntime.bytesOf(sample: MediaSample): Long {
+    val buffer = gst.gst_sample_get_buffer(sample.checkOpen()) ?: return 0
+    return capture.gst.gst_buffer_get_size(buffer)
+}
+
 /** Another reference to [sample], which the caller closes; the pixels aren't copied. */
 internal fun MediaRuntime.retain(sample: MediaSample): MediaSample =
     MediaSample(this, capture.gst.gst_mini_object_ref(sample.checkOpen()))
@@ -203,6 +215,10 @@ internal fun MediaRuntime.probeBuffers(
     }
     return probe
 }
+
+/** Whether the appsink [sink] of [pipeline] has had its end of stream, and holds nothing more. */
+internal fun MediaRuntime.isEndOfStream(pipeline: MediaPipeline, sink: String): Boolean =
+    capture.app.gst_app_sink_is_eos(pipeline.element(sink))
 
 /** How many buffers the appsrc [source] of [pipeline] holds that haven't gone downstream yet. */
 internal fun MediaRuntime.queuedBuffers(pipeline: MediaPipeline, source: String): Long =

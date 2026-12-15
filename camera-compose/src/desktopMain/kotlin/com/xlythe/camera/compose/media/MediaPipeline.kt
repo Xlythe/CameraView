@@ -164,6 +164,18 @@ internal class AppSource internal constructor(
         return runtime.app.gst_app_src_push_buffer(element, buffer)
     }
 
+    /**
+     * Pushes [sample] as it is: its buffer, with its timestamps and flags, its caps, and, where
+     * the appsrc was made with `handle-segment-change=true`, its segment. The sample stays the
+     * caller's.
+     *
+     * @return GStreamer's flow result, as [push] gives it
+     */
+    fun push(sample: MediaSample): Int {
+        pipeline.checkOpen()
+        return runtime.capture.app.gst_app_src_push_sample(element, sample.checkOpen())
+    }
+
     /** Says no more buffers follow, so the elements after it can drain and finish. */
     fun endOfStream(): Int {
         pipeline.checkOpen()
