@@ -13,7 +13,6 @@ import com.xlythe.camera.compose.VideoEvent
 import com.xlythe.camera.compose.VideoPlayer
 import com.xlythe.camera.compose.desktop.CapsParser
 import com.xlythe.camera.compose.desktop.CapsValue
-import com.xlythe.camera.compose.desktop.FrameConverter
 import com.xlythe.camera.compose.desktop.PreviewFrame
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -48,7 +47,7 @@ internal class DesktopMedia(
             val gst = loaded()
             // The decoder's pixels as stored: nothing here turns them as their metadata says.
             val image = try {
-                decodeOne(gst, path, "filesrc name=src ! decodebin ! $CONVERTER ! $FRAMES", seekNanos = null)
+                decodeOne(gst, path, "$CONVERTER ! $FRAMES", seekNanos = null)
             } catch (e: MediaException) {
                 // GStreamer's usual plugins decode neither HEIF nor DNG.
                 if (e.failure == MediaFailure.IoError && mimeType in UNDECODED) {
@@ -63,8 +62,7 @@ internal class DesktopMedia(
         withContext(Dispatchers.IO) {
             val gst = loaded()
             // Turned as the file's orientation tag says, as playbin's frames are.
-            val description = "filesrc name=src ! decodebin ! videoflip video-direction=auto ! " +
-                "${FrameConverter.best(gst).description} ! $FRAMES"
+            val description = "videoflip video-direction=auto ! $CONVERTER ! $FRAMES"
             decodeOne(gst, path, description, seekNanos = position.inWholeNanoseconds.coerceAtLeast(0))
                 .scaledToCover(size).toComposeImageBitmap()
         }
@@ -80,11 +78,28 @@ internal class DesktopMedia(
     }
 
     /**
-     * Prerolls [description], reading the file at [path], on its first frame, or on the frame at
-     * [seekNanos], clamped to the media's length, and copies that frame out.
+     * Decodes the file at [path] into [downstream], in launch syntax, prerolled on its first frame,
+     * or on the frame at [seekNanos], clamped to the media's length, and copies that frame out.
+     *
+     * Software decoders go first: one frame isn't worth a hardware decoder's setup and teardown,
+     * which for some take a third of a second. A file only hardware decodes is decoded by it.
      */
-    private fun decodeOne(gst: MediaRuntime, path: String, description: String, seekNanos: Long?): Image {
+    private fun decodeOne(gst: MediaRuntime, path: String, downstream: String, seekNanos: Long?): Image {
         if (!File(path).isFile) throw MediaException(MediaFailure.NotFound)
+        return try {
+            decodePipeline(gst, path, "filesrc name=src ! decodebin force-sw-decoders=true ! $downstream", seekNanos)
+        } catch (software: MediaException) {
+            if (software.failure != MediaFailure.IoError) throw software
+            try {
+                decodePipeline(gst, path, "filesrc name=src ! decodebin ! $downstream", seekNanos)
+            } catch (hardware: MediaException) {
+                throw hardware.apply { addSuppressed(software) }
+            }
+        }
+    }
+
+    /** [decodeOne] through the whole pipeline [description]. */
+    private fun decodePipeline(gst: MediaRuntime, path: String, description: String, seekNanos: Long?): Image {
         gst.pipeline(description).use { pipeline ->
             pipeline.set("src", "location", path)
             if (!gst.preroll(pipeline, DECODE_TIMEOUT_NANOS)) throw failure(pipeline)
@@ -118,7 +133,7 @@ internal class DesktopMedia(
         private const val FRAMES =
             "appsink name=$FRAMES_NAME sync=false max-buffers=1 enable-last-sample=false"
 
-        /** A picture's conversion to BGRA, on the CPU: one frame isn't worth a GPU's upload. */
+        /** A frame's conversion to BGRA, on the CPU: one frame isn't worth a GPU's upload. */
         private const val CONVERTER = "videoconvert ! video/x-raw,format=BGRA"
 
         /** Pictures a machine may have no decoder for, which fail as not implemented. */

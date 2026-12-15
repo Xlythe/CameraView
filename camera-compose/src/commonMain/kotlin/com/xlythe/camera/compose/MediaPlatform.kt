@@ -72,6 +72,12 @@ internal interface VideoPlayer : AutoCloseable {
      */
     @Composable
     fun Content(placement: IntRect?, modifier: Modifier)
+
+    /**
+     * Closes it, from the main thread, as [close] does: once this returns it says nothing more
+     * and holds nothing. A player whose close blocks for long does that part off the main thread.
+     */
+    suspend fun release() = close()
 }
 
 /** What a video says of itself as it plays. */

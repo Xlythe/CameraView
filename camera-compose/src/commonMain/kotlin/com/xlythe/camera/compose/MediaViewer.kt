@@ -27,9 +27,11 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.toSize
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import kotlin.time.Duration
 
@@ -149,8 +151,12 @@ private fun VideoContent(
         } finally {
             player = null
             playback.unbind(opened)
-            opened.close()
-            file.close()
+            // The file is deleted only once the player has let go of it, which a system that
+            // locks open files needs.
+            withContext(NonCancellable) {
+                opened.release()
+                file.close()
+            }
         }
     }
     val layoutDirection = LocalLayoutDirection.current

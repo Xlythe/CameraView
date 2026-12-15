@@ -30,6 +30,7 @@ import com.xlythe.camera.compose.PlaybackState
 import com.xlythe.camera.compose.PlaybackStatus
 import com.xlythe.camera.compose.VideoEvent
 import com.xlythe.camera.compose.VideoPlayer
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -186,9 +187,20 @@ class DesktopPlaybackTest {
         media.videoFrame(clip.path, 0.seconds, IntSize(320, 240))
         val frames = (1..5).map { timed { media.videoFrame(clip.path, (it * 0.3).seconds, IntSize(320, 240)) } }
         val pictures = (1..5).map { timed { media.picture(picture.path, MimeType.JPEG, IntSize(160, 120)) } }
+        // Opening to the first frame, and closing, which the viewer does off the main thread.
+        val players = (1..5).map {
+            val ready = CompletableDeferred<Unit>()
+            lateinit var player: VideoPlayer
+            val open = timed {
+                player = media.openVideo(clip.path) { if (it is VideoEvent.Ready) ready.complete(Unit) }
+                withTimeout(10_000) { ready.await() }
+            }
+            open to timed { player.release() }
+        }
         println("Desktop playback costs on ${System.getProperty("os.name")} ${System.getProperty("os.arch")}: " +
             "a 320x240 frame at a time ${frames.sorted()[2]} ms (median of 5), " +
-            "a 160x120 JPEG ${pictures.sorted()[2]} ms")
+            "a 160x120 JPEG ${pictures.sorted()[2]} ms, " +
+            "a player's open ${players.map { it.first }.sorted()[2]} ms and close ${players.map { it.second }.sorted()[2]} ms")
     }
 
     /** How long [block] took, in milliseconds. */

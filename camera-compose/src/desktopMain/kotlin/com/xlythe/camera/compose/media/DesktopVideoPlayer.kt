@@ -16,6 +16,8 @@ import com.xlythe.camera.compose.desktop.FrameConverter
 import com.xlythe.camera.compose.desktop.FrameQueue
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.SamplingMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import kotlin.concurrent.thread
@@ -141,6 +143,14 @@ internal class DesktopVideoPlayer(
                 }
             },
         )
+    }
+
+    /**
+     * Closes it on an I/O thread: stopping a pipeline waits for its threads, and a hardware
+     * decoder's teardown can take a quarter of a second.
+     */
+    override suspend fun release() {
+        withContext(Dispatchers.IO) { close() }
     }
 
     override fun close() {
