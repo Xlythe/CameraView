@@ -171,7 +171,21 @@ public final class FaceTracker implements FrameStream.Analyzer, Closeable {
     @WorkerThread
     @Override
     public void onFrame(@NonNull FrameStream.Frame frame) {
-        track(frame.getImage(), frame.getRotationDegrees(), frame.isMirrored());
+        if (!mGate.enter()) {
+            return;
+        }
+        try {
+            Bitmap upright;
+            try {
+                upright = UprightFrames.toBitmap(frame, MAX_FRAME_SIDE);
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Unable to read a frame for faces", error);
+                return;
+            }
+            trackUpright(upright, frame.getTimestamp(), frame.isMirrored());
+        } finally {
+            mGate.exit();
+        }
     }
 
     /**
@@ -203,6 +217,12 @@ public final class FaceTracker implements FrameStream.Analyzer, Closeable {
             Log.w(TAG, "Unable to read a frame for faces", error);
             return;
         }
+        trackUpright(upright, timestampNanos, mirrored);
+    }
+
+    /** Finds the faces in a frame turned upright, and reports them. */
+    @WorkerThread
+    private void trackUpright(@NonNull Bitmap upright, long timestampNanos, boolean mirrored) {
         // A video's frames must be timed in order, and a lens switch or a clock that stalls
         // could otherwise hand the model the same millisecond twice.
         long timestampMillis = Math.max(timestampNanos / 1_000_000L, mLastTimestampMillis + 1);

@@ -5247,8 +5247,8 @@ public class CameraView extends FrameLayout {
      * <p>This runs alongside the preview and recording, and stays attached across a lens switch.
      * Call {@link #stopFrameAnalysis()} to let the camera give the buffers back.</p>
      *
-     * @return whether analysis started. False below API 21, on a camera that cannot produce
-     *     frames to read, while the background is being replaced, and while a
+     * @return whether analysis started. False on a camera that cannot produce frames to read,
+     *     or not in the format asked for, while the background is being replaced, and while a
      *     {@link #setPhotoMode photo mode} is on.
      * @throws IllegalStateException if the camera is not open, or analysis is already running
      */
@@ -5288,7 +5288,7 @@ public class CameraView extends FrameLayout {
             Log.w(TAG, "Frames cannot be analyzed while a face mask is shown");
             return false;
         }
-        if (Build.VERSION.SDK_INT < 19 || !mCameraModule.isFrameStreamSupported(params)) {
+        if (!mCameraModule.isFrameStreamSupported(params)) {
             Log.w(TAG, "The " + getBackend() + " backend cannot analyze frames");
             return false;
         }
@@ -5750,8 +5750,7 @@ public class CameraView extends FrameLayout {
             Size maxSize = new Size(PANORAMA_FRAME_WIDTH, PANORAMA_FRAME_HEIGHT);
             mPanoramaFrames = new FrameStream(mCameraModule.getCanvas(), this,
                     new FrameStream.Params().setMaxSize(maxSize), frame -> {
-                        PanoramaFrame panoramaFrame = PanoramaFrame.fromImage(frame.getImage(),
-                                frame.getRotationDegrees(), frame.isMirrored(),
+                        PanoramaFrame panoramaFrame = PanoramaFrame.fromFrame(frame,
                                 SystemClock.elapsedRealtimeNanos(), System.nanoTime());
                         if (panoramaFrame != null) {
                             session.onFrame(panoramaFrame);

@@ -105,8 +105,7 @@ class BarcodeScanner {
     if (mStopped.get()) {
       return;
     }
-    InputImage image = InputImage.fromMediaImage(
-            frame.getImage(), frame.getRotationDegrees());
+    InputImage image = MlKitFrames.inputImage(frame);
     List<com.google.mlkit.vision.barcode.common.Barcode> barcodes;
     try {
       barcodes = MlKitTasks.awaitFrameRead(mScanner.process(image), SLOW_SCAN_MILLIS,
@@ -125,9 +124,7 @@ class BarcodeScanner {
     BarcodeHighlight.Feed feed = BarcodeHighlight.Scanning.feedOf(mListener);
     if (feed != null) {
       // While the frame is still ours to read: the highlight cuts the codes out of it.
-      feed.offer(frame.getImage(), frame.getRotationDegrees(), true /* displayRelative */,
-              null /* the whole frame is shown */, frame.isMirrored(),
-              frame.getImage().getTimestamp(), list);
+      feed.offer(frame, true /* displayRelative */, null /* the whole frame is shown */, list);
     }
     mListener.onBarcodeFound(list);
   }
