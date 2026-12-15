@@ -88,7 +88,10 @@ public class VideoEditor {
 
     /** Reads the items drawn over the video, or null where there are none to read. */
     @Nullable private final Context mContext;
-    /** Where the recording's description is copied into the edited file, off the main thread. */
+    /**
+     * Where the recordings are read before an export, and the recording's description copied into
+     * the edited file after it, off the main thread.
+     */
     private final Executor mBackground;
 
     private final File mInput;
@@ -219,16 +222,41 @@ public class VideoEditor {
             }
         }
 
+        mRunning = true;
+        mBackground.execute(this::compose);
+    }
+
+    /** Reads what the export needs from the recordings, then starts it on the main thread. */
+    @WorkerThread
+    private void compose() {
         Composition composition;
         try {
             composition = toComposition(mContext, mInput, mEdits, mDurations);
         } catch (IOException e) {
             Log.w(TAG, "Cannot time the clips of " + mInput, e);
-            onFailure(e);
+            onMain(() -> {
+                // A cancel while the recordings were read reports nothing.
+                if (mRunning) {
+                    onFailure(e);
+                }
+            });
             return;
         }
-        mRunning = true;
-        mExporter.start(composition, mOutput.getAbsolutePath());
+        onMain(() -> {
+            // A cancel while the recordings were read starts nothing.
+            if (mRunning) {
+                mExporter.start(composition, mOutput.getAbsolutePath());
+            }
+        });
+    }
+
+    /** Runs {@code action} on the main thread: at once where this is it, otherwise posted there. */
+    private void onMain(@NonNull Runnable action) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action.run();
+        } else {
+            mMainHandler.post(action);
+        }
     }
 
     /** Abandons an export in progress. No callback follows a cancel. */
@@ -344,6 +372,7 @@ public class VideoEditor {
      * @param durations reads how long a clip lasts, if it is crossfaded and runs to its end
      * @throws IOException if a clip's length is needed and cannot be read
      */
+    @WorkerThread
     @VisibleForTesting
     static Composition toComposition(@Nullable Context context, File input, VideoEdits edits,
             Durations durations) throws IOException {
