@@ -9,6 +9,8 @@ import androidx.annotation.RequiresApi;
 import androidx.annotation.RestrictTo;
 import androidx.annotation.WorkerThread;
 
+import com.xlythe.view.camera.FrameStream;
+
 import java.nio.ByteBuffer;
 
 /**
@@ -78,6 +80,30 @@ public final class PanoramaFrame {
         return new PanoramaFrame(image.getWidth(), image.getHeight(), rotationDegrees,
                 frontFacing,
                 TimeBase.toElapsedRealtime(image.getTimestamp(), elapsedNow, monotonicNow),
+                new Plane(planes[0].getBuffer(), planes[0].getRowStride(),
+                        planes[0].getPixelStride()),
+                new Plane(planes[1].getBuffer(), planes[1].getRowStride(),
+                        planes[1].getPixelStride()),
+                new Plane(planes[2].getBuffer(), planes[2].getRowStride(),
+                        planes[2].getPixelStride()));
+    }
+
+    /**
+     * Wraps a frame stream's YUV_420_888 frame by its planes, which every frame has, as
+     * {@link #fromImage} wraps an image.
+     *
+     * @return the frame, or null for a frame in any other format
+     */
+    @Nullable
+    public static PanoramaFrame fromFrame(@NonNull FrameStream.Frame frame, long elapsedNow,
+            long monotonicNow) {
+        if (frame.getFormat() != ImageFormat.YUV_420_888) {
+            return null;
+        }
+        FrameStream.Plane[] planes = frame.getPlanes();
+        return new PanoramaFrame(frame.getWidth(), frame.getHeight(),
+                frame.getRotationDegrees(), frame.isMirrored(),
+                TimeBase.toElapsedRealtime(frame.getTimestamp(), elapsedNow, monotonicNow),
                 new Plane(planes[0].getBuffer(), planes[0].getRowStride(),
                         planes[0].getPixelStride()),
                 new Plane(planes[1].getBuffer(), planes[1].getRowStride(),

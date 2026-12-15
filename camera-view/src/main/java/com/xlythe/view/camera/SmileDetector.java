@@ -138,11 +138,10 @@ public final class SmileDetector implements FrameStream.Analyzer, Closeable {
             return;
         }
         // Read now, since the frame is closed once the model has read it.
-        long timestampNanos = frame.getImage().getTimestamp();
+        long timestampNanos = frame.getTimestamp();
         Task<List<com.google.mlkit.vision.face.Face>> detected;
         try {
-            detected = mDetector.process(InputImage.fromMediaImage(
-                    frame.getImage(), frame.getRotationDegrees()));
+            detected = mDetector.process(MlKitFrames.inputImage(frame));
         } catch (RuntimeException error) {
             Log.w(TAG, "Face detection could not start on this frame", error);
             return;
