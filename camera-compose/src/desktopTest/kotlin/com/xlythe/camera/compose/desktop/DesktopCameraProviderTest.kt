@@ -263,9 +263,11 @@ class DesktopCameraProviderTest {
 
     @Test
     fun aCameraStopsAsSoonAsTheOsSaysItsPermissionWasTakenBack() {
-        // A poll too slow to see it, so only the OS's word stops the camera.
+        // A poll too slow to see it, so only the OS's word stops the camera. Like the other
+        // providers here, it's kept off any real camera's controls.
         val provider = DesktopCameraProvider(
-            system, devices, streams, permissionPollMillis = 60_000, retryMillis = 50)
+            system, devices, streams, permissionPollMillis = 60_000, retryMillis = 50,
+            v4l2Controls = { null })
         try {
             val callback = RecordingCallback()
             provider.open(provider.cameras.value.single(), null, callback)
