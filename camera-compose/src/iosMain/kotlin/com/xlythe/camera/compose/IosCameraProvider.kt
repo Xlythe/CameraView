@@ -44,6 +44,11 @@ internal class IosCameraProvider(
                 deviceLocation = CoreLocationSource(main),
             )
         },
+    /**
+     * The interface's orientation, which frames for analysis are turned to: UIKit's, or a test's
+     * where there's no app to read it from.
+     */
+    private val interfaceOrientation: InterfaceOrientation = UiInterfaceOrientation,
 ) : CameraProvider {
     /** The cameras as last listed, by identifier, for an open to find its device. */
     @Volatile
@@ -190,7 +195,7 @@ internal class IosCameraProvider(
 
         /** Its frames for analysis, through its session. */
         private val frameSource =
-            IosFrames(queue, { control?.frameOutput }, { front }, UiInterfaceOrientation)
+            IosFrames(queue, { control?.frameOutput }, { front }, interfaceOrientation)
 
         override val frames: FrameSource
             get() = frameSource

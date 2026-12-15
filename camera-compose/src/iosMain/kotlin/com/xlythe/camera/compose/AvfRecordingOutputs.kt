@@ -14,10 +14,7 @@ import platform.AVFoundation.AVCaptureDevice
 import platform.AVFoundation.AVCaptureDeviceInput
 import platform.AVFoundation.AVCaptureOutput
 import platform.AVFoundation.AVCaptureSession
-import platform.AVFoundation.AVCaptureVideoDataOutput
-import platform.AVFoundation.AVCaptureVideoDataOutputSampleBufferDelegateProtocol
 import platform.AVFoundation.AVMediaTypeAudio
-import platform.AVFoundation.AVMediaTypeVideo
 import platform.CoreMedia.CMClockGetHostTimeClock
 import platform.CoreMedia.CMClockGetTime
 import platform.CoreMedia.CMSampleBufferRef
@@ -66,19 +63,19 @@ internal fun onEnterBackground(block: () -> Unit): AutoCloseable {
 }
 
 /**
- * The data outputs a recording takes its frames and sound from, added to [session]: the
- * camera's frames, and with [withMicrophone] the default microphone's sound. Each hands its
- * buffers to the [sink] set now, on a queue of its own.
+ * What a recording takes its frames and sound from on [session]: the camera's frames through the
+ * session's [video] output, which frame analysis may share, and with [withMicrophone] the default
+ * microphone's sound through an output added for the recording. Each hands its buffers to the
+ * [sink] set now, on a queue of its own.
  */
 internal class AvfRecordingOutputs(
     /** The capture session the camera streams into. */
     private val session: AVCaptureSession,
     /** Whether to add the microphone to the session. */
     withMicrophone: Boolean,
+    /** The session's video data output. */
+    private val video: SharedVideoOutput,
 ) : RecordingOutputs {
-    /** The camera's frames. */
-    private val video = AVCaptureVideoDataOutput()
-
     /** The microphone's sound, or null without it. */
     private val audio: AVCaptureAudioDataOutput?
 
@@ -91,9 +88,6 @@ internal class AvfRecordingOutputs(
     /** Where buffers go now, or nowhere where that's null. */
     private var sink: SampleSink? = null
 
-    /** Hands the camera's frames to [sink]. */
-    private val videoDelegate = VideoDelegate { buffer -> current()?.video(buffer) }
-
     /** Hands the microphone's sound to [sink]. */
     private val audioDelegate = AudioDelegate { buffer -> current()?.audio(buffer) }
 
@@ -101,12 +95,8 @@ internal class AvfRecordingOutputs(
     val isAdded: Boolean
 
     init {
+        isAdded = video.startRecording { buffer -> current()?.video(buffer) }
         session.beginConfiguration()
-        video.alwaysDiscardsLateVideoFrames = true
-        video.setSampleBufferDelegate(
-            videoDelegate, dispatch_queue_create("camera.recording.video", null))
-        isAdded = session.canAddOutput(video)
-        if (isAdded) session.addOutput(video)
         val device =
             if (withMicrophone) AVCaptureDevice.defaultDeviceWithMediaType(AVMediaTypeAudio) else null
         microphone = device?.let { AVCaptureDeviceInput.deviceInputWithDevice(it, null) }
@@ -127,16 +117,7 @@ internal class AvfRecordingOutputs(
                 session.inputNumberOfChannels.toInt().coerceIn(1, 2))
         }
 
-    override fun lock(orientation: CaptureOrientation) {
-        val connection = video.connectionWithMediaType(AVMediaTypeVideo) ?: return
-        if (connection.isVideoOrientationSupported()) {
-            connection.videoOrientation = orientation.videoOrientation
-        }
-        if (connection.isVideoMirroringSupported()) {
-            connection.automaticallyAdjustsVideoMirroring = false
-            connection.videoMirrored = orientation.mirrored
-        }
-    }
+    override fun lock(orientation: CaptureOrientation) = video.lock(orientation)
 
     override fun send(sink: SampleSink?) {
         lock.lock()
@@ -156,25 +137,11 @@ internal class AvfRecordingOutputs(
 
     override fun close() {
         send(null)
+        if (isAdded) video.stopRecording()
         session.beginConfiguration()
-        if (isAdded) session.removeOutput(video)
         audio?.let { session.removeOutput(it) }
         microphone?.let { session.removeInput(it) }
         session.commitConfiguration()
-    }
-}
-
-/** Hands each frame to [take], which may keep it by retaining it. */
-private class VideoDelegate(
-    /** Takes each frame. */
-    private val take: (MediaBuffer) -> Unit,
-) : NSObject(), AVCaptureVideoDataOutputSampleBufferDelegateProtocol {
-    override fun captureOutput(
-        output: AVCaptureOutput,
-        didOutputSampleBuffer: CMSampleBufferRef?,
-        fromConnection: AVCaptureConnection,
-    ) {
-        didOutputSampleBuffer?.let { ref -> SampleBuffer.retain(ref).use(take) }
     }
 }
 
