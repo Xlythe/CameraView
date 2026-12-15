@@ -5252,8 +5252,8 @@ public class CameraView extends FrameLayout {
      * recording about as long as a lens switch does, and a camera that can't hold a still beside
      * them stops taking pictures until the recording ends, which
      * {@link #isSnapshotWhileRecordingSupported} then says. Beside a slow-motion or HDR recording,
-     * which can't be carried on that way, and on a device without OpenGL, the frames start once
-     * the recording ends.</p>
+     * which can't be carried on that way, the frames start once the recording ends, as they may
+     * where OpenGL doesn't run.</p>
      *
      * @return whether analysis started. False on a camera that cannot produce frames to read,
      *     or not in the format asked for, while the background is being replaced, and while a
