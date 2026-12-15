@@ -3,6 +3,8 @@
 package com.xlythe.camera.compose
 
 import com.xlythe.camera.compose.photo.ArgbPicture
+import com.xlythe.camera.compose.photo.FaceFinder
+import com.xlythe.camera.compose.photo.SubjectFinder
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.convert
@@ -49,6 +51,14 @@ import platform.ImageIO.kCGImagePropertyExifSceneCaptureType
  * since its pixels are stored as that one's were.
  */
 internal class IosPictureProcessing : PictureProcessing {
+    /** Vision's face detector, where it runs here. */
+    override val faces: FaceFinder?
+        get() = platformPictureFaces()
+
+    /** Vision's person segmentation, where it runs here. */
+    override val subjects: SubjectFinder?
+        get() = platformPictureSubjects()
+
     override suspend fun decode(path: String): DecodedPicture = withContext(Dispatchers.IO) {
         val file = NSData.dataWithContentsOfFile(path) ?: throw failed()
         withSource(file) { source ->

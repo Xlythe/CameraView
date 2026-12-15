@@ -11,6 +11,10 @@ import com.xlythe.camera.compose.media.ExifWriter
 import com.xlythe.camera.compose.media.StillEncoder
 import com.xlythe.camera.compose.media.writeNew
 import com.xlythe.camera.compose.photo.ArgbPicture
+import com.xlythe.camera.compose.photo.FaceFinder
+import com.xlythe.camera.compose.photo.SubjectFinder
+import com.xlythe.camera.compose.platformPictureFaces
+import com.xlythe.camera.compose.platformPictureSubjects
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.awt.image.BufferedImage
@@ -31,6 +35,14 @@ internal class DesktopPictureProcessing(
     /** The EXIF the camera wrote into the picture at a path, where it wrote one there lately. */
     private val exifOf: (path: String) -> ExifMetadata?,
 ) : PictureProcessing {
+    /** YuNet's face detector through ONNX Runtime, where the app added both. */
+    override val faces: FaceFinder?
+        get() = platformPictureFaces()
+
+    /** PP-HumanSeg's person matte through ONNX Runtime, where the app added both. */
+    override val subjects: SubjectFinder?
+        get() = platformPictureSubjects()
+
     override suspend fun decode(path: String): DecodedPicture = withContext(Dispatchers.IO) {
         val image = ImageIO.read(File(path))
             ?: throw CaptureException(CaptureFailure.SystemError(0))

@@ -41,6 +41,7 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.PortraitReaders
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.junit.After
@@ -150,14 +151,21 @@ class CameraViewBridgeTest {
             val view = assertNotNull(cameraView())
             await("the modes are known") {
                 (harness.session.state.value as? CameraSessionState.Open)?.capabilities
-                    ?.photoModes?.values?.none { it is Capability.Unavailable } == true
+                    ?.photoModes?.values?.none {
+                        it == Capability.Unavailable(UnavailableReason.Pending)
+                    } == true
             }
 
             val open = assertIs<CameraSessionState.Open>(harness.session.state.value)
             assertEquals(
                 PhotoMode.entries.associateWith {
-                    if (view.isPhotoModeSupported(it.toCameraView())) Capability.Supported(Unit)
-                    else Capability.Unsupported
+                    when {
+                        view.isPhotoModeSupported(it.toCameraView()) -> Capability.Supported(Unit)
+                        // Background blur without ML Kit's segmenter waits for the app to add it.
+                        it == PhotoMode.BACKGROUND_BLUR && !PortraitReaders.hasSegmenter() ->
+                            Capability.Unavailable(UnavailableReason.ModelMissing)
+                        else -> Capability.Unsupported
+                    }
                 },
                 open.capabilities.photoModes)
             assertEquals(Capability.Supported(Unit), open.capabilities.photoModes[PhotoMode.NIGHT])

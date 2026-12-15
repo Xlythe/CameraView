@@ -115,19 +115,3 @@ internal class PhotoModePictures(
         }
     }
 }
-
-/**
- * The photo modes the session's own processing takes, with a camera that takes [photo]s and
- * [burst]s as these say: night, HDR and auto from a burst. Face retouch and background blur
- * wait for the platform's face and subject finders.
- */
-internal fun processedPhotoModes(
-    photo: Capability<Unit>,
-    burst: Capability<Unit>,
-): Map<PhotoMode, Capability<Unit>> = PhotoMode.entries.associateWith { mode ->
-    when (mode) {
-        PhotoMode.NIGHT, PhotoMode.HDR, PhotoMode.AUTO -> burst
-        PhotoMode.FACE_RETOUCH, PhotoMode.BACKGROUND_BLUR ->
-            if (photo is Capability.Supported) Capability.NotImplemented else photo
-    }
-}

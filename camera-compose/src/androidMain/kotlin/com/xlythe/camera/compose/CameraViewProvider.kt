@@ -379,7 +379,18 @@ internal class CameraViewProvider(
     private fun photoModesOfOpenCamera(): Map<PhotoMode, Capability<Unit>> {
         val camera = PhotoModeCamera(view.lensFacing, view.lens)
         val known = photoModes[camera]
-        if (known != null) return PhotoMode.entries.associateWith { supportedIf(it in known) }
+        if (known != null) {
+            val matte = platformMatteAvailability()
+            return PhotoMode.entries.associateWith { mode ->
+                when {
+                    mode in known -> Capability.Supported(Unit)
+                    // camera-view blurs a picture's background with ML Kit's segmenter, which the
+                    // app adds, where the camera doesn't blur it itself.
+                    mode == PhotoMode.BACKGROUND_BLUR && matte is Capability.Unavailable -> matte
+                    else -> Capability.Unsupported
+                }
+            }
+        }
         if (askingPhotoModes.add(camera)) {
             view.askPhotoModes { modes ->
                 askingPhotoModes -= camera

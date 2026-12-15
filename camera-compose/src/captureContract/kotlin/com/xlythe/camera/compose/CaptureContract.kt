@@ -135,6 +135,31 @@ abstract class CaptureContract {
     }
 
     /**
+     * Face retouch and background blur each take one whole picture of an ordinary picture's size,
+     * whether or not there's a face or a person in the scene.
+     */
+    @Test
+    fun eachSinglePictureModeTakesAWholePicture() = withCamera {
+        val known = photoModesKnown()
+        val modes = listOf(PhotoMode.FACE_RETOUCH, PhotoMode.BACKGROUND_BLUR)
+            .filter { known.photoModes[it] is Capability.Supported }
+        if (modes.isEmpty()) return@withCamera
+        val ordinary = file("ordinary.jpg")
+        session.takePicture(MediaDestination.File(ordinary), NO_FLASH)
+        val size = assertNotNull(jpegSizeOf(read(ordinary)), "the size of $ordinary")
+        for (mode in modes) {
+            session.setPhotoMode(mode)
+            val path = file("mode-$mode.jpg")
+            val media = session.takePicture(MediaDestination.File(path), NO_FLASH)
+            assertEquals(MimeType.JPEG, media.mimeType)
+            val bytes = read(path)
+            assertEquals(0xD9, bytes.last().toInt() and 0xFF, "a whole JPEG in $mode")
+            assertEquals(size, jpegSizeOf(bytes), "$mode's picture is an ordinary picture's size")
+        }
+        session.setPhotoMode(null)
+    }
+
+    /**
      * The open camera's capabilities once it has said which photo modes it takes, which a phone
      * can take a moment to.
      */

@@ -115,6 +115,22 @@ class PhotoModeTest {
     }
 
     @Test
+    fun retouchAndBlurAreTakenWhereFacesAndPeopleAreFound() {
+        val supported = Capability.Supported(Unit)
+        val missing = Capability.Unavailable(UnavailableReason.ModelMissing)
+
+        val modes = processedPhotoModes(supported, supported, faces = supported, subjects = missing)
+        assertEquals(supported, modes[PhotoMode.NIGHT])
+        assertEquals(supported, modes[PhotoMode.FACE_RETOUCH])
+        assertEquals(missing, modes[PhotoMode.BACKGROUND_BLUR])
+
+        // A camera that takes no pictures takes them in no mode, whatever finds faces.
+        val noPictures = processedPhotoModes(
+            Capability.Unsupported, Capability.Unsupported, faces = supported, subjects = supported)
+        assertEquals(PhotoMode.entries.associateWith { Capability.Unsupported }, noPictures)
+    }
+
+    @Test
     fun aModeTheCameraCannotTakeIsRefusedAndSaysWhy() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)

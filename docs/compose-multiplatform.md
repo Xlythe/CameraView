@@ -790,7 +790,11 @@ and the desktop run a port of camera-view's own processing in common code, so a 
 come out alike: night, HDR and auto take a short burst through the camera's own burst, line its
 frames up, average them and tone-map the result, and the picture keeps the reference frame's
 metadata with EXIF's custom rendered and scene capture type fields set. Face retouch and background
-blur there wait for the platform's face and person readers (#624). While a mode is on the camera
+blur find faces and people with the same detectors as `FaceDetector` and `PersonSegmenter`, so
+they're offered where those run: on the desktop where the app adds ONNX Runtime and the models,
+`Unavailable` for `ModelMissing` otherwise, and on iOS everywhere but the simulator. Android's
+background blur, where the camera doesn't blur itself, needs ML Kit's selfie segmenter in the app,
+and is `Unavailable` for `ModelMissing` without it. While a mode is on the camera
 takes pictures and nothing else, on every platform: recordings, bursts, the flash and the torch are
 unavailable for the combination, and frame analysis is handed no frames until the mode is off.
 
