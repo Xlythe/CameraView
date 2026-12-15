@@ -17,6 +17,7 @@ import platform.AVFoundation.AVErrorDeviceNotConnected
 import platform.AVFoundation.AVErrorDeviceWasDisconnected
 import platform.AVFoundation.AVErrorSessionNotRunning
 import platform.Foundation.NSLock
+import kotlin.concurrent.Volatile
 
 /**
  * What a recording takes from the capture session: the camera's frames and, where it was added
@@ -78,8 +79,17 @@ internal class IosCameraCapture(
     /** Where the device is, for captures tagged with it, which closing the camera stops. */
     private val deviceLocation: DeviceLocation = NoDeviceLocation,
 ) : CameraCapture, AutoCloseable {
+    /**
+     * The look the preview draws, which every picture and every frame recorded from now on is
+     * graded by, or null for none. Set from any thread.
+     */
+    @Volatile
+    var look: CoreImageLook? = null
+
     /** Takes the pictures, or null without a photo pipeline. */
-    private val stills = photos?.let { output -> IosStillCapture(output, { view().orientation }, io) }
+    private val stills = photos?.let { output ->
+        IosStillCapture(output, { view().orientation }, io) { look }
+    }
 
     /** Whether it takes pictures. */
     val takesPictures: Boolean
@@ -129,6 +139,8 @@ internal class IosCameraCapture(
         options: RecordingOptions,
     ): PlatformRecording {
         val added = outputs(options.audio) ?: throw CaptureException(CaptureFailure.Unsupported)
+        // The recording's graded frames, while a look grades them.
+        val grades = PixelPool()
         try {
             val audio = if (options.audio) {
                 added.audioFormat ?: throw CaptureException(CaptureFailure.Unsupported)
@@ -149,14 +161,17 @@ internal class IosCameraCapture(
                 metadata = CaptureMetadata(placeOf(options.location)),
             )
             val recording = captureFailures {
-                recorder.startRecording(path, request, recordings) { added.send(it) }
+                recorder.startRecording(path, request, recordings) {
+                    added.send(GradedSink(it, grades) { look })
+                }
             }
             lock.lock()
             active = recording
             lock.unlock()
-            return Started(recording, added)
+            return Started(recording, added, grades)
         } catch (t: Throwable) {
             added.close()
+            grades.close()
             throw t
         }
     }
@@ -193,12 +208,40 @@ internal class IosCameraCapture(
         )
     }
 
+    /**
+     * Hands [sink] each frame graded by the look [look] gives as it comes, so a look set during a
+     * recording grades the rest of it, and the sound as it is. A frame Core Image can't grade,
+     * which a camera whose capabilities say it draws looks doesn't make, goes as it is rather
+     * than leave a gap in the movie.
+     */
+    private class GradedSink(
+        /** Where the buffers go. */
+        private val sink: SampleSink,
+        /** Where the graded frames are drawn. */
+        private val pool: PixelPool,
+        /** The look now, or null for none. */
+        private val look: () -> CoreImageLook?,
+    ) : SampleSink {
+        override fun video(buffer: MediaBuffer) {
+            val graded = look()?.let { buffer.graded(it, pool) }
+            if (graded == null) {
+                sink.video(buffer)
+                return
+            }
+            graded.use { sink.video(it) }
+        }
+
+        override fun audio(buffer: MediaBuffer) = sink.audio(buffer)
+    }
+
     /** A recording the session drives, with the outputs it takes from, which it closes. */
     private inner class Started(
         /** The recording. */
         private val recording: IosRecording,
         /** Its outputs. */
         private val added: RecordingOutputs,
+        /** Where its graded frames are drawn. */
+        private val grades: PixelPool,
     ) : PlatformRecording {
         override suspend fun pause() {
             if (!recording.pause() && recording.state.value != MovieState.PAUSED) {
@@ -222,6 +265,7 @@ internal class IosCameraCapture(
             } finally {
                 added.send(null)
                 added.close()
+                grades.close()
                 lock.lock()
                 if (active === recording) active = null
                 lock.unlock()

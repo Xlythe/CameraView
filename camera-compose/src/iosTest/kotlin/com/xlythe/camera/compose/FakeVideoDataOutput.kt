@@ -84,9 +84,16 @@ internal class FakeVideoDataOutput : VideoDataOutput {
     /**
      * Pushes a [width] by [height] BGRA frame every 30th of a second in [scope], stamped on the
      * host clock as a camera stamps its own, while the output is in the session and until the
-     * result is cancelled. Each frame's timestamp goes into [made].
+     * result is cancelled. Each pixel is [colour]'s 0xRRGGBB for it, mid grey unless it says.
+     * Each frame's timestamp goes into [made].
      */
-    fun streamLive(scope: CoroutineScope, width: Int, height: Int, made: Stamps): Job =
+    fun streamLive(
+        scope: CoroutineScope,
+        width: Int,
+        height: Int,
+        made: Stamps,
+        colour: (x: Int, y: Int) -> Int = { _, _ -> GREY },
+    ): Job =
         scope.launch {
             val start = HostClock.nowNanos()
             var index = 0L
@@ -96,7 +103,7 @@ internal class FakeVideoDataOutput : VideoDataOutput {
                 if (wait > 0) delay(wait / 1_000_000 + 1)
                 if (isAdded) {
                     made.add(pts)
-                    SampleBuffer.adopt(syntheticVideoBuffer(width, height, GREY, pts, FRAME_NANOS))
+                    SampleBuffer.adopt(syntheticVideoBuffer(width, height, pts, FRAME_NANOS, colour))
                         .use { push(it.ref) }
                 }
                 index++

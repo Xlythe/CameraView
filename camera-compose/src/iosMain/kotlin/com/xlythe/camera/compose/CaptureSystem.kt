@@ -98,6 +98,13 @@ internal interface CaptureControl {
     /** Where the session's frames come out for analysis, or null where it gives none. */
     val frameOutput: FrameOutput?
         get() = null
+
+    /**
+     * Where the session's frames come out for the preview a look draws, or null where it gives
+     * none, and so draws no look.
+     */
+    val lookFrames: LookFrames?
+        get() = null
 }
 
 /** How adding a camera to a session went. */

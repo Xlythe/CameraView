@@ -850,14 +850,22 @@ Looks
 
 | | Android | iOS | Desktop |
 |---|---|---|---|
-| Drawn by | camera-view's `LookFilter`, through `setFrameRenderer`, on all three backends | Not yet: `NotImplemented` | The CPU, across every core, once a frame |
-| Pictures | Drawn as the preview shows them, written as JPEG | | From the graded frame |
-| Recordings | From the drawn frames | | From the graded frames |
-| `Unsupported` | Where the device's GL won't start | | Never |
+| Drawn by | camera-view's `LookFilter`, through `setFrameRenderer`, on all three backends | Core Image's `CIColorCube`, on the GPU | The CPU, across every core, once a frame |
+| Preview | The drawn frames | The graded frames, over AVFoundation's preview layer | The graded frames |
+| Pictures | Drawn as the preview shows them, written as JPEG | The camera's picture graded, in its own format, with its metadata | From the graded frame |
+| Recordings | From the drawn frames | Each frame graded before the writer takes it | From the graded frames |
+| `Unsupported` | Where the device's GL won't start | Where Core Image has no GPU: never on an iPhone or iPad | Never |
 
 On the desktop the stream grades each frame it pulls once, into a GStreamer buffer of its own,
 which the preview copies and the captures take, so a capture is the preview's frame to the byte;
-the camera's own frame goes to analysis. `LookContract`, in `src/captureContract`, holds each
+the camera's own frame goes to analysis. On iOS, Core Image grades the session's video frames on
+the GPU, with its colour management off so it reads the colours as they're stored, as
+camera-view's shader does. While a look is set the preview shows them through an
+`AVSampleBufferDisplayLayer` laid over AVFoundation's preview layer, which still maps points; a
+picture is graded once the camera has made it, and a recording's frames before its writer takes
+them. A simulator run without the Simulator app has no GPU, so Core Image draws nothing there;
+`-Pcameraview.ios.simulator=<udid>` runs the iOS tests in a booted simulator, which has one.
+`LookContract`, in `src/captureContract`, holds each
 platform to the same checks through the real session: a look that makes every colour one colour,
 one that takes colour out, and one that swaps red and blue, each read back from the preview, a
 picture and a recording.
@@ -927,7 +935,7 @@ nothing to replace an Android-only capability with.
 | Face masks | Extension | Per device | #624 | #624 | #624 | #624 |
 | Photosphere viewing with the gyroscope | Extension | With a gyroscope | #626 | #626 | #626 | #626 |
 | Streaming and remote preview | Extension | `VideoStream` | #628 | #628 | #628 | #628 |
-| Looks: a colour matrix and a `.cube` LUT | Extension | GL, from API 21 | #624 | The CPU | The CPU | The CPU |
+| Looks: a colour matrix and a `.cube` LUT | Extension | GL, from API 21 | Core Image | The CPU | The CPU | The CPU |
 | Overlays, masks and background replacement drawn into captures | Extension | GL | #624 | #624 | #624 | #624 |
 | `FrameRenderer` and `CameraTextureProvider` | Android only | OpenGL ES | Looks (#624) | Looks (#624) | Looks (#624) | Looks (#624) |
 | Hardware keys and the volume-key shutter (`KeyEvent`) | Android only | Yes | The app's own key handler calls `takePicture` (#604) | The app's own key handler (#604) | The app's own key handler (#604) | The app's own key handler (#604) |

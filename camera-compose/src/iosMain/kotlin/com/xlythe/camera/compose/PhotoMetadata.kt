@@ -152,11 +152,16 @@ internal fun croppedPicture(file: NSData, frame: Rect): NSData? = reshapedPictur
 
 /**
  * [file], a picture's file, cut to [frame] where there's one, as [croppedPicture] cuts it, then
- * shrunk until its shorter side is [lines] pixels where it's longer: encoded again in its own
- * format with its metadata. [file] itself where neither changes it, and null where ImageIO
- * can't read or write it.
+ * shrunk until its shorter side is [lines] pixels where it's longer, then graded by [look] where
+ * there's one: encoded again in its own format with its metadata. [file] itself where none of
+ * them changes it, and null where ImageIO or Core Image can't read or write it.
  */
-internal fun reshapedPicture(file: NSData, frame: Rect?, lines: Int?): NSData? {
+internal fun reshapedPicture(
+    file: NSData,
+    frame: Rect?,
+    lines: Int?,
+    look: CoreImageLook? = null,
+): NSData? {
     val data = CFBridgingRetain(file) ?: return null
     val out = NSMutableData()
     val outRef = CFBridgingRetain(out)
@@ -171,7 +176,9 @@ internal fun reshapedPicture(file: NSData, frame: Rect?, lines: Int?): NSData? {
                     ?: PixelRect(0, 0, width, height)
                 val shorter = minOf(rect.width, rect.height)
                 val scale = if (lines != null && shorter > lines) lines.toDouble() / shorter else 1.0
-                if (rect.width == width && rect.height == height && scale == 1.0) return file
+                if (rect.width == width && rect.height == height && scale == 1.0 && look == null) {
+                    return file
+                }
                 val cut = if (rect.width == width && rect.height == height) {
                     CGImageRetain(image)
                 } else {
@@ -182,7 +189,7 @@ internal fun reshapedPicture(file: NSData, frame: Rect?, lines: Int?): NSData? {
                             rect.width.toDouble(), rect.height.toDouble()),
                     )
                 } ?: return null
-                val shaped = if (scale == 1.0) {
+                val sized = if (scale == 1.0) {
                     cut
                 } else {
                     try {
@@ -193,6 +200,15 @@ internal fun reshapedPicture(file: NSData, frame: Rect?, lines: Int?): NSData? {
                         ) ?: return null
                     } finally {
                         CGImageRelease(cut)
+                    }
+                }
+                val shaped = if (look == null) {
+                    sized
+                } else {
+                    try {
+                        look.gradedImage(sized) ?: return null
+                    } finally {
+                        CGImageRelease(sized)
                     }
                 }
                 try {
