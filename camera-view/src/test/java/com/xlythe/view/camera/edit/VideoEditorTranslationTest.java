@@ -3,6 +3,7 @@ package com.xlythe.view.camera.edit;
 import android.graphics.RectF;
 import android.net.Uri;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.OptIn;
 import androidx.media3.common.C;
 import androidx.media3.common.Effect;
@@ -204,6 +205,69 @@ public class VideoEditorTranslationTest {
 
         assertEquals(1, composition.sequences.size());
         assertTrue(onlyItem(composition, 0).removeAudio);
+        // A sequence with sound would have media3 write silence in place of the removed sound.
+        assertEquals(ImmutableList.of(C.TRACK_TYPE_VIDEO),
+                ImmutableList.copyOf(composition.sequences.get(0).trackTypes));
+    }
+
+    @Test
+    public void aClipStartingAfterItsRecordingDropsTheSoundsPriming() throws IOException {
+        Composition composition = VideoEditor.toComposition(null, INPUT, new VideoEdits.Builder()
+                .setTimeRangeMs(1_000, VideoEdits.UNSET_TIME_MS)
+                .build(), primed(44_000));
+
+        VideoEditPriming priming =
+                (VideoEditPriming) onlyItem(composition, 0).effects.audioProcessors.get(0);
+        assertEquals(44_000, priming.primingUs());
+        assertFalse("a clip that runs to the end keeps its length", priming.padsEnd());
+    }
+
+    @Test
+    public void aClipCutAtBothEndsKeepsItsLength() throws IOException {
+        Composition composition = VideoEditor.toComposition(null, INPUT, new VideoEdits.Builder()
+                .setTimeRangeMs(1_000, 3_000)
+                .build(), primed(44_000));
+
+        VideoEditPriming priming =
+                (VideoEditPriming) onlyItem(composition, 0).effects.audioProcessors.get(0);
+        assertTrue(priming.padsEnd());
+    }
+
+    @Test
+    public void aSlowerClipsPrimingPlaysLonger() throws IOException {
+        Composition composition = VideoEditor.toComposition(null, INPUT, new VideoEdits.Builder()
+                .setTimeRangeMs(1_000, VideoEdits.UNSET_TIME_MS)
+                .setSpeed(0.5f)
+                .setVoice(CameraView.VOICE_ROBOT)
+                .build(), primed(44_000));
+
+        ImmutableList<AudioProcessor> sound = onlyItem(composition, 0).effects.audioProcessors;
+        assertEquals(88_000, ((VideoEditPriming) sound.get(0)).primingUs());
+        assertTrue("the voice hears the sound where it plays", sound.size() > 1);
+    }
+
+    @Test
+    public void aClipFromItsRecordingsStartLeavesThePrimingToMedia3() throws IOException {
+        Composition composition = VideoEditor.toComposition(null, INPUT, new VideoEdits.Builder()
+                .setTimeRangeMs(0, 2_000)
+                .build(), primed(44_000));
+
+        assertTrue(onlyItem(composition, 0).effects.audioProcessors.isEmpty());
+    }
+
+    @Test
+    public void soundThatIsntKeptNeedsNoPriming() throws IOException {
+        Composition removed = VideoEditor.toComposition(null, INPUT, new VideoEdits.Builder()
+                .setTimeRangeMs(1_000, VideoEdits.UNSET_TIME_MS)
+                .setAudioRemoved(true)
+                .build(), primed(44_000));
+        assertTrue(onlyItem(removed, 0).effects.audioProcessors.isEmpty());
+
+        Composition replaced = VideoEditor.toComposition(null, INPUT, new VideoEdits.Builder()
+                .setTimeRangeMs(1_000, VideoEdits.UNSET_TIME_MS)
+                .setAudioSource(new File("/music/track.m4a"))
+                .build(), primed(44_000));
+        assertTrue(onlyItem(replaced, 0).effects.audioProcessors.isEmpty());
     }
 
     @Test
@@ -298,6 +362,10 @@ public class VideoEditorTranslationTest {
         assertEquals(3, beneath.size());
         assertGap(1_500_000, beneath.get(0));
         assertEquals(Uri.fromFile(SECOND), beneath.get(1).mediaItem.localConfiguration.uri);
+        // media3 would play it as long as it reads the recording, which can be longer than the 3 s
+        // it was laid out with, and keep its last picture up past the end.
+        assertEquals("the clip that runs to its end ends where it was laid out", 3_000,
+                beneath.get(1).mediaItem.clippingConfiguration.endPositionMs);
         assertGap(500_000, beneath.get(2));
 
         for (EditedMediaItemSequence sequence : composition.sequences) {
@@ -730,6 +798,21 @@ public class VideoEditorTranslationTest {
     private static RecordedMotion recordedMotion() {
         return RecordedMotion.of(new long[] {0, 5_000}, new double[][] {{0, 0, 0}, {0, 0, 0}},
                 new long[] {0, 33_333, 66_666}, 1, 1920, 1080, 0, 27, false, false);
+    }
+
+    /** Recordings 4 s long whose sound starts with [primingUs] of priming. */
+    private static VideoEditor.Durations primed(long primingUs) {
+        return new VideoEditor.Durations() {
+            @Override
+            public long durationUs(@NonNull File file) {
+                return 4_000_000;
+            }
+
+            @Override
+            public long soundPrimingUs(@NonNull File file) {
+                return primingUs;
+            }
+        };
     }
 
     private static EditedMediaItem onlyItem(Composition composition, int sequence) {
