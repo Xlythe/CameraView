@@ -182,6 +182,18 @@ def androidApiDump = tasks.register('androidApiDump', Copy) {
 tasks.named('apiCheck') { dependsOn androidApiCheck }
 tasks.named('apiDump') { dependsOn androidApiDump }
 
+// Compose's compiler gives every class a public stability marker in the klib, a `$stableprop`
+// property and its getter, internal classes included. They're nothing a caller can use, and they
+// change with every internal class, so the klib dump leaves them out. The JVM dumps still show a
+// public class's stability, as the `$stable` field the compiler puts in the class there.
+tasks.matching { it.name in ['klibApiMerge', 'klibApiMergeInferred'] }.configureEach {
+    doLast {
+        File dump = mergedApiFile.get().asFile
+        dump.setText(dump.readLines('UTF-8').findAll { !it.contains('$stableprop') }
+                .collect { it + '\n' }.join(''), 'UTF-8')
+    }
+}
+
 // Compose Multiplatform 1.10.3 gives the device tests' resource copy no destination when the
 // Android target comes from the multiplatform library plugin, and the build refuses the task. This
 // module has no Compose resources, so the copy has nothing to put there.
