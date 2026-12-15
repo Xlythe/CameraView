@@ -57,6 +57,12 @@ internal class CameraViewProvider(
     private val frames = CameraViewFrames(context, view) { view.geometry.value?.buffer }
 
     /**
+     * The session's look on [view], for every camera it opens. Whether the camera can draw it is
+     * read again as it starts drawing, since GL that won't start on a device says so only then.
+     */
+    private val looks = CameraViewLook(view) { current?.let { open -> step(open) { report(open) } } }
+
+    /**
      * What each camera has said of itself once open, which camera-view can't say of a camera
      * before then: its lenses, and the format it streams.
      */
@@ -129,7 +135,10 @@ internal class CameraViewProvider(
             ?.unregisterAvailabilityCallback(availability)
         current = null
         closeView()
+        looks.release()
     }
+
+    override fun setLook(look: Look?) = looks.set(look)
 
     override fun permissionStatus(permission: Permission): StateFlow<PermissionStatus> {
         // Read again on every ask, since a permission granted from the system's prompt is told
@@ -350,6 +359,8 @@ internal class CameraViewProvider(
             exposureLock = supportedIf(view.isExposureLockSupported),
             torch = supportedIf(view.hasFlash()),
             lensSelection = supportedIf(view.lenses.size > 1),
+            // Every backend draws through GL, from API 21 on, unless the device's GL won't start.
+            look = supportedIf(view.isFrameEffectSupported),
         )
     }
 

@@ -7,6 +7,7 @@ public final class com/xlythe/camera/compose/CameraCapabilities {
 	public final fun component13 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component14 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component15 ()Lcom/xlythe/camera/compose/Capability;
+	public final fun component16 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component2 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component3 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component4 ()Lcom/xlythe/camera/compose/Capability;
@@ -24,6 +25,7 @@ public final class com/xlythe/camera/compose/CameraCapabilities {
 	public final fun getFocusLock ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getFocusPoint ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getLensSelection ()Lcom/xlythe/camera/compose/Capability;
+	public final fun getLook ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getMeteringPoint ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getPause ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getPhoto ()Lcom/xlythe/camera/compose/Capability;
@@ -186,6 +188,7 @@ public final class com/xlythe/camera/compose/CameraSession {
 	public final fun focusAt-3MmeM6k (JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun getCameras ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun getControls ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getLook ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun getState ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun open-wftLTxE (Ljava/lang/String;Lcom/xlythe/camera/compose/CameraFormat;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun open-wftLTxE$default (Lcom/xlythe/camera/compose/CameraSession;Ljava/lang/String;Lcom/xlythe/camera/compose/CameraFormat;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -194,6 +197,7 @@ public final class com/xlythe/camera/compose/CameraSession {
 	public final fun setExposureLocked (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setFocusLocked (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setLens (Lcom/xlythe/camera/compose/CameraLens;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun setLook (Lcom/xlythe/camera/compose/Look;)V
 	public final fun setTorchEnabled (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setZoomRatio (FLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun startRecording (Lcom/xlythe/camera/compose/MediaDestination;Lcom/xlythe/camera/compose/RecordingOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -413,6 +417,18 @@ public final class com/xlythe/camera/compose/CaptureQuality : java/lang/Enum {
 	public static fun values ()[Lcom/xlythe/camera/compose/CaptureQuality;
 }
 
+public final class com/xlythe/camera/compose/ColorLut {
+	public static final field $stable I
+	public static final field Companion Lcom/xlythe/camera/compose/ColorLut$Companion;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/ColorLut$Companion {
+	public final fun parseCube (Ljava/lang/String;)Lcom/xlythe/camera/compose/ColorLut;
+}
+
 public final class com/xlythe/camera/compose/ComposableSingletons$ViewfinderKt {
 	public static final field INSTANCE Lcom/xlythe/camera/compose/ComposableSingletons$ViewfinderKt;
 	public fun <init> ()V
@@ -543,6 +559,20 @@ public final class com/xlythe/camera/compose/LibraryReference {
 	public fun toString ()Ljava/lang/String;
 	public static fun toString-impl (Ljava/lang/String;)Ljava/lang/String;
 	public final synthetic fun unbox-impl ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/Look {
+	public static final field $stable I
+	public synthetic fun <init> ([FLcom/xlythe/camera/compose/ColorLut;FILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> ([FLcom/xlythe/camera/compose/ColorLut;FLkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun copy-RcVJ4FM ([FLcom/xlythe/camera/compose/ColorLut;F)Lcom/xlythe/camera/compose/Look;
+	public static synthetic fun copy-RcVJ4FM$default (Lcom/xlythe/camera/compose/Look;[FLcom/xlythe/camera/compose/ColorLut;FILjava/lang/Object;)Lcom/xlythe/camera/compose/Look;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getColorMatrix-HGoGJfc ()[F
+	public final fun getIntensity ()F
+	public final fun getLut ()Lcom/xlythe/camera/compose/ColorLut;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class com/xlythe/camera/compose/Media : java/lang/AutoCloseable {

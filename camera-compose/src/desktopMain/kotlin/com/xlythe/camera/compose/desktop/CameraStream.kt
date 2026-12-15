@@ -4,12 +4,15 @@ import com.sun.jna.Pointer
 import com.sun.jna.ptr.PointerByReference
 import com.xlythe.camera.compose.media.AppSink
 import com.xlythe.camera.compose.media.DesktopOs
+import com.xlythe.camera.compose.media.FrameGrader
 import com.xlythe.camera.compose.media.GstConstants
 import com.xlythe.camera.compose.media.GstDeviceConstants
 import com.xlythe.camera.compose.media.MediaPipeline
 import com.xlythe.camera.compose.media.MediaRuntime
+import com.xlythe.camera.compose.media.MediaSample
 import com.xlythe.camera.compose.media.PipelineEnd
 import com.xlythe.camera.compose.media.devices
+import com.xlythe.camera.compose.media.graded
 import com.xlythe.camera.compose.media.useSystemClock
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -198,6 +201,9 @@ internal class GstStreamFactory(
         /** Reads the bus. */
         private val watcher = Thread(::watchBus, "camera-bus").apply { isDaemon = true }
 
+        /** Bakes the preview's look for [pumpFrames]. */
+        private val grader = FrameGrader()
+
         /** The caps string last read and the size it gave, so each frame isn't parsed again. */
         private var lastCaps: Pair<String, Pair<Int, Int>>? = null
 
@@ -246,11 +252,19 @@ internal class GstStreamFactory(
                 val sample = sink.pull(PULL_TIMEOUT_NANOS) ?: continue
                 // Whether analysis took the sample, and closes it once it has read it.
                 var handed = false
+                // The frame graded by the look, which the preview and the captures take.
+                var graded: MediaSample? = null
                 try {
                     val (width, height) = sizeOf(sample.caps) ?: continue
+                    // Graded once, for the preview and the captures alike, so a capture is
+                    // what the preview shows; analysis reads the camera's own frame.
+                    val grading = System.nanoTime()
+                    graded = grader.gradeFor(preview.look)?.let { runtime.graded(sample, it, width, height) }
+                    if (graded != null) preview.frames.stats.graded(System.nanoTime() - grading)
+                    val shown = graded ?: sample
                     val began = System.nanoTime()
                     var stride = 0
-                    val frame = sample.read { data, length ->
+                    val frame = shown.read { data, length ->
                         stride = (length / height).toInt()
                         check(stride >= width * PreviewFrame.BYTES_PER_PIXEL) {
                             "A ${width}x$height frame of $length bytes"
@@ -261,10 +275,11 @@ internal class GstStreamFactory(
                     preview.sized(width, height)
                     preview.frames.offer(frame)
                     // Captures take their own reference first, as analysis may close the sample.
-                    preview.captures?.deliver(pipeline, sample)
+                    preview.captures?.deliver(pipeline, shown)
                     handed = preview.analysis.offer(sample.forAnalysis(), width, height, stride)
                     if (size.compareAndSet(null, width to height)) firstFrame.countDown()
                 } finally {
+                    graded?.close()
                     if (!handed) sample.close()
                 }
             }

@@ -32,6 +32,13 @@ internal class FakeCameraProvider(
 
     override val cameras: StateFlow<List<CameraInfo>> = cameraList
 
+    /** Every look the session handed the platform, in order. */
+    val looks = mutableListOf<Look?>()
+
+    override fun setLook(look: Look?) {
+        looks += look
+    }
+
     override fun permissionStatus(permission: Permission): StateFlow<PermissionStatus> =
         permissions.getValue(permission)
 

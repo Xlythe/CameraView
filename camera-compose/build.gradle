@@ -207,6 +207,12 @@ tasks.matching { it.name == 'copyAndroidDeviceTestComposeResourcesToAndroidAsset
     outputDirectory.set(layout.buildDirectory.dir('generated/compose/androidDeviceTestAssets'))
 }
 
+// The Android host tests load a Robolectric SDK for each level a test runs on, as camera-view's do,
+// and take the heap camera-view's take for it.
+tasks.matching { it.name == 'testAndroidHostTest' }.configureEach {
+    maxHeapSize = '2g'
+}
+
 tasks.named('desktopTest') {
     // A GStreamer runtime unpacked outside the places apps look, such as on a test machine, is
     // named with -Pcameraview.gstreamer.root=<folder>.

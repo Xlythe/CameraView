@@ -544,6 +544,8 @@ final class com.xlythe.camera.compose/CameraCapabilities { // com.xlythe.camera.
         final fun <get-focusPoint>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.focusPoint.<get-focusPoint>|<get-focusPoint>(){}[0]
     final val lensSelection // com.xlythe.camera.compose/CameraCapabilities.lensSelection|{}lensSelection[0]
         final fun <get-lensSelection>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.lensSelection.<get-lensSelection>|<get-lensSelection>(){}[0]
+    final val look // com.xlythe.camera.compose/CameraCapabilities.look|{}look[0]
+        final fun <get-look>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.look.<get-look>|<get-look>(){}[0]
     final val meteringPoint // com.xlythe.camera.compose/CameraCapabilities.meteringPoint|{}meteringPoint[0]
         final fun <get-meteringPoint>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.meteringPoint.<get-meteringPoint>|<get-meteringPoint>(){}[0]
     final val pause // com.xlythe.camera.compose/CameraCapabilities.pause|{}pause[0]
@@ -566,6 +568,7 @@ final class com.xlythe.camera.compose/CameraCapabilities { // com.xlythe.camera.
     final fun component13(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.component13|component13(){}[0]
     final fun component14(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.component14|component14(){}[0]
     final fun component15(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.component15|component15(){}[0]
+    final fun component16(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.component16|component16(){}[0]
     final fun component2(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.component2|component2(){}[0]
     final fun component3(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.component3|component3(){}[0]
     final fun component4(): com.xlythe.camera.compose/Capability<com.xlythe.camera.compose/SupportedRange> // com.xlythe.camera.compose/CameraCapabilities.component4|component4(){}[0]
@@ -673,10 +676,13 @@ final class com.xlythe.camera.compose/CameraSession { // com.xlythe.camera.compo
         final fun <get-cameras>(): kotlinx.coroutines.flow/StateFlow<kotlin.collections/List<com.xlythe.camera.compose/CameraInfo>> // com.xlythe.camera.compose/CameraSession.cameras.<get-cameras>|<get-cameras>(){}[0]
     final val controls // com.xlythe.camera.compose/CameraSession.controls|{}controls[0]
         final fun <get-controls>(): kotlinx.coroutines.flow/StateFlow<com.xlythe.camera.compose/CameraControls> // com.xlythe.camera.compose/CameraSession.controls.<get-controls>|<get-controls>(){}[0]
+    final val look // com.xlythe.camera.compose/CameraSession.look|{}look[0]
+        final fun <get-look>(): kotlinx.coroutines.flow/StateFlow<com.xlythe.camera.compose/Look?> // com.xlythe.camera.compose/CameraSession.look.<get-look>|<get-look>(){}[0]
     final val state // com.xlythe.camera.compose/CameraSession.state|{}state[0]
         final fun <get-state>(): kotlinx.coroutines.flow/StateFlow<com.xlythe.camera.compose/CameraSessionState> // com.xlythe.camera.compose/CameraSession.state.<get-state>|<get-state>(){}[0]
 
     final fun close() // com.xlythe.camera.compose/CameraSession.close|close(){}[0]
+    final fun setLook(com.xlythe.camera.compose/Look?) // com.xlythe.camera.compose/CameraSession.setLook|setLook(com.xlythe.camera.compose.Look?){}[0]
     final fun takeBurst(kotlin/Int, kotlin/Function1<kotlin/Int, com.xlythe.camera.compose/MediaDestination>, com.xlythe.camera.compose/PictureOptions = ...): kotlinx.coroutines.flow/Flow<com.xlythe.camera.compose/Media> // com.xlythe.camera.compose/CameraSession.takeBurst|takeBurst(kotlin.Int;kotlin.Function1<kotlin.Int,com.xlythe.camera.compose.MediaDestination>;com.xlythe.camera.compose.PictureOptions){}[0]
     final suspend fun focusAt(androidx.compose.ui.geometry/Offset): kotlin/Boolean // com.xlythe.camera.compose/CameraSession.focusAt|focusAt(androidx.compose.ui.geometry.Offset){}[0]
     final suspend fun open(com.xlythe.camera.compose/CameraId, com.xlythe.camera.compose/CameraFormat? = ...): com.xlythe.camera.compose/CameraSessionState // com.xlythe.camera.compose/CameraSession.open|open(com.xlythe.camera.compose.CameraId;com.xlythe.camera.compose.CameraFormat?){}[0]
@@ -694,6 +700,16 @@ final class com.xlythe.camera.compose/CameraSession { // com.xlythe.camera.compo
 final class com.xlythe.camera.compose/CaptureException : kotlin/Exception { // com.xlythe.camera.compose/CaptureException|null[0]
     final val failure // com.xlythe.camera.compose/CaptureException.failure|{}failure[0]
         final fun <get-failure>(): com.xlythe.camera.compose/CaptureFailure // com.xlythe.camera.compose/CaptureException.failure.<get-failure>|<get-failure>(){}[0]
+}
+
+final class com.xlythe.camera.compose/ColorLut { // com.xlythe.camera.compose/ColorLut|null[0]
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/ColorLut.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/ColorLut.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/ColorLut.toString|toString(){}[0]
+
+    final object Companion { // com.xlythe.camera.compose/ColorLut.Companion|null[0]
+        final fun parseCube(kotlin/String): com.xlythe.camera.compose/ColorLut // com.xlythe.camera.compose/ColorLut.Companion.parseCube|parseCube(kotlin.String){}[0]
+    }
 }
 
 final class com.xlythe.camera.compose/ControlException : kotlin/Exception { // com.xlythe.camera.compose/ControlException|null[0]
@@ -746,6 +762,22 @@ final class com.xlythe.camera.compose/GeoLocation { // com.xlythe.camera.compose
     final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/GeoLocation.equals|equals(kotlin.Any?){}[0]
     final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/GeoLocation.hashCode|hashCode(){}[0]
     final fun toString(): kotlin/String // com.xlythe.camera.compose/GeoLocation.toString|toString(){}[0]
+}
+
+final class com.xlythe.camera.compose/Look { // com.xlythe.camera.compose/Look|null[0]
+    constructor <init>(androidx.compose.ui.graphics/ColorMatrix? = ..., com.xlythe.camera.compose/ColorLut? = ..., kotlin/Float = ...) // com.xlythe.camera.compose/Look.<init>|<init>(androidx.compose.ui.graphics.ColorMatrix?;com.xlythe.camera.compose.ColorLut?;kotlin.Float){}[0]
+
+    final val colorMatrix // com.xlythe.camera.compose/Look.colorMatrix|{}colorMatrix[0]
+        final fun <get-colorMatrix>(): androidx.compose.ui.graphics/ColorMatrix? // com.xlythe.camera.compose/Look.colorMatrix.<get-colorMatrix>|<get-colorMatrix>(){}[0]
+    final val intensity // com.xlythe.camera.compose/Look.intensity|{}intensity[0]
+        final fun <get-intensity>(): kotlin/Float // com.xlythe.camera.compose/Look.intensity.<get-intensity>|<get-intensity>(){}[0]
+    final val lut // com.xlythe.camera.compose/Look.lut|{}lut[0]
+        final fun <get-lut>(): com.xlythe.camera.compose/ColorLut? // com.xlythe.camera.compose/Look.lut.<get-lut>|<get-lut>(){}[0]
+
+    final fun copy(androidx.compose.ui.graphics/ColorMatrix? = ..., com.xlythe.camera.compose/ColorLut? = ..., kotlin/Float = ...): com.xlythe.camera.compose/Look // com.xlythe.camera.compose/Look.copy|copy(androidx.compose.ui.graphics.ColorMatrix?;com.xlythe.camera.compose.ColorLut?;kotlin.Float){}[0]
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/Look.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/Look.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/Look.toString|toString(){}[0]
 }
 
 final class com.xlythe.camera.compose/Media : kotlin/AutoCloseable { // com.xlythe.camera.compose/Media|null[0]

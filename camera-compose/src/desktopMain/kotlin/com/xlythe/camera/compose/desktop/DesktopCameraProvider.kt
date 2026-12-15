@@ -12,6 +12,7 @@ import com.xlythe.camera.compose.CameraProvider
 import com.xlythe.camera.compose.Capability
 import com.xlythe.camera.compose.FrameSource
 import com.xlythe.camera.compose.InterruptionReason
+import com.xlythe.camera.compose.Look
 import com.xlythe.camera.compose.MediaLibrary
 import com.xlythe.camera.compose.OpenedCamera
 import com.xlythe.camera.compose.PendingOpen
@@ -92,6 +93,9 @@ internal class DesktopCameraProvider(
     /** The opens that have a stream or are starting one. [worker]'s. */
     private val live = mutableSetOf<Open>()
 
+    /** The look every stream grades its frames with, or null for none. [worker]'s. */
+    private var look: Look? = null
+
     /** Where each permission stands, as last read. */
     private val permissions: Map<Permission, MutableStateFlow<PermissionStatus>> =
         Permission.entries.associateWith { MutableStateFlow(system.permission(it)) }
@@ -134,6 +138,13 @@ internal class DesktopCameraProvider(
         system.request(permission)
         refreshPermissions()
         withContext(Dispatchers.IO) { devices.refresh() }
+    }
+
+    override fun setLook(look: Look?) {
+        post {
+            this.look = look
+            for (open in live) open.desktopPreview?.look = look
+        }
     }
 
     /** Stops every camera and stops following the devices and permissions, for good. */
@@ -186,7 +197,7 @@ internal class DesktopCameraProvider(
             open.fail(CameraFailure.UnsupportedFormat)
             return
         }
-        val preview = DesktopPreview(mirrorsPreview(camera.info.facing))
+        val preview = DesktopPreview(mirrorsPreview(camera.info.facing)).also { it.look = look }
         open.capturing = captures?.invoke(preview)?.also { preview.captures = it.hub }
         open.desktopPreview = preview
         open.choice = choice
@@ -256,6 +267,8 @@ internal class DesktopCameraProvider(
             flash = if (capture == null) Capability.NotImplemented else Capability.Unsupported,
             zoomRatio = Capability.NotImplemented,
             exposureCompensation = Capability.NotImplemented,
+            // Graded on the CPU, which every desktop has.
+            look = Capability.Supported(Unit),
         )
     }
 

@@ -32,6 +32,15 @@ internal interface CameraProvider {
      */
     val library: MediaLibrary?
         get() = null
+
+    /**
+     * Grades the frames of the open camera, and of every camera opened after, with [look] from
+     * the next frame on, or shows the camera's own colours again for null: in the preview and the
+     * captures alike, never in analysis. Where a camera can't, its [CameraCapabilities.look] says
+     * so and its frames go on as the camera gives them. Called from the session's loop, with the
+     * look the app last set; a platform that doesn't grade yet ignores it.
+     */
+    fun setLook(look: Look?) {}
 }
 
 /** An open that hasn't reported yet. */

@@ -37,6 +37,11 @@ internal interface GstCaptureLibrary : Library {
     /** Returns a gsize, which is 64 bits on every desktop the runtime supports. */
     fun gst_buffer_get_size(buffer: Pointer): Long
 
+    /** Takes references to [buffer] and [caps], copies [segment], and takes [info]'s. */
+    fun gst_sample_new(buffer: Pointer?, caps: Pointer?, segment: Pointer?, info: Pointer?): Pointer?
+
+    /** The sample's own segment, which stays the sample's. */
+    fun gst_sample_get_segment(sample: Pointer): Pointer?
 }
 
 /** GStreamer's GstPadProbeCallback, which it calls on a streaming thread. */
