@@ -15,6 +15,7 @@ and what each platform is to support.
 - [The sample](#the-sample)
 - [The Compose API today](#the-compose-api-today)
 - [Media in and out](#media-in-and-out)
+- [Editing pictures](#editing-pictures)
 - [Frames for analysis](#frames-for-analysis)
 - [Pictures and recordings](#pictures-and-recordings)
 - [Showing what was captured](#showing-what-was-captured)
@@ -492,6 +493,42 @@ platform adds its encoders and a `MediaLibrary`: MediaStore on Android (#606) an
 (#609). On macOS, Windows and Linux the library is the user's Pictures and Videos folders, through
 the common `FolderLibrary`, given the folders and item names by the desktop target. Until a
 platform has its library, a write to `Library` fails with `NotImplemented`.
+
+
+Editing pictures
+----------------
+A picture a capture returned is edited and written again in `commonMain` (#625), with the edits
+camera-view's `PictureEditor` makes on Android:
+
+- **Edits.** `PictureEdits` holds a quarter turn, horizontal and vertical flips, straightening by
+  up to 45 degrees, a crop, a perspective (`PerspectiveCorners`, four corners squared up into the
+  picture), a 4x5 `ColorMatrix` and an overlay drawn over the picture before it's turned. They
+  apply in that order to the upright picture; each is a fraction of the picture, so they mean the
+  same at any resolution.
+- **Preview.** `EditedPicture(media, edits)` shows the edit as it will be written, decoded at the
+  detail its space needs and decoded again only when a crop or a larger space needs more. It's
+  placed by `contentScale` and `alignment`, as `Image` places a picture, and draws nothing else.
+- **Export.** `rememberPictureExporter().export(media, edits, destination)` writes the edit at the
+  picture's full resolution to any `MediaDestination`, and returns the new `Media`. `formats()`
+  says what it writes. A picture too large for the memory there is, or damaged, fails with
+  `IoError`; a format the platform doesn't write or read fails with `NotImplemented`. Cancelling
+  the call writes nothing.
+- **Metadata.** Every EXIF field the original has comes through, its place included, with the
+  picture marked upright and its new size; a thumbnail the original carries is made again from the
+  edit. Turns and flips alone, written in the picture's own format, change only its orientation,
+  so every pixel stays as it was.
+
+Each platform draws the edit and writes it with what it has:
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Draws the edit | camera-view's `PictureEditor` | Compose's canvas, as the preview draws it | Compose's canvas, as the preview draws it |
+| Reads | The system's decoders | ImageIO | Skia: JPEG, PNG, WebP, GIF and BMP |
+| Writes | JPEG, PNG, and HEIF where the device has an encoder | JPEG, PNG, and HEIF where ImageIO lists it | JPEG and PNG |
+| Metadata | camera-view's EXIF code | ImageIO's properties | The original's EXIF block, rewritten |
+
+A HEIF or RAW picture can't be edited on the desktop, which has no decoder for either that every
+machine has; `export` fails with `NotImplemented` and `EditedPicture` shows nothing.
 
 
 Frames for analysis

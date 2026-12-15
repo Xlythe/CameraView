@@ -336,7 +336,7 @@ internal class CameraViewCapture(
         private fun running(): Boolean = !result.isCompleted && view.isRecording
     }
 
-    private companion object {
+    internal companion object {
         /** As camera-view says it. */
         fun FlashMode.toCameraView(): CameraView.Flash = when (this) {
             FlashMode.OFF -> CameraView.Flash.OFF

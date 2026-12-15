@@ -269,6 +269,31 @@ public class LibraryPhotoModesTest {
         assertEquals(PhotoModeProcessor.NIGHT_FRAMES, processor.merges.get(0).size());
     }
 
+    /**
+     * A picture asked for on the line after a switch from one mode to another waits for the
+     * session the switch builds, and is taken there in the new mode. Taken in the session before,
+     * its frames would go with that session's reader.
+     */
+    @Test
+    public void aPictureRightAfterSwitchingModesIsTakenInTheNewOne() throws Exception {
+        cameraView.setLensFacing(CameraView.LensFacing.FRONT);
+        open();
+        cameraView.setPhotoMode(CameraView.PhotoMode.NIGHT);
+        idle();
+        File picture = new File(context.getCacheDir(), "hdr.jpg");
+
+        cameraView.setPhotoMode(CameraView.PhotoMode.HDR);
+        cameraView.takePicture(picture);
+        idle();
+        deliverFrames(PhotoModeProcessor.HDR_FRAMES);
+        awaitPicture();
+
+        assertEquals(Collections.singletonList(picture), captured);
+        assertEquals(0, failures);
+        assertEquals(Collections.singletonList(CameraView.PhotoMode.HDR), processor.mergeModes);
+        assertEquals(PhotoModeProcessor.HDR_FRAMES, processor.merges.get(0).size());
+    }
+
     @Test
     public void hdrAndAutoTakeShorterBursts() {
         assertEquals(PhotoModeProcessor.HDR_FRAMES,

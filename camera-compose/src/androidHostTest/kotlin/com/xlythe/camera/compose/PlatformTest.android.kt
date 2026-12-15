@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose
 
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
@@ -15,3 +16,10 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 actual abstract class PlatformTest actual constructor()
+
+/** Robolectric's canvas records nothing. */
+internal actual val composeDrawsPixels: Boolean = false
+
+/** Robolectric makes bitmaps only without a colour space, which Compose's own always names. */
+internal actual fun clearPicture(width: Int, height: Int): androidx.compose.ui.graphics.ImageBitmap =
+    android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
