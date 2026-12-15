@@ -46,8 +46,12 @@ internal interface FrameOutput {
 
 /** Takes the frames a [FrameOutput] hands over. */
 internal fun interface FrameListener {
-    /** Takes [pixels], taken at [timestampNanos] on the host clock, valid until this returns. */
-    fun onFrame(pixels: CVPixelBufferRef, timestampNanos: Long)
+    /**
+     * Takes [pixels], taken at [timestampNanos] on the host clock, valid until this returns: as
+     * the sensor reads them, or where a recording has turned and mirrored them as its preview
+     * shows them, as [turnedTo] says.
+     */
+    fun onFrame(pixels: CVPixelBufferRef, timestampNanos: Long, turnedTo: CaptureOrientation?)
 }
 
 /**
@@ -56,7 +60,8 @@ internal fun interface FrameListener {
  *
  * AVFoundation hands the frames over unturned and unmirrored, so each says the turn the
  * interface's [orientation] needs, as the preview turns with the interface, and a front camera's
- * say they're mirrored, as its preview is.
+ * say they're mirrored, as its preview is. While a recording shares the output and has turned
+ * and mirrored the frames as its preview showed them, each says only what's left to do.
  */
 internal class IosFrames(
     /** The session queue. */
@@ -125,10 +130,18 @@ internal class IosFrames(
             following = null
         }
 
-        override fun onFrame(pixels: CVPixelBufferRef, timestampNanos: Long) {
+        override fun onFrame(
+            pixels: CVPixelBufferRef,
+            timestampNanos: Long,
+            turnedTo: CaptureOrientation?,
+        ) {
             if (stopped.load()) return
-            val turn = iosFrameTurn(orientation.value, mirrored)
-            withCameraFrame(pixels, turn, mirrored, timestampNanos, reshaper, { index, size ->
+            val (turn, mirror) = if (turnedTo == null) {
+                iosFrameTurn(orientation.value, mirrored) to mirrored
+            } else {
+                iosTurnedFrameTurn(orientation.value, turnedTo, mirrored)
+            }
+            withCameraFrame(pixels, turn, mirror, timestampNanos, reshaper, { index, size ->
                 if (copies[index].size < size) copies[index] = ByteArray(size)
                 copies[index]
             }) { sink.onFrame(it) }
@@ -156,6 +169,24 @@ internal fun iosFrameTurn(orientation: Long, front: Boolean): Int = when (orient
     INTERFACE_LANDSCAPE_HOME_LEFT -> if (front) 0 else 180
     INTERFACE_PORTRAIT_UPSIDE_DOWN -> 270
     else -> 90
+}
+
+/**
+ * The clockwise turn and the mirroring that show a frame as the preview does in an interface in
+ * [orientation], for the back camera or the [front] one, where AVFoundation has already turned
+ * and mirrored the frame as [turnedTo] says, as it does for a recording. A frame turned for the
+ * interface as it is now needs no turn, and one mirrored as the preview is needs no mirroring.
+ */
+internal fun iosTurnedFrameTurn(
+    orientation: Long,
+    turnedTo: CaptureOrientation,
+    front: Boolean,
+): Pair<Int, Boolean> {
+    // How far an unmirrored frame turns from the orientation it was turned to to the one now;
+    // mirroring a frame turns it the other way.
+    val since = iosFrameTurn(orientation, front) - iosFrameTurn(turnedTo.videoOrientation, front)
+    val turn = if (turnedTo.mirrored) -since else since
+    return turn.mod(360) to (front != turnedTo.mirrored)
 }
 
 /** UIInterfaceOrientationPortraitUpsideDown. */
