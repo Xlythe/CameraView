@@ -248,7 +248,7 @@ final class SubjectTracking {
         FrameStream stream = FrameStream.forLibrary(mModule.getLibraryCanvas(),
                 new FrameStream.Params().setMaxSize(new Size(MAX_FRAME_WIDTH, MAX_FRAME_HEIGHT)),
                 frame -> {
-                    Image.Plane luma = frame.getImage().getPlanes()[0];
+                    FrameStream.Plane luma = frame.getPlanes()[0];
                     onFrame(luma.getBuffer(), frame.getWidth(), frame.getHeight(),
                             luma.getRowStride(), frame.getRotationDegrees(), frame.isMirrored());
                 });

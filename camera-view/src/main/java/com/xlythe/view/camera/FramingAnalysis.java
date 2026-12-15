@@ -339,15 +339,22 @@ final class FramingAnalysis {
         if (!mRunning || !mPacer.shouldAnalyze(start)) {
             return;
         }
-        Image image = frame.getImage();
-        Image.Plane luma = image.getPlanes()[0];
+        // A frame without an image, as the old camera API's below API 23, is read as NV21.
+        Image image = frame.hasImage() ? frame.getImage() : null;
+        FrameStream.Plane luma = frame.getPlanes()[0];
         CodeReader codes = mCodes;
         TextReader texts = mTexts;
         int rotation = frame.getRotationDegrees();
-        List<Finding> findings = analyze(luma.getBuffer(), frame.getWidth(), frame.getHeight(),
+        int width = frame.getWidth();
+        int height = frame.getHeight();
+        byte[] nv21 = image == null && (codes != null || texts != null)
+                ? UprightFrames.toNv21(frame, 0) : null;
+        List<Finding> findings = analyze(luma.getBuffer(), width, height,
                 luma.getRowStride(), rotation, frame.isMirrored(),
-                codes == null ? null : () -> codes.read(image, rotation),
-                texts == null ? null : () -> texts.read(image, rotation));
+                codes == null ? null : () -> image != null ? codes.read(image, rotation)
+                        : codes.readNv21(nv21, width, height, rotation),
+                texts == null ? null : () -> image != null ? texts.read(image, rotation)
+                        : texts.readNv21(nv21, width, height, rotation));
         mPacer.onAnalyzed(start, SystemClock.uptimeMillis());
         deliver(findings);
     }

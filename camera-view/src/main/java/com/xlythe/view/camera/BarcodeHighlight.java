@@ -351,6 +351,31 @@ final class BarcodeHighlight extends View {
         }
 
         /**
+         * Takes one frame stream frame's codes, from its planes, while the frame is still the
+         * scanner's to read.
+         *
+         * @param displayRelative whether the display's own turn still has to come off it
+         * @param crop the part of the frame the preview shows, or null for all of it
+         */
+        @WorkerThread
+        @RequiresApi(19)
+        void offer(@NonNull FrameStream.Frame frame, boolean displayRelative,
+                @Nullable Rect crop, @NonNull List<Barcode> barcodes) {
+            if (mHighlight == null) {
+                return;
+            }
+            FrameStream.Plane[] planes = frame.getPlanes();
+            Yuv yuv = frame.getFormat() == ImageFormat.YUV_420_888 && planes.length >= 3
+                    ? new Yuv(planes[0].getBuffer(), planes[0].getRowStride(),
+                            planes[0].getPixelStride(), planes[1].getBuffer(),
+                            planes[2].getBuffer(), planes[1].getRowStride(),
+                            planes[1].getPixelStride())
+                    : null;
+            offer(yuv, frame.getWidth(), frame.getHeight(), frame.getRotationDegrees(),
+                    displayRelative, crop, frame.isMirrored(), frame.getTimestamp(), barcodes);
+        }
+
+        /**
          * Takes one frame's codes from the NV21 bytes the old camera API's preview callback
          * hands over. The preview shows the whole frame, turned from the sensor's orientation.
          *

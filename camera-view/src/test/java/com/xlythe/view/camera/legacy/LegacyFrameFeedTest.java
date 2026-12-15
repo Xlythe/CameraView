@@ -1,10 +1,13 @@
 package com.xlythe.view.camera.legacy;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 import android.media.FakeImage;
 import android.media.Image;
 import android.util.Size;
+
+import com.xlythe.view.camera.FrameStream;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -53,6 +56,33 @@ public class LegacyFrameFeedTest {
         Image image = FakeImage.yuv420(WIDTH / 2, HEIGHT / 2, 3, 2);
         LegacyFrameFeed.fill(nv21(), WIDTH, HEIGHT, image);
         assertWritten(image, 2);
+    }
+
+    /**
+     * Below API 23 a frame goes over as planes on its own bytes, and one larger than the bound as
+     * a copy scaled to it, with each sample the nearest of the frame's.
+     */
+    @Test
+    public void aFrameScaledAsBytesHasTheNearestSamples() {
+        byte[] scaled = LegacyFrameFeed.scaled(nv21(), WIDTH, HEIGHT, WIDTH / 2, HEIGHT / 2);
+        FrameStream.Plane[] planes = LegacyFrameFeed.planesOf(scaled, WIDTH / 2, HEIGHT / 2);
+
+        for (int y = 0; y < HEIGHT / 2; y++) {
+            for (int x = 0; x < WIDTH / 2; x++) {
+                assertEquals("luma at " + x + "," + y, luma(x * 2, y * 2), planes[0].getBuffer()
+                        .get(y * planes[0].getRowStride() + x * planes[0].getPixelStride()));
+            }
+        }
+        for (int y = 0; y < HEIGHT / 4; y++) {
+            for (int x = 0; x < WIDTH / 4; x++) {
+                assertEquals("U at " + x + "," + y, u(x * 2, y * 2), planes[1].getBuffer()
+                        .get(y * planes[1].getRowStride() + x * planes[1].getPixelStride()));
+                assertEquals("V at " + x + "," + y, v(x * 2, y * 2), planes[2].getBuffer()
+                        .get(y * planes[2].getRowStride() + x * planes[2].getPixelStride()));
+            }
+        }
+        assertTrue("an app can't write into another reader's bytes",
+                planes[0].getBuffer().isReadOnly());
     }
 
     /**
