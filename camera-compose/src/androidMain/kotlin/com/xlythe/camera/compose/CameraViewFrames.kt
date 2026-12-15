@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
-import android.media.Image
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -18,8 +17,9 @@ import java.nio.ByteBuffer
 
 /**
  * The frames of [view]'s camera, through camera-view's own frame analysis, which every backend
- * streams: YUV images on a thread of camera-view's, the newest when the analyzer is free, turned
- * and mirrored as the preview is. They're handed over as they come where they're as asked, and
+ * streams: YUV planes on a thread of camera-view's, the newest when the analyzer is free, turned
+ * and mirrored as the preview is. They're read through the frame's planes, which every frame has,
+ * as the old camera API's below API 23 come without an image. They're handed over as they come where they're as asked, and
  * converted or scaled where they aren't.
  */
 internal class CameraViewFrames(
@@ -95,7 +95,9 @@ internal class CameraViewFrames(
         @WorkerThread
         override fun onFrame(frame: FrameStream.Frame) {
             sink.onFrame(cameraFrameOf(
-                frame.image, frame.rotationDegrees, frame.isMirrored, reshaper) { index, size ->
+                frame.format, frame.width, frame.height, frame.timestamp,
+                frame.planes.map { YuvPlane(it.buffer, it.rowStride, it.pixelStride) },
+                frame.rotationDegrees, frame.isMirrored, reshaper) { index, size ->
                 if (copies[index].size < size) copies[index] = ByteArray(size)
                 copies[index]
             })
@@ -108,28 +110,41 @@ internal class CameraViewFrames(
     }
 }
 
+/** One plane of a camera frame, laid out as an `Image.Plane` is. */
+internal class YuvPlane(
+    /** The plane's bytes, from its first sample to its last. */
+    val buffer: ByteBuffer,
+    /** The bytes from one row's first sample to the next row's. */
+    val rowStride: Int,
+    /** The bytes from one sample to the next within a row. */
+    val pixelStride: Int,
+)
+
 /**
- * [image], a YUV image from the camera, as a frame turned by [rotationDegrees] and [mirrored]:
- * its own planes where it's as [reshaper] asks, or else converted through arrays [copyArray]
- * lends, by plane index and the size it needs.
+ * A camera frame of [format], [width] by [height], taken at [timestampNanos], as a frame turned
+ * by [rotationDegrees] and [mirrored]: its own [planes] where it's as [reshaper] asks, or else
+ * converted through arrays [copyArray] lends, by plane index and the size it needs.
  */
 @WorkerThread
 internal fun cameraFrameOf(
-    image: Image,
+    format: Int,
+    width: Int,
+    height: Int,
+    timestampNanos: Long,
+    planes: List<YuvPlane>,
     rotationDegrees: Int,
     mirrored: Boolean,
     reshaper: FrameReshaper,
     copyArray: (index: Int, size: Int) -> ByteArray,
 ): CameraFrame {
-    val planes = image.planes
-    check(image.format == ImageFormat.YUV_420_888 && planes.size == 3) {
-        "camera-view streamed format ${image.format}"
+    check(format == ImageFormat.YUV_420_888 && planes.size == 3) {
+        "camera-view streamed format $format"
     }
-    if (!reshaper.needsWork(FrameFormat.YUV_420, image.width, image.height)) {
+    if (!reshaper.needsWork(FrameFormat.YUV_420, width, height)) {
         return CameraFrame(
-            image.width, image.height, FrameFormat.YUV_420,
+            width, height, FrameFormat.YUV_420,
             planes.map { FramePlane(it.rowStride, it.pixelStride, BufferPlaneData(it.buffer)) },
-            rotationDegrees, mirrored, image.timestamp)
+            rotationDegrees, mirrored, timestampNanos)
     }
     val source = planes.mapIndexed { index, plane ->
         val buffer = plane.buffer.duplicate()
@@ -138,8 +153,7 @@ internal fun cameraFrameOf(
         PlaneBytes(bytes, 0, plane.rowStride, plane.pixelStride)
     }
     return reshaper.reshape(
-        FrameFormat.YUV_420, source, image.width, image.height, rotationDegrees, mirrored,
-        image.timestamp)
+        FrameFormat.YUV_420, source, width, height, rotationDegrees, mirrored, timestampNanos)
 }
 
 /** A plane's bytes in the camera's own buffer. */
