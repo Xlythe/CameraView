@@ -2,6 +2,8 @@ package com.xlythe.camera.compose
 
 import android.graphics.Bitmap
 import android.os.Build
+import androidx.annotation.RequiresApi
+import androidx.annotation.WorkerThread
 import com.xlythe.view.camera.PortraitReaders
 
 // Android's portrait detectors: camera-view's own, ML Kit's face detection and selfie segmenter
@@ -46,6 +48,7 @@ private class UprightBitmap {
     private var bitmap: Bitmap? = null
 
     /** [image] in the bitmap. */
+    @WorkerThread
     fun read(image: UprightImage): Bitmap {
         val current = bitmap?.takeIf { it.width == image.width && it.height == image.height }
             ?: Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
@@ -63,6 +66,7 @@ private class MlKitFaces : FaceEngine {
     /** The picture. */
     private val bitmap = UprightBitmap()
 
+    @WorkerThread
     override fun detect(image: UprightImage): List<FoundFace> =
         faces.detect(bitmap.read(image)).map { values ->
             FoundFace(values.copyOfRange(0, 4), values.copyOfRange(4, values.size))
@@ -72,6 +76,7 @@ private class MlKitFaces : FaceEngine {
 }
 
 /** MediaPipe's gesture recognizer, through camera-view, for its hands' joints. */
+@RequiresApi(Build.VERSION_CODES.N)
 private class MediaPipeHands(
     /** The recognizer. */
     private val hands: PortraitReaders.Hands,
@@ -79,6 +84,7 @@ private class MediaPipeHands(
     /** The picture. */
     private val bitmap = UprightBitmap()
 
+    @WorkerThread
     override fun detect(image: UprightImage): List<FoundHand> =
         hands.detect(bitmap.read(image)).map { values ->
             val side = when (values[values.size - 1]) {
@@ -100,6 +106,7 @@ private class MlKitMatte : MatteEngine {
     /** The picture. */
     private val bitmap = UprightBitmap()
 
+    @WorkerThread
     override fun segment(image: UprightImage): FoundMatte {
         val values = matte.segment(bitmap.read(image))
         return FoundMatte(matte.width(), matte.height(), values)
