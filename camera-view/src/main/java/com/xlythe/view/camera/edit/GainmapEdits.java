@@ -51,22 +51,12 @@ final class GainmapEdits {
         float toGainX = width / (float) output.getWidth();
         float toGainY = height / (float) output.getHeight();
 
-        Bitmap.Config config = contents.getConfig() == Bitmap.Config.ALPHA_8
-                ? Bitmap.Config.ALPHA_8 : Bitmap.Config.ARGB_8888;
-        Bitmap moved = Bitmap.createBitmap(width, height, config);
-        int[] neutral = neutral(source);
-        Canvas canvas = new Canvas(moved);
-        canvas.drawColor(config == Bitmap.Config.ALPHA_8
-                ? Color.argb(neutral[0], 0, 0, 0)
-                : Color.argb(255, neutral[0], neutral[1], neutral[2]), PorterDuff.Mode.SRC);
         Matrix matrix = new Matrix();
         matrix.setScale(1 / scaleX, 1 / scaleY);
         matrix.postConcat(decodedToOutput);
         matrix.postScale(toGainX, toGainY);
-        Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
-        // Replaced rather than blended: the gain map holds ratios, not colours over a ground.
-        paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC));
-        canvas.drawBitmap(contents, matrix, paint);
+        int[] neutral = neutral(source);
+        Bitmap moved = move(contents, width, height, matrix, neutral);
 
         if (overlay != null && overlayToOutput != null) {
             Bitmap coverage = Bitmap.createBitmap(width, height, Bitmap.Config.ALPHA_8);
@@ -77,6 +67,72 @@ final class GainmapEdits {
             coverage.recycle();
         }
         output.setGainmap(withContents(source, moved));
+    }
+
+    /**
+     * {@code contents}, a gain map, drawn through {@code matrix} into a new one of {@code width}
+     * by {@code height} pixels and of the same kind, holding {@code neutral} wherever it doesn't
+     * reach.
+     */
+    @VisibleForTesting
+    @NonNull
+    static Bitmap move(@NonNull Bitmap contents, int width, int height, @NonNull Matrix matrix,
+            @NonNull int[] neutral) {
+        // A one-channel gain map is drawn as grey: an alpha-only bitmap can draw as a mask, its
+        // values only saying how much of the paint covers the neutral ground.
+        boolean single = contents.getConfig() == Bitmap.Config.ALPHA_8;
+        Bitmap drawn = single ? grey(contents) : contents;
+        Bitmap moved = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(moved);
+        canvas.drawColor(single
+                ? Color.rgb(neutral[0], neutral[0], neutral[0])
+                : Color.rgb(neutral[0], neutral[1], neutral[2]), PorterDuff.Mode.SRC);
+        Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        // Replaced rather than blended: the gain map holds ratios, not colours over a ground.
+        paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC));
+        canvas.drawBitmap(drawn, matrix, paint);
+        if (!single) {
+            return moved;
+        }
+        drawn.recycle();
+        Bitmap alpha = alphaOf(moved);
+        moved.recycle();
+        return alpha;
+    }
+
+    /** A one-channel gain map's values as the grey of an opaque colour bitmap. */
+    @NonNull
+    private static Bitmap grey(@NonNull Bitmap single) {
+        int width = single.getWidth();
+        int height = single.getHeight();
+        Bitmap grey = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        int[] row = new int[width];
+        for (int y = 0; y < height; y++) {
+            single.getPixels(row, 0, width, 0, y, width, 1);
+            for (int x = 0; x < width; x++) {
+                int value = row[x] >>> 24;
+                row[x] = Color.rgb(value, value, value);
+            }
+            grey.setPixels(row, 0, width, 0, y, width, 1);
+        }
+        return grey;
+    }
+
+    /** The grey of a colour bitmap as the values of a one-channel gain map. */
+    @NonNull
+    private static Bitmap alphaOf(@NonNull Bitmap grey) {
+        int width = grey.getWidth();
+        int height = grey.getHeight();
+        Bitmap single = Bitmap.createBitmap(width, height, Bitmap.Config.ALPHA_8);
+        int[] row = new int[width];
+        for (int y = 0; y < height; y++) {
+            grey.getPixels(row, 0, width, 0, y, width, 1);
+            for (int x = 0; x < width; x++) {
+                row[x] = Color.argb(Color.red(row[x]), 0, 0, 0);
+            }
+            single.setPixels(row, 0, width, 0, y, width, 1);
+        }
+        return single;
     }
 
     /**
