@@ -24,6 +24,7 @@ import org.robolectric.shadows.ShadowLooper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -93,6 +94,31 @@ public class VideoEditorTest {
 
     /** The listener hears the codec the export wrote the video in, by its MIME type. */
     @Test
+    public void progressIsTheExportsWhileItRuns() {
+        VideoEditor editor = newEditor();
+        exporter.progress = 40;
+        assertEquals("not started", VideoEditor.PROGRESS_UNKNOWN, editor.getProgress());
+
+        editor.start();
+        assertEquals(40, editor.getProgress());
+
+        exporter.callback.onCompleted(null);
+        ShadowLooper.shadowMainLooper().idle();
+        assertEquals("finished", VideoEditor.PROGRESS_UNKNOWN, editor.getProgress());
+    }
+
+    @Test
+    public void aCancelledExportSaysNoMoreProgress() {
+        VideoEditor editor = newEditor();
+        exporter.progress = 40;
+        editor.start();
+
+        editor.cancel();
+
+        assertEquals(VideoEditor.PROGRESS_UNKNOWN, editor.getProgress());
+    }
+
+    @Test
     public void aFinishedExportSaysWhichCodecItWrote() {
         VideoEditor editor = newEditor(new VideoEdits.Builder()
                 .setVideoCodec(CameraView.VideoCodec.AV1)
@@ -147,13 +173,37 @@ public class VideoEditorTest {
         VideoEditor editor = newEditor();
         editor.start();
 
-        exporter.callback.onFailed(new IOException("no encoder"));
+        IOException reason = new IOException("no encoder");
+        exporter.callback.onFailed(reason);
 
         assertEquals(0, listener.failures);
         ShadowLooper.shadowMainLooper().idle();
         assertEquals(1, listener.failures);
+        assertEquals(Collections.singletonList(reason), listener.reasons);
         assertTrue(listener.edited.isEmpty());
         assertFalse(editor.isRunning());
+    }
+
+    /** A listener written before failures said why hears of them as it always has. */
+    @Test
+    public void anOldListenerHearsOfAFailure() {
+        int[] failures = new int[1];
+        VideoEditor editor = newEditor();
+        editor.setOnVideoEditedListener(new VideoEditor.OnVideoEditedListener() {
+            @Override
+            public void onVideoEdited(File file) {}
+
+            @Override
+            public void onFailure() {
+                failures[0]++;
+            }
+        });
+        editor.start();
+
+        exporter.callback.onFailed(new IOException("no encoder"));
+        ShadowLooper.shadowMainLooper().idle();
+
+        assertEquals(1, failures[0]);
     }
 
     @Test
@@ -171,6 +221,7 @@ public class VideoEditorTest {
         assertFalse(editor.isRunning());
         ShadowLooper.shadowMainLooper().idle();
         assertEquals(1, listener.failures);
+        assertTrue(listener.reasons.get(0) instanceof FileNotFoundException);
     }
 
     @Test
@@ -429,6 +480,8 @@ public class VideoEditorTest {
         @Nullable Callback callback;
         int startCount;
         int cancelCount;
+        /** What the export says of its progress. */
+        int progress = VideoEditor.PROGRESS_UNKNOWN;
 
         @Override
         public void setCallback(@NonNull Callback callback) {
@@ -446,6 +499,11 @@ public class VideoEditorTest {
         public void cancel() {
             cancelCount++;
         }
+
+        @Override
+        public int getProgress() {
+            return progress;
+        }
     }
 
     private static class RecordingListener implements VideoEditor.OnVideoEditedListener {
@@ -453,6 +511,8 @@ public class VideoEditorTest {
         /** The codec each edited file was reported with. */
         final List<CameraView.VideoCodec> codecs = new ArrayList<>();
         int failures;
+        /** Why each failure failed. */
+        final List<Exception> reasons = new ArrayList<>();
 
         @Override
         public void onVideoEdited(@NonNull File file, @Nullable CameraView.VideoCodec codec) {
@@ -463,6 +523,12 @@ public class VideoEditorTest {
         @Override
         public void onVideoEdited(File file) {
             edited.add(file);
+        }
+
+        @Override
+        public void onFailure(@NonNull Exception exception) {
+            reasons.add(exception);
+            VideoEditor.OnVideoEditedListener.super.onFailure(exception);
         }
 
         @Override

@@ -8,6 +8,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 
+import androidx.annotation.IntRange;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -42,6 +43,7 @@ import com.xlythe.view.camera.VideoDescription;
 import com.xlythe.view.camera.VideoFormats;
 
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -76,6 +78,9 @@ import java.util.concurrent.Executors;
 @OptIn(markerClass = UnstableApi.class)
 public class VideoEditor {
     private static final String TAG = VideoEditor.class.getSimpleName();
+
+    /** What {@link #getProgress()} says when the export can't say how far it's got. */
+    public static final int PROGRESS_UNKNOWN = -1;
 
     /** Delivers the result on the main thread, where the rest of the library's callbacks land. */
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
@@ -131,7 +136,7 @@ public class VideoEditor {
                 return;
             }
             Log.w(TAG, "Failed to edit " + mInput, exception);
-            onFailure();
+            onFailure(exception);
         }
     };
 
@@ -208,7 +213,7 @@ public class VideoEditor {
                 // The exporter would reach the same conclusion, but only after opening the file
                 // on one of its own threads, which puts the failure a long way from the mistake.
                 Log.w(TAG, "Cannot edit " + input + ", there is no such file");
-                onFailure();
+                onFailure(new FileNotFoundException(input.getAbsolutePath()));
                 return;
             }
         }
@@ -218,7 +223,7 @@ public class VideoEditor {
             composition = toComposition(mContext, mInput, mEdits, mDurations);
         } catch (IOException e) {
             Log.w(TAG, "Cannot time the clips of " + mInput, e);
-            onFailure();
+            onFailure(e);
             return;
         }
         mRunning = true;
@@ -240,12 +245,23 @@ public class VideoEditor {
         return mRunning;
     }
 
-    private void onFailure() {
+    /**
+     * How far the export has got, as a percentage, or {@link #PROGRESS_UNKNOWN} where it can't
+     * say: before it starts, once it ends, and while media3 is still working out how long the
+     * export lasts. Read it as often as a progress bar needs; it asks media3 each time.
+     */
+    @UiThread
+    @IntRange(from = PROGRESS_UNKNOWN, to = 100)
+    public int getProgress() {
+        return mRunning ? mExporter.getProgress() : PROGRESS_UNKNOWN;
+    }
+
+    private void onFailure(@NonNull Exception exception) {
         mRunning = false;
         mMainHandler.post(() -> {
             OnVideoEditedListener listener = mOnVideoEditedListener;
             if (listener != null) {
-                listener.onFailure();
+                listener.onFailure(exception);
             }
         });
     }
@@ -599,6 +615,16 @@ public class VideoEditor {
         default void onVideoEdited(@NonNull File file, @Nullable CameraView.VideoCodec codec) {
             onVideoEdited(file);
         }
+
+        /**
+         * Reports a failed edit with why it failed: a {@link FileNotFoundException} for a
+         * recording or clip that isn't there, and otherwise what media3 or the file reads threw.
+         * The editor calls this in place of {@link #onFailure()}, which it calls by default.
+         */
+        @MainThread
+        default void onFailure(@NonNull Exception exception) {
+            onFailure();
+        }
     }
 
     /** Reads how long a recording lasts, which a crossfade needs to lay out its clips. */
@@ -620,6 +646,14 @@ public class VideoEditor {
         void start(@NonNull Composition composition, @NonNull String outputPath);
 
         void cancel();
+
+        /**
+         * How far the export has got, as a percentage, or {@link #PROGRESS_UNKNOWN} where it
+         * can't say.
+         */
+        default int getProgress() {
+            return PROGRESS_UNKNOWN;
+        }
 
         interface Callback {
             /** The export finished, its video written in a MIME type, or null where it has none. */

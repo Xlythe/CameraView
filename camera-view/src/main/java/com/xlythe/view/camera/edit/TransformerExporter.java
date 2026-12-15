@@ -18,6 +18,7 @@ import androidx.media3.transformer.DefaultEncoderFactory;
 import androidx.media3.transformer.DefaultMuxer;
 import androidx.media3.transformer.ExportException;
 import androidx.media3.transformer.ExportResult;
+import androidx.media3.transformer.ProgressHolder;
 import androidx.media3.transformer.Transformer;
 import androidx.media3.transformer.VideoEncoderSettings;
 
@@ -133,6 +134,13 @@ final class TransformerExporter implements VideoEditor.Exporter, Transformer.Lis
     @Override
     public void cancel() {
         mTransformer.cancel();
+    }
+
+    @Override
+    public int getProgress() {
+        ProgressHolder progress = new ProgressHolder();
+        return mTransformer.getProgress(progress) == Transformer.PROGRESS_STATE_AVAILABLE
+                ? progress.progress : VideoEditor.PROGRESS_UNKNOWN;
     }
 
     @Override

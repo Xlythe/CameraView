@@ -3120,9 +3120,11 @@ public final class com/xlythe/view/camera/edit/Stroke {
 }
 
 public class com/xlythe/view/camera/edit/VideoEditor {
+	public static final field PROGRESS_UNKNOWN I
 	public fun <init> (Landroid/content/Context;Ljava/io/File;Ljava/io/File;Lcom/xlythe/view/camera/edit/VideoEdits;)V
 	public fun cancel ()V
 	public fun getOnVideoEditedListener ()Lcom/xlythe/view/camera/edit/VideoEditor$OnVideoEditedListener;
+	public fun getProgress ()I
 	public fun isRunning ()Z
 	public fun setOnVideoEditedListener (Lcom/xlythe/view/camera/edit/VideoEditor$OnVideoEditedListener;)V
 	public fun start ()V
