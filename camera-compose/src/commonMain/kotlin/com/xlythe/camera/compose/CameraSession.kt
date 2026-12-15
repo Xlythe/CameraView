@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.time.TimeSource
 
 /**
@@ -92,6 +94,19 @@ public class CameraSession internal constructor(
      * the camera closes or the open is given up, so nothing draws a camera that's gone.
      */
     internal val preview: StateFlow<CameraPreview?> = mutablePreview.asStateFlow()
+
+    /** Written by the loop only. */
+    private val mutableFrameSource = MutableStateFlow<FrameSource?>(null)
+
+    /**
+     * Where the open camera's frames come from for [analyzeFrames]: set as the camera opens, and
+     * cleared before it closes.
+     */
+    internal val frameSource: StateFlow<FrameSource?> = mutableFrameSource.asStateFlow()
+
+    /** Whether [analyzeFrames] runs, which only one call may at a time. */
+    @OptIn(ExperimentalAtomicApi::class)
+    internal val analyzing = AtomicBoolean(false)
 
     /**
      * The open the session is on, whose callbacks it takes, or null when it's on none. Every
@@ -617,6 +632,7 @@ public class CameraSession internal constructor(
         attempt.camera = provider.cameras.value.firstOrNull { it.id == attempt.cameraId }
             ?: attempt.camera
         mutablePreview.value = event.camera.preview
+        mutableFrameSource.value = event.camera.frames
         publish(attempt)
         attempt.result.complete(mutableState.value)
     }
@@ -680,6 +696,7 @@ public class CameraSession internal constructor(
         // Before the camera goes, as a preview shown from the start of an open is shown before
         // the camera has opened.
         mutablePreview.value = null
+        mutableFrameSource.value = null
         val opened = attempt.opened
         if (opened != null) {
             opened.close()

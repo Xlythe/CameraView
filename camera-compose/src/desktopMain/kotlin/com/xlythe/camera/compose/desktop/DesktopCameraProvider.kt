@@ -8,6 +8,7 @@ import com.xlythe.camera.compose.CameraInfo
 import com.xlythe.camera.compose.CameraPreview
 import com.xlythe.camera.compose.CameraProvider
 import com.xlythe.camera.compose.Capability
+import com.xlythe.camera.compose.FrameSource
 import com.xlythe.camera.compose.InterruptionReason
 import com.xlythe.camera.compose.OpenedCamera
 import com.xlythe.camera.compose.PendingOpen
@@ -351,6 +352,9 @@ internal class DesktopCameraProvider(
 
         override val preview: CameraPreview?
             get() = desktopPreview
+
+        override val frames: FrameSource?
+            get() = desktopPreview?.analysis
 
         override fun cancel() = release()
 

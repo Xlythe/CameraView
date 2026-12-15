@@ -240,11 +240,14 @@ internal class GstStreamFactory(
         private fun pumpFrames() {
             while (!stopping) {
                 val sample = sink.pull(PULL_TIMEOUT_NANOS) ?: continue
+                // Whether analysis took the sample, and closes it once it has read it.
+                var handed = false
                 try {
                     val (width, height) = sizeOf(sample.caps) ?: continue
                     val began = System.nanoTime()
+                    var stride = 0
                     val frame = sample.read { data, length ->
-                        val stride = (length / height).toInt()
+                        stride = (length / height).toInt()
                         check(stride >= width * PreviewFrame.BYTES_PER_PIXEL) {
                             "A ${width}x$height frame of $length bytes"
                         }
@@ -253,9 +256,10 @@ internal class GstStreamFactory(
                     preview.frames.stats.copied(System.nanoTime() - began)
                     preview.sized(width, height)
                     preview.frames.offer(frame)
+                    handed = preview.analysis.offer(sample.forAnalysis(), width, height, stride)
                     if (size.compareAndSet(null, width to height)) firstFrame.countDown()
                 } finally {
-                    sample.close()
+                    if (!handed) sample.close()
                 }
             }
         }

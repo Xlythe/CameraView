@@ -1,0 +1,191 @@
+@file:OptIn(ExperimentalForeignApi::class, ExperimentalAtomicApi::class)
+
+package com.xlythe.camera.compose
+
+import kotlinx.cinterop.CValue
+import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.useContents
+import platform.AVFoundation.AVCaptureConnection
+import platform.AVFoundation.AVCaptureOutput
+import platform.AVFoundation.AVCaptureSession
+import platform.AVFoundation.AVCaptureVideoDataOutput
+import platform.AVFoundation.AVCaptureVideoDataOutputSampleBufferDelegateProtocol
+import platform.AVFoundation.AVMediaTypeVideo
+import platform.CoreFoundation.CFRetain
+import platform.CoreMedia.CMSampleBufferGetImageBuffer
+import platform.CoreMedia.CMSampleBufferGetPresentationTimeStamp
+import platform.CoreMedia.CMSampleBufferRef
+import platform.CoreMedia.CMTime
+import platform.CoreMedia.kCMTimeFlags_Valid
+import platform.CoreVideo.kCVPixelBufferPixelFormatTypeKey
+import platform.Foundation.CFBridgingRelease
+import platform.Foundation.NSNumber
+import platform.Foundation.NSNotificationCenter
+import platform.Foundation.NSOperationQueue
+import platform.UIKit.UIApplication
+import platform.UIKit.UIDevice
+import platform.UIKit.UIDeviceOrientationDidChangeNotification
+import platform.UIKit.UIInterfaceOrientationPortrait
+import platform.UIKit.UIInterfaceOrientationUnknown
+import platform.UIKit.UISceneActivationStateForegroundActive
+import platform.UIKit.UIWindowScene
+import platform.darwin.NSObject
+import platform.darwin.NSObjectProtocol
+import platform.darwin.dispatch_async
+import platform.darwin.dispatch_get_main_queue
+import platform.darwin.dispatch_queue_create
+import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicLong
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
+
+/**
+ * AVFoundation's video data output on [session], added while an analysis runs. It drops a frame
+ * that comes while the last is still being analyzed, so the analyzer gets the newest, and its
+ * frames' timestamps are their presentation times on the session's clock, the host clock.
+ */
+internal class AvfFrameOutput(
+    /** The session the output joins. */
+    private val session: AVCaptureSession,
+) : FrameOutput {
+    /** The output while it's in the session. */
+    private var output: AVCaptureVideoDataOutput? = null
+
+    /** Takes the output's frames: held here, as the output doesn't keep it alive. */
+    private var delegate: FrameDelegate? = null
+
+    /** Where the frames are handed over, one at a time. */
+    private val queue = dispatch_queue_create("camera.analysis", null)
+
+    override fun start(pixelFormat: UInt, listener: FrameListener): Boolean {
+        stop()
+        val output = AVCaptureVideoDataOutput()
+        output.alwaysDiscardsLateVideoFrames = true
+        output.videoSettings = mapOf<Any?, Any?>(
+            pixelFormatKey to NSNumber(unsignedInt = pixelFormat))
+        val delegate = FrameDelegate(listener)
+        output.setSampleBufferDelegate(delegate, queue)
+        session.beginConfiguration()
+        try {
+            if (!session.canAddOutput(output)) return false
+            session.addOutput(output)
+            // The frames as the sensor sees them: the analyzer is told to mirror them instead.
+            output.connectionWithMediaType(AVMediaTypeVideo)?.let {
+                if (it.isVideoMirroringSupported()) {
+                    it.automaticallyAdjustsVideoMirroring = false
+                    it.videoMirrored = false
+                }
+            }
+        } finally {
+            session.commitConfiguration()
+        }
+        this.output = output
+        this.delegate = delegate
+        return true
+    }
+
+    override fun stop() {
+        val output = output ?: return
+        output.setSampleBufferDelegate(null, null)
+        session.beginConfiguration()
+        session.removeOutput(output)
+        session.commitConfiguration()
+        this.output = null
+        delegate = null
+    }
+
+    /** Hands each frame's pixels to [listener]. */
+    private class FrameDelegate(
+        /** Takes the frames. */
+        private val listener: FrameListener,
+    ) : NSObject(), AVCaptureVideoDataOutputSampleBufferDelegateProtocol {
+        override fun captureOutput(
+            output: AVCaptureOutput,
+            didOutputSampleBuffer: CMSampleBufferRef?,
+            fromConnection: AVCaptureConnection,
+        ) {
+            val sample = didOutputSampleBuffer ?: return
+            val pixels = CMSampleBufferGetImageBuffer(sample) ?: return
+            listener.onFrame(pixels, nanosOf(CMSampleBufferGetPresentationTimeStamp(sample)))
+        }
+    }
+
+    private companion object {
+        /** The video settings' key for the pixel format, as Foundation's string. */
+        val pixelFormatKey: Any? = CFBridgingRelease(CFRetain(kCVPixelBufferPixelFormatTypeKey))
+    }
+}
+
+/** [time] in nanoseconds, or 0 where it isn't a time. */
+internal fun nanosOf(time: CValue<CMTime>): Long = time.useContents {
+    if (flags and kCMTimeFlags_Valid == 0u || timescale <= 0) {
+        0
+    } else {
+        // In two parts, as a clock's ticks times a billion would overflow.
+        value / timescale * 1_000_000_000L + value % timescale * 1_000_000_000L / timescale
+    }
+}
+
+/**
+ * The app's interface orientation, as a camera's preview follows it: read again each time the
+ * device turns, and once more after, when the interface has had its turn to follow.
+ */
+internal object UiInterfaceOrientation : InterfaceOrientation {
+    /** The orientation last read. */
+    private val current = AtomicLong(UIInterfaceOrientationPortrait)
+
+    /** How many follow it now. On the main thread. */
+    private var followers = 0
+
+    /** Hears the device turn, while any follow. On the main thread. */
+    private var observer: NSObjectProtocol? = null
+
+    override val value: Long
+        get() = current.load()
+
+    override fun follow(): AutoCloseable {
+        dispatch_async(dispatch_get_main_queue()) { started() }
+        val closed = AtomicBoolean(false)
+        return AutoCloseable {
+            if (closed.compareAndSet(false, true)) {
+                dispatch_async(dispatch_get_main_queue()) { stopped() }
+            }
+        }
+    }
+
+    private fun started() {
+        if (followers++ > 0) return
+        UIDevice.currentDevice.beginGeneratingDeviceOrientationNotifications()
+        observer = NSNotificationCenter.defaultCenter.addObserverForName(
+            UIDeviceOrientationDidChangeNotification, null, NSOperationQueue.mainQueue,
+        ) {
+            refresh()
+            NSOperationQueue.mainQueue.addOperationWithBlock { refresh() }
+        }
+        refresh()
+    }
+
+    private fun stopped() {
+        if (--followers > 0) return
+        observer?.let {
+            NSNotificationCenter.defaultCenter.removeObserver(it)
+            UIDevice.currentDevice.endGeneratingDeviceOrientationNotifications()
+        }
+        observer = null
+    }
+
+    /** Reads the orientation of the app's active scene. On the main thread. */
+    private fun refresh() {
+        val orientation = if (atLeastIos(13)) {
+            val scenes = UIApplication.sharedApplication.connectedScenes.filterIsInstance<UIWindowScene>()
+            val scene = scenes.firstOrNull {
+                it.activationState == UISceneActivationStateForegroundActive
+            } ?: scenes.firstOrNull()
+            scene?.interfaceOrientation
+        } else {
+            UIApplication.sharedApplication.statusBarOrientation
+        }
+        if (orientation != null && orientation != UIInterfaceOrientationUnknown) {
+            current.store(orientation)
+        }
+    }
+}
