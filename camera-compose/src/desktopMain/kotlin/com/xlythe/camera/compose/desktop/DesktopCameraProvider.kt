@@ -2,6 +2,7 @@ package com.xlythe.camera.compose.desktop
 
 import com.xlythe.camera.compose.CameraCallback
 import com.xlythe.camera.compose.CameraCapabilities
+import com.xlythe.camera.compose.CameraCapture
 import com.xlythe.camera.compose.CameraFailure
 import com.xlythe.camera.compose.CameraFormat
 import com.xlythe.camera.compose.CameraInfo
@@ -10,6 +11,7 @@ import com.xlythe.camera.compose.CameraProvider
 import com.xlythe.camera.compose.Capability
 import com.xlythe.camera.compose.FrameSource
 import com.xlythe.camera.compose.InterruptionReason
+import com.xlythe.camera.compose.MediaLibrary
 import com.xlythe.camera.compose.OpenedCamera
 import com.xlythe.camera.compose.PendingOpen
 import com.xlythe.camera.compose.Permission
@@ -50,6 +52,13 @@ internal class DesktopCameraProvider(
     private val permissionPollMillis: Long = PERMISSION_POLL_MILLIS,
     /** How long an interrupted camera waits before trying to stream again. */
     private val retryMillis: Long = RETRY_MILLIS,
+    /** The Pictures and Videos folders, for [com.xlythe.camera.compose.MediaDestination.Library]. */
+    override val library: MediaLibrary? = null,
+    /**
+     * Makes an open camera's pictures and recordings from what it shows, or null where nothing
+     * captures, so every capture is [Capability.NotImplemented].
+     */
+    private val captures: ((DesktopPreview) -> DesktopCameraCapture)? = null,
 ) : CameraProvider, AutoCloseable {
     /** Follows the devices and the permissions. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -172,13 +181,14 @@ internal class DesktopCameraProvider(
             return
         }
         val preview = DesktopPreview(mirrorsPreview(camera.info.facing))
+        open.capturing = captures?.invoke(preview)?.also { preview.captures = it.hub }
         open.desktopPreview = preview
         open.choice = choice
         open.sources = camera.sources
         when (val started = stream(open)) {
             null -> if (!open.done) {
                 open.reported = true
-                open.callback.onOpened(open, format, capabilities())
+                open.callback.onOpened(open, format, capabilities(open.capturing))
             }
             else -> open.fail(started)
         }
@@ -214,14 +224,28 @@ internal class DesktopCameraProvider(
         return failure
     }
 
-    /** What a desktop camera can do: capture is #616's and #617's, controls #618's. */
-    private fun capabilities(): CameraCapabilities = CameraCapabilities(
-        photo = Capability.NotImplemented,
-        video = Capability.NotImplemented,
-        audio = Capability.NotImplemented,
-        zoomRatio = Capability.NotImplemented,
-        exposureCompensation = Capability.NotImplemented,
-    )
+    /**
+     * What a desktop camera can do: what [capture] takes, where there's one, and its controls,
+     * which are #618's. A desktop camera has no flash.
+     */
+    private fun capabilities(capture: DesktopCameraCapture?): CameraCapabilities {
+        val captures = if (capture == null) Capability.NotImplemented else Capability.Supported(Unit)
+        return CameraCapabilities(
+            photo = captures,
+            video = captures,
+            audio = when {
+                capture == null -> Capability.NotImplemented
+                capture.hasMicrophone -> Capability.Supported(Unit)
+                else -> Capability.Unsupported
+            },
+            snapshot = captures,
+            pause = captures,
+            burst = captures,
+            flash = if (capture == null) Capability.NotImplemented else Capability.Unsupported,
+            zoomRatio = Capability.NotImplemented,
+            exposureCompensation = Capability.NotImplemented,
+        )
+    }
 
     /** Takes what a running stream reports, on [worker]. */
     private fun streamFailed(open: Open, events: Events, error: StreamError?) {
@@ -353,6 +377,13 @@ internal class DesktopCameraProvider(
         override val preview: CameraPreview?
             get() = desktopPreview
 
+        /** Its pictures and recordings, made with its preview. Written on [worker]. */
+        @Volatile
+        var capturing: DesktopCameraCapture? = null
+
+        override val capture: CameraCapture?
+            get() = capturing
+
         override val frames: FrameSource?
             get() = desktopPreview?.analysis
 
@@ -377,6 +408,8 @@ internal class DesktopCameraProvider(
         /** Stops the stream and the preview. On [worker]. */
         fun stop() {
             live -= this
+            // A recording under way ends as a stop ends it, with what it has.
+            capturing?.close()
             stream?.close()
             stream = null
             events = null
