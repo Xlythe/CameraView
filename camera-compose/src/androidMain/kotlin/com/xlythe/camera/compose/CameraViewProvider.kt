@@ -89,12 +89,14 @@ internal class CameraViewProvider(
             Lifecycle.Event.ON_START -> {
                 refreshCameras()
                 refreshPermissions()
-                current?.let { resume(it) }
+                current?.let { open -> step(open) { resume(open) } }
             }
             Lifecycle.Event.ON_RESUME -> refreshPermissions()
             Lifecycle.Event.ON_STOP -> current?.let { open ->
-                closeView()
-                interrupt(open, InterruptionReason.BACKGROUND)
+                step(open) {
+                    closeView()
+                    interrupt(open, InterruptionReason.BACKGROUND)
+                }
             }
             else -> Unit
         }
@@ -143,7 +145,7 @@ internal class CameraViewProvider(
         callback: CameraCallback,
     ): PendingOpen {
         val open = Open(camera, callback)
-        onMain { start(open, format) }
+        onMain { step(open) { start(open, format) } }
         return open
     }
 
@@ -153,12 +155,12 @@ internal class CameraViewProvider(
         if (released) return
         val facing = facingOf(open.camera.id)
         if (facing == null || !view.hasCamera(facing)) {
-            open.callback.onFailed(CameraFailure.NotFound)
+            end(open, CameraFailure.NotFound)
             return
         }
         if (format != null && format != learned[facing]?.format) {
             // camera-view chooses the stream itself, so the one format it opens in is its own.
-            open.callback.onFailed(CameraFailure.UnsupportedFormat)
+            end(open, CameraFailure.UnsupportedFormat)
             return
         }
         current?.let { closeView() }
@@ -209,20 +211,48 @@ internal class CameraViewProvider(
         open.callback.onInterrupted(reason)
     }
 
-    /** Ends [open] with [failure], letting the camera go. */
+    /** Ends [open] with [failure], letting the camera go, which it hears even where that throws. */
     @MainThread
     private fun fail(open: Open, failure: CameraFailure) {
         if (current !== open) return
         current = null
-        closeView()
+        runCatching { closeView() }
+        end(open, failure)
+    }
+
+    /** Tells [open]'s session that it failed with [failure], the last it hears of [open]. */
+    @MainThread
+    private fun end(open: Open, failure: CameraFailure) {
+        open.ended = true
         open.callback.onFailed(failure)
+    }
+
+    /**
+     * Runs [action], a step of [open] on the main thread, and ends the open with a system error
+     * where it throws, as the desktop and iOS providers do. camera-view catches only runtime
+     * exceptions from what it calls, so an error from a camera service would otherwise reach the
+     * main thread's loop and end the app.
+     */
+    @MainThread
+    private inline fun step(open: Open, action: () -> Unit) {
+        try {
+            action()
+        } catch (_: Throwable) {
+            if (open.ended) return
+            if (current === open) {
+                current = null
+                runCatching { closeView() }
+            }
+            end(open, CameraFailure.SystemError(0))
+        }
     }
 
     /** Lets the session's [open] go, whether it has opened or not. */
     private fun close(open: Open) = onMain {
         if (current === open) {
             current = null
-            closeView()
+            // The session has let it go, so there's no one to tell if the view throws.
+            runCatching { closeView() }
         }
     }
 
@@ -398,10 +428,10 @@ internal class CameraViewProvider(
             val open = current
             if (open == null) {
                 // Nothing wants a camera any more.
-                closeView()
+                runCatching { closeView() }
                 return
             }
-            report(open)
+            step(open) { report(open) }
         }
 
         override fun onClosed() {
@@ -409,23 +439,23 @@ internal class CameraViewProvider(
             val open = current ?: return
             // camera-view closes its camera as its surface goes, when no viewfinder shows it
             // any longer, and opens it again once one does.
-            interrupt(open, InterruptionReason.NOT_SHOWN)
+            step(open) { interrupt(open, InterruptionReason.NOT_SHOWN) }
             // Once the close is over: this is called from inside it, with the surface going.
             main.post {
                 if (current === open && !released &&
                     lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-                    resume(open)
+                    step(open) { resume(open) }
                 }
             }
         }
 
         override fun onFailed(error: CameraError) {
             val open = current ?: return
-            fail(open, failureOf(error))
+            step(open) { fail(open, failureOf(error)) }
         }
 
         override fun onPreviewChanged() {
-            current?.let { report(it) }
+            current?.let { open -> step(open) { report(open) } }
         }
 
         override fun onCamerasChanged() = refreshCameras()
@@ -467,6 +497,9 @@ internal class CameraViewProvider(
         /** Whether the session has been told it opened. */
         var reported = false
 
+        /** Whether the session has been told it failed, after which it hears nothing more. */
+        var ended = false
+
         /** Why it's stopped, while it is. */
         var interruption: InterruptionReason? = null
 
@@ -488,7 +521,7 @@ internal class CameraViewProvider(
         override val cameraControl: CameraControl = CameraViewControl(
             view,
             isCurrent = { current === this },
-            capabilitiesMayHaveChanged = { report(this) },
+            capabilitiesMayHaveChanged = { step(this) { report(this) } },
         )
 
         override fun cancel() = close(this)

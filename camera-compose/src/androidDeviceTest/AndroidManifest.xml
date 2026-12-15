@@ -11,6 +11,11 @@
             android:name="com.xlythe.camera.compose.ViewfinderActivity"
             android:exported="false"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
+        <!-- Whose permission check throws while a camera resumes, as a broken service would. -->
+        <activity
+            android:name="com.xlythe.camera.compose.ThrowingViewfinderActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
         <!-- Kept as the display turns, as a camera app's activity often is. -->
         <activity
             android:name="com.xlythe.camera.compose.KeptViewfinderActivity"

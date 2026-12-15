@@ -43,6 +43,21 @@ open class ViewfinderActivity : ComponentActivity() {
 class KeptViewfinderActivity : ViewfinderActivity()
 
 /**
+ * Shows [Scene], in an activity whose permission check throws an error while the bridge resumes
+ * a camera, as a broken platform service would: a step of the open that throws on the main
+ * thread, before any camera is opened.
+ */
+class ThrowingViewfinderActivity : ViewfinderActivity() {
+    override fun checkPermission(permission: String, pid: Int, uid: Int): Int {
+        val resuming = Thread.currentThread().stackTrace.any {
+            it.className == "com.xlythe.camera.compose.CameraViewProvider" && it.methodName == "resume"
+        }
+        if (resuming) throw AssertionError("The permission service failed")
+        return super.checkPermission(permission, pid, uid)
+    }
+}
+
+/**
  * What the test activity shows, which outlives the activity so that a recreated one shows the
  * same: a full-screen viewfinder over a marker colour, or camera-view's own CameraView in its
  * place, for comparison.
