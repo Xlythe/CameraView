@@ -13,6 +13,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.AndroidComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -23,6 +24,7 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.gl.LookFilter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.junit.After
@@ -169,6 +171,39 @@ class CameraViewControlTest {
         assertEquals(false, second.result?.getOrThrow())
     }
 
+    /**
+     * The session's look is drawn on the view through camera-view's own filter, holding the very
+     * look the shared one means, for every camera the session opens; a look that grades nothing
+     * takes the filter off again.
+     */
+    @Test
+    fun theSessionsLookIsDrawnOnTheViewForEveryCamera() = runAndroidComposeUiTest<ComponentActivity> {
+        FakeCameras.addBackAndFront(app)
+        val harness = compose()
+        val look = Look(ColorMatrix().apply { setToSaturation(0f) }, intensity = 0.5f)
+        harness.session.setLook(look)
+        harness.openAndWait("BACK")
+        val view = assertNotNull(harness.view())
+        await("the look is drawn") { (view.frameRenderer as? LookFilter)?.look != null }
+        assertEquals(cameraViewLook(look, null), (view.frameRenderer as LookFilter).look)
+        // Once GL has had its chance to start, the camera says whether it draws the look.
+        idleFor(1_100)
+        assertEquals(
+            supportedIf(view.isFrameEffectSupported),
+            assertIs<CameraSessionState.Open>(harness.session.state.value).capabilities.look)
+
+        harness.openAndWait("FRONT")
+        assertEquals(cameraViewLook(look, null), (view.frameRenderer as? LookFilter)?.look)
+
+        harness.session.setLook(Look(intensity = 0.5f))
+        await("the filter comes off") { view.frameRenderer == null }
+        harness.session.setLook(look)
+        await("the look is drawn again") { view.frameRenderer != null }
+        harness.session.setLook(null)
+        await("the filter comes off again") { view.frameRenderer == null }
+        assertEquals(null, harness.session.look.value)
+    }
+
     /** The back camera, with a flash. */
     private fun addBackWithAFlash() {
         FakeCameras.add(
@@ -273,6 +308,10 @@ class CameraViewControlTest {
     private companion object {
         /** The viewfinder's side, in pixels. */
         const val VIEW_PIXELS = 320
+
+        /** Supported where [supported], and otherwise unsupported. */
+        fun supportedIf(supported: Boolean): Capability<Unit> =
+            if (supported) Capability.Supported(Unit) else Capability.Unsupported
 
         /** How long camera-view waits for a focus to converge before answering false. */
         const val CAMERA_VIEW_FOCUS_TIMEOUT_MILLIS = 3_100L

@@ -43,6 +43,11 @@ public data class CameraCapabilities internal constructor(
     public val torch: Capability<Unit> = Capability.NotImplemented,
     /** Holding to one of the camera's [CameraInfo.lenses], as [CameraSession.setLens] does. */
     public val lensSelection: Capability<Unit> = Capability.NotImplemented,
+    /**
+     * Grading the preview and the captures with a [Look], as [CameraSession.setLook] asks. Where
+     * it's anything but supported, the camera's own colours show and are captured.
+     */
+    public val look: Capability<Unit> = Capability.NotImplemented,
 )
 
 /**
@@ -137,6 +142,7 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         exposureLock = exposureLock.unavailableFor(reason),
         torch = torch.unavailableFor(reason),
         lensSelection = lensSelection.unavailableFor(reason),
+        look = look.unavailableFor(reason),
     )
 
 /**
