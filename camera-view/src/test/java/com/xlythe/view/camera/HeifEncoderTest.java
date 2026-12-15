@@ -63,8 +63,50 @@ public class HeifEncoderTest {
     public void anOddSideIsCutInTwoSoTheTilesAreEven() {
         assertGrid(HeifEncoder.gridFor(301, 200), 152, 200, 2, 1);
         assertGrid(HeifEncoder.gridFor(300, 201), 300, 102, 1, 2);
-        assertGrid(HeifEncoder.gridFor(1, 1), 2, 2, 2, 1);
         assertCovers(HeifEncoder.gridFor(511, 511), 511, 511);
+    }
+
+    /** A grid's tiles are never smaller than Android decodes (#742), reaching past the edge. */
+    @Test
+    public void aGridsTilesAreAtLeastTheSmallestThatDecodes() {
+        assertGrid(HeifEncoder.gridFor(640, 60), 320, 64, 2, 1);
+        assertGrid(HeifEncoder.gridFor(1000, 1), 500, 64, 2, 1);
+        assertGrid(HeifEncoder.gridFor(65, 65), 64, 66, 2, 1);
+        // An odd side too narrow to cut is padded, and the other side is cut instead.
+        assertGrid(HeifEncoder.gridFor(33, 100), 64, 64, 1, 2);
+        assertGrid(HeifEncoder.gridFor(63, 1100), 64, 368, 1, 3);
+        for (int width = 1; width <= 1100; width += width < 140 ? 1 : 37) {
+            for (int height = 1; height <= 1100; height += height < 140 ? 1 : 37) {
+                HeifEncoder.Grid grid = HeifEncoder.gridFor(width, height);
+                if (grid != null && grid.isGrid()) {
+                    String size = width + "x" + height;
+                    assertTrue(size, grid.tileWidth >= HeifEncoder.MIN_GRID_TILE);
+                    assertTrue(size, grid.tileHeight >= HeifEncoder.MIN_GRID_TILE);
+                    assertCovers(grid, width, height);
+                }
+            }
+        }
+    }
+
+    /** A picture no grid can hold, under the smallest tile each way with an odd side, has none. */
+    @Test
+    public void aSmallPictureWithAnOddSideHasNoGrid() {
+        for (int width = 1; width <= HeifEncoder.MIN_GRID_TILE; width++) {
+            for (int height = 1; height <= HeifEncoder.MIN_GRID_TILE; height++) {
+                HeifEncoder.Grid grid = HeifEncoder.gridFor(width, height);
+                if (width % 2 == 0 && height % 2 == 0) {
+                    assertGrid(grid, width, height, 1, 1);
+                } else {
+                    assertNull(width + "x" + height, grid);
+                }
+            }
+        }
+        Bitmap small = Bitmap.createBitmap(33, 40, Bitmap.Config.ARGB_8888);
+        File never = new File("never-written.heic");
+        IOException refused = assertThrows(IOException.class,
+                () -> HeifEncoder.encode(small, 90, false, never));
+        assertTrue(refused.getMessage(), refused.getMessage().contains("33x40"));
+        assertFalse(never.exists());
     }
 
     /**
