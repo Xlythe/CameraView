@@ -16,6 +16,9 @@ import java.util.List;
  * <p>media3 reads such an edit as gapless playback's encoder delay and padding, not as a shift of
  * the sound, and drops them only when it plays the sound from its start. A clip that starts later
  * keeps the priming's worth of earlier sound, and plays that late.</p>
+ *
+ * <p>It also reads how long the movie lasts by its header, which leaves out the priming and the
+ * encoder's padding where the platform's reader counts them.</p>
  */
 @RestrictTo(RestrictTo.Scope.LIBRARY)
 public final class SoundPriming {
@@ -25,7 +28,7 @@ public final class SoundPriming {
      */
     private static final int GAPLESS_SAMPLES = 4;
 
-    /** The largest moov box read, past which the movie is taken to have no priming. */
+    /** The largest moov box read, past which the movie is taken to have no priming or length. */
     private static final long MAX_MOOV_BYTES = 64L * 1024 * 1024;
 
     private SoundPriming() {}
@@ -47,14 +50,11 @@ public final class SoundPriming {
     /** {@link #durationUsOf(File)}, from the movie's bytes. */
     @WorkerThread
     static long durationUsOf(@NonNull ByteSource source) throws IOException {
-        List<IsoBoxes.Box> topLevel = IsoBoxes.children(source, 0, source.length());
-        IsoBoxes.Box moovBox = IsoBoxes.find(topLevel, "moov");
-        if (moovBox == null || moovBox.size > MAX_MOOV_BYTES) {
+        byte[] moov = moovOf(source);
+        if (moov == null) {
             return 0;
         }
-        byte[] moov = source.bytes(moovBox.offset, moovBox.size);
-        IsoBoxes.Box root = new IsoBoxes.Box("moov", 0, moovBox.header, moov.length, false);
-        List<IsoBoxes.Box> children = IsoBoxes.children(moov, root, 0);
+        List<IsoBoxes.Box> children = childrenOf(moov);
         IsoBoxes.Box mvhd = IsoBoxes.find(children, "mvhd");
         if (mvhd == null) {
             return 0;
@@ -71,6 +71,63 @@ public final class SoundPriming {
             }
         }
         return 0;
+    }
+
+    /**
+     * How long the movie lasts by its movie header, in microseconds; 0 where it doesn't say or
+     * can't be read. The header counts the tracks' edits, so it leaves out the priming and the
+     * padding a sound's edit skips, which the length of the sound's samples counts.
+     */
+    @WorkerThread
+    public static long movieDurationUsOf(@NonNull File movie) {
+        try (ByteSource source = ByteSource.of(movie)) {
+            return movieDurationUsOf(source);
+        } catch (IOException | RuntimeException e) {
+            return 0;
+        }
+    }
+
+    /** {@link #movieDurationUsOf(File)}, from the movie's bytes. */
+    @WorkerThread
+    static long movieDurationUsOf(@NonNull ByteSource source) throws IOException {
+        byte[] moov = moovOf(source);
+        if (moov == null) {
+            return 0;
+        }
+        IsoBoxes.Box mvhd = IsoBoxes.find(childrenOf(moov), "mvhd");
+        if (mvhd == null) {
+            return 0;
+        }
+        int at = (int) mvhd.data();
+        boolean wide = (moov[at] & 0xFF) == 1;
+        if (at + (wide ? 32 : 20) > mvhd.end()) {
+            return 0;
+        }
+        long timescale = timescale(moov, mvhd);
+        long duration = wide ? Bytes.u64(moov, at + 24) : Bytes.u32(moov, at + 16);
+        // All ones says the length isn't known.
+        if (timescale <= 0 || duration <= 0 || (!wide && duration == 0xFFFFFFFFL)) {
+            return 0;
+        }
+        return duration * 1_000_000 / timescale;
+    }
+
+    /** The movie's moov box, or null where it has none or it's too large to read. */
+    private static byte[] moovOf(@NonNull ByteSource source) throws IOException {
+        List<IsoBoxes.Box> topLevel = IsoBoxes.children(source, 0, source.length());
+        IsoBoxes.Box moovBox = IsoBoxes.find(topLevel, "moov");
+        if (moovBox == null || moovBox.size > MAX_MOOV_BYTES) {
+            return null;
+        }
+        return source.bytes(moovBox.offset, moovBox.size);
+    }
+
+    /** The boxes in a moov box read by {@link #moovOf}. */
+    private static List<IsoBoxes.Box> childrenOf(@NonNull byte[] moov) {
+        // A size field of 1 says a 64-bit size follows it.
+        int header = Bytes.u32(moov, 0) == 1 ? 16 : 8;
+        IsoBoxes.Box root = new IsoBoxes.Box("moov", 0, header, moov.length, false);
+        return IsoBoxes.children(moov, root, 0);
     }
 
     /** {@link #durationUsOf(File)} for one sound track. */
