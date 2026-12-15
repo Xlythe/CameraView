@@ -163,7 +163,7 @@ internal class XmpPacket private constructor(
     fun toBytes(): ByteArray {
         val out = StringBuilder()
         if (nodes.none { it is XmlRaw && it.raw.startsWith("<?xpacket begin") }) {
-            out.append("<?xpacket begin=\"﻿\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>")
+            out.append("<?xpacket begin=\"\uFEFF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>")
         }
         nodes.forEach { it.writeTo(out) }
         if (nodes.none { it is XmlRaw && it.raw.startsWith("<?xpacket end") }) {
