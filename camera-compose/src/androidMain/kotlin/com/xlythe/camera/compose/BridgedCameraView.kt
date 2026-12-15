@@ -3,16 +3,21 @@ package com.xlythe.camera.compose
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.RectF
+import android.location.Location
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ViewGroup
+import androidx.annotation.MainThread
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.viewinterop.AndroidView
@@ -21,6 +26,7 @@ import com.xlythe.view.camera.CameraView
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
 
 /**
  * The CameraView behind a session: its backend streams the preview and lays it out as it always
@@ -33,7 +39,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * identity, and the backend's transform is shown untouched.
  *
  * It takes no input and draws nothing of its own: gestures, keys and focus belong to the app's
- * own composables over the viewfinder.
+ * own composables over the viewfinder, which focus the camera through [focusOn].
  */
 internal class BridgedCameraView(context: Context) : CameraView(context) {
     /** What the view tells its provider, on the main thread. */
@@ -75,6 +81,21 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
     /** Where the viewfinder places the frames, or null until it knows. */
     private var placement: PreviewTransform? = null
 
+    /**
+     * Whether the next recording records sound. Without, it has no sound track and leaves the
+     * microphone, and its permission, alone.
+     */
+    var soundWanted = true
+
+    /** Told on the main thread once a recording's recorder starts taking frames. */
+    var recordingStarted: (() -> Unit)? = null
+
+    /** Told whether the camera focused, for the focus [focusOn] asked for. Main thread. */
+    private var focusAnswer: ((Boolean) -> Unit)? = null
+
+    /** Whether the camera took the focus request [focusOn] is making. Main thread. */
+    private var focusTaken = false
+
     init {
         // What shows beside frames the viewfinder fits inside it is the app's.
         setBackgroundColor(Color.TRANSPARENT)
@@ -85,6 +106,20 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
         // The frames are reported whole, and the viewfinder decides how much of them shows; a
         // stream cut to the view's shape would leave nothing for it to decide.
         setMatchPreviewAspectRatio(false)
+        // Captures take the shape of what the viewfinder shows: the view's, centred, as its
+        // default placement crops the frames. place() keeps it to the placement.
+        aspectRatio = AspectRatio.VIEW
+        setFocusListener(object : FocusListener {
+            override fun onFocusRequested(area: RectF) {
+                focusTaken = true
+            }
+
+            override fun onFocusCompleted(area: RectF, locked: Boolean) {
+                val answer = focusAnswer
+                focusAnswer = null
+                answer?.invoke(locked)
+            }
+        })
         setOnCameraStateChangedListener(object : OnCameraStateChangedListener {
             override fun onCameraOpened() {
                 // The legacy backend asks for its transform before it sizes the frames.
@@ -105,6 +140,28 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
 
     override fun onCameraFailed(error: CameraError) {
         events?.onFailed(error)
+    }
+
+    override fun recordsSound(): Boolean = soundWanted
+
+    /**
+     * Tags the captures that follow with [location], given by the app, or with camera-view's own
+     * tagging where null.
+     */
+    fun tagCapturesWith(location: Location?) {
+        setCaptureLocationForLibrary(location)
+    }
+
+    override fun onRecordingStarted() {
+        recordingStarted?.invoke()
+    }
+
+    /**
+     * Records into [file], telling [listener] how it ended. Sound needs the microphone's
+     * permission, which the caller checks: without sound, as [soundWanted] says, it needs none.
+     */
+    fun record(file: File, listener: CameraView.OnCaptureResultListener) {
+        startRecordingForLibrary(file, listener)
     }
 
     override fun setTransform(matrix: Matrix) {
@@ -130,10 +187,56 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
         return true
     }
 
+    /**
+     * Focuses and meters at [framePoint] of the frames, as a tap on the view where camera-view
+     * shows that point does, and tells [answer] whether the camera focused there. A focus still
+     * waiting is told false, as the camera drops it for the new one. Returns false, telling
+     * [answer] nothing, where the camera took no focus request: one that only meters, or one
+     * with no frames yet.
+     */
+    @MainThread
+    fun focusOn(framePoint: Offset, answer: (Boolean) -> Unit): Boolean {
+        val geometry = mutableGeometry.value ?: return false
+        // Where camera-view's own placement shows the point, which is where a tap would be. It
+        // may be beyond the view's edges, where the viewfinder shows more than camera-view does.
+        val own = previewTransform(
+            geometry, Size(width.toFloat(), height.toFloat()), ContentScale.Crop,
+            Alignment.Center, LayoutDirection.Ltr) ?: return false
+        val point = own.frameToView(framePoint)
+        focusAnswer?.let {
+            focusAnswer = null
+            it(false)
+        }
+        focusAnswer = answer
+        focusTaken = false
+        focusAtForLibrary(point.x, point.y)
+        if (!focusTaken) {
+            focusAnswer = null
+            return false
+        }
+        return true
+    }
+
     /** Places the frames where [transform] says, once it's for the frames the view streams. */
     fun place(transform: PreviewTransform?) {
         placement = transform
+        shapeCaptures(transform)
         show()
+    }
+
+    /**
+     * Takes pictures and recordings in the shape of what [transform] shows: the whole frame where
+     * it shows all of it, and otherwise the view's shape, centred, which is what a cropping
+     * placement shows at its default alignment. Left alone while a recording runs, which a new
+     * shape would reconfigure the camera under.
+     */
+    private fun shapeCaptures(transform: PreviewTransform?) {
+        if (transform == null || transform.geometry != mutableGeometry.value || isRecording) return
+        val shown = transform.visibleFrame ?: return
+        val whole = shown.left <= WHOLE && shown.top <= WHOLE &&
+            shown.right >= 1 - WHOLE && shown.bottom >= 1 - WHOLE
+        val shape = if (whole) AspectRatio.AUTO else AspectRatio.VIEW
+        if (aspectRatio != shape) aspectRatio = shape
     }
 
     /**
@@ -176,6 +279,9 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
     private companion object {
         /** How far inside the view, in pixels, an edge of the frames still counts as covering it. */
         const val EDGE = 0.5f
+
+        /** How far inside the frame, as a fraction of it, an edge shown still counts as its edge. */
+        const val WHOLE = 0.001f
 
         /** As Android's [Matrix]. */
         fun Affine.toAndroidMatrix(): Matrix = Matrix().apply {

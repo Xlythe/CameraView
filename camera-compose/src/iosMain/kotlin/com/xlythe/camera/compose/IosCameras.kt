@@ -157,7 +157,7 @@ internal fun cameraFormatOf(device: CaptureDevice, active: DeviceFormat): Camera
 /**
  * What a camera opened as [configuration] can do: zoom and exposure compensation as far as the
  * device goes, on the shared scale where [mainZoomFactor] is 1, and unsupported where it can't
- * change them at all. Pictures, recordings and sound come with #609 and #610.
+ * change them at all. [withCapture] adds what it captures.
  */
 internal fun capabilitiesOf(
     configuration: Configuration.Done,
@@ -185,6 +185,32 @@ internal fun capabilitiesOf(
         },
     )
 }
+
+/**
+ * [capabilities] with what [capture] takes: pictures, bursts and a picture beside a recording
+ * where it has a photo pipeline, the flash where the camera has one, and recordings, paused as
+ * the recorder pauses them, with sound where there's a microphone. Its permission is the
+ * session's to weigh.
+ */
+internal fun withCapture(
+    capabilities: CameraCapabilities,
+    capture: IosCameraCapture,
+): CameraCapabilities {
+    val pictures = supportedIf(capture.takesPictures)
+    return capabilities.copy(
+        photo = pictures,
+        video = Capability.Supported(Unit),
+        audio = supportedIf(capture.hasMicrophone),
+        snapshot = pictures,
+        pause = Capability.Supported(Unit),
+        burst = pictures,
+        flash = supportedIf(capture.canFlash),
+    )
+}
+
+/** Supported where [supported], and otherwise unsupported. */
+private fun supportedIf(supported: Boolean): Capability<Unit> =
+    if (supported) Capability.Supported(Unit) else Capability.Unsupported
 
 /**
  * The shared permission state for AVFoundation's authorization status [status]: not determined

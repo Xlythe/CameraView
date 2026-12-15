@@ -6,12 +6,31 @@ import java.nio.ByteOrder
 /**
  * Reads EXIF's TIFF structure by the spec, written apart from [ExifWriter] so that the tests
  * check what's written against the format rather than against the writer's own idea of it. Reads
- * IFD0 and the Exif IFD, in either byte order, and returns each tag's value as text: numbers as
- * decimals, rationals as `n/d`, ASCII without its NUL and undefined bytes as hex.
+ * IFD0 and the Exif IFD, or the GPS IFD, in either byte order, and returns each tag's value as
+ * text: numbers as decimals, rationals as `n/d` separated by spaces, ASCII without its NUL and
+ * bytes as hex.
  */
 internal object ExifReader {
     /** Every tag in IFD0 and the Exif IFD, by number. */
     fun read(tiff: ByteArray): Map<Int, String> {
+        val buffer = buffer(tiff)
+        val tags = mutableMapOf<Int, String>()
+        readIfd(buffer, buffer.getInt(4), tags)
+        tags[EXIF_POINTER]?.let { readIfd(buffer, it.toInt(), tags) }
+        return tags
+    }
+
+    /** Every tag in the GPS IFD, by number, or null where IFD0 points to none. */
+    fun gps(tiff: ByteArray): Map<Int, String>? {
+        val buffer = buffer(tiff)
+        val primary = mutableMapOf<Int, String>()
+        readIfd(buffer, buffer.getInt(4), primary)
+        val pointer = primary[GPS_POINTER] ?: return null
+        return mutableMapOf<Int, String>().also { readIfd(buffer, pointer.toInt(), it) }
+    }
+
+    /** [tiff], read in the byte order its header says. */
+    private fun buffer(tiff: ByteArray): ByteBuffer {
         val buffer = ByteBuffer.wrap(tiff)
         buffer.order(
             when (String(tiff, 0, 2, Charsets.US_ASCII)) {
@@ -21,10 +40,7 @@ internal object ExifReader {
             },
         )
         require(buffer.getShort(2).toInt() == 42) { "Not TIFF: no 42" }
-        val tags = mutableMapOf<Int, String>()
-        readIfd(buffer, buffer.getInt(4), tags)
-        tags[EXIF_POINTER]?.let { readIfd(buffer, it.toInt(), tags) }
-        return tags
+        return buffer
     }
 
     /** The TIFF in [jpeg]'s APP1 segment, and the markers in front of it. */
@@ -79,7 +95,9 @@ internal object ExifReader {
                 2 -> String(ByteArray(n) { buffer.get(at + it) }, Charsets.US_ASCII).trimEnd('\u0000')
                 3 -> (buffer.getShort(at).toInt() and 0xFFFF).toString()
                 4 -> (buffer.getInt(at).toLong() and 0xFFFFFFFFL).toString()
-                5 -> "${buffer.getInt(at)}/${buffer.getInt(at + 4)}"
+                5 -> (0 until n).joinToString(" ") {
+                    "${buffer.getInt(at + it * 8)}/${buffer.getInt(at + it * 8 + 4)}"
+                }
                 else -> throw IllegalStateException("Type $type")
             }
         }
@@ -87,6 +105,9 @@ internal object ExifReader {
 
     /** The Exif IFD's pointer, in IFD0. */
     private const val EXIF_POINTER = 0x8769
+
+    /** The GPS IFD's pointer, in IFD0. */
+    private const val GPS_POINTER = 0x8825
 
     /** Bytes per value of each TIFF type read here. */
     private val TYPE_SIZES = mapOf(1 to 1, 2 to 1, 3 to 2, 4 to 4, 5 to 8, 7 to 1)

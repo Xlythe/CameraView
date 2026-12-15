@@ -162,6 +162,50 @@ class QualificationSuiteTest {
     }
 
     @Test
+    fun cpuThatCoversTheTimedWorkIsTrusted() = runTest {
+        val report = qualify(Machine(listOf(BACK, FRONT), workCores = 0.2))
+
+        assertEquals(CheckStatus.PASSED, report.check("resources").status, report.toJson())
+        assertEquals(0.2, report.measured("resources", "timedWorkWhilePreviewing"), 0.01)
+    }
+
+    @Test
+    fun cpuUnderTheTimedWorkCantBeTrusted() = runTest {
+        // As Windows' tick-charged CPU time reads a preview's short bursts: next to nothing.
+        val report = qualify(Machine(listOf(BACK, FRONT), cpuCores = 0.0, workCores = 0.1))
+
+        val resources = report.check("resources")
+        assertEquals(CheckStatus.FAILED, resources.status)
+        assertEquals(
+            listOf("cpuWhilePreviewing can't be trusted: it's under half the 0.1 cores the process " +
+                "was timed spending on frames alone, as a counter charged by sampling reads"),
+            resources.problems)
+        assertFalse(report.passed)
+    }
+
+    @Test
+    fun aCpuCounterThatGoesBackwardsCantBeTrusted() = runTest {
+        val report = qualify(Machine(listOf(BACK, FRONT), cpuCores = -0.25))
+
+        assertEquals(
+            listOf("cpuWhilePreviewing can't be trusted: the CPU counter went backwards, as one " +
+                "that resets or wraps does"),
+            report.check("resources").problems)
+    }
+
+    @Test
+    fun cpuBeyondTheProcessorsCantBeTrusted() = runTest {
+        val report = qualify(Machine(listOf(BACK, FRONT), cpuCores = 20.0))
+
+        val problems = report.check("resources").problems
+        assertEquals(
+            "cpuWhilePreviewing can't be trusted: it's more than the machine's 8 processors can " +
+                "give, as a counter of another process, or in the wrong unit, reads",
+            problems.first())
+        assertEquals(2, problems.size, "and it's over its budget")
+    }
+
+    @Test
     fun theReportIsJson() {
         assertEquals(
             """{"a":"say \"hi\"\n","b":[1,2.5,null,true],"c":{"d":0.33}}""",
@@ -196,6 +240,10 @@ class QualificationSuiteTest {
         private val madePerShown: Int? = null,
         /** How much memory each sample finds more than the last. */
         private val leakPerSample: Long = 0,
+        /** The CPU the process reads as using, in cores; negative for a counter going backwards. */
+        private val cpuCores: Double = 0.25,
+        /** The work the host times itself, in cores, or null where it times none. */
+        private val workCores: Double? = null,
         /** The reason the platform gives for an interruption. */
         private val reason: InterruptionReason = InterruptionReason.BACKGROUND,
     ) : CameraProvider, QualificationHost {
@@ -237,6 +285,8 @@ class QualificationSuiteTest {
         }
 
         override val platform = "test"
+
+        override val processors = 8
 
         override val machine = mapOf("model" to "scripted")
 
@@ -286,9 +336,13 @@ class QualificationSuiteTest {
 
         override fun resources(): ResourceSample {
             samples++
-            // A quarter of a core all along, and memory that grows only where the test leaks.
-            val cpu = started.elapsedNow().inWholeNanoseconds / 4
-            return ResourceSample(cpu, BASE_MEMORY + samples * leakPerSample)
+            // A steady share of a core, and memory that grows only where the test leaks.
+            val elapsed = started.elapsedNow().inWholeNanoseconds
+            return ResourceSample(
+                (elapsed * cpuCores).toLong(),
+                BASE_MEMORY + samples * leakPerSample,
+                workCores?.let { (elapsed * it).toLong() },
+            )
         }
     }
 

@@ -91,6 +91,8 @@ class QualificationIosTest : PlatformTest() {
             "iOS interrupts a camera for a call, another app or multitasking, none of which a " +
                 "test can cause"
 
+        override val processors = NSProcessInfo.processInfo.activeProcessorCount.toInt()
+
         override val memoryMeasure = "physical footprint"
 
         override val notes = listOf(

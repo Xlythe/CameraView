@@ -326,11 +326,9 @@ public class LegacyCameraModule extends ICameraModule {
     /** The surfaces handed out for streaming, each with the holder that feeds it. */
     private final Map<VideoRecorder.SurfaceProvider, LegacySurfaceHolder> mSurfaceProviders = new ArrayMap<>();
 
-    /**
-     * The frame streams fed from the preview callback, each by a {@code LegacyFrameFeed}, held as
-     * Objects so this class loads below API 23. Main thread only.
-     */
-    private final Map<VideoRecorder.SurfaceProvider, Object> mFrameFeeds = new ArrayMap<>();
+    /** The frame streams fed from the preview callback, each by its feed. Main thread only. */
+    private final Map<VideoRecorder.SurfaceProvider, LegacyFrameFeed> mFrameFeeds =
+            new ArrayMap<>();
 
     /**
      * Runs work on the main thread: the wait for a burst's next preview frame, and each retry of a
@@ -1876,7 +1874,7 @@ public class LegacyCameraModule extends ICameraModule {
             return;
         }
         // Before the recorder is set up, which leaves out sound recorded apart.
-        boolean sound = !prepareRecordingSound(file);
+        boolean sound = !prepareRecordingSound(file) && recordsSound();
         mVideoFile = file;
         mVideoRecorder = new MediaRecorder();
         mRecordingPaused = false;
@@ -4003,29 +4001,32 @@ public class LegacyCameraModule extends ICameraModule {
     }
 
     /**
-     * YUV frames from API 23, where an ImageWriter can write each preview frame into a stream's
-     * reader. The library's own readers keep taking the callback's bytes, which costs no copy.
+     * YUV frames, which are the preview callback's own: written into a stream's reader from API
+     * 23, where an ImageWriter can, and handed over as planes below it. The library's own readers
+     * keep taking the callback's bytes, which costs no copy.
      */
     @Override
     public boolean isFrameStreamSupported(@NonNull FrameStream.Params params) {
-        return Build.VERSION.SDK_INT >= 23 && params.getImageFormat() == ImageFormat.YUV_420_888;
+        return params.getImageFormat() == ImageFormat.YUV_420_888;
     }
 
     /**
      * Feeds a stream the camera's preview frames, from now if the camera is open and otherwise
      * from when it opens. It is kept across a lens switch, so the stream carries on.
      */
-    @RequiresApi(18)
     @Override
     protected void attachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
-        if (Build.VERSION.SDK_INT >= 23
-                && surfaceProvider instanceof FrameStream.FrameSurfaceProvider) {
-            // A frame stream reads YUV, which a canvas can't paint: its frames are written in.
+        if (surfaceProvider instanceof FrameStream.FrameSurfaceProvider) {
+            // A frame stream reads YUV, which a canvas can't paint: its frames are handed over.
             if (!mFrameFeeds.containsKey(surfaceProvider)) {
                 mFrameFeeds.put(surfaceProvider,
                         new LegacyFrameFeed((FrameStream.FrameSurfaceProvider) surfaceProvider));
                 installPreviewCallback();
             }
+            return;
+        }
+        if (Build.VERSION.SDK_INT < 18) {
+            // Painted streams feed encoders' surfaces, which arrived in API 18.
             return;
         }
         if (!mSurfaceProviders.containsKey(surfaceProvider)) {
@@ -4037,7 +4038,6 @@ public class LegacyCameraModule extends ICameraModule {
         }
     }
 
-    @RequiresApi(18)
     @Override
     protected void detachSurface(VideoRecorder.SurfaceProvider surfaceProvider) {
         if (mFrameFeeds.containsKey(surfaceProvider)) {
@@ -4046,7 +4046,8 @@ public class LegacyCameraModule extends ICameraModule {
         }
         boolean attached = mSurfaceProviders.containsKey(surfaceProvider);
         LegacySurfaceHolder surfaceHolder = mSurfaceProviders.remove(surfaceProvider);
-        if (surfaceHolder != null) {
+        // Painted streams start from API 18, so there is nothing to close below it.
+        if (surfaceHolder != null && Build.VERSION.SDK_INT >= 18) {
             surfaceHolder.close();
         }
         if (attached) {
@@ -4060,13 +4061,13 @@ public class LegacyCameraModule extends ICameraModule {
     @Override
     protected void detachSurface(@NonNull VideoRecorder.SurfaceProvider surfaceProvider,
             @NonNull Runnable released) {
-        Object feed = mFrameFeeds.remove(surfaceProvider);
-        if (feed == null || Build.VERSION.SDK_INT < 23) {
+        LegacyFrameFeed feed = mFrameFeeds.remove(surfaceProvider);
+        if (feed == null) {
             super.detachSurface(surfaceProvider, released);
             return;
         }
         installPreviewCallback();
-        ((LegacyFrameFeed) feed).close(released);
+        feed.close(released);
     }
 
     /**
@@ -4184,7 +4185,7 @@ public class LegacyCameraModule extends ICameraModule {
         }
         Camera.PreviewCallback stream = mStreamCallback;
         PreviewFrameListener frames = mPreviewFrameListener;
-        List<Object> feeds = new ArrayList<>(mFrameFeeds.values());
+        List<LegacyFrameFeed> feeds = new ArrayList<>(mFrameFeeds.values());
         // A stream takes the clip's place, as it does on every other backend.
         Object motion = Build.VERSION.SDK_INT >= 21 && size != null && stream == null
                 ? getMotionPhotoRecorder() : null;
@@ -4233,10 +4234,10 @@ public class LegacyCameraModule extends ICameraModule {
                 if (stream != null && data != null) {
                     stream.onPreviewFrame(data, source);
                 }
-                if (size != null && whole && Build.VERSION.SDK_INT >= 23) {
-                    for (Object feed : feeds) {
-                        ((LegacyFrameFeed) feed).onPreviewFrame(data, size.width, size.height,
-                                rotation, frontFacing, frame.hold());
+                if (size != null && whole) {
+                    for (LegacyFrameFeed feed : feeds) {
+                        feed.onPreviewFrame(data, size.width, size.height, rotation, frontFacing,
+                                frame.hold());
                     }
                 }
             } finally {

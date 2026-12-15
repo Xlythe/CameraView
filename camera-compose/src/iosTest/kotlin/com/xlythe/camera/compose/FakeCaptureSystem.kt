@@ -34,6 +34,9 @@ internal class FakeCaptureSystem(
     /** What the next session does as it starts, where a test needs more than running. */
     var nextStart: ((FakeControl) -> Unit)? = null
 
+    /** Whether the device has a microphone, as a phone does until a test says. */
+    var hasMicrophone = true
+
     override fun devices(): List<CaptureDevice> = devices
 
     override fun authorizationStatus(permission: Permission): Long =
@@ -58,7 +61,7 @@ internal class FakeCaptureSystem(
                 format ?: device.formats.first(),
                 zoomFactors = 1.0..1.0,
                 exposureBiases = 0f..0f)
-        return FakeControl(device, format, events, configuration, nextStart)
+        return FakeControl(device, format, events, configuration, nextStart, hasMicrophone)
             .also { sessions += it }
     }
 }
@@ -75,6 +78,8 @@ internal class FakeControl(
     private val configuration: Configuration,
     /** What starting does, or null to run. */
     private val onStart: ((FakeControl) -> Unit)?,
+    /** Whether the device has a microphone. */
+    override val hasMicrophone: Boolean = true,
 ) : CaptureControl {
     /** How many times it was configured. */
     var configures = 0
@@ -115,6 +120,19 @@ internal class FakeControl(
     override fun release() {
         releases++
         isRunning = false
+    }
+
+    /** The settings the provider took for the shared controls, once it has. */
+    var settings: FakeDeviceSettings? = null
+        private set
+
+    override fun settings(mainLensFactor: Double): DeviceSettings {
+        val done = configuration as? Configuration.Done
+        return FakeDeviceSettings(
+            zoomFactors = done?.zoomFactors ?: 1.0..1.0,
+            mainLensFactor = mainLensFactor,
+            exposureBiases = done?.exposureBiases ?: 0f..0f,
+        ).also { settings = it }
     }
 }
 

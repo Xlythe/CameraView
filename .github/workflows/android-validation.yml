@@ -75,9 +75,9 @@ jobs:
             **/build/reports/tests/**
             camera-view/build/reports/jacoco/**
 
-  # camera-compose's common, Android and desktop targets, beside verify rather than after it. Its
-  # iOS targets build only on macOS, which CI doesn't run, so a change builds and tests them on a
-  # Mac and says so in its PR.
+  # camera-compose's common, Android and desktop targets, and the multiplatform sample's Android
+  # app and desktop tests, beside verify rather than after it. The iOS targets build only on
+  # macOS, which CI doesn't run, so a change builds and tests them on a Mac and says so in its PR.
   multiplatform:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -153,6 +153,8 @@ jobs:
           :camera-compose:compileCommonMainKotlinMetadata
           :camera-compose:testAndroidHostTest
           :camera-compose:desktopTest
+          :samples:multiplatform:androidApp:assembleDebug
+          :samples:multiplatform:desktopApp:test
       # The module's published API against its dumps in camera-compose/api: the Android and
       # desktop classes, and the iOS klibs, which Kotlin compiles off a Mac only when asked to.
       - name: Verify the multiplatform API
@@ -180,6 +182,7 @@ jobs:
             camera-compose/build/reports/lint-results-*.html
             camera-compose/build/reports/tests/**
             camera-compose/hs_err_pid*.log
+            samples/multiplatform/desktopApp/build/reports/tests/**
 
   # The sample as an app ships it, through R8, at both ends of the library's optional
   # dependencies: with none of them and with every one. The library compiles against each and

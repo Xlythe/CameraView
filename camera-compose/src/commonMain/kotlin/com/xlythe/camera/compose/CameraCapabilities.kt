@@ -20,6 +20,29 @@ public data class CameraCapabilities internal constructor(
     public val zoomRatio: Capability<SupportedRange>,
     /** The exposure compensation the camera takes, in EV: below 0 darkens, above 0 brightens. */
     public val exposureCompensation: Capability<SupportedRange>,
+    /** Taking a picture while a recording runs, without stopping it. */
+    public val snapshot: Capability<Unit> = Capability.NotImplemented,
+    /** Pausing a recording and resuming it into the same file. */
+    public val pause: Capability<Unit> = Capability.NotImplemented,
+    /** Taking pictures in quick succession, as [CameraSession.takeBurst] does. */
+    public val burst: Capability<Unit> = Capability.NotImplemented,
+    /** Firing a flash for a picture, which [FlashMode.ON] and [FlashMode.AUTO] ask for. */
+    public val flash: Capability<Unit> = Capability.NotImplemented,
+    /** Focusing on a point of the frame, as [CameraSession.focusAt] asks. */
+    public val focusPoint: Capability<Unit> = Capability.NotImplemented,
+    /**
+     * Setting the exposure for a point of the frame, which [CameraSession.focusAt] asks for too.
+     * A fixed-focus camera can often meter where it can't focus.
+     */
+    public val meteringPoint: Capability<Unit> = Capability.NotImplemented,
+    /** Holding the focus, as [CameraSession.setFocusLocked] does. */
+    public val focusLock: Capability<Unit> = Capability.NotImplemented,
+    /** Holding the exposure, as [CameraSession.setExposureLocked] does. */
+    public val exposureLock: Capability<Unit> = Capability.NotImplemented,
+    /** Lighting the flash as a torch, as [CameraSession.setTorchEnabled] does. */
+    public val torch: Capability<Unit> = Capability.NotImplemented,
+    /** Holding to one of the camera's [CameraInfo.lenses], as [CameraSession.setLens] does. */
+    public val lensSelection: Capability<Unit> = Capability.NotImplemented,
 )
 
 /**
@@ -98,4 +121,14 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         audio = audio.unavailableFor(reason),
         zoomRatio = zoomRatio.unavailableFor(reason),
         exposureCompensation = exposureCompensation.unavailableFor(reason),
+        snapshot = snapshot.unavailableFor(reason),
+        pause = pause.unavailableFor(reason),
+        burst = burst.unavailableFor(reason),
+        flash = flash.unavailableFor(reason),
+        focusPoint = focusPoint.unavailableFor(reason),
+        meteringPoint = meteringPoint.unavailableFor(reason),
+        focusLock = focusLock.unavailableFor(reason),
+        exposureLock = exposureLock.unavailableFor(reason),
+        torch = torch.unavailableFor(reason),
+        lensSelection = lensSelection.unavailableFor(reason),
     )

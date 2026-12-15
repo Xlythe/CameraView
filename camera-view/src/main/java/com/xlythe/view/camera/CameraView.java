@@ -1133,6 +1133,13 @@ public class CameraView extends FrameLayout {
     /** Follows the device's location while the camera is open, for the backend to tag captures. */
     private final LocationTracker mLocationTracker = new LocationTracker(getContext());
 
+    /**
+     * The place captures are tagged with in place of the device's, or null for the device's. Set
+     * on the main thread and read on whichever thread a capture is written on.
+     */
+    @Nullable
+    private volatile Location mGivenCaptureLocation;
+
     /** Follows the ambient sensors while the camera is open, for the backend to record. */
     private final AmbientSensors mAmbientSensors = new AmbientSensors(getContext());
 
@@ -2053,6 +2060,33 @@ public class CameraView extends FrameLayout {
     protected void onCameraFailed(@NonNull CameraError error) {}
 
     /**
+     * Whether a recording started now records sound, as every recording does here unless it is a
+     * time-lapse or slow motion. Asked on the main thread as each recording starts; one that
+     * records no sound has no sound track, and needs neither the microphone nor its permission.
+     *
+     * <p>For camera-compose's Android bridge, whose shared API records a video without sound,
+     * and without the microphone, when an app asks for one: the public recording methods here
+     * require {@link Manifest.permission#RECORD_AUDIO} of their callers.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    protected boolean recordsSound() {
+        return true;
+    }
+
+    /**
+     * Called on the main thread once a recording's recorder starts taking frames, which is when
+     * its video starts: on some backends a moment after {@link #startRecording} returns, once the
+     * camera has been set up to record.
+     *
+     * <p>For camera-compose's Android bridge, whose shared API returns a recording once it
+     * records, and counts the time recorded from then.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    protected void onRecordingStarted() {}
+
+    /**
      * What a capture asked of a camera that is not open is told: that the camera permission is
      * missing, if it is; why the camera failed, if it did; and otherwise that the capture was
      * called off, since the camera is closed or still opening.
@@ -2798,10 +2832,32 @@ public class CameraView extends FrameLayout {
         return mCameraModule.getMaxVideoSize();
     }
 
-    /** Read by {@link ICameraModule#getLocation}, for whichever backend is tagging a capture. */
-    @NonNull
-    LocationTracker getLocationTracker() {
-        return mLocationTracker;
+    /**
+     * Tags the captures that follow with {@code location}, whatever permission the app holds,
+     * through every backend's own writers, as they tag a device fix; or with the device's location
+     * again, as location tagging says, where null.
+     *
+     * <p>For camera-compose's Android bridge, whose shared API tags a capture with a place the app
+     * gives.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    protected final void setCaptureLocationForLibrary(@Nullable Location location) {
+        mGivenCaptureLocation = location == null ? null : new Location(location);
+    }
+
+    /**
+     * Where a capture is tagged as taken, as {@link ICameraModule#getLocation} hands it to every
+     * backend's writer: the place {@link #setCaptureLocationForLibrary} gave, or else the device's
+     * location while tagging is on and the app holds a location permission, and otherwise null.
+     * Asked on whichever thread a capture is written on, so it never waits for a fix.
+     */
+    @AnyThread
+    @Nullable
+    Location getCaptureLocation() {
+        Location given = mGivenCaptureLocation;
+        // A copy, as a writer may change what it's handed.
+        return given != null ? new Location(given) : mLocationTracker.getLocation();
     }
 
     /**
@@ -3762,6 +3818,21 @@ public class CameraView extends FrameLayout {
         if (postedToMainThread("startRecording", () -> startRecording(file, listener))) {
             return;
         }
+        requestRecording(file, listener);
+    }
+
+    /**
+     * Records a video into {@code file} as {@link #startRecording(File, OnCaptureResultListener)}
+     * does, without requiring the microphone's permission of its caller.
+     *
+     * <p>For camera-compose's Android bridge, which records sound only where
+     * {@link #recordsSound()} says and checks the permission itself before those, so its library
+     * declares no microphone permission for apps that never record sound.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    protected final void startRecordingForLibrary(
+            @NonNull File file, @NonNull OnCaptureResultListener listener) {
         requestRecording(file, listener);
     }
 
@@ -5176,8 +5247,8 @@ public class CameraView extends FrameLayout {
      * <p>This runs alongside the preview and recording, and stays attached across a lens switch.
      * Call {@link #stopFrameAnalysis()} to let the camera give the buffers back.</p>
      *
-     * @return whether analysis started. False below API 21, on a camera that cannot produce
-     *     frames to read, while the background is being replaced, and while a
+     * @return whether analysis started. False on a camera that cannot produce frames to read,
+     *     or not in the format asked for, while the background is being replaced, and while a
      *     {@link #setPhotoMode photo mode} is on.
      * @throws IllegalStateException if the camera is not open, or analysis is already running
      */
@@ -5217,7 +5288,7 @@ public class CameraView extends FrameLayout {
             Log.w(TAG, "Frames cannot be analyzed while a face mask is shown");
             return false;
         }
-        if (Build.VERSION.SDK_INT < 19 || !mCameraModule.isFrameStreamSupported(params)) {
+        if (!mCameraModule.isFrameStreamSupported(params)) {
             Log.w(TAG, "The " + getBackend() + " backend cannot analyze frames");
             return false;
         }
@@ -5679,8 +5750,7 @@ public class CameraView extends FrameLayout {
             Size maxSize = new Size(PANORAMA_FRAME_WIDTH, PANORAMA_FRAME_HEIGHT);
             mPanoramaFrames = new FrameStream(mCameraModule.getCanvas(), this,
                     new FrameStream.Params().setMaxSize(maxSize), frame -> {
-                        PanoramaFrame panoramaFrame = PanoramaFrame.fromImage(frame.getImage(),
-                                frame.getRotationDegrees(), frame.isMirrored(),
+                        PanoramaFrame panoramaFrame = PanoramaFrame.fromFrame(frame,
                                 SystemClock.elapsedRealtimeNanos(), System.nanoTime());
                         if (panoramaFrame != null) {
                             session.onFrame(panoramaFrame);
@@ -6850,6 +6920,18 @@ public class CameraView extends FrameLayout {
         if (area(focusArea) != 0 && area(meteringArea) != 0) {
             focus(focusArea, meteringArea);
         }
+    }
+
+    /**
+     * Focuses and meters once on a point on this view, as a tap does, for a library that hosts
+     * the view and takes the taps itself. The point may lie beyond the view's edges, where the
+     * host shows more of the frame than the view does; it is placed on the frame all the same.
+     * The answer comes to the {@link FocusListener}, as a tap's does.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    protected final void focusAtForLibrary(float x, float y) {
+        focusAt(x, y);
     }
 
     /**

@@ -10,6 +10,7 @@ import com.xlythe.camera.compose.media.MediaPipeline
 import com.xlythe.camera.compose.media.MediaRuntime
 import com.xlythe.camera.compose.media.PipelineEnd
 import com.xlythe.camera.compose.media.devices
+import com.xlythe.camera.compose.media.useSystemClock
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -156,6 +157,9 @@ internal class GstStreamFactory(
                 StreamError(StreamError.STREAM, 0, "Can't link ${source.displayName}", null))
         }
         pipeline.set(WANT, "caps", choice.caps)
+        // On the system clock, as the microphone's pipeline is, so a frame's capture time and a
+        // sound's are on one time base for a recording.
+        runtime.useSystemClock(pipeline)
         return Running(pipeline, preview, events).start(startTimeoutMillis, cancelled)
     }
 
@@ -240,11 +244,14 @@ internal class GstStreamFactory(
         private fun pumpFrames() {
             while (!stopping) {
                 val sample = sink.pull(PULL_TIMEOUT_NANOS) ?: continue
+                // Whether analysis took the sample, and closes it once it has read it.
+                var handed = false
                 try {
                     val (width, height) = sizeOf(sample.caps) ?: continue
                     val began = System.nanoTime()
+                    var stride = 0
                     val frame = sample.read { data, length ->
-                        val stride = (length / height).toInt()
+                        stride = (length / height).toInt()
                         check(stride >= width * PreviewFrame.BYTES_PER_PIXEL) {
                             "A ${width}x$height frame of $length bytes"
                         }
@@ -253,9 +260,12 @@ internal class GstStreamFactory(
                     preview.frames.stats.copied(System.nanoTime() - began)
                     preview.sized(width, height)
                     preview.frames.offer(frame)
+                    // Captures take their own reference first, as analysis may close the sample.
+                    preview.captures?.deliver(pipeline, sample)
+                    handed = preview.analysis.offer(sample.forAnalysis(), width, height, stride)
                     if (size.compareAndSet(null, width to height)) firstFrame.countDown()
                 } finally {
-                    sample.close()
+                    if (!handed) sample.close()
                 }
             }
         }

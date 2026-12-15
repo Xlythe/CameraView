@@ -380,6 +380,50 @@ class PreviewTransformTest {
             Rect(0f, 0f, 640f, 480f), PreviewGeometry(Resolution(640, 480), -270, true).crop)
     }
 
+    /**
+     * A 4:3 frame, turned upright on a tall view, is cropped at its long sides to the view's
+     * shape: what a capture keeps to is the middle of the frame, across all of its width.
+     */
+    @Test
+    fun aCroppedViewfinderShowsTheMiddleOfTheFrame() {
+        // Upright, the 4000x3000 frame is 3000 wide and 4000 tall; a 1080x2400 view shows 1800
+        // of its 3000 upright columns, which are 1800 of the sensor's 3000 rows.
+        val transform = transform(4000, 3000, rotation = 90, viewWidth = 1080, viewHeight = 2400)
+
+        assertFrame(Rect(0f, 0.2f, 1f, 0.8f), transform.visibleFrame)
+    }
+
+    @Test
+    fun aFittedViewfinderShowsTheWholeFrameAndACropOnlyItsCrop() {
+        val whole = transform(
+            4000, 3000, rotation = 90, viewWidth = 1080, viewHeight = 2400,
+            contentScale = ContentScale.Fit)
+        assertFrame(Rect(0f, 0f, 1f, 1f), whole.visibleFrame)
+
+        val cropped = transform(
+            4000, 3000, viewWidth = 400, viewHeight = 300, contentScale = ContentScale.Fit,
+            crop = Rect(1000f, 750f, 3000f, 2250f))
+        assertFrame(Rect(0.25f, 0.25f, 0.75f, 0.75f), cropped.visibleFrame)
+    }
+
+    /** Off centre, the viewfinder shows the part of the frame its alignment puts there. */
+    @Test
+    fun anAlignedViewfinderShowsThePartItsAlignmentPicks() {
+        val transform = transform(
+            400, 300, viewWidth = 300, viewHeight = 300, alignment = Alignment.CenterStart)
+
+        assertFrame(Rect(0f, 0f, 0.75f, 1f), transform.visibleFrame)
+    }
+
+    /** Asserts [actual] is [expected], each side to within arithmetic's error. */
+    private fun assertFrame(expected: Rect, actual: Rect?) {
+        assertNotNull(actual, "the viewfinder shows part of the frame")
+        assertNear(expected.left.toDouble(), actual.left.toDouble(), "left", 1e-5)
+        assertNear(expected.top.toDouble(), actual.top.toDouble(), "top", 1e-5)
+        assertNear(expected.right.toDouble(), actual.right.toDouble(), "right", 1e-5)
+        assertNear(expected.bottom.toDouble(), actual.bottom.toDouble(), "bottom", 1e-5)
+    }
+
     private fun transform(
         bufferWidth: Int,
         bufferHeight: Int,

@@ -102,6 +102,8 @@ public abstract class ICameraModule {
      * ordinary pictures rather than the library's.
      */
     private boolean mPhotoModeOwnOnly;
+    /** Tells the view that a recording's recorder has started. Main thread. */
+    private final Runnable mReportRecordingStarted = () -> getView().onRecordingStarted();
     /** Reconfigures the camera for the mode now asked for. Main thread. */
     private final Runnable mApplyPhotoMode = () -> {
         onPhotoModeChanged();
@@ -349,7 +351,7 @@ public abstract class ICameraModule {
     @AnyThread
     @Nullable
     public final Location getLocation() {
-        return mView.getLocationTracker().getLocation();
+        return mView.getCaptureLocation();
     }
 
     /**
@@ -717,7 +719,6 @@ public abstract class ICameraModule {
 
     /** Stops handing frames to the face tracker. */
     protected void stopFaceTracking() {}
-    @RequiresApi(18)
     public VideoRecorder.Canvas getCanvas() {
         return canvas(true /* counted */);
     }
@@ -726,7 +727,6 @@ public abstract class ICameraModule {
      * {@link #getCanvas()} for the library's own frames, such as the segmenter's, which a photo
      * mode does not wait on because the library stops them itself.
      */
-    @RequiresApi(18)
     protected final VideoRecorder.Canvas getLibraryCanvas() {
         return canvas(false /* counted */);
     }
@@ -742,7 +742,6 @@ public abstract class ICameraModule {
      *     {@link #hasCallerStreams()} reports. Counted as they are attached rather than once the
      *     main thread gets to them, so a mode set on the next line already sees the stream.
      */
-    @RequiresApi(18)
     private VideoRecorder.Canvas canvas(boolean counted) {
         return new VideoRecorder.Canvas() {
             /**
@@ -1878,7 +1877,7 @@ public abstract class ICameraModule {
     @MainThread
     protected final boolean prepareRecordingSound(@NonNull File file) {
         discardOwnSound();
-        if (Build.VERSION.SDK_INT < 16 || !wantsSoundApart()) {
+        if (Build.VERSION.SDK_INT < 16 || !recordsSound() || !wantsSoundApart()) {
             return false;
         }
         ProAudio audio = getProAudio();
@@ -1918,6 +1917,17 @@ public abstract class ICameraModule {
         return (processing || input || direction) && getSlowMotionFrameRate() == 0
                 && getTimeLapseSpeed() == 1 && Build.VERSION.SDK_INT >= 16
                 && !recordsSoundItself(processing, input, direction);
+    }
+
+    /**
+     * Whether a recording started now records sound at all, as the view says: one that doesn't
+     * leaves the microphone alone and has no sound track. A time-lapse or slow motion records
+     * none either way.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final boolean recordsSound() {
+        return mView.recordsSound();
     }
 
     /**
@@ -2126,6 +2136,7 @@ public abstract class ICameraModule {
         if (motion != null) {
             motion.onRecorderStarted();
         }
+        onMainThread(mReportRecordingStarted);
     }
 
     /**
@@ -2639,7 +2650,8 @@ public abstract class ICameraModule {
     @NonNull
     public CameraError recordingError(@NonNull String message, @Nullable File file,
             @Nullable Throwable cause) {
-        if (!PermissionChecker.hasPermissions(getContext(), Manifest.permission.RECORD_AUDIO)) {
+        if (recordsSound() && !PermissionChecker.hasPermissions(
+                getContext(), Manifest.permission.RECORD_AUDIO)) {
             return new CameraError.PermissionDenied(Manifest.permission.RECORD_AUDIO, cause);
         }
         return CameraErrors.writeFailed(message, file, cause);

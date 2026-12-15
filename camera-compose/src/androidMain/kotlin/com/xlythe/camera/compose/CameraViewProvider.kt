@@ -48,8 +48,13 @@ internal class CameraViewProvider(
     /** The view that does the work. */
     private val view = BridgedCameraView(context).also { it.events = Events() }
 
+    override val library: MediaLibrary = MediaStoreLibrary(context)
+
     /** What [view] streams, for a viewfinder to show. */
     private val preview = ViewPreview(view)
+
+    /** [view]'s frames, for analysis. */
+    private val frames = CameraViewFrames(context, view)
 
     /**
      * What each camera has said of itself once open, which camera-view can't say of a camera
@@ -159,8 +164,24 @@ internal class CameraViewProvider(
         current?.let { closeView() }
         current = open
         open.facing = facing
+        resetControls()
         view.lensFacing = facing
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) resume(open)
+    }
+
+    /**
+     * Puts the view's controls back to the defaults [CameraControls] lists, which every camera
+     * opens at, since camera-view keeps them from one camera to the next. Set before the camera
+     * opens, which camera-view keeps for when it does.
+     */
+    @MainThread
+    private fun resetControls() {
+        view.lens = null
+        view.setZoomRatio(1f)
+        view.exposureCompensation = 0
+        view.isTorchEnabled = false
+        view.isFocusLocked = false
+        view.isExposureLocked = false
     }
 
     /** Opens the view for [open], or answers why it can't. */
@@ -260,8 +281,9 @@ internal class CameraViewProvider(
     }
 
     /**
-     * What the open camera can do, as camera-view says. Capture is #606's; zoom and exposure are
-     * what the device offers, to be set once the shared controls exist.
+     * What the open camera can do, as camera-view says. Every backend takes pictures, bursts and
+     * recordings; a picture beside a recording, a pause, the flash and every control are the
+     * camera's. A held lens rules out zooming, which camera-view says by not zooming while one is.
      */
     @MainThread
     private fun capabilities(): CameraCapabilities {
@@ -269,13 +291,19 @@ internal class CameraViewProvider(
         val maxZoom = view.maxZoomRatio
         val step = view.exposureCompensationStep
         return CameraCapabilities(
-            photo = Capability.NotImplemented,
-            video = Capability.NotImplemented,
-            audio = Capability.NotImplemented,
-            zoomRatio = if (maxZoom > minZoom) {
-                Capability.Supported(SupportedRange(minZoom..maxZoom, 0f))
-            } else {
-                Capability.Unsupported
+            photo = Capability.Supported(Unit),
+            video = Capability.Supported(Unit),
+            // Its permission is the session's to weigh.
+            audio = supportedIf(
+                context.packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE)),
+            snapshot = supportedIf(view.isSnapshotWhileRecordingSupported),
+            pause = supportedIf(view.isRecordingPauseSupported),
+            burst = Capability.Supported(Unit),
+            flash = supportedIf(view.hasFlash()),
+            zoomRatio = when {
+                view.lens != null -> Capability.Unavailable(UnavailableReason.Combination)
+                maxZoom > minZoom -> Capability.Supported(SupportedRange(minZoom..maxZoom, 0f))
+                else -> Capability.Unsupported
             },
             exposureCompensation = if (view.isExposureCompensationSupported && step > 0f) {
                 Capability.Supported(
@@ -285,6 +313,13 @@ internal class CameraViewProvider(
             } else {
                 Capability.Unsupported
             },
+            focusPoint = supportedIf(view.isFocusSupported),
+            // Every way to meter but the whole frame is a way to meter at a point.
+            meteringPoint = supportedIf(view.supportedMetering.size > 1),
+            focusLock = supportedIf(view.isFocusSupported),
+            exposureLock = supportedIf(view.isExposureLockSupported),
+            torch = supportedIf(view.hasFlash()),
+            lensSelection = supportedIf(view.lenses.size > 1),
         )
     }
 
@@ -441,6 +476,21 @@ internal class CameraViewProvider(
         override val preview: CameraPreview
             get() = this@CameraViewProvider.preview
 
+        override val frames: FrameSource
+            get() = this@CameraViewProvider.frames
+
+        override val capture: CameraCapture = CameraViewCapture(
+            view,
+            isCurrent = { current === this },
+            microphone = { readPermission(Permission.MICROPHONE) },
+        )
+
+        override val cameraControl: CameraControl = CameraViewControl(
+            view,
+            isCurrent = { current === this },
+            capabilitiesMayHaveChanged = { report(this) },
+        )
+
         override fun cancel() = close(this)
 
         override fun close() = close(this)
@@ -461,6 +511,10 @@ internal class CameraViewProvider(
         /** The facing [id] names, or null where it names none. */
         fun facingOf(id: CameraId): CameraView.LensFacing? =
             CameraView.LensFacing.entries.firstOrNull { idOf(it) == id }
+
+        /** Supported where [supported], and otherwise unsupported. */
+        fun supportedIf(supported: Boolean): Capability<Unit> =
+            if (supported) Capability.Supported(Unit) else Capability.Unsupported
 
         /** As the shared API says it. */
         fun CameraView.LensFacing.toShared(): CameraFacing = when (this) {

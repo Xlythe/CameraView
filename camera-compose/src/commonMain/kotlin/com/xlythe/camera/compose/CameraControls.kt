@@ -1,0 +1,117 @@
+package com.xlythe.camera.compose
+
+import androidx.compose.ui.geometry.Offset
+
+/**
+ * What the open camera's controls are set to, as [CameraSession.controls] reports them. A camera
+ * opens at these defaults, and each changes only through the session's own setters.
+ */
+@ConsistentCopyVisibility
+public data class CameraControls internal constructor(
+    /**
+     * The zoom ratio, on the scale [CameraCapabilities.zoomRatio] is on: 1 is the main lens. Held
+     * at [lens]'s ratio while one is held.
+     */
+    public val zoomRatio: Float = 1f,
+    /** The exposure compensation, in EV: below 0 darkens, above 0 brightens. */
+    public val exposureCompensation: Float = 0f,
+    /** Whether the flash is lit as a torch. */
+    public val torchEnabled: Boolean = false,
+    /** Whether the focus is held where it is, as [CameraSession.setFocusLocked] holds it. */
+    public val focusLocked: Boolean = false,
+    /** Whether the exposure is held where it is, as [CameraSession.setExposureLocked] holds it. */
+    public val exposureLocked: Boolean = false,
+    /**
+     * The lens the camera holds to, one of its [CameraInfo.lenses], or null where it switches
+     * between them as it zooms.
+     */
+    public val lens: CameraLens? = null,
+)
+
+/** A control that failed, for [failure]. */
+public class ControlException internal constructor(
+    /** What went wrong. */
+    public val failure: ControlFailure,
+    cause: Throwable? = null,
+) : Exception(failure.toString(), cause)
+
+/**
+ * Why a control failed. The first three say why the camera can't do it, as its [Capability]
+ * does: an app that checks [CameraSessionState.Open.capabilities] first sees them only where
+ * something changed in between.
+ */
+public sealed interface ControlFailure {
+    /** The camera can't, in any combination. */
+    public data object Unsupported : ControlFailure
+
+    /** The library doesn't do this on this platform yet, though the camera may well be able to. */
+    public data object NotImplemented : ControlFailure
+
+    /**
+     * The camera can, but not now, for [reason]: the system interrupting it, or something else
+     * in its combination, as a held lens rules out zooming.
+     */
+    @ConsistentCopyVisibility
+    public data class Unavailable internal constructor(
+        /** What stands in the way, which says whether the app can do anything about it. */
+        public val reason: UnavailableReason,
+    ) : ControlFailure
+
+    /**
+     * No camera was open, or it closed while the control was being set, taking whatever it was
+     * set to with it.
+     */
+    public data object CameraClosed : ControlFailure
+}
+
+/** What a capability that isn't [Capability.Supported] means for a control that needs it. */
+internal fun Capability<*>.controlFailure(): ControlFailure? = when (this) {
+    is Capability.Supported -> null
+    Capability.Unsupported -> ControlFailure.Unsupported
+    Capability.NotImplemented -> ControlFailure.NotImplemented
+    is Capability.Unavailable -> ControlFailure.Unavailable(reason)
+}
+
+/**
+ * The open camera's controls, which each platform implements and [CameraSession] drives. The
+ * session checks the camera's [CameraCapabilities] first and keeps every value within them, and
+ * reports what each is set to; the platform only sets them.
+ *
+ * Each returns once the platform has the setting, which the camera applies within a frame or
+ * two, and throws [ControlException] where it can't, such as [ControlFailure.CameraClosed] for a
+ * camera that closed meanwhile. A camera opens at the defaults [CameraControls] lists, whatever
+ * an earlier camera was set to.
+ */
+internal interface CameraControl {
+    /**
+     * Zooms to [ratio], within [CameraCapabilities.zoomRatio]'s range, and returns the ratio the
+     * camera zoomed to: the nearest it has, where it zooms in steps of its own.
+     */
+    suspend fun setZoomRatio(ratio: Float): Float
+
+    /** Shifts the exposure by [ev], within [CameraCapabilities.exposureCompensation]. */
+    suspend fun setExposureCompensation(ev: Float)
+
+    /**
+     * Focuses on [framePoint], in the frame coordinates [ViewfinderScope] uses, where the camera
+     * can focus on a point, and meters there where it can meter at one. Returns whether the
+     * camera reported that its focus converged there: false where it finished without, where
+     * a later call replaced it first, or where it only meters.
+     */
+    suspend fun focusAt(framePoint: Offset): Boolean
+
+    /** Lights the flash as a torch, or puts it out. */
+    suspend fun setTorchEnabled(enabled: Boolean)
+
+    /** Holds the focus where it is, or lets it follow the scene again. */
+    suspend fun setFocusLocked(locked: Boolean)
+
+    /** Holds the exposure where it is, or lets it follow the scene again. */
+    suspend fun setExposureLocked(locked: Boolean)
+
+    /**
+     * Holds to [lens], one of the camera's [CameraInfo.lenses], at its zoom ratio, or with null
+     * lets the camera switch lenses as it zooms again.
+     */
+    suspend fun setLens(lens: CameraLens?)
+}

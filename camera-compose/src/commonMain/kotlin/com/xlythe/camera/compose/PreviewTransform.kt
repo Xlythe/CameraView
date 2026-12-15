@@ -67,6 +67,25 @@ internal class PreviewTransform(
     val shown: Rect = bufferToView.map(geometry.crop)
 
     /**
+     * The part of the frame the viewfinder shows, in frame coordinates: the whole crop where it
+     * shows all of it, as a fitted frame does, and less where it crops further. A capture keeps
+     * to this. Null where the viewfinder shows none of the frame.
+     */
+    val visibleFrame: Rect? = viewToBuffer?.let { inverse ->
+        val inBuffer = inverse.map(Rect(0f, 0f, viewSize.width, viewSize.height))
+            .intersect(geometry.crop)
+        if (inBuffer.width <= 0f || inBuffer.height <= 0f) {
+            null
+        } else {
+            val width = geometry.buffer.width.toFloat()
+            val height = geometry.buffer.height.toFloat()
+            Rect(
+                inBuffer.left / width, inBuffer.top / height,
+                inBuffer.right / width, inBuffer.bottom / height)
+        }
+    }
+
+    /**
      * A point in frame coordinates, from (0, 0) at the top left of the buffer as the sensor
      * reads it to (1, 1) at its bottom right, on the viewfinder.
      */
