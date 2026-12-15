@@ -142,6 +142,8 @@ kotlin {
             // What every platform's picture edits do, which Android's device tests hold
             // camera-view's editor to.
             kotlin.srcDir('src/editContract/kotlin')
+            // What every platform's video exports do, likewise.
+            kotlin.srcDir('src/videoContract/kotlin')
             dependencies {
                 implementation 'org.jetbrains.kotlin:kotlin-test'
                 implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0'
@@ -173,6 +175,7 @@ kotlin {
             kotlin.srcDir('src/portraitContract/kotlin')
             kotlin.srcDir('src/playbackContract/kotlin')
             kotlin.srcDir('src/editContract/kotlin')
+            kotlin.srcDir('src/videoContract/kotlin')
             dependencies {
                 // The instrumentation runner, ActivityScenario and the JUnit4 runner on a device.
                 implementation 'androidx.test:runner:1.7.0'
