@@ -215,12 +215,17 @@ public class MediaViewTest {
 
     /** Waits for the picture to load, which LargeImageView decodes on a thread of its own. */
     private void waitForThePicture() throws InterruptedException {
-        for (int i = 0; i < 500 && mRecorder.loaded != MediaView.PICTURE; i++) {
+        waitForThePicture(mRecorder);
+        mView.draw(new Canvas(Bitmap.createBitmap(400, 300, Bitmap.Config.ARGB_8888)));
+    }
+
+    /** Waits for the view reporting to {@code recorder} to load its picture. */
+    private static void waitForThePicture(Recorder recorder) throws InterruptedException {
+        for (int i = 0; i < 500 && recorder.loaded != MediaView.PICTURE; i++) {
             Thread.sleep(10);
             ShadowLooper.idleMainLooper();
         }
-        assertEquals(MediaView.PICTURE, mRecorder.loaded);
-        mView.draw(new Canvas(Bitmap.createBitmap(400, 300, Bitmap.Config.ARGB_8888)));
+        assertEquals(MediaView.PICTURE, recorder.loaded);
     }
 
     /** The child of a type the view laid over its picture, or null. */
@@ -771,11 +776,19 @@ public class MediaViewTest {
         assertFalse(mView.isHoldingHdr());
     }
 
+    /**
+     * An HDR picture holds its window in HDR while it shows, and lets go once it's off the screen.
+     * Under native graphics, since the legacy graphics have no region decoder on Android 14: the
+     * picture fails there, on LargeImageView's own thread, and a failed picture lets go of HDR.
+     * Asked once each picture has loaded, for the same reason.
+     */
     @Test
     @Config(sdk = 34)
-    public void hdrHoldsTheWindowOnlyWhileItShows() throws IOException {
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void hdrHoldsTheWindowOnlyWhileItShows() throws Exception {
         int before = mActivity.getWindow().getColorMode();
         show(file(MediaTestFiles.gainMapJpeg(jpeg(64, 48, null), jpeg(32, 24, null)), ".jpg"));
+        waitForThePicture();
         assertTrue(mView.isHoldingHdr());
         assertEquals(ActivityInfo.COLOR_MODE_HDR, mActivity.getWindow().getColorMode());
 
@@ -789,12 +802,14 @@ public class MediaViewTest {
         assertFalse(mView.isHoldingHdr());
         assertEquals(before, mActivity.getWindow().getColorMode());
 
-        // An SDR picture holds nothing.
+        // An SDR picture holds nothing, once it shows too.
         MediaView other = new MediaView(mActivity);
+        Recorder shown = new Recorder();
         other.setExecutor(Runnable::run);
+        other.setMediaListener(shown);
         mActivity.setContentView(other);
         other.setFile(file(jpeg(64, 48, null), ".jpg"));
-        ShadowLooper.idleMainLooper();
+        waitForThePicture(shown);
         assertFalse(other.isHoldingHdr());
     }
 

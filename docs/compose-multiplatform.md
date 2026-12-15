@@ -15,8 +15,11 @@ and what each platform is to support.
 - [The sample](#the-sample)
 - [The Compose API today](#the-compose-api-today)
 - [Media in and out](#media-in-and-out)
+- [Editing pictures](#editing-pictures)
 - [Frames for analysis](#frames-for-analysis)
 - [Barcodes, text and documents](#barcodes-text-and-documents)
+- [Pictures and recordings](#pictures-and-recordings)
+- [Showing what was captured](#showing-what-was-captured)
 - [Capability matrix](#capability-matrix)
 
 
@@ -493,6 +496,42 @@ the common `FolderLibrary`, given the folders and item names by the desktop targ
 platform has its library, a write to `Library` fails with `NotImplemented`.
 
 
+Editing pictures
+----------------
+A picture a capture returned is edited and written again in `commonMain` (#625), with the edits
+camera-view's `PictureEditor` makes on Android:
+
+- **Edits.** `PictureEdits` holds a quarter turn, horizontal and vertical flips, straightening by
+  up to 45 degrees, a crop, a perspective (`PerspectiveCorners`, four corners squared up into the
+  picture), a 4x5 `ColorMatrix` and an overlay drawn over the picture before it's turned. They
+  apply in that order to the upright picture; each is a fraction of the picture, so they mean the
+  same at any resolution.
+- **Preview.** `EditedPicture(media, edits)` shows the edit as it will be written, decoded at the
+  detail its space needs and decoded again only when a crop or a larger space needs more. It's
+  placed by `contentScale` and `alignment`, as `Image` places a picture, and draws nothing else.
+- **Export.** `rememberPictureExporter().export(media, edits, destination)` writes the edit at the
+  picture's full resolution to any `MediaDestination`, and returns the new `Media`. `formats()`
+  says what it writes. A picture too large for the memory there is, or damaged, fails with
+  `IoError`; a format the platform doesn't write or read fails with `NotImplemented`. Cancelling
+  the call writes nothing.
+- **Metadata.** Every EXIF field the original has comes through, its place included, with the
+  picture marked upright and its new size; a thumbnail the original carries is made again from the
+  edit. Turns and flips alone, written in the picture's own format, change only its orientation,
+  so every pixel stays as it was.
+
+Each platform draws the edit and writes it with what it has:
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Draws the edit | camera-view's `PictureEditor` | Compose's canvas, as the preview draws it | Compose's canvas, as the preview draws it |
+| Reads | The system's decoders | ImageIO | Skia: JPEG, PNG, WebP, GIF and BMP |
+| Writes | JPEG, PNG, and HEIF where the device has an encoder | JPEG, PNG, and HEIF where ImageIO lists it | JPEG and PNG |
+| Metadata | camera-view's EXIF code | ImageIO's properties | The original's EXIF block, rewritten |
+
+A HEIF or RAW picture can't be edited on the desktop, which has no decoder for either that every
+machine has; `export` fails with `NotImplemented` and `EditedPicture` shows nothing.
+
+
 Frames for analysis
 -------------------
 `CameraSession.analyzeFrames(options) { frame -> ... }` hands an analyzer the open camera's frames,
@@ -677,6 +716,46 @@ through each of camera-view's three backends (`CaptureContractDeviceTest`, `-e b
 the old-API backend under Robolectric, as the reference; iOS on synthetic frames and sound through
 AVAssetWriter; and the desktop on GStreamer's test patterns and a test tone. `commonTest` and
 `androidDeviceTest` both compile it, as the device tests don't build `commonTest`.
+
+
+Showing what was captured
+-------------------------
+How an app shows the `Media` a capture returns, in `commonMain` (#626):
+
+- **`MediaViewer(media, modifier, state, contentScale, alignment)`** shows a picture upright, as its
+  `MediaOrientation` says, or plays a video. It's placed as Compose's `Image` places a picture:
+  `ContentScale.Fit` and centred by default, nothing drawn outside the viewer.
+- **`PlaybackState`**, from `rememberPlaybackState(playing, looping, volume)`, plays the video and
+  says where it is: `status` (`Loading`, `Ready`, `Ended`, `Failed(MediaFailure)`), `isPlaying`,
+  `position`, `duration`, `looping` and `volume`, as Compose state; `play`, `pause` and
+  `seekTo(position)`, which may come before the video is open. A video stops on its last frame at
+  its end, and `play` starts it again from the beginning. A picture never plays.
+- **`MediaThumbnail(media, modifier, position, contentScale, alignment)`** shows a picture, or a
+  video's frame at `position`, decoded no larger than covers its space, so a grid of them stays
+  light. `ContentScale.Crop` by default.
+- **No UI of its own.** Neither has a background, controls or text. Taps reach the app, which draws
+  its own controls from `PlaybackState`. A video that can't be read is `Failed(IoError)`; a file
+  that isn't there, or `Media` with no source, `Failed(NotFound)`; a thumbnail that can't be decoded
+  shows nothing. A picture the platform has no decoder for, such as DNG on Android and the desktop,
+  is `Failed(NotImplemented)`.
+- **Lifetime.** A video's player opens when the viewer enters the composition and closes when it
+  leaves or `media` changes; resizing or seeking keeps it. `Media` that isn't a file (memory, a
+  stream, a library item) is copied to a temporary file, deleted when the player closes. Closing
+  `media` stays the app's.
+- **Which frame.** Every platform shows the frame showing at a time: the latest that starts at or
+  before it, by its presentation time, for variable frame rates too.
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Video | camera-view's `VideoView` (`MediaPlayer`, on a `TextureView`) | `AVPlayer`, in an `AVPlayerLayer` | GStreamer's `playbin`, its frames drawn by Skia |
+| Frames | `MediaMetadataRetriever`, at the sample time `MediaExtractor` gives | `AVAssetImageGenerator`, with no tolerance | GStreamer's decoders, prerolled after an accurate seek |
+| Pictures | `BitmapFactory`, sampled down by powers of two; HEIF from API 28 | ImageIO's thumbnails, at the size needed, DNG included | GStreamer's decoders, scaled by Skia; JPEG and PNG, and HEIF where a plugin decodes it |
+| A video's rotation | From its metadata | From its track's transform | `videoflip video-direction=auto` |
+
+The shared corpus in `camera-compose/src/playbackContract` holds two-second clips whose frames
+show their own numbers as a barcode, at 30 frames a second, at a variable rate, and stored
+sideways, and a picture with an Exif orientation. `PlaybackContract` plays them the same way on
+each platform: on the JVM through GStreamer, on the iOS simulator, and on Android devices.
 
 
 Capability matrix

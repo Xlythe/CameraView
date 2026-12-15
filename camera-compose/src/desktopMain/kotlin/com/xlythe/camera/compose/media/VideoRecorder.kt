@@ -95,6 +95,11 @@ internal data class RecordingProgress(
      * because they came while a failed encoder was being replaced.
      */
     val droppedFrames: Long = 0,
+    /**
+     * Frames sent to video encoders that failed which never reached the file: those each held,
+     * and those queued before it, when it failed. Counted in [frames] too.
+     */
+    val lostFrames: Long = 0,
     /** Sound buffers sent to the encoder. */
     val audioBuffers: Long = 0,
     /** Whether the recording is paused. */
@@ -633,7 +638,7 @@ internal class Recording(
                 synchronized(lock) { if (ending) endVideo(into) }
                 return
             }
-            sample.use { handOver(it, encoding.choice, into) }
+            sample.use { handOver(it, encoding, into) }
         }
     }
 
@@ -641,9 +646,12 @@ internal class Recording(
      * Puts one encoded frame into the file as the encoder made it, unless it would take the file
      * past its size.
      */
-    private fun handOver(sample: MediaSample, choice: VideoEncoderChoice, into: AppSource) {
+    private fun handOver(sample: MediaSample, encoding: Encoding, into: AppSource) {
         if (!admit(runtime.bytesOf(sample))) return
-        if (into.push(sample) == GstConstants.FLOW_OK) muxedChoice = choice
+        if (into.push(sample) == GstConstants.FLOW_OK) {
+            muxedChoice = encoding.choice
+            encoding.muxed++
+        }
     }
 
     /**
@@ -656,7 +664,7 @@ internal class Recording(
             val sink = retired.pipeline.appSink("encoded")
             while (true) {
                 val sample = sink.pull(0) ?: break
-                sample.use { handOver(it, retired.choice, into) }
+                sample.use { handOver(it, retired, into) }
             }
         }
         retired.pipeline.close()
@@ -695,6 +703,10 @@ internal class Recording(
                 if (why != null) {
                     synchronized(lock) { if (encoding === current) encoding = null }
                     retire(current, video.input)
+                    // No frame goes to it once it isn't the encoding, and its video is all in.
+                    synchronized(lock) {
+                        publish { copy(lostFrames = lostFrames + current.sent - current.muxed) }
+                    }
                     startNext(video, "${current.choice.element}: $why")
                 }
             }
@@ -773,6 +785,7 @@ internal class Recording(
                 publish { copy(droppedFrames = droppedFrames + 1) }
                 return
             }
+            current.sent++
             publish {
                 copy(frames = frames + 1, recordedNanos = timeline.recordedNanos(frameNanos))
             }
@@ -805,6 +818,15 @@ internal class Recording(
 
         /** Hands its video into the file, until its stream ends or it's retired. */
         lateinit var forwarder: Job
+
+        /** The camera's frames sent to it. Guarded by the recorder's lock. */
+        var sent = 0L
+
+        /**
+         * Its encoded frames that went into the file. Counted by its [forwarder], then by
+         * [retire] once that has stopped.
+         */
+        var muxed = 0L
     }
 
     /**
