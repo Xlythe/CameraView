@@ -37,6 +37,12 @@ internal class FakeCaptureSystem(
     /** Whether the device has a microphone, as a phone does until a test says. */
     var hasMicrophone = true
 
+    /**
+     * Makes each session's shared video output, or null for sessions that give no frames for
+     * analysis and take no recording.
+     */
+    var nextVideo: (() -> SharedVideoOutput)? = null
+
     override fun devices(): List<CaptureDevice> = devices
 
     override fun authorizationStatus(permission: Permission): Long =
@@ -61,8 +67,9 @@ internal class FakeCaptureSystem(
                 format ?: device.formats.first(),
                 zoomFactors = 1.0..1.0,
                 exposureBiases = 0f..0f)
-        return FakeControl(device, format, events, configuration, nextStart, hasMicrophone)
-            .also { sessions += it }
+        return FakeControl(
+            device, format, events, configuration, nextStart, hasMicrophone, nextVideo?.invoke(),
+        ).also { sessions += it }
     }
 }
 
@@ -80,6 +87,8 @@ internal class FakeControl(
     private val onStart: ((FakeControl) -> Unit)?,
     /** Whether the device has a microphone. */
     override val hasMicrophone: Boolean = true,
+    /** Its one video data output, or null where it has none. */
+    val video: SharedVideoOutput? = null,
 ) : CaptureControl {
     /** How many times it was configured. */
     var configures = 0
@@ -120,6 +129,18 @@ internal class FakeControl(
     override fun release() {
         releases++
         isRunning = false
+        video?.close()
+    }
+
+    override val frameOutput: FrameOutput?
+        get() = video
+
+    override fun recordingOutputs(audio: Boolean): RecordingOutputs? {
+        val video = video ?: return null
+        val outputs = SharedRecordingOutputs(video)
+        if (outputs.isAdded) return outputs
+        outputs.close()
+        return null
     }
 
     /** The settings the provider took for the shared controls, once it has. */

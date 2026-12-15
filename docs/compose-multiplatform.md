@@ -582,7 +582,10 @@ On iOS (#609, #610), pictures come from the session's `AVCapturePhotoOutput`, cu
 viewfinder shows and shrunk to the quality's lines with ImageIO, keeping their EXIF. Recordings come
 from the session's video and audio data outputs, locked to the viewfinder's orientation, into
 `AVAssetWriter`, which crops and scales them. They're QuickTime files, as AVFoundation keeps a
-location only there. A capture's location is EXIF GPS in a picture and ISO 6709 in a video, both
+location only there. The video data output is the one frame analysis reads, as a session may take
+only one, so a recording and analysis run at once, whichever starts first (#726): while a recording
+has turned and mirrored the frames, each analyzed frame says only what's left to show it as the
+preview does. A capture's location is EXIF GPS in a picture and ISO 6709 in a video, both
 QuickTime's metadata and its user data. `CaptureLocation.Device` is Core Location's latest fix,
 followed while the camera is open and only where the app is already allowed the location; iOS 13
 says so only through a call iOS 14 deprecated, so there it tags nothing. `Library` is Photos, adding
