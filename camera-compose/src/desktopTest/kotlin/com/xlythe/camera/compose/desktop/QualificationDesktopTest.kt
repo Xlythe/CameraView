@@ -1,5 +1,9 @@
 package com.xlythe.camera.compose.desktop
 
+import com.sun.jna.Library
+import com.sun.jna.Native
+import com.sun.jna.Pointer
+import com.sun.jna.ptr.LongByReference
 import com.xlythe.camera.compose.CameraProvider
 import com.xlythe.camera.compose.CameraSession
 import com.xlythe.camera.compose.FrameCount
@@ -9,6 +13,7 @@ import com.xlythe.camera.compose.QualificationHost
 import com.xlythe.camera.compose.QualificationSource
 import com.xlythe.camera.compose.QualificationSuite
 import com.xlythe.camera.compose.ResourceSample
+import com.xlythe.camera.compose.format
 import com.xlythe.camera.compose.media.DesktopOs
 import com.xlythe.camera.compose.media.MediaRuntime
 import kotlinx.coroutines.CoroutineScope
@@ -47,6 +52,8 @@ class QualificationDesktopTest {
         }
         val runtime = MediaRuntime.get()
         val os = runtime.platform.os
+        // Before anything streams, since Windows' rate is measured against a busy loop.
+        val cpu = CpuClock(os)
         val provider: CameraProvider = when (source) {
             QualificationSource.CAMERA -> DesktopCameras.create()
             QualificationSource.TEST_PATTERN -> {
@@ -66,7 +73,7 @@ class QualificationDesktopTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val session = CameraSession(provider, scope)
         try {
-            val host = DesktopHost(session, source, os, runtime.version.toString())
+            val host = DesktopHost(session, source, os, runtime.version.toString(), cpu)
             val cycles = System.getProperty(CYCLES)?.toInt() ?: QualificationConfig().openCloseCycles
             val report = QualificationSuite(host, QualificationConfig(openCloseCycles = cycles)).run()
             val file = File("build/reports/qualification/desktop-${os.name.lowercase()}-${source.reportName}.json")
@@ -93,6 +100,8 @@ class QualificationDesktopTest {
         private val os: DesktopOs,
         /** GStreamer's version. */
         gstreamer: String,
+        /** The process's CPU time. */
+        private val cpu: CpuClock,
     ) : QualificationHost {
         override val platform = "desktop"
 
@@ -113,11 +122,14 @@ class QualificationDesktopTest {
             "a desktop camera is interrupted only when another app takes it, which a test " +
                 "pattern can't be and this run can't make a camera do"
 
+        override val processors = Runtime.getRuntime().availableProcessors()
+
         override val memoryMeasure = "resident set size"
 
-        override val notes = listOf(
+        override val notes = listOfNotNull(
             "Frames are counted as they reach the preview from GStreamer; drawing them needs a " +
                 "window, which this run doesn't open.",
+            cpu.note,
         )
 
         override fun countFrames(clock: TimeSource.WithComparableMarks): FrameCount =
@@ -126,9 +138,9 @@ class QualificationDesktopTest {
         override fun collectGarbage() = System.gc()
 
         override fun resources() = ResourceSample(
-            cpuNanos = (ManagementFactory.getOperatingSystemMXBean()
-                as? com.sun.management.OperatingSystemMXBean)?.processCpuTime?.takeIf { it >= 0 },
+            cpuNanos = cpu.nanos(),
             memoryBytes = residentBytes(os),
+            workNanos = (session.preview.value as? DesktopPreview)?.frames?.stats?.copyNanos?.get(),
         )
     }
 
@@ -184,7 +196,70 @@ class QualificationDesktopTest {
         }
     }
 
+    /**
+     * The process's CPU time, across its threads. Windows charges CPU time a clock tick at a time,
+     * to whichever thread runs at the tick, so a preview's short bursts read anywhere from none to
+     * twice their cost; there it comes from the process's cycle count, which Windows keeps at each
+     * switch between threads, at a rate measured against a busy loop, whose every tick it charges.
+     */
+    private class CpuClock(os: DesktopOs) {
+        /** The JVM's view of the process. */
+        private val bean = ManagementFactory.getOperatingSystemMXBean() as? com.sun.management.OperatingSystemMXBean
+
+        /** Windows' kernel32, where the cycle count is read, or null on other systems. */
+        private val kernel32 = if (os == DesktopOs.WINDOWS) Native.load("kernel32", Kernel32::class.java) else null
+
+        /** Cycles to a nanosecond of CPU time, or null where the cycle count isn't used. */
+        private val cyclesPerNano: Double? = kernel32?.let { calibrate() }
+
+        /** What the report says of how CPU time is read, where it isn't the usual way. */
+        val note: String? = cyclesPerNano?.let {
+            "CPU time comes from the process's cycle count, at ${format(it)} cycles a nanosecond " +
+                "as measured against a busy loop: Windows charges CPU time a clock tick at a " +
+                "time, which misreads a preview's short bursts."
+        }
+
+        /** The process's CPU time so far, in nanoseconds, or null where it can't be read. */
+        fun nanos(): Long? {
+            val rate = cyclesPerNano ?: return bean?.processCpuTime?.takeIf { it >= 0 }
+            return cycles()?.let { (it / rate).toLong() }
+        }
+
+        /** The process's cycle count, or null where Windows doesn't give it. */
+        private fun cycles(): Long? {
+            val kernel = kernel32 ?: return null
+            val count = LongByReference()
+            return if (kernel.QueryProcessCycleTime(kernel.GetCurrentProcess(), count)) count.value else null
+        }
+
+        /** Spins for a second and counts the cycles to each nanosecond the ticks charge it. */
+        private fun calibrate(): Double? {
+            val bean = bean ?: return null
+            val cpu0 = bean.processCpuTime
+            val cycles0 = cycles() ?: return null
+            val start = System.nanoTime()
+            var spun = 0L
+            while (System.nanoTime() - start < CALIBRATION_NANOS) spun++
+            val cpu = (bean.processCpuTime - cpu0).toDouble()
+            val cycles = (cycles() ?: return null) - cycles0
+            // Each tick charges up to one tick's time wrongly, so a second's spin is read to 2%.
+            return if (spun > 0 && cpu > 0 && cycles > 0) cycles / cpu else null
+        }
+    }
+
+    /** The kernel32 calls that read a Windows process's cycle count. */
+    internal interface Kernel32 : Library {
+        /** A handle to this process, which needs no closing. */
+        fun GetCurrentProcess(): Pointer
+
+        /** Writes the cycles [process]'s threads have run to [cycles]; false where it can't. */
+        fun QueryProcessCycleTime(process: Pointer, cycles: LongByReference): Boolean
+    }
+
     private companion object {
+        /** How long the busy loop runs that Windows' cycle rate is measured against. */
+        const val CALIBRATION_NANOS = 1_000_000_000L
+
         /** The system property, from -P, that turns the run on and names the frames' source. */
         const val QUALIFY = "cameraview.desktop.qualify"
 
