@@ -89,6 +89,12 @@ internal interface CaptureControl {
     /** Stops the session, stops listening to it and lets go of the camera. */
     fun release()
 
+    /**
+     * The camera's settings for the shared controls, on the scale where [mainLensFactor], its
+     * wide lens's zoom factor, is a zoom ratio of 1.
+     */
+    fun settings(mainLensFactor: Double): DeviceSettings
+
     /** Where the session's frames come out for analysis, or null where it gives none. */
     val frameOutput: FrameOutput?
         get() = null

@@ -165,6 +165,14 @@ internal class IosCameraProvider(
         /** What it can do there, to report once it runs. */
         private var capabilities: CameraCapabilities? = null
 
+        /**
+         * The camera's controls, from once the session is configured. Set on the queue, before
+         * the open is reported, and read by the shared session.
+         */
+        @Volatile
+        override var cameraControl: CameraControl? = null
+            private set
+
         /** What it streams to a viewfinder, from once it's configured. Read from any thread. */
         @Volatile
         private var viewfinderFrames: IosCameraPreview? = null
@@ -226,7 +234,10 @@ internal class IosCameraProvider(
                 is Configuration.Done -> {
                     val opened = cameraFormatOf(camera.device, configuration.format)
                     format = opened
-                    capabilities = capabilitiesOf(configuration, camera.mainZoomFactor)
+                    val settings = control.settings(camera.mainZoomFactor)
+                    cameraControl = IosCameraControl(settings)
+                    capabilities =
+                        capabilitiesOf(configuration, camera.mainZoomFactor).withControlsOf(settings)
                     val preview = IosCameraPreview(
                         opened.resolution, camera.info.facing, control::previewLayer, main)
                     viewfinderFrames = preview

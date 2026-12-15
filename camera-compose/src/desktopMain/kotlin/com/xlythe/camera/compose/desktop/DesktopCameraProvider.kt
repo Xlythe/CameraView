@@ -2,6 +2,7 @@ package com.xlythe.camera.compose.desktop
 
 import com.xlythe.camera.compose.CameraCallback
 import com.xlythe.camera.compose.CameraCapabilities
+import com.xlythe.camera.compose.CameraControl
 import com.xlythe.camera.compose.CameraCapture
 import com.xlythe.camera.compose.CameraFailure
 import com.xlythe.camera.compose.CameraFormat
@@ -52,6 +53,11 @@ internal class DesktopCameraProvider(
     private val permissionPollMillis: Long = PERMISSION_POLL_MILLIS,
     /** How long an interrupted camera waits before trying to stream again. */
     private val retryMillis: Long = RETRY_MILLIS,
+    /**
+     * A camera's V4L2 controls through one of its device records, or null where it has none:
+     * the device node on Linux, and nothing on other OSes, whose sources expose no controls.
+     */
+    private val v4l2Controls: (DeviceRecord) -> V4l2Controls? = ::v4l2ControlsOf,
     /** The Pictures and Videos folders, for [com.xlythe.camera.compose.MediaDestination.Library]. */
     override val library: MediaLibrary? = null,
     /**
@@ -187,8 +193,13 @@ internal class DesktopCameraProvider(
         open.sources = camera.sources
         when (val started = stream(open)) {
             null -> if (!open.done) {
+                val controls = open.sources.firstNotNullOfOrNull(v4l2Controls)
+                open.v4l2 = controls
+                open.cameraControl = controls?.let { V4l2CameraControl(it).apply { reset() } }
                 open.reported = true
-                open.callback.onOpened(open, format, capabilities(open.capturing))
+                val capabilities = capabilities(open.capturing)
+                open.callback.onOpened(
+                    open, format, controls?.let(capabilities::withV4l2Controls) ?: capabilities)
             }
             else -> open.fail(started)
         }
@@ -225,8 +236,9 @@ internal class DesktopCameraProvider(
     }
 
     /**
-     * What a desktop camera can do: what [capture] takes, where there's one, and its controls,
-     * which are #618's. A desktop camera has no flash.
+     * What a desktop camera can do: what [capture] takes, where there's one. A desktop camera has
+     * no flash. Controls are a V4L2 camera's own, added where it has them, and not implemented on
+     * other OSes.
      */
     private fun capabilities(capture: DesktopCameraCapture?): CameraCapabilities {
         val captures = if (capture == null) Capability.NotImplemented else Capability.Supported(Unit)
@@ -374,6 +386,13 @@ internal class DesktopCameraProvider(
         /** Why it's stopped, while it is. */
         var interruption: InterruptionReason? = null
 
+        /** The camera's V4L2 controls, from when it opens until it stops. */
+        var v4l2: V4l2Controls? = null
+
+        /** Its controls, from when it opens. Written on [worker], read by the session. */
+        @Volatile
+        override var cameraControl: CameraControl? = null
+
         override val preview: CameraPreview?
             get() = desktopPreview
 
@@ -414,6 +433,8 @@ internal class DesktopCameraProvider(
             stream = null
             events = null
             desktopPreview?.close()
+            (v4l2 as? AutoCloseable)?.close()
+            v4l2 = null
         }
     }
 

@@ -359,10 +359,13 @@ The desktop's `CameraProvider`, in `desktopMain` (#612 to #615), runs on the
   without a dialog, whether it still says yes. Where it doesn't, the status is `REQUESTABLE`,
   since a refusal and a reset look alike from there, and asking again tells them apart.
 - **Capabilities and failures.** Pictures and recordings are `Supported`, and sound where there's a
-  microphone (#616, #617; see below). Zoom and exposure are `NotImplemented` (#618). A camera
-  another app holds is `InUse` as it opens and `Interrupted` while it streams, until it's free
-  again; one that's unplugged is `Disconnected`; a refusal is `PermissionDenied`, as `RESTRICTED`
-  where the settings read granted.
+  microphone (#616, #617; see below). Controls (#618) are a V4L2 camera's own on Linux, through its
+  device node beside the stream: zoom as UVC's ratio of focal lengths, exposure bias, focus and
+  exposure holds and an LED torch, where the camera has them, reset to the defaults as it opens.
+  V4L2 gives these cameras no point of interest, so tap to focus is unsupported. On macOS and
+  Windows, controls are `NotImplemented`. A camera another app holds is `InUse` as it opens and
+  `Interrupted` while it streams, until it's free again; one that's unplugged is `Disconnected`; a
+  refusal is `PermissionDenied`, as `RESTRICTED` where the settings read granted.
 
 
 The sample

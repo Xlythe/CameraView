@@ -205,6 +205,9 @@ private class AvfCaptureControl(
     /** Listens to [session] until [release]. */
     private val observers = observeSession(session, events)
 
+    override fun settings(mainLensFactor: Double): DeviceSettings =
+        AvfDeviceSettings(device, mainLensFactor)
+
     /** The photo output, once configured with the session's taking it. */
     private var photoOutput: AvfPhotoOutput? = null
 

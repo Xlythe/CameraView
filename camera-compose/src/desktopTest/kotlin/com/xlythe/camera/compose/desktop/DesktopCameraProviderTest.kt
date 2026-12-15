@@ -52,9 +52,10 @@ class DesktopCameraProviderTest {
     /** The fake streams. */
     private val streams = FakeStreams()
 
-    /** The provider under test. */
+    /** The provider under test, kept off any real camera's controls. */
     private val provider = DesktopCameraProvider(
-        system, devices, streams, permissionPollMillis = 50, retryMillis = 50)
+        system, devices, streams, permissionPollMillis = 50, retryMillis = 50,
+        v4l2Controls = { null })
 
     @AfterTest
     fun closeTheProvider() {
