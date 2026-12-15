@@ -91,7 +91,7 @@ public final class MotionStream {
 
         /**
          * When it was read, in the given unit, on the clock the camera stamps its frames with:
-         * {@code FrameStream.Frame.getImage().getTimestamp()} of a frame exposed at the same
+         * {@link FrameStream.Frame#getTimestamp()} of a frame exposed at the same
          * moment is the same.
          */
         public long getTimestamp(@NonNull TimeUnit unit) {

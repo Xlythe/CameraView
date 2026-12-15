@@ -12,6 +12,7 @@ and what each platform is to support.
 - [Cameras and sessions](#cameras-and-sessions)
 - [The viewfinder](#the-viewfinder)
 - [Desktop cameras](#desktop-cameras)
+- [The sample](#the-sample)
 - [The Compose API today](#the-compose-api-today)
 - [Media in and out](#media-in-and-out)
 - [Frames for analysis](#frames-for-analysis)
@@ -290,7 +291,8 @@ Each platform's opened camera hands the viewfinder an internal `CameraPreview`: 
 lie (their size, their turn to upright, whether they're mirrored, and the part of them to show)
 and a composable that draws them through the transform the common code works out. The turn is
 camera-view's `getRelativeImageOrientation`, and only a front camera's preview is mirrored, as in
-camera-view; captures (#604) take the same rule, so they show what the preview did. The transform is camera-view's `TransformMath`:
+camera-view; captures (#604) take the same rule, so they show what the preview did. The
+transform is camera-view's `TransformMath`:
 `CameraViewNumbers` in `commonTest` records what camera-view gives for 256 placements, 96 taps
 and 48 turns, the Android host tests hold camera-view to those numbers, and every target holds
 the shared math to them.
@@ -354,6 +356,30 @@ The desktop's `CameraProvider`, in `desktopMain` (#612 to #615), runs on the
   #618). A camera another app holds is `InUse` as it opens and `Interrupted` while it streams,
   until it's free again; one that's unplugged is `Disconnected`; a refusal is `PermissionDenied`,
   as `RESTRICTED` where the settings read granted.
+
+
+The sample
+----------
+`samples/multiplatform` is a camera app on the shared API alone (#629): `shared` holds its one
+screen, which `androidApp`, `desktopApp` and the Xcode project in `iosApp` each run.
+
+- **What it does.** It asks for the camera as it starts, as a camera app does, then opens the back
+  camera, else the front one, else any. The camera fills the screen, with a grid of thirds over
+  the frames to switch on, and a picker for the cameras the system lists, by which way each faces.
+  The session's state shows as icons, with no text: a spinner while the camera opens, and for a
+  camera that's paused, failed, refused or missing, an icon and what the user can do about it,
+  such as asking again, opening the system's settings or trying again.
+- **Android.** `gradle :samples:multiplatform:androidApp:installDebug`.
+- **Desktop.** `gradle :samples:multiplatform:desktopApp:run`, on a machine with the
+  [desktop runtime](#desktop-runtime). `-Pcom.xlythe.camera.gstreamer.root=<folder>` names a
+  GStreamer unpacked outside the places an app looks. `gradle :samples:multiplatform:desktopApp:test`
+  runs it offscreen on the machine's own cameras, and with `-Psample.window=true` in a window too.
+  On a machine with no camera it shows that there's none. On macOS, the app's first request
+  shows the system's camera prompt on the terminal's behalf, which a test can't answer, so the
+  tests run there only with `-Psample.macos=true`.
+- **iOS.** Open `samples/multiplatform/iosApp/iosApp.xcodeproj` in Xcode and run it. Its build
+  runs Gradle for the shared framework: the `GRADLE` environment variable, else a wrapper at the
+  repository's root, else the `gradle` on the path.
 
 
 The Compose API today
@@ -462,13 +488,61 @@ in `commonMain` (#621):
 
 | | Android | iOS | Desktop |
 |---|---|---|---|
-| Frames from | camera-view's frame analysis: Camera2, CameraX, and the old camera API from API 23 | An `AVCaptureVideoDataOutput` that discards late frames | The stream's appsink, beside the viewfinder's copy |
+| Frames from | camera-view's frame analysis: Camera2, CameraX and the old camera API, read through the frame's planes | An `AVCaptureVideoDataOutput` that discards late frames | The stream's appsink, beside the viewfinder's copy |
 | As the camera gives them | YUV | YUV (`420f`) or BGRA, as asked | BGRA |
-| Timestamp | The image's, on the sensor's clock | The presentation time, on the host clock | When the stream took the frame, on `System.nanoTime()` |
+| Timestamp | camera-view's: the sensor's clock on Camera2 and CameraX, and when the frame arrived on the old camera API, on the boot clock | The presentation time, on the host clock | When the stream took the frame, on `System.nanoTime()` |
 | Turn | The display's, as the preview's | The interface orientation's, as the preview's | None |
 
 Exposure and ISO per frame aren't given: the desktop's cameras report none, and camera-view's
 analysis frames carry none.
+
+Pictures and recordings
+-----------------------
+What an app captures with, on `CameraSession`, in `commonMain` (#604):
+
+- **Pictures.** `takePicture(destination, options)` returns the `Media` once it's written.
+  `PictureOptions` are camera-view's: a `FlashMode` (`OFF`, `ON`, `AUTO`) and a `CaptureQuality`
+  (`LOW`, `MEDIUM`, `HIGH`, `MAX`: 480, 720 and 1080 lines, and the largest). Pictures are taken one
+  at a time, in the order asked; a second waits for the first.
+- **Bursts.** `takeBurst(count, destination, options)` is a `Flow` of up to `count` pictures, each
+  written where `destination(index)` says. Collecting it starts the burst, and cancelling the
+  collector ends it early, keeping what it emitted.
+- **Recordings.** `startRecording(destination, options)` returns a `Recording` once the camera
+  records. `RecordingOptions` are sound on or off, a `CaptureQuality`, and camera-view's limits: a
+  longest duration and a largest file. A `Recording` has `state` (`RECORDING`, `PAUSED`, `STOPPING`,
+  `ENDED`), `progress` (the time recorded, not counting pauses, and the file's size), `pause`,
+  `resume`, `stop`, `cancel` and `await`. `stop` and `await` return the same `Media` however often
+  they're called, once `stop`, a limit, the camera closing or an interruption has ended it, all of
+  which keep what was recorded. `cancel` keeps nothing.
+- **What's captured.** What the viewfinder shows: a front camera's capture is mirrored as its
+  preview is, and every capture keeps to the part of the frame the viewfinder shows. There are no
+  options for either.
+- **Where it was taken.** Both options take a `CaptureLocation`, camera-view's location tagging:
+  `Device` by default, where the device is while the app holds a location permission (never asked
+  for), as `setLocationTaggingEnabled(true)`; `None`, as `setLocationTaggingEnabled(false)`; or
+  `Given(GeoLocation)`, a place the app gives, whatever permission it holds. `GeoLocation` holds
+  what Android's `Location` gives a capture's tags: latitude and longitude in WGS 84, and altitude
+  above sea level, accuracy, speed, bearing and the fix's time where they're known. A picture keeps
+  it in its EXIF GPS tags and a video as its ISO 6709 location. A platform with no location service
+  the library reads tags nothing for `Device`.
+- **Capabilities.** `CameraCapabilities` gains `snapshot` (a picture while recording), `pause`,
+  `burst` and `flash`, beside `photo`, `video` and `audio`. A capture checks what it needs first:
+  sound needs `audio`, which is `Unavailable` without the microphone permission; a recording without
+  sound doesn't, and doesn't use the microphone. Automatic flash on a camera without one takes the
+  picture without it.
+- **Failures.** A `CaptureException` carries a `CaptureFailure`: `Unsupported`, `NotImplemented`
+  and `Unavailable(reason)`, as the capability says; `CameraClosed`; `Busy`, as one recording runs
+  at a time and a burst has the camera to itself; `Cancelled`; `WriteFailed`, with the
+  `MediaFailure`; or `SystemError`. A capture that fails or is cancelled leaves nothing at its
+  destination.
+
+Each platform's opened camera hands the session an internal `CameraCapture`, which takes a
+picture or records into a file it's given. The session decides what may run when, checks
+capabilities, writes each file to its destination through `MediaIo`, counts the time recorded on
+its clock, and ends captures as the camera closes or is interrupted. A fake platform in
+`commonTest` holds every platform to that, on the test's clock. The volume-key shutter and the
+actions beside suggestions have no shared API: an app's own key handler or button calls these.
+
 
 Capability matrix
 -----------------
@@ -534,6 +608,6 @@ nothing to replace an Android-only capability with.
 | Photosphere viewing with the gyroscope | Extension | With a gyroscope | #626 | #626 | #626 | #626 |
 | Streaming and remote preview | Extension | `VideoStream` | #628 | #628 | #628 | #628 |
 | `FrameRenderer` and `CameraTextureProvider` | Android only | OpenGL ES | Portable looks (#624) | Portable looks (#624) | Portable looks (#624) | Portable looks (#624) |
-| Hardware keys and the volume-key shutter (`KeyEvent`) | Android only | Yes | #604 | #604 | #604 | #604 |
-| Actions beside suggestions, barcodes and text (`Menu`) | Android only | Yes | #604 | #604 | #604 | #604 |
+| Hardware keys and the volume-key shutter (`KeyEvent`) | Android only | Yes | The app's own key handler calls `takePicture` (#604) | The app's own key handler (#604) | The app's own key handler (#604) | The app's own key handler (#604) |
+| Actions beside suggestions, barcodes and text (`Menu`) | Android only | Yes | The app's own buttons (#604) | The app's own buttons (#604) | The app's own buttons (#604) | The app's own buttons (#604) |
 | `onView` access to the hosted view | Android only | Yes | No | No | No | No |
