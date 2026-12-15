@@ -189,8 +189,14 @@ tasks.named('apiDump') { dependsOn androidApiDump }
 tasks.matching { it.name in ['klibApiMerge', 'klibApiMergeInferred'] }.configureEach {
     doLast {
         File dump = mergedApiFile.get().asFile
-        dump.setText(dump.readLines('UTF-8').findAll { !it.contains('$stableprop') }
-                .collect { it + '\n' }.join(''), 'UTF-8')
+        List<String> kept = []
+        dump.readLines('UTF-8').each { line ->
+            if (line.contains('$stableprop')) return
+            // One blank line stays where the markers stood between two blocks, as BCV writes it.
+            if (line.isBlank() && kept && kept.last().isBlank()) return
+            kept << line
+        }
+        dump.setText(kept.collect { it + '\n' }.join(''), 'UTF-8')
     }
 }
 

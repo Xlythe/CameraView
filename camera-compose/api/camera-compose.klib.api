@@ -901,7 +901,6 @@ final value class com.xlythe.camera.compose/MimeType { // com.xlythe.camera.comp
     }
 }
 
-
 final fun com.xlythe.camera.compose/Viewfinder(com.xlythe.camera.compose/CameraSession, androidx.compose.ui/Modifier?, androidx.compose.ui.layout/ContentScale?, androidx.compose.ui/Alignment?, kotlin/Function3<com.xlythe.camera.compose/ViewfinderScope, androidx.compose.runtime/Composer, kotlin/Int, kotlin/Unit>?, androidx.compose.runtime/Composer?, kotlin/Int, kotlin/Int) // com.xlythe.camera.compose/Viewfinder|Viewfinder(com.xlythe.camera.compose.CameraSession;androidx.compose.ui.Modifier?;androidx.compose.ui.layout.ContentScale?;androidx.compose.ui.Alignment?;kotlin.Function3<com.xlythe.camera.compose.ViewfinderScope,androidx.compose.runtime.Composer,kotlin.Int,kotlin.Unit>?;androidx.compose.runtime.Composer?;kotlin.Int;kotlin.Int){}[0]
 final fun com.xlythe.camera.compose/rememberCameraSession(androidx.compose.runtime/Composer?, kotlin/Int): com.xlythe.camera.compose/CameraSession // com.xlythe.camera.compose/rememberCameraSession|rememberCameraSession(androidx.compose.runtime.Composer?;kotlin.Int){}[0]
 final suspend fun (com.xlythe.camera.compose/CameraSession).com.xlythe.camera.compose/analyzeFrames(com.xlythe.camera.compose/FrameOptions = ..., kotlin/Function1<com.xlythe.camera.compose/CameraFrame, kotlin/Unit>): kotlin/Nothing // com.xlythe.camera.compose/analyzeFrames|analyzeFrames@com.xlythe.camera.compose.CameraSession(com.xlythe.camera.compose.FrameOptions;kotlin.Function1<com.xlythe.camera.compose.CameraFrame,kotlin.Unit>){}[0]
