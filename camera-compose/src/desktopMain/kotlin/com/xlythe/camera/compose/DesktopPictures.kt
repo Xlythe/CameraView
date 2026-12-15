@@ -32,6 +32,10 @@ internal actual fun rememberPlatformPictures(): PicturePlatform = remember {
  * PNG, WebP, GIF and BMP and encode JPEG and PNG, and [PictureRenderer] draws the edit, as the
  * preview does. [ExifBlock] carries the EXIF across, as Skia's encoders write none. HEIF and RAW
  * pictures aren't read: no codec the desktop is sure to have reads them.
+ *
+ * A JPEG keeps its XMP, its HDR gain map and its motion photo's clip as [PictureExtras] reads them
+ * and [EditedExtras] says an edit changes them: the gain map is decoded, moved with the picture and
+ * encoded again with its own metadata. A PNG keeps neither, as it has no place for them.
  */
 internal class DesktopPictures(
     /** Reads media as files, and writes the edited pictures. */
@@ -85,13 +89,16 @@ internal class DesktopPictures(
         if (mimeType !in DECODED) throw MediaException(MediaFailure.NotImplemented)
         val source = withContext(Dispatchers.IO) { read(path) }
         val exif = ExifBlock.tiffIn(source)?.let { ExifBlock.read(it) }
+        val extras = PictureExtras.read(source)
 
         // Turns and flips of a picture written in its own format change its orientation alone,
-        // so the picture keeps every pixel as it was.
+        // so the picture keeps every pixel as it was, and its gain map with it.
         if (edits.changesOnlyOrientation && format == mimeType && (ExifBlock.isJpeg(source) || ExifBlock.isPng(source))) {
             val turned = EditGeometry.combine(orientation, edits)
             val bytes = withContext(Dispatchers.Default) {
-                ExifBlock.withExif(source, (exif ?: ExifBlock.empty()).reoriented(turned))
+                val reoriented = ExifBlock.withExif(source, (exif ?: ExifBlock.empty()).reoriented(turned))
+                // The clip turns with the picture or goes, so the XMP has to say which.
+                if (extras.clip == null) reoriented else PictureExtras.withClip(reoriented, extras.xmp, EditedExtras.keptClip(extras.clip, edits))
             }
             return io.write(destination, format, turned, totalBytes = bytes.size.toLong()) { writer ->
                 writer.write(bytes, 0, bytes.size)
@@ -101,8 +108,81 @@ internal class DesktopPictures(
         return withContext(Dispatchers.Default) {
             exportByRendering(path, mimeType, orientation, edits, destination, format, quality, memoryBudget()) { edited ->
                 val encoded = encode(edited, format, quality)
-                if (exif == null) encoded else ExifBlock.withExif(encoded, editedExif(exif, edited))
+                val primary = if (exif == null) encoded else ExifBlock.withExif(encoded, editedExif(exif, edited))
+                if (format == MimeType.JPEG) withExtras(primary, extras, source, mimeType, orientation, edits, edited, quality) else primary
             }
+        }
+    }
+
+    /**
+     * [primary], the edited picture as a JPEG, with the XMP, gain map and clip of [extras], the
+     * original's, as the edit leaves them.
+     */
+    private fun withExtras(
+        primary: ByteArray,
+        extras: PictureExtras,
+        source: ByteArray,
+        mimeType: MimeType,
+        orientation: MediaOrientation,
+        edits: PictureEdits,
+        edited: ImageBitmap,
+        quality: Int,
+    ): ByteArray {
+        if (extras.xmp == null && extras.gainMap == null && extras.clip == null) return primary
+        val stored = codecOf(source, mimeType).use { IntSize(it.width, it.height) }
+        val output = IntSize(edited.width, edited.height)
+        val geometry = EditGeometry(stored.width, stored.height, orientation, edits)
+        val xmp = extras.xmp?.let { EditedExtras.editedXmp(it, edits, geometry.uprightWidth, geometry.uprightHeight, output.width, output.height) }
+        val gainMap = extras.gainMap?.let { part ->
+            try {
+                movedGainMap(part, stored, orientation, edits, output, quality) to part
+            } catch (e: IllegalArgumentException) {
+                // A gain map Skia can't read is left behind; the picture is still whole.
+                null
+            }
+        }
+        return PictureExtras.writeJpeg(primary, xmp, gainMap, EditedExtras.keptClip(extras.clip, edits))
+    }
+
+    /**
+     * The gain map of [part] moved as the picture of [stored] pixels is by [edits] into [output]
+     * pixels, encoded as a JPEG with as many channels as it had.
+     */
+    private fun movedGainMap(
+        part: PictureExtras.GainMapPart,
+        stored: IntSize,
+        orientation: MediaOrientation,
+        edits: PictureEdits,
+        output: IntSize,
+        quality: Int,
+    ): ByteArray {
+        val (decoded, grey) = Codec.makeFromData(Data.makeFromBytes(part.jpeg)).use { codec ->
+            val bitmap = Bitmap()
+            // No colour space, so its values are read as they are: they're gains, not colours.
+            require(bitmap.allocPixels(ImageInfo(codec.width, codec.height, ColorType.N32, ColorAlphaType.PREMUL, null))) { "No memory for the gain map" }
+            codec.readPixels(bitmap)
+            bitmap.setImmutable()
+            bitmap to (codec.colorType == ColorType.GRAY_8)
+        }
+        val moved = try {
+            PictureRenderer.renderGainMap(decoded.asComposeImageBitmap(), stored, orientation, edits, output, part.neutral)
+        } finally {
+            decoded.close()
+        }
+        try {
+            if (!grey) return encode(moved, MimeType.JPEG, quality)
+            val skia = moved.asSkiaBitmap()
+            val info = ImageInfo(skia.width, skia.height, ColorType.GRAY_8, ColorAlphaType.OPAQUE, null)
+            val pixels = skia.readPixels(info, skia.width, 0, 0) ?: throw IllegalArgumentException("Skia can't read the gain map")
+            return Bitmap().use { single ->
+                require(single.installPixels(info, pixels, skia.width)) { "Skia can't hold the gain map" }
+                Image.makeFromBitmap(single).use { image ->
+                    val data = image.encodeToData(EncodedImageFormat.JPEG, quality) ?: throw IllegalArgumentException("Skia can't encode the gain map")
+                    data.use { it.bytes }
+                }
+            }
+        } finally {
+            release(moved)
         }
     }
 

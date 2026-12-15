@@ -2,6 +2,7 @@ package com.xlythe.camera.compose
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -78,6 +79,61 @@ internal object PictureRenderer {
             Matrix3.scale(size.width / geometry.outputWidth.toDouble(), size.height / geometry.outputHeight.toDouble()),
         )
         return output
+    }
+
+    /**
+     * [gainMap], the gain map of a picture stored as [stored] pixels, moved as [render] moves the
+     * picture into [output] pixels: at the gain map's own scale, cropped, turned, flipped and
+     * straightened as the picture is, and [neutral], the value that leaves brightness alone,
+     * wherever the edited picture shows something the original didn't, so the corners
+     * straightening leaves and what the overlay covers show at standard brightness rather than
+     * lit by the gain map beneath. The colour matrix leaves it alone, as it recolours the
+     * picture but doesn't change how bright its highlights are, as camera-view's editor has it.
+     */
+    fun renderGainMap(
+        gainMap: ImageBitmap,
+        stored: IntSize,
+        orientation: MediaOrientation,
+        edits: PictureEdits,
+        output: IntSize,
+        neutral: IntArray,
+    ): ImageBitmap {
+        val scaleX = gainMap.width / stored.width.toDouble()
+        val scaleY = gainMap.height / stored.height.toDouble()
+        val width = max(1, (output.width * scaleX).roundToInt())
+        val height = max(1, (output.height * scaleY).roundToInt())
+        val moved = ImageBitmap(width, height, ImageBitmapConfig.Argb8888)
+        val canvas = Canvas(moved)
+        val neutralColour = Color(neutral[0], neutral[1], neutral[2])
+        canvas.drawRect(Rect(0f, 0f, width.toFloat(), height.toFloat()), Paint().apply { color = neutralColour; blendMode = BlendMode.Src })
+
+        val geometry = EditGeometry(stored.width, stored.height, orientation, edits)
+        val outputToGain = Matrix3.scale(width / geometry.outputWidth.toDouble(), height / geometry.outputHeight.toDouble())
+        canvas.save()
+        canvas.concat(Matrix3.scale(1 / scaleX, 1 / scaleY).then(geometry.storedToOutput).then(outputToGain).toCompose())
+        // Replaced rather than blended: the gain map holds ratios, not colours over a ground.
+        canvas.drawImage(gainMap, Offset.Zero, Paint().apply { filterQuality = FilterQuality.Low; blendMode = BlendMode.Src })
+        canvas.restore()
+
+        val overlay = edits.overlay ?: return moved
+        // The overlay in the neutral value, as opaque as it is, drawn over the gain map: each
+        // pixel mixed toward neutral by how much the overlay covers it.
+        canvas.save()
+        canvas.concat(geometry.uprightToOutput.then(outputToGain).toCompose())
+        canvas.drawImageRect(
+            overlay,
+            srcOffset = IntOffset.Zero,
+            srcSize = IntSize(overlay.width, overlay.height),
+            dstOffset = IntOffset.Zero,
+            dstSize = IntSize(geometry.uprightWidth, geometry.uprightHeight),
+            paint = Paint().apply {
+                isAntiAlias = true
+                filterQuality = FilterQuality.Low
+                colorFilter = ColorFilter.tint(neutralColour, BlendMode.SrcIn)
+            },
+        )
+        canvas.restore()
+        return moved
     }
 
     /** [image] drawn at [size], smoothly, as a thumbnail is made. */

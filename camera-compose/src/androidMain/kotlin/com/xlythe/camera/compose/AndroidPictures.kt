@@ -121,8 +121,9 @@ internal class AndroidPictures(
                 },
             )
             editor.setQuality(quality)
-            // The picture alone: a motion photo's video is no part of an edited still.
-            editor.setMotionPhotoPolicy(PictureEditor.MOTION_PHOTO_DROP)
+            // A motion photo's clip goes with the picture while it still matches it, as every
+            // platform's export has it: turned with it, but left out of a crop or a flip.
+            editor.setMotionPhotoPolicy(PictureEditor.MOTION_PHOTO_AUTO)
             editor.setOnPictureEditedListener(object : PictureEditor.OnPictureEditedListener {
                 override fun onPictureEdited(file: File) {
                     continuation.resume(Unit)
