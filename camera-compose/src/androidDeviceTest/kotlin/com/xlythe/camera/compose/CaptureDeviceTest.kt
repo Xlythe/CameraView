@@ -157,6 +157,72 @@ class CaptureDeviceTest {
     }
 
     /**
+     * A picture in each photo mode each camera takes: how long it took, its shape against the
+     * viewfinder's, and what its EXIF says of the processing; and that recording waits for the
+     * mode to be off.
+     */
+    @Test
+    fun eachCameraTakesPicturesInItsPhotoModes() {
+        assumeTrue("the camera permission is granted", granted(Manifest.permission.CAMERA))
+        withViewfinder { scenario, session ->
+            val cameras = session.cameras.value.filter { it.facing != CameraFacing.EXTERNAL }
+            var taken = 0
+            for (camera in cameras) {
+                val (open, view) = open(scenario, camera.id)
+                val viewShape = onMain { view.width.toFloat() / view.height }
+                val modes = listOf(PhotoMode.NIGHT, PhotoMode.HDR, PhotoMode.AUTO, PhotoMode.FACE_RETOUCH)
+                    .filter { open.capabilities.photoModes[it] is Capability.Supported }
+                report("photoModes", "facing" to camera.facing, "modes" to open.capabilities.photoModes)
+                for (mode in modes) {
+                    runBlocking { session.setPhotoMode(mode) }
+                    val inMode = assertIs<CameraSessionState.Open>(session.state.value).capabilities
+                    assertEquals(Capability.Unavailable(UnavailableReason.Combination), inMode.video)
+                    assertEquals(mode, onMain { view.photoMode }.let { modeOf(it) })
+                    Thread.sleep(SETTLE_MILLIS)
+                    val file = File(folder, "${camera.id.value}-$mode.jpg")
+
+                    val started = SystemClock.elapsedRealtimeNanos()
+                    val media = runBlocking {
+                        session.takePicture(MediaDestination.File(file.path), PictureOptions(FlashMode.OFF))
+                    }
+                    val millis = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000
+
+                    val (width, height) = bounds(file)
+                    val upright = upright(file, media.orientation)
+                    val shape = upright.width.toFloat() / upright.height
+                    val exif = android.media.ExifInterface(file.path)
+                    report(
+                        "photoMode",
+                        "facing" to camera.facing,
+                        "mode" to mode,
+                        "shutterToMediaMs" to millis,
+                        "bytes" to file.length(),
+                        "stored" to "${width}x$height",
+                        "shape" to "%.3f".format(shape),
+                        "viewShape" to "%.3f".format(viewShape),
+                        "customRendered" to exif.getAttribute(android.media.ExifInterface.TAG_CUSTOM_RENDERED),
+                        "sceneCaptureType" to exif.getAttribute(android.media.ExifInterface.TAG_SCENE_CAPTURE_TYPE),
+                    )
+                    assertTrue(file.length() > 0 && width > 0 && height > 0, "a picture was written")
+                    assertTrue(abs(shape - viewShape) < 0.02f, "the viewfinder's shape: $shape, $viewShape")
+                    file.delete()
+                    upright.recycle()
+                    taken++
+                }
+                runBlocking { session.setPhotoMode(null) }
+                val after = assertIs<CameraSessionState.Open>(session.state.value).capabilities
+                assertEquals(Capability.Supported(Unit), after.video)
+                assertEquals(CameraView.PhotoMode.NONE, onMain { view.photoMode })
+            }
+            assertTrue(taken > 0, "some camera takes a photo mode")
+        }
+    }
+
+    /** The shared mode for camera-view's number, or null for none. */
+    private fun modeOf(cameraView: Int): PhotoMode? =
+        PhotoMode.entries.firstOrNull { it.toCameraView() == cameraView }
+
+    /**
      * Five seconds with sound: how long it took to start and stop, and what the file holds, which
      * is about as long as the session counted. camera-view's own CameraView records five seconds
      * too, for comparison.

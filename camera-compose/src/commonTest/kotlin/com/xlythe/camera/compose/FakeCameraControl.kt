@@ -58,6 +58,8 @@ internal class FakeCameraControl : CameraControl {
 
     override suspend fun setLens(lens: CameraLens?) = set("lens ${lens?.zoomRatio}")
 
+    override suspend fun setPhotoMode(mode: PhotoMode?) = set("photo mode $mode")
+
     /** Lets every held setter return. */
     fun release() {
         held.forEach { it.complete(Unit) }

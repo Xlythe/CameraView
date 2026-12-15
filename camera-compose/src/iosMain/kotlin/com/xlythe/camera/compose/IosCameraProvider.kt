@@ -207,6 +207,12 @@ internal class IosCameraProvider(
         override val capture: CameraCapture?
             get() = captures
 
+        /** How the session processes its photo modes' pictures. */
+        private val processing = IosPictureProcessing()
+
+        override val pictureProcessing: PictureProcessing?
+            get() = if (captures != null) processing else null
+
         /** Configures and starts the session for [id] in [requested]. On the queue. */
         fun start(id: CameraId, requested: CameraFormat?) {
             if (givenUp) return

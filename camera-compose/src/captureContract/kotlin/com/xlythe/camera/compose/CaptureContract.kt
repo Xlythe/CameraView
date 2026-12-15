@@ -36,6 +36,14 @@ internal interface CaptureScene {
 
     /** Lets the camera stream for [millis] milliseconds, as a capture records it. */
     suspend fun stream(millis: Long)
+
+    /**
+     * Whether a photo mode may run through the phone maker's own processing, which writes its
+     * own EXIF, as a phone's camera through camera-view may. Everywhere else the library's own
+     * processing runs them, and says so in EXIF.
+     */
+    val makerPhotoModes: Boolean
+        get() = false
 }
 
 /**
@@ -88,6 +96,41 @@ abstract class CaptureContract {
         val paths = pictures.map { assertIs<MediaSource.File>(it.source).path }
         assertEquals(3, paths.toSet().size, "three files: $paths")
         paths.forEach { path -> assertEquals(0xD9, read(path).last().toInt() and 0xFF, path) }
+    }
+
+    /**
+     * Each photo mode that merges a burst takes one picture, of an ordinary picture's size, which
+     * says in EXIF that it was processed, and night's that it's a night scene; while a mode is on,
+     * the camera records nothing.
+     */
+    @Test
+    fun eachMergingPhotoModeTakesOneProcessedPicture() = withCamera {
+        val modes = listOf(PhotoMode.NIGHT, PhotoMode.HDR, PhotoMode.AUTO)
+            .filter { capabilities.photoModes[it] is Capability.Supported }
+        if (modes.isEmpty()) return@withCamera
+        val ordinary = file("ordinary.jpg")
+        session.takePicture(MediaDestination.File(ordinary), NO_FLASH)
+        val size = assertNotNull(jpegSizeOf(read(ordinary)), "the size of $ordinary")
+        for (mode in modes) {
+            session.setPhotoMode(mode)
+            val now = assertIs<CameraSessionState.Open>(session.state.value).capabilities
+            assertEquals(Capability.Unavailable(UnavailableReason.Combination), now.video)
+            val path = file("mode-$mode.jpg")
+            val media = session.takePicture(MediaDestination.File(path), NO_FLASH)
+            assertEquals(MimeType.JPEG, media.mimeType)
+            val bytes = read(path)
+            assertEquals(0xD9, bytes.last().toInt() and 0xFF, "a whole JPEG in $mode")
+            assertEquals(size, jpegSizeOf(bytes), "$mode's picture is an ordinary picture's size")
+            if (!makerPhotoModes) {
+                assertEquals(CUSTOM_PROCESS, exifShortOf(bytes, CUSTOM_RENDERED), "$mode says it's processed")
+                if (mode == PhotoMode.NIGHT) {
+                    assertEquals(SCENE_NIGHT, exifShortOf(bytes, SCENE_CAPTURE_TYPE), "a night scene")
+                }
+            }
+        }
+        session.setPhotoMode(null)
+        val after = assertIs<CameraSessionState.Open>(session.state.value).capabilities
+        assertEquals(capabilities.video, after.video)
     }
 
     /** A recording is a whole movie file of the platform's video type once it's stopped. */
@@ -277,6 +320,39 @@ abstract class CaptureContract {
             return latitude to longitude
         }
 
+        /**
+         * The value of the SHORT field [tag] in [jpeg]'s EXIF IFD, or null where it has none.
+         */
+        fun exifShortOf(jpeg: ByteArray, tag: Int): Int? {
+            val tiff = exifOf(jpeg) ?: return null
+            val little = tiff[0] == 'I'.code.toByte()
+            fun u8(at: Int) = tiff[at].toInt() and 0xFF
+            fun u16(at: Int) = if (little) u8(at) or (u8(at + 1) shl 8) else (u8(at) shl 8) or u8(at + 1)
+            fun u32(at: Int): Int = if (little) u16(at) or (u16(at + 2) shl 16) else (u16(at) shl 16) or u16(at + 2)
+            fun entry(ifd: Int, wanted: Int): Int? =
+                (0 until u16(ifd)).map { ifd + 2 + it * 12 }.firstOrNull { u16(it) == wanted }
+            val pointer = entry(u32(4), EXIF_IFD) ?: return null
+            val field = entry(u32(pointer + 8), tag) ?: return null
+            return u16(field + 8)
+        }
+
+        /** The width and height [jpeg]'s frame header gives, or null where it has none. */
+        fun jpegSizeOf(jpeg: ByteArray): Pair<Int, Int>? {
+            var at = 2
+            while (at + 9 <= jpeg.size && jpeg[at] == 0xFF.toByte()) {
+                val marker = jpeg[at + 1].toInt() and 0xFF
+                val length = ((jpeg[at + 2].toInt() and 0xFF) shl 8) or (jpeg[at + 3].toInt() and 0xFF)
+                // Every start of frame but the define-huffman, arithmetic-coding and restart ones.
+                if (marker in 0xC0..0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC) {
+                    val height = ((jpeg[at + 5].toInt() and 0xFF) shl 8) or (jpeg[at + 6].toInt() and 0xFF)
+                    val width = ((jpeg[at + 7].toInt() and 0xFF) shl 8) or (jpeg[at + 8].toInt() and 0xFF)
+                    return width to height
+                }
+                at += 2 + length
+            }
+            return null
+        }
+
         /** The TIFF structure of [jpeg]'s EXIF, or null where it has none. */
         fun exifOf(jpeg: ByteArray): ByteArray? {
             var at = 2
@@ -308,6 +384,21 @@ abstract class CaptureContract {
 
         /** EXIF's GPSInfo tag, in IFD0: where the GPS IFD is. */
         const val GPS_IFD = 0x8825
+
+        /** IFD0's pointer to the EXIF IFD. */
+        const val EXIF_IFD = 0x8769
+
+        /** EXIF's field for a picture processed after it was taken. */
+        const val CUSTOM_RENDERED = 0xA401
+
+        /** EXIF's field for the kind of scene a picture was taken as. */
+        const val SCENE_CAPTURE_TYPE = 0xA406
+
+        /** [CUSTOM_RENDERED]'s value for a processed picture. */
+        const val CUSTOM_PROCESS = 1
+
+        /** [SCENE_CAPTURE_TYPE]'s value for a night scene. */
+        const val SCENE_NIGHT = 3
 
         /** JPEG's APP1 marker, which EXIF uses. */
         const val APP1 = 0xE1

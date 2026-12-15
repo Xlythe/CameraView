@@ -612,6 +612,17 @@ as Android's recorder writes it, in a video; the desktop reads no location servi
 `CaptureLocation.Device` tags nothing. `Library` is the Pictures and Videos folders. No desktop
 camera API drives a flash, so `flash` is `Unsupported`.
 
+`CameraSession.setPhotoMode` takes pictures in a `PhotoMode`: night, HDR, auto, face retouch or
+background blur, each listed in `CameraCapabilities.photoModes`. Android runs camera-view's modes,
+the phone maker's processing where the camera has it and camera-view's own where it hasn't. iOS
+and the desktop run a port of camera-view's own processing in common code, so a mode's pictures
+come out alike: night, HDR and auto take a short burst through the camera's own burst, line its
+frames up, average them and tone-map the result, and the picture keeps the reference frame's
+metadata with EXIF's custom rendered and scene capture type fields set. Face retouch and background
+blur there wait for the platform's face and person readers (#624). While a mode is on the camera
+takes pictures and nothing else, on every platform: recordings, bursts, the flash and the torch are
+unavailable for the combination, and frame analysis is handed no frames until the mode is off.
+
 `CaptureContract`, in `src/captureContract`, holds all three to the same checks through the real
 session, a place read back from each picture and video among them: Android on a device's camera
 through each of camera-view's three backends (`CaptureContractDeviceTest`, `-e backend`) and on
@@ -663,7 +674,7 @@ nothing to replace an Android-only capability with.
 | Manual ISO, shutter, white balance and focus distance | Extension | Per camera | #618 | #618 | #618 | #618 |
 | HEIF and Ultra HDR pictures | Extension | Per device | #619 | #619 | #619 | #619 |
 | RAW pictures | Extension | Per camera | #619 | No | No | No |
-| Photo modes and the deprecated extensions | Extension | Per camera | #619 | #619 | #619 | #619 |
+| Photo modes and the deprecated extensions | Extension | Per camera | Night, HDR and auto, the library's own processing (#619) | Night, HDR and auto, the library's own processing (#619) | Night, HDR and auto, the library's own processing (#619) | Night, HDR and auto, the library's own processing (#619) |
 | Exposure brackets | Extension | Per camera | #619 | #619 | #619 | #619 |
 | Panorama and photosphere capture | Extension | With rotation sensors | #619 | #619 | #619 | #619 |
 | Motion photos | Extension | Per device | #619 | #619 | #619 | #619 |

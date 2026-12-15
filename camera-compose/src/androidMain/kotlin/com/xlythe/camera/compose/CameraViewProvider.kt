@@ -184,6 +184,7 @@ internal class CameraViewProvider(
         view.isTorchEnabled = false
         view.isFocusLocked = false
         view.isExposureLocked = false
+        view.setPhotoMode(CameraView.PhotoMode.NONE)
     }
 
     /** Opens the view for [open], or answers why it can't. */
@@ -350,6 +351,9 @@ internal class CameraViewProvider(
             exposureLock = supportedIf(view.isExposureLockSupported),
             torch = supportedIf(view.hasFlash()),
             lensSelection = supportedIf(view.lenses.size > 1),
+            photoModes = PhotoMode.entries.associateWith {
+                supportedIf(view.isPhotoModeSupported(it.toCameraView()))
+            },
         )
     }
 

@@ -19,6 +19,7 @@ import com.xlythe.camera.compose.media.CaptureGeometry
 import com.xlythe.camera.compose.media.CaptureUnsupportedException
 import com.xlythe.camera.compose.media.CropRect
 import com.xlythe.camera.compose.media.EncoderCatalog
+import com.xlythe.camera.compose.media.ExifMetadata
 import com.xlythe.camera.compose.media.FrameHub
 import com.xlythe.camera.compose.media.MediaRuntime
 import com.xlythe.camera.compose.media.Recording
@@ -70,6 +71,18 @@ internal class DesktopCameraCapture(
     private val recorder = VideoRecorder(runtime, hub, io, catalog)
 
     /**
+     * The EXIF of the pictures written lately, by their paths, for a photo mode's processing to
+     * carry over. Only the last few are kept, which is a mode's burst. Guarded by itself.
+     */
+    private val written = object : LinkedHashMap<String, ExifMetadata>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ExifMetadata>) =
+            size > KEPT_EXIF
+    }
+
+    /** Reads and writes the pictures the session processes for a photo mode. */
+    val processing = DesktopPictureProcessing { path -> synchronized(written) { written[path] } }
+
+    /**
      * Where recordings run. They outlive the call that starts them and end themselves, closing
      * included, so nothing cancels it.
      */
@@ -87,7 +100,11 @@ internal class DesktopCameraCapture(
     override val videoType: MimeType = MimeType.MP4
 
     override suspend fun takePicture(path: String, options: PictureOptions): MediaOrientation =
-        captureFailures { stills.captureTo(path, stillRequest(options)).still.orientation }
+        captureFailures {
+            val still = stills.captureTo(path, stillRequest(options)).still
+            remember(path, still.exif)
+            still.orientation
+        }
 
     override fun takeBurst(
         directory: String,
@@ -99,6 +116,7 @@ internal class DesktopCameraCapture(
             .map { taken ->
                 val path = File(directory, "burst-${index++}.jpg").path
                 writeNew(path, taken.still.bytes)
+                remember(path, taken.still.exif)
                 BurstPicture(path, taken.still.orientation)
             }
             .catch { throw shared(it) }
@@ -136,6 +154,11 @@ internal class DesktopCameraCapture(
         synchronized(this) { active }?.stop()
         hub.clear()
         encoder.close()
+    }
+
+    /** Keeps the EXIF written into the picture at [path]. */
+    private fun remember(path: String, exif: ExifMetadata) {
+        synchronized(written) { written[path] = exif }
     }
 
     /** A picture's request: the preview's shape, upright as it shows it, as [options] ask. */
@@ -230,6 +253,9 @@ internal class DesktopCameraCapture(
             if (x0 == 0 && y0 == 0 && x1 == width && y1 == height) return null
             return CropRect(x0, y0, x1 - x0, y1 - y0)
         }
+
+        /** How many pictures' EXIF is kept: a photo mode's longest burst, and some. */
+        private const val KEPT_EXIF = 16
 
         /** How far inside a pixel's edge a crop's edge may fall and still be on it, in pixels. */
         private const val EDGE = 1e-3

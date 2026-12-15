@@ -173,6 +173,11 @@ internal class MediaIo(
         runCatching { fileSystem.deleteRecursively(path.toPath(), mustExist = false) }
     }
 
+    /** Copies the file at [from] into a new file at [to]. */
+    suspend fun copyFile(from: String, to: String): Unit = mappingErrors {
+        withContext(io) { fileSystem.copy(from.toPath(), to.toPath()) }
+    }
+
     /** Deletes the file at [path], if it's there, as cleanup does. */
     fun deleteFile(path: String) {
         delete(path.toPath())

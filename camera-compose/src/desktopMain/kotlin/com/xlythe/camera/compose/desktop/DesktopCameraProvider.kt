@@ -17,6 +17,8 @@ import com.xlythe.camera.compose.OpenedCamera
 import com.xlythe.camera.compose.PendingOpen
 import com.xlythe.camera.compose.Permission
 import com.xlythe.camera.compose.PermissionStatus
+import com.xlythe.camera.compose.PictureProcessing
+import com.xlythe.camera.compose.processedPhotoModes
 import com.xlythe.camera.compose.mirrorsPreview
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -256,6 +258,7 @@ internal class DesktopCameraProvider(
             flash = if (capture == null) Capability.NotImplemented else Capability.Unsupported,
             zoomRatio = Capability.NotImplemented,
             exposureCompensation = Capability.NotImplemented,
+            photoModes = processedPhotoModes(captures, captures),
         )
     }
 
@@ -404,6 +407,9 @@ internal class DesktopCameraProvider(
 
         override val capture: CameraCapture?
             get() = capturing
+
+        override val pictureProcessing: PictureProcessing?
+            get() = capturing?.processing
 
         override val frames: FrameSource?
             get() = desktopPreview?.analysis

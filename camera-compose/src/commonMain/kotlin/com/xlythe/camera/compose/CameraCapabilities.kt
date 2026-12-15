@@ -43,7 +43,18 @@ public data class CameraCapabilities internal constructor(
     public val torch: Capability<Unit> = Capability.NotImplemented,
     /** Holding to one of the camera's [CameraInfo.lenses], as [CameraSession.setLens] does. */
     public val lensSelection: Capability<Unit> = Capability.NotImplemented,
+    /**
+     * Taking pictures in each [PhotoMode], as [CameraSession.setPhotoMode] turns one on. Every
+     * mode is listed. While a mode is on, the camera takes pictures and nothing else, so
+     * [video], [snapshot], [pause], [burst], [flash] and [torch] are
+     * [Capability.Unavailable] for [UnavailableReason.Combination].
+     */
+    public val photoModes: Map<PhotoMode, Capability<Unit>> = NO_PHOTO_MODES,
 )
+
+/** Every photo mode, none of them implemented. */
+internal val NO_PHOTO_MODES: Map<PhotoMode, Capability<Unit>> =
+    PhotoMode.entries.associateWith { Capability.NotImplemented }
 
 /**
  * Whether a camera can do something now, and if it can't, why not. Unsupported means the device
@@ -131,4 +142,18 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         exposureLock = exposureLock.unavailableFor(reason),
         torch = torch.unavailableFor(reason),
         lensSelection = lensSelection.unavailableFor(reason),
+        photoModes = photoModes.mapValues { it.value.unavailableFor(reason) },
     )
+
+/**
+ * These capabilities while a photo mode is on, which takes pictures and nothing else: video,
+ * snapshot, pause, burst, flash and torch become unavailable for [UnavailableReason.Combination].
+ */
+internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
+    video = video.unavailableFor(UnavailableReason.Combination),
+    snapshot = snapshot.unavailableFor(UnavailableReason.Combination),
+    pause = pause.unavailableFor(UnavailableReason.Combination),
+    burst = burst.unavailableFor(UnavailableReason.Combination),
+    flash = flash.unavailableFor(UnavailableReason.Combination),
+    torch = torch.unavailableFor(UnavailableReason.Combination),
+)
