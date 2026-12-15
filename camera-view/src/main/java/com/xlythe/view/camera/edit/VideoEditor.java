@@ -357,14 +357,23 @@ public class VideoEditor {
 
         boolean replaced = edits.getAudioSource() != null;
         VideoEditTimeline timeline = null;
+        // Where each clip ends, in milliseconds, or unset for its recording's end.
+        long[] endsMs = new long[files.size()];
+        for (int i = 0; i < files.size(); i++) {
+            endsMs[i] = i == 0 ? edits.getEndMs() : clips.get(i - 1).getEndMs();
+        }
         if (edits.getCrossfadeMs() > 0 && files.size() > 1) {
             long[] durationsUs = new long[files.size()];
             for (int i = 0; i < files.size(); i++) {
                 long startMs = i == 0 ? edits.getStartMs() : clips.get(i - 1).getStartMs();
-                long endMs = i == 0 ? edits.getEndMs() : clips.get(i - 1).getEndMs();
-                long endUs = endMs == VideoEdits.UNSET_TIME_MS
-                        ? durations.durationUs(files.get(i)) : endMs * 1000;
+                long endUs = endsMs[i] == VideoEdits.UNSET_TIME_MS
+                        ? durations.durationUs(files.get(i)) : endsMs[i] * 1000;
                 durationsUs[i] = (long) (Math.max(0, endUs - startMs * 1000) / edits.getSpeed());
+                // A clip that runs to its recording's end lasts as long as media3 reads the
+                // recording, which counts sound past the movie's end, such as an AAC encoder's
+                // padding. Its picture would then stay up past where the clips are laid out, so it
+                // ends where the layout says.
+                endsMs[i] = endUs / 1000;
             }
             timeline = VideoEditTimeline.of(durationsUs, edits.getCrossfadeMs() * 1000);
         }
@@ -372,7 +381,7 @@ public class VideoEditor {
         List<EditedMediaItem> items = new ArrayList<>();
         for (int i = 0; i < files.size(); i++) {
             long startMs = i == 0 ? edits.getStartMs() : clips.get(i - 1).getStartMs();
-            long endMs = i == 0 ? edits.getEndMs() : clips.get(i - 1).getEndMs();
+            long endMs = endsMs[i];
             items.add(toVideoItem(files.get(i), startMs, endMs, edits,
                     replaced || edits.isAudioRemoved() ? 0 : primingUs(files.get(i), startMs, edits,
                             durations),
