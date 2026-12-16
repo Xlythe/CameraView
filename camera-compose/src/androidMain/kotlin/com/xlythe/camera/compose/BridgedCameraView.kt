@@ -179,6 +179,7 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
      * Where a capture is tagged as taken now, as camera-view tags its own: the place given, or
      * the device's while location tagging is on and the app may read it, or null.
      */
+    @MainThread
     fun captureLocation(): Location? = getCaptureLocationForLibrary()
 
     /**

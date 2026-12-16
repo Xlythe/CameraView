@@ -2868,7 +2868,7 @@ public class CameraView extends FrameLayout {
      * the camera tags its own captures.</p>
      */
     @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
-    @AnyThread
+    @MainThread
     @Nullable
     protected final Location getCaptureLocationForLibrary() {
         return getCaptureLocation();
