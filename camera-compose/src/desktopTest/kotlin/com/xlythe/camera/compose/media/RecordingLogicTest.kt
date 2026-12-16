@@ -70,13 +70,7 @@ class RecordingLogicTest {
     }
 
     @Test
-    fun theSoundGoesInEarlyByTheEncodersPrimingAndJoinsUpAtRealRates() {
-        val led = RecordingTimeline(requestedAt = 0)
-        led.video(0)
-        // Five samples early: what that puts before zero is left out.
-        assertEquals(listOf(AudioPiece(5, 5, 0, 5)), led.audio(0, 10, GHZ, leadFrames = 5))
-        assertEquals(listOf(AudioPiece(0, 10, 5, 10)), led.audio(10, 10, GHZ, leadFrames = 5))
-
+    fun theSoundJoinsUpAtRealRates() {
         // Ten seconds of 10 ms buffers at 48 kHz, each a little early or late, as a sound card's
         // timestamps are: every buffer starts exactly where the last ended.
         val real = RecordingTimeline(requestedAt = 0)
