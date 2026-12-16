@@ -14,6 +14,10 @@ import com.sun.jna.ptr.PointerByReference
 internal interface GstLibrary : Library {
     fun gst_init_check(argc: Pointer?, argv: Pointer?, error: PointerByReference?): Boolean
 
+    fun gst_segtrap_set_enabled(enabled: Boolean)
+
+    fun gst_segtrap_is_enabled(): Boolean
+
     fun gst_version(
         major: IntByReference,
         minor: IntByReference,
