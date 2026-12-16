@@ -286,7 +286,7 @@ internal class IosCameraProvider(
                     val opened = cameraFormatOf(camera.device, configuration.format)
                     format = opened
                     val settings = control.settings(camera.mainZoomFactor)
-                    cameraControl = IosCameraControl(settings)
+                    cameraControl = IosCameraControl(settings).apply { reset() }
                     capabilities = capabilitiesOf(configuration, camera.mainZoomFactor)
                         .withControlsOf(settings)
                         // Drawn by Core Image from the session's frames, which every camera

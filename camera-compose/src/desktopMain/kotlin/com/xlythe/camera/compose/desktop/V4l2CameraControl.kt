@@ -7,6 +7,8 @@ import com.xlythe.camera.compose.CameraLens
 import com.xlythe.camera.compose.Capability
 import com.xlythe.camera.compose.ControlException
 import com.xlythe.camera.compose.ControlFailure
+import com.xlythe.camera.compose.FocusDistances
+import com.xlythe.camera.compose.ManualExposure
 import com.xlythe.camera.compose.SupportedRange
 import kotlin.math.roundToInt
 
@@ -98,6 +100,57 @@ internal class V4l2CameraControl(
     override suspend fun setLens(lens: CameraLens?) =
         throw ControlException(ControlFailure.Unsupported)
 
+    override suspend fun setManualExposure(iso: Float?, exposureTime: Float?): ManualExposure {
+        // No V4L2 camera here takes an ISO, as the capabilities say.
+        if (iso != null) throw ControlException(ControlFailure.Unsupported)
+        if (exposureTime == null) {
+            if (controls.exposesByHand()) {
+                controls.set(V4L2_CID_EXPOSURE_AUTO, controls.automaticExposureMode())
+            }
+            heldFromMode = null
+            return ManualExposure(null, null)
+        }
+        val time = controls.query(V4L2_CID_EXPOSURE_ABSOLUTE)
+            ?: throw ControlException(ControlFailure.Unsupported)
+        val modes = controls.query(V4L2_CID_EXPOSURE_AUTO)?.menu.orEmpty()
+        // Shutter priority leaves the gain to the camera, as the shared API leaves ISO to it.
+        controls.set(
+            V4L2_CID_EXPOSURE_AUTO,
+            if (V4L2_EXPOSURE_SHUTTER_PRIORITY in modes) V4L2_EXPOSURE_SHUTTER_PRIORITY
+            else V4L2_EXPOSURE_MANUAL)
+        controls.set(V4L2_CID_EXPOSURE_ABSOLUTE, time.fit(exposureTime * TENTHS_OF_MILLIS))
+        heldFromMode = null
+        return ManualExposure(null, controls.get(V4L2_CID_EXPOSURE_ABSOLUTE) / TENTHS_OF_MILLIS)
+    }
+
+    override suspend fun setFocusDistance(distance: Float?): Float? {
+        val hasAuto = controls.query(V4L2_CID_FOCUS_AUTO) != null
+        if (distance == null) {
+            if (hasAuto) controls.set(V4L2_CID_FOCUS_AUTO, 1)
+            return null
+        }
+        val focus = controls.query(V4L2_CID_FOCUS_ABSOLUTE)
+            ?: throw ControlException(ControlFailure.Unsupported)
+        if (hasAuto) controls.set(V4L2_CID_FOCUS_AUTO, 0)
+        controls.set(
+            V4L2_CID_FOCUS_ABSOLUTE,
+            focus.fit(focus.minimum + distance * (focus.maximum - focus.minimum)))
+        return focus.share(controls.get(V4L2_CID_FOCUS_ABSOLUTE))
+    }
+
+    override suspend fun setColorTemperature(kelvin: Float?): Float? {
+        val hasAuto = controls.query(V4L2_CID_AUTO_WHITE_BALANCE) != null
+        if (kelvin == null) {
+            if (hasAuto) controls.set(V4L2_CID_AUTO_WHITE_BALANCE, 1)
+            return null
+        }
+        val temperature = controls.query(V4L2_CID_WHITE_BALANCE_TEMPERATURE)
+            ?: throw ControlException(ControlFailure.Unsupported)
+        if (hasAuto) controls.set(V4L2_CID_AUTO_WHITE_BALANCE, 0)
+        controls.set(V4L2_CID_WHITE_BALANCE_TEMPERATURE, temperature.fit(kelvin))
+        return controls.get(V4L2_CID_WHITE_BALANCE_TEMPERATURE).toFloat()
+    }
+
     /**
      * Returns the controls to the defaults a camera opens at: the widest zoom, no exposure bias,
      * nothing held and the torch out. A control the camera refuses to reset is left as it is,
@@ -121,9 +174,13 @@ internal class V4l2CameraControl(
             if (controls.query(V4L2_CID_FOCUS_AUTO) != null) controls.set(V4L2_CID_FOCUS_AUTO, 1)
         }
         resetting {
-            if (controls.holdsExposureByHand() &&
-                controls.get(V4L2_CID_EXPOSURE_AUTO) == V4L2_EXPOSURE_MANUAL) {
+            if (controls.exposesByHand()) {
                 controls.set(V4L2_CID_EXPOSURE_AUTO, controls.automaticExposureMode())
+            }
+        }
+        resetting {
+            if (controls.query(V4L2_CID_AUTO_WHITE_BALANCE) != null) {
+                controls.set(V4L2_CID_AUTO_WHITE_BALANCE, 1)
             }
         }
         heldFromMode = null
@@ -146,7 +203,11 @@ internal class V4l2CameraControl(
     /** Turns automatic exposure off at the exposure time it has reached. */
     private fun holdExposure() {
         val mode = controls.get(V4L2_CID_EXPOSURE_AUTO)
-        if (mode == V4L2_EXPOSURE_MANUAL) return
+        if (mode == V4L2_EXPOSURE_MANUAL) {
+            // Already held, or set by hand with setManualExposure, which releasing keeps.
+            if (heldFromMode == null) heldFromMode = V4L2_EXPOSURE_MANUAL
+            return
+        }
         // A camera reports the time its automatic exposure chose, and puts back the last time
         // set by hand when it switches to manual, so the chosen time is written back.
         val time = controls.get(V4L2_CID_EXPOSURE_ABSOLUTE)
@@ -191,8 +252,69 @@ internal fun CameraCapabilities.withV4l2Controls(controls: V4l2Controls): Camera
             controls.locks(V4L2_LOCK_EXPOSURE) || controls.holdsExposureByHand()),
         torch = supportedIf(controls.torch() != null),
         lensSelection = Capability.Unsupported,
+        // V4L2's ISO is a menu of a sensor driver's own; no UVC camera has one.
+        iso = if (controls.query(V4L2_CID_ISO_SENSITIVITY) != null) Capability.NotImplemented
+        else Capability.Unsupported,
+        exposureTime = controls.exposureTimes(),
+        focusDistance = controls.query(V4L2_CID_FOCUS_ABSOLUTE)
+            ?.takeIf { it.maximum > it.minimum }
+            ?.let {
+                // V4L2 counts focus up toward the closest, in positions of the camera's own.
+                Capability.Supported(
+                    FocusDistances(
+                        SupportedRange(0f..1f, it.step.toFloat() / (it.maximum - it.minimum)),
+                        calibrated = false))
+            } ?: Capability.Unsupported,
+        colorTemperature = controls.query(V4L2_CID_WHITE_BALANCE_TEMPERATURE)
+            ?.takeIf { it.maximum > it.minimum }
+            ?.let {
+                Capability.Supported(
+                    SupportedRange(
+                        it.minimum.toFloat()..it.maximum.toFloat(), it.step.toFloat()))
+            } ?: Capability.Unsupported,
     )
 }
+
+/**
+ * These capabilities on a camera whose exposure, focus and white balance no app may set, as
+ * [isMacCameraWithoutUsb] says of a Mac's own cameras.
+ */
+internal fun CameraCapabilities.withoutManualControls(): CameraCapabilities = copy(
+    iso = Capability.Unsupported,
+    exposureTime = Capability.Unsupported,
+    focusDistance = Capability.Unsupported,
+    colorTemperature = Capability.Unsupported,
+)
+
+/**
+ * The exposure times a camera exposes for as told, in seconds: its absolute exposure, in 100 µs
+ * steps, where it has a mode that keeps to it.
+ */
+private fun V4l2Controls.exposureTimes(): Capability<SupportedRange> {
+    val time = query(V4L2_CID_EXPOSURE_ABSOLUTE)?.takeIf { it.maximum > it.minimum }
+        ?: return Capability.Unsupported
+    val modes = query(V4L2_CID_EXPOSURE_AUTO)?.menu.orEmpty()
+    if (V4L2_EXPOSURE_MANUAL !in modes && V4L2_EXPOSURE_SHUTTER_PRIORITY !in modes) {
+        return Capability.Unsupported
+    }
+    return Capability.Supported(
+        SupportedRange(
+            time.minimum.coerceAtLeast(1) / TENTHS_OF_MILLIS..time.maximum / TENTHS_OF_MILLIS,
+            time.step.coerceAtLeast(1) / TENTHS_OF_MILLIS))
+}
+
+/** Where [value] lies in this control's range, from 0 at its minimum to 1 at its maximum. */
+private fun V4l2Control.share(value: Int): Float =
+    (value - minimum).toFloat() / (maximum - minimum)
+
+/** Whether the camera keeps to an exposure time set by hand now, in manual or shutter priority. */
+private fun V4l2Controls.exposesByHand(): Boolean =
+    query(V4L2_CID_EXPOSURE_AUTO) != null &&
+        get(V4L2_CID_EXPOSURE_AUTO).let {
+            it == V4L2_EXPOSURE_MANUAL || it == V4L2_EXPOSURE_SHUTTER_PRIORITY
+        } && query(V4L2_CID_EXPOSURE_AUTO)?.menu.orEmpty().any {
+            it != V4L2_EXPOSURE_MANUAL && it != V4L2_EXPOSURE_SHUTTER_PRIORITY
+        }
 
 /** Supported where [supported], and otherwise unsupported. */
 private fun supportedIf(supported: Boolean): Capability<Unit> =
@@ -225,7 +347,7 @@ private fun V4l2Controls.holdsExposureByHand(): Boolean {
 private fun V4l2Controls.automaticExposureMode(): Int {
     val modes = query(V4L2_CID_EXPOSURE_AUTO)?.menu.orEmpty()
     return listOf(V4L2_EXPOSURE_AUTO, V4L2_EXPOSURE_APERTURE_PRIORITY).firstOrNull { it in modes }
-        ?: modes.first { it != V4L2_EXPOSURE_MANUAL }
+        ?: modes.first { it != V4L2_EXPOSURE_MANUAL && it != V4L2_EXPOSURE_SHUTTER_PRIORITY }
 }
 
 /** The LED's mode control, where it has a torch mode. */
@@ -234,6 +356,18 @@ private fun V4l2Controls.torch(): V4l2Control? = query(V4L2_CID_FLASH_LED_MODE)
 
 /** Thousandths of an EV, V4L2's unit of exposure bias. */
 private const val MILLI_EV = 1000f
+
+/** 100 µs steps in a second, V4L2's and UVC's unit of exposure time against the shared one. */
+private const val TENTHS_OF_MILLIS = 10_000f
+
+/** The user class's first control ID, in videodev2.h. */
+private const val V4L2_CID_BASE = 0x00980900
+
+/** Whether the camera balances white by itself. */
+internal const val V4L2_CID_AUTO_WHITE_BALANCE = V4L2_CID_BASE + 12
+
+/** The colour temperature white is balanced for, in kelvin, while the camera doesn't itself. */
+internal const val V4L2_CID_WHITE_BALANCE_TEMPERATURE = V4L2_CID_BASE + 26
 
 /** The camera class's first control ID, in videodev2.h. */
 private const val V4L2_CID_CAMERA_CLASS_BASE = 0x009a0900
@@ -244,6 +378,9 @@ internal const val V4L2_CID_EXPOSURE_AUTO = V4L2_CID_CAMERA_CLASS_BASE + 1
 /** The exposure time, in 100 µs units, which the camera keeps to in manual exposure. */
 internal const val V4L2_CID_EXPOSURE_ABSOLUTE = V4L2_CID_CAMERA_CLASS_BASE + 2
 
+/** Where the lens focuses, in positions of the camera's own that count up toward the closest. */
+internal const val V4L2_CID_FOCUS_ABSOLUTE = V4L2_CID_CAMERA_CLASS_BASE + 10
+
 /** Whether the camera focuses by itself. */
 internal const val V4L2_CID_FOCUS_AUTO = V4L2_CID_CAMERA_CLASS_BASE + 12
 
@@ -252,6 +389,9 @@ internal const val V4L2_CID_ZOOM_ABSOLUTE = V4L2_CID_CAMERA_CLASS_BASE + 13
 
 /** The exposure bias, in thousandths of an EV. */
 internal const val V4L2_CID_AUTO_EXPOSURE_BIAS = V4L2_CID_CAMERA_CLASS_BASE + 19
+
+/** A sensor driver's ISO, a menu of its own values. */
+internal const val V4L2_CID_ISO_SENSITIVITY = V4L2_CID_CAMERA_CLASS_BASE + 23
 
 /** Which of exposure, white balance and focus the camera holds, a bitmask. */
 internal const val V4L2_CID_3A_LOCK = V4L2_CID_CAMERA_CLASS_BASE + 27
@@ -264,6 +404,9 @@ internal const val V4L2_EXPOSURE_AUTO = 0
 
 /** The exposure mode in which both are set by hand. */
 internal const val V4L2_EXPOSURE_MANUAL = 1
+
+/** Shutter priority: the exposure time is the app's, and the camera sets the gain for it. */
+internal const val V4L2_EXPOSURE_SHUTTER_PRIORITY = 2
 
 /** The exposure mode in which the camera chooses the time, the one UVC cameras offer. */
 internal const val V4L2_EXPOSURE_APERTURE_PRIORITY = 3

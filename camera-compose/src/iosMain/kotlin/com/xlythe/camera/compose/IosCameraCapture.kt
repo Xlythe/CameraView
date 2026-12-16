@@ -114,22 +114,29 @@ internal class IosCameraCapture(
     /** The recording under way, which closing the camera stops. */
     private var active: IosRecording? = null
 
-    override val pictureType: MimeType = MimeType.JPEG
-
     override val videoType: MimeType = recorder.videoType
 
-    override suspend fun takePicture(path: String, options: PictureOptions): MediaOrientation {
+    /** What the camera's photo pipeline encodes pictures in, as it knows once the session runs. */
+    val codecs: Set<PhotoCodec>
+        get() = stills?.codecs.orEmpty()
+
+    override suspend fun takePicture(
+        path: String,
+        options: PictureOptions,
+        format: PictureFormat,
+    ): MediaOrientation {
         val stills = stills ?: throw CaptureException(CaptureFailure.Unsupported)
-        return captureFailures { stills.takePicture(path, stillRequest(stills, options)) }
+        return captureFailures { stills.takePicture(path, stillRequest(stills, options, format)) }
     }
 
     override fun takeBurst(
         directory: String,
         count: Int,
         options: PictureOptions,
+        format: PictureFormat,
     ): Flow<BurstPicture> {
         val stills = stills ?: throw CaptureException(CaptureFailure.Unsupported)
-        return stills.burst(directory, count, stillRequest(stills, options))
+        return stills.burst(directory, count, stillRequest(stills, options, format))
             .map { BurstPicture(it.path, it.orientation) }
             .catch { throw (it as? IosCaptureException)?.let(::captureException) ?: it }
     }
@@ -192,7 +199,11 @@ internal class IosCameraCapture(
     }
 
     /** A picture's request for [options], on [stills]' camera. */
-    private fun stillRequest(stills: IosStillCapture, options: PictureOptions): StillRequest {
+    private fun stillRequest(
+        stills: IosStillCapture,
+        options: PictureOptions,
+        format: PictureFormat,
+    ): StillRequest {
         val flash = when (options.flash) {
             FlashMode.OFF -> PhotoFlash.OFF
             FlashMode.ON -> PhotoFlash.ON
@@ -200,6 +211,13 @@ internal class IosCameraCapture(
             FlashMode.AUTO -> if (stills.canFlash) PhotoFlash.AUTO else PhotoFlash.OFF
         }
         return StillRequest(
+            codec = when (format) {
+                PictureFormat.HEIF -> PhotoCodec.HEIF
+                PictureFormat.RAW -> PhotoCodec.RAW
+                // Ultra HDR never gets this far: its capability says it's not implemented here.
+                PictureFormat.JPEG, PictureFormat.PNG, PictureFormat.ULTRA_HDR -> PhotoCodec.JPEG
+            },
+            png = format == PictureFormat.PNG,
             flash = flash,
             crop = view().visibleFrame,
             lines = linesOf(options.quality),

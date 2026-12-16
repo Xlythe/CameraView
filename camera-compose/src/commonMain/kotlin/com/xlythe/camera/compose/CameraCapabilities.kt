@@ -60,6 +60,44 @@ public data class CameraCapabilities internal constructor(
      * [CameraSession.setOverlays] asks. Where it's anything but supported, neither shows them.
      */
     public val overlays: Capability<Unit> = Capability.NotImplemented,
+    /**
+     * Writing pictures in each [PictureFormat], as [CameraSession.setPictureFormat] picks one.
+     * Every format is listed. While a look or overlays are set, [PictureFormat.RAW] and
+     * [PictureFormat.ULTRA_HDR] are [Capability.Unavailable] for [UnavailableReason.Combination];
+     * while the format is one of those two, so are [burst] and [snapshot]. While a photo mode is
+     * on, pictures are JPEGs, and every other format is unavailable for the same reason.
+     */
+    public val pictureFormats: Map<PictureFormat, Capability<Unit>> = JPEG_ONLY,
+    /**
+     * The ISO sensitivities the camera exposes at, as [CameraSession.setIso] sets them. A UVC
+     * webcam has no ISO, only a gain on no scale, so it's [Capability.Unsupported] there.
+     */
+    public val iso: Capability<SupportedRange> = Capability.NotImplemented,
+    /**
+     * How long the camera can expose each frame for, in seconds, as
+     * [CameraSession.setExposureTime] sets it.
+     */
+    public val exposureTime: Capability<SupportedRange> = Capability.NotImplemented,
+    /** Where the lens can be told to focus, as [CameraSession.setFocusDistance] sets it. */
+    public val focusDistance: Capability<FocusDistances> = Capability.NotImplemented,
+    /**
+     * The colour temperatures of light, in kelvin, the camera can balance white for, as
+     * [CameraSession.setColorTemperature] sets them.
+     */
+    public val colorTemperature: Capability<SupportedRange> = Capability.NotImplemented,
+)
+
+/** The distances a lens can be told to focus at, from the farthest to the closest. */
+@ConsistentCopyVisibility
+public data class FocusDistances internal constructor(
+    /**
+     * The distances, from 0, the farthest, up to the closest. Where [calibrated], they're in
+     * diopters, one over the distance in metres, so 0 is infinity and 10 is 10 cm; otherwise
+     * they run from 0 to 1 in the lens's own positions, ordered but not in metres.
+     */
+    public val distances: SupportedRange,
+    /** Whether [distances] are in diopters. */
+    public val calibrated: Boolean,
 )
 
 /** Every photo mode, none of them implemented. */
@@ -167,12 +205,17 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         photoModes = photoModes.mapValues { it.value.unavailableFor(reason) },
         look = look.unavailableFor(reason),
         overlays = overlays.unavailableFor(reason),
+        pictureFormats = pictureFormats.mapValues { it.value.unavailableFor(reason) },
+        iso = iso.unavailableFor(reason),
+        exposureTime = exposureTime.unavailableFor(reason),
+        focusDistance = focusDistance.unavailableFor(reason),
+        colorTemperature = colorTemperature.unavailableFor(reason),
     )
 
 /**
- * These capabilities while a photo mode is on, which takes pictures and nothing else: video,
- * snapshot, pause, burst, flash, torch, the look and the overlays become unavailable for
- * [UnavailableReason.Combination].
+ * These capabilities while a photo mode is on, which takes JPEGs and nothing else: video,
+ * snapshot, pause, burst, flash, torch, the look, the overlays and every picture format but JPEG
+ * become unavailable for [UnavailableReason.Combination].
  */
 internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     video = video.unavailableFor(UnavailableReason.Combination),
@@ -183,6 +226,13 @@ internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     torch = torch.unavailableFor(UnavailableReason.Combination),
     look = look.unavailableFor(UnavailableReason.Combination),
     overlays = overlays.unavailableFor(UnavailableReason.Combination),
+    pictureFormats = pictureFormats.mapValues { (format, capability) ->
+        if (format == PictureFormat.JPEG) {
+            capability
+        } else {
+            capability.unavailableFor(UnavailableReason.Combination)
+        }
+    },
 )
 
 /**

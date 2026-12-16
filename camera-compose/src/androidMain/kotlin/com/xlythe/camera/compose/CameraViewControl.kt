@@ -2,11 +2,13 @@ package com.xlythe.camera.compose
 
 import androidx.compose.ui.geometry.Offset
 import com.xlythe.view.camera.CameraView
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * The controls of a camera camera-view has open, set through its [CameraView][view]'s own
@@ -66,6 +68,36 @@ internal class CameraViewControl(
         capabilitiesMayHaveChanged()
     }
 
+    override suspend fun setManualExposure(iso: Float?, exposureTime: Float?) = onCamera {
+        // camera-view works out the one left automatic itself, as the shared API says.
+        view.iso = iso?.roundToInt() ?: CameraView.ISO_AUTO
+        view.setExposureTime(
+            exposureTime?.let { (it * NANOS_PER_SECOND).roundToLong() }
+                ?: CameraView.EXPOSURE_TIME_AUTO,
+            TimeUnit.NANOSECONDS)
+        ManualExposure(
+            view.iso.takeIf { it != CameraView.ISO_AUTO }?.toFloat(),
+            view.getExposureTime(TimeUnit.NANOSECONDS)
+                .takeIf { it != CameraView.EXPOSURE_TIME_AUTO }
+                ?.let { it / NANOS_PER_SECOND })
+    }
+
+    override suspend fun setFocusDistance(distance: Float?) = onCamera {
+        view.focusDistance = when {
+            distance == null -> CameraView.FOCUS_DISTANCE_AUTO
+            // An uncalibrated lens's positions are shared from 0 to 1, and camera-view's run
+            // from 0 to its closest.
+            view.isFocusDistanceCalibrated -> distance
+            else -> distance * view.minimumFocusDistance
+        }
+        distance
+    }
+
+    override suspend fun setColorTemperature(kelvin: Float?) = onCamera {
+        view.colorTemperature = kelvin?.roundToInt() ?: CameraView.COLOR_TEMPERATURE_AUTO
+        view.colorTemperature.takeIf { it != CameraView.COLOR_TEMPERATURE_AUTO }?.toFloat()
+    }
+
     override suspend fun setPhotoMode(mode: PhotoMode?) = onCamera {
         val wanted = mode?.toCameraView() ?: CameraView.PhotoMode.NONE
         // camera-view refuses a mode while frames are analyzed, which the session stops handing
@@ -87,6 +119,11 @@ internal class CameraViewControl(
     /** Throws [ControlFailure.CameraClosed] where another open has the view, or none does. */
     private fun requireCurrent() {
         if (!isCurrent()) throw ControlException(ControlFailure.CameraClosed)
+    }
+
+    private companion object {
+        /** Nanoseconds in a second, camera-view's unit of exposure time against the shared one. */
+        const val NANOS_PER_SECOND = 1_000_000_000f
     }
 }
 

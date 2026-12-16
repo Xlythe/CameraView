@@ -72,7 +72,7 @@ internal class PhotoModePictures(
         if (count <= 1) return takeOne(path, unlit, mode, processor)
         val folder = io.temporaryFolder()
         try {
-            val frames = capture.takeBurst(folder, count, unlit).toList()
+            val frames = capture.takeBurst(folder, count, unlit, PictureFormat.JPEG).toList()
             if (frames.isEmpty()) throw CaptureException(CaptureFailure.CameraClosed)
             val decoded = frames.map { processing.decode(it.path) }
             val orientation = decoded[0].orientation
@@ -98,8 +98,8 @@ internal class PhotoModePictures(
     ): MediaOrientation {
         val folder = io.temporaryFolder()
         try {
-            val taken = "${folder.trimEnd('/')}/picture.${capture.pictureType.extension}"
-            val orientation = capture.takePicture(taken, options)
+            val taken = "${folder.trimEnd('/')}/picture.${PictureFormat.JPEG.mimeType.extension}"
+            val orientation = capture.takePicture(taken, options, PictureFormat.JPEG)
             val decoded = processing.decode(taken)
             val changed = withContext(work) {
                 processor.process(decoded.picture, mode, decoded.orientation)
