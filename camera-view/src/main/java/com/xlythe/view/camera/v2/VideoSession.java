@@ -14,6 +14,7 @@ import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
+import android.hardware.camera2.params.DynamicRangeProfiles;
 import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.location.Location;
@@ -237,10 +238,12 @@ class VideoSession extends PictureSession {
 
     /**
      * Whether this session's recording can be handed on to another camera's session: it has
-     * started and is not stopping, it is SDR at an ordinary rate, and GL runs to turn the next
-     * camera's frames to its tag. A slow-motion recording runs in a session that has room for
-     * nothing between the camera and the recorder, and the other lens rarely records at that rate
-     * at all.
+     * started and is not stopping, it is at an ordinary rate, it is SDR or drawn in HLG into an
+     * {@link HlgRecorder}, and GL runs to turn the next camera's frames to its tag. A slow-motion
+     * recording runs in a session that has room for nothing between the camera and the recorder,
+     * and the other lens rarely records at that rate at all. An HDR recording the camera writes
+     * straight into MediaRecorder stays: GL's frames would reach that file as BT.601 (see
+     * {@link HlgRecorder}).
      */
     @MainThread
     boolean canHandOn() {
@@ -255,7 +258,7 @@ class VideoSession extends PictureSession {
     private boolean canHandOn(boolean thisCamera) {
         return !mHandedOn && mHighSpeed == null && mVideoSurface.mIsInitialized
                 && mVideoSurface.isRecording() && !mVideoSurface.mStopped
-                && !mVideoSurface.mHdr && mVideoSurface.mHlgRecorder == null
+                && (!mVideoSurface.mHdr || mVideoSurface.mHlgRecorder != null)
                 && (mPath != RecordingPath.CAMERA || thisCamera || getModule().isGlAvailable());
     }
 
@@ -470,7 +473,18 @@ class VideoSession extends PictureSession {
                 && surface == mVideoSurface.getSurface()) {
             return getPreviewSurfaceProfile();
         }
+        if (Build.VERSION.SDK_INT >= 34 && surface == mRecordingInput && drawsOwnHlg()) {
+            // The renderer converts HLG alone; a camera that streams the preview in another
+            // range, or in none, writes it SDR, which the renderer moves into HLG.
+            return getPreviewSurfaceProfile() == DynamicRangeProfiles.HLG10
+                    ? DynamicRangeProfiles.HLG10 : Camera2Module.STANDARD_PROFILE;
+        }
         return super.getDynamicRangeProfile(surface);
+    }
+
+    /** Whether this session's own renderer draws the recording in HLG into an HlgRecorder. */
+    private boolean drawsOwnHlg() {
+        return mPath == RecordingPath.RECORDING_RENDERER && mVideoSurface.mHlgRecorder != null;
     }
 
     /**
@@ -819,12 +833,14 @@ class VideoSession extends PictureSession {
      * the recording to a renderer for the other camera, and the recorder would then take GL's
      * RGBA frames where it had taken the camera's YUV. Some encoders take the new frames and
      * write none of them: a Galaxy S25 Ultra's kept no video after the switch. Drawn from its
-     * first frame, the recording never changes what the recorder takes. A back HDR recording
-     * stays on the camera, as GL would draw it in 8 bits and it is never handed on. So does
-     * every recording on a device where GL will not run.</p>
+     * first frame, the recording never changes what the recorder takes. So does an HDR one
+     * where its renderer draws HLG ({@link Camera2Module#drawsOwnHdrRecording}), into an
+     * {@link HlgRecorder}, for the same reason. A back HDR recording GL can't draw in HLG stays
+     * on the camera, as GL would draw it in 8 bits and it is never handed on. So does every
+     * recording on a device where GL will not run.</p>
      *
      * @param cropped whether the recording is cut to the view's shape
-     * @param hdr whether the recording is HDR
+     * @param hdr whether the recording is HDR that no renderer of its own draws in HLG
      */
     @NonNull
     @VisibleForTesting
@@ -918,14 +934,27 @@ class VideoSession extends PictureSession {
         }
         Camera2Module module = getModule();
         FrameRenderThread effect = module.getEffect();
-        mPath = recordingPath(effect != null, module.isUsingFrontFacingCamera(),
-                module.isGlAvailable(), mVideoSurface.mTimeLapseSpeed > 1, cropped,
-                mVideoSurface.willRecordHdr());
+        boolean hdr = mVideoSurface.willRecordHdr();
+        boolean hlg = hdr && effect == null && module.drawsOwnHdrRecording();
+        boolean front = module.isUsingFrontFacingCamera();
+        boolean timeLapse = mVideoSurface.mTimeLapseSpeed > 1;
+        mPath = recordingPath(effect != null, front, module.isGlAvailable(), timeLapse, cropped,
+                hdr && !hlg);
+        mVideoSurface.mDrawnInHlg = hdr && (mPath == RecordingPath.EFFECT || hlg);
         switch (mPath) {
             case EFFECT:
                 return effect;
             case RECORDING_RENDERER:
-                FrameRenderThread renderer = startRecordingRenderer();
+                FrameRenderThread renderer = startRecordingRenderer(hlg);
+                if (renderer == null && hlg) {
+                    // GL came up unable to draw HLG after all, so the recording goes as it would
+                    // have where it can't.
+                    mVideoSurface.mDrawnInHlg = false;
+                    mPath = recordingPath(false, front, module.isGlAvailable(), timeLapse,
+                            cropped, true);
+                    renderer = mPath == RecordingPath.RECORDING_RENDERER
+                            ? startRecordingRenderer(false) : null;
+                }
                 if (renderer == null) {
                     mPath = RecordingPath.CAMERA;
                 }
@@ -964,8 +993,8 @@ class VideoSession extends PictureSession {
             mRecordingInput = new Surface(input);
         }
         int orientation = mVideoSurface.mOrientationHint;
-        // An HDR recording through the effect is drawn the camera's HLG as it is.
-        boolean hlg = mPath == RecordingPath.EFFECT && mVideoSurface.mHdr;
+        // An HDR recording into an HlgRecorder is drawn the camera's HLG as it is.
+        boolean hlg = mVideoSurface.mHlgRecorder != null;
         float[] crop = recordingCrop(recorded, cameraSize);
         renderer.addEncoderOutput(mVideoSurface, mVideoSurface.getSurface(), recorded,
                 (surfaceTextureMatrix, into) -> System.arraycopy(GlMath.multiply(
@@ -1012,7 +1041,7 @@ class VideoSession extends PictureSession {
                 // The effect that drew it has gone, so the recording gets a renderer of its own.
                 mRecorderDrawn = false;
                 mPath = RecordingPath.RECORDING_RENDERER;
-                startRecordingRenderer();
+                startRecordingRenderer(mVideoSurface.mHlgRecorder != null);
             }
             renderer = mRecordingRenderer;
             if (renderer == null || renderer.getInputSurfaceTexture() == null) {
@@ -1045,7 +1074,8 @@ class VideoSession extends PictureSession {
             // by now: the switch opens this camera only once that one has closed.
             renderer.addEncoderOutput(mVideoSurface, mVideoSurface.getSurface(),
                     mVideoSurface.getRecordedSize(), transform, cameraRotation, frontFacing,
-                    HdrEglSurface.NONE, mVideoSurface.mTimeLapse);
+                    mVideoSurface.mHlgRecorder != null ? HdrEglSurface.HLG : HdrEglSurface.NONE,
+                    mVideoSurface.mTimeLapse);
             mRecorderDrawn = true;
         }
         // The file holds a stretch from a front camera, mirrored as its preview was, if either
@@ -1085,11 +1115,24 @@ class VideoSession extends PictureSession {
     @MainThread
     @Nullable
     private FrameRenderThread startRecordingRenderer() {
-        FrameRenderThread renderer = getModule().startRecordingRenderer();
+        return startRecordingRenderer(false);
+    }
+
+    /**
+     * {@link #startRecordingRenderer()}, one that draws the camera's HLG stream into an HLG
+     * encoder when {@code hlg}.
+     *
+     * @return the renderer, or null when GL will not run here, or will not draw HLG when asked to
+     */
+    @MainThread
+    @Nullable
+    private FrameRenderThread startRecordingRenderer(boolean hlg) {
+        FrameRenderThread renderer = getModule().startRecordingRenderer(hlg);
         if (renderer == null) {
             return null;
         }
-        if (renderer.getInputSurfaceTexture() == null) {
+        if (renderer.getInputSurfaceTexture() == null
+                || (hlg && (!renderer.isHdrInputReady() || !renderer.canDrawHlgOutput()))) {
             renderer.stop();
             return null;
         }
@@ -1350,6 +1393,13 @@ class VideoSession extends PictureSession {
         private boolean mWrittenByCamera;
 
         /**
+         * Whether a renderer draws this HDR recording in HLG, the effect's or one of its own, so
+         * that an {@link HlgRecorder} writes it rather than MediaRecorder. Set before
+         * {@link #initialize}.
+         */
+        private boolean mDrawnInHlg;
+
+        /**
          * Which frames the renderer drawing this recording keeps, for a time-lapse a renderer
          * draws. Started once the recorder has, since frames before then would be lost.
          */
@@ -1606,7 +1656,7 @@ class VideoSession extends PictureSession {
             mCroppedSize = null;
 
             mHdr = willRecordHdr();
-            if (mHdr && Build.VERSION.SDK_INT >= 34 && mCameraView.getEffect() != null) {
+            if (mHdr && Build.VERSION.SDK_INT >= 34 && mDrawnInHlg) {
                 // Drawn through GL, which MediaRecorder would write as BT.601: see HlgRecorder.
                 initializeHlgRecorder();
                 return;
@@ -1807,6 +1857,9 @@ class VideoSession extends PictureSession {
                     getLocation(), mCameraView.getMaxVideoDuration(),
                     mCameraView.getMaxVideoSize());
             settings.log = mCameraView.recordsLog();
+            // As MediaRecorder is set up: no sound where the app asked for none, or where it is
+            // recorded apart.
+            settings.sound = !mCameraView.recordsOwnSound() && mCameraView.recordsSound();
             HlgRecorder recorder = new HlgRecorder(mFile, settings, new HlgRecorder.Listener() {
                 @Override
                 public void onLimitReached() {
@@ -1820,8 +1873,8 @@ class VideoSession extends PictureSession {
                     finishLimitedRecording();
                 }
             });
-            if (getContext().checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                    != PackageManager.PERMISSION_GRANTED) {
+            if (settings.sound && getContext().checkSelfPermission(
+                    Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                 // MediaRecorder fails to start without it, and so does this.
                 Log.e(TAG, "Recording needs the RECORD_AUDIO permission");
                 return;
