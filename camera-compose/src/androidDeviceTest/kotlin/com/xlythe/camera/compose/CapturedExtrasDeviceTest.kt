@@ -88,13 +88,15 @@ class CapturedExtrasDeviceTest {
     @Test
     fun anUltraHdrPictureKeepsItsGainMap() {
         assumeTrue("the camera permission is granted", granted(Manifest.permission.CAMERA))
-        withBackCamera { session, view ->
-            assumeTrue("the camera writes Ultra HDR", onMain { view.isPictureFormatSupported(CameraView.PictureFormat.ULTRA_HDR) })
-            set { view.setPictureFormat(CameraView.PictureFormat.ULTRA_HDR) }
+        withBackCamera { session, _ ->
+            val formats = assertIs<CameraSessionState.Open>(session.state.value).capabilities.pictureFormats
+            assumeTrue("the camera writes Ultra HDR", formats[PictureFormat.ULTRA_HDR] is Capability.Supported)
+            // The session's format, which each picture sets on camera-view as it's taken.
+            runBlocking { session.setPictureFormat(PictureFormat.ULTRA_HDR) }
             Thread.sleep(SETTLE_MILLIS)
             val file = File(folder, "ultrahdr.jpg")
             val media = runBlocking { session.takePicture(MediaDestination.File(file.path), PictureOptions(FlashMode.OFF)) }
-            set { view.setPictureFormat(CameraView.PictureFormat.JPEG) }
+            runBlocking { session.setPictureFormat(PictureFormat.JPEG) }
             val source = file.readBytes()
             val original = assertNotNull(decode(file.path).gainmap, "Android reads the camera's gain map")
 
