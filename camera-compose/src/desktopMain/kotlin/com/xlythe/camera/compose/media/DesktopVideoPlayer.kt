@@ -60,6 +60,14 @@ internal class DesktopVideoPlayer(
     @Volatile
     private var pendingSeekNanos: Long? = null
 
+    /** The paused seek whose frame hasn't come yet; cleared by the next frame or by [play]. */
+    @Volatile
+    private var landing: Landing? = null
+
+    /** Whether the pipeline is starting over, so that the frame it prerolls on isn't shown. */
+    @Volatile
+    private var restarting = false
+
     /** Whether [close] has run, which every thread stops for. Guarded by [lock] for writes. */
     @Volatile
     private var closed = false
@@ -97,6 +105,7 @@ internal class DesktopVideoPlayer(
 
     override fun play() {
         playing = true
+        landing = null
         withPipeline { gst, pipeline ->
             gst.gst.gst_element_set_state(pipeline.checkOpen(), GstConstants.STATE_PLAYING)
         }
@@ -112,7 +121,7 @@ internal class DesktopVideoPlayer(
     override fun seekTo(position: Duration) {
         val nanos = position.inWholeNanoseconds.coerceAtLeast(0)
         lastPositionNanos = nanos
-        val ran = withPipeline { gst, pipeline -> gst.seek(pipeline, clampToLastFrame(nanos)) }
+        val ran = withPipeline { gst, pipeline -> seek(gst, pipeline, nanos, attempt = 0) }
         if (ran == null) pendingSeekNanos = nanos
     }
 
@@ -196,9 +205,65 @@ internal class DesktopVideoPlayer(
         events(ready)
     }
 
-    /** Hands [sample]'s frame to the draw. */
+    /** Hands [sample]'s frame to the draw, unless it's the one a restart prerolls on. */
     private fun show(sample: MediaSample) {
+        if (restarting) return
+        landing = null
         frames.offer(sample.toImage())
+    }
+
+    /**
+     * Seeks [pipeline] to [nanos], or to the last frame where that's past the end, and, paused,
+     * waits for its frame. [attempt] counts the tries [recoverPausedSeek] made before this one.
+     */
+    private fun seek(gst: MediaRuntime, pipeline: MediaPipeline, nanos: Long, attempt: Int): Boolean {
+        val target = clampToLastFrame(nanos)
+        landing = if (playing) null else Landing(target, attempt, System.nanoTime())
+        return gst.seek(pipeline, target)
+    }
+
+    /**
+     * Recovers a paused seek that GStreamer's VideoToolbox decoder left without its frame (#785).
+     * As that decoder drains at the end of a stream, it can stop its output with the seek's
+     * frames still queued. Where the sink then prerolled on the end of the stream, the pipeline
+     * settles with the old frame up, and seeking again brings the frame. Where the decoder failed
+     * the stream instead, which leaves the pipeline's state failed, seeking again can bring the
+     * wrong frame, so the pipeline starts over from READY, with a new decoder, and then seeks.
+     * [failed] says the decoder's error was read off the bus. A seek gets [MAX_RECOVERIES] tries,
+     * and none after a restart that didn't preroll. Returns whether it tried.
+     */
+    private fun recoverPausedSeek(gst: MediaRuntime, failed: Boolean): Boolean {
+        val pending = landing?.takeIf { it.attempt < MAX_RECOVERIES } ?: return false
+        if (!failed && System.nanoTime() - pending.madeAt < SETTLE_NANOS) return false
+        return withPipeline { _, open ->
+            val state = if (failed) GstConstants.STATE_CHANGE_FAILURE else gst.stateChange(open)
+            // Read after the state, as a frame lands before its preroll completes.
+            if (landing !== pending) return@withPipeline false
+            when (state) {
+                PlaybackConstants.STATE_CHANGE_SUCCESS, PlaybackConstants.STATE_CHANGE_NO_PREROLL -> {
+                    seek(gst, open, pending.nanos, pending.attempt + 1)
+                    true
+                }
+                GstConstants.STATE_CHANGE_FAILURE -> {
+                    // Whatever the failed stream left on the bus belongs to it, not to the restart.
+                    while (open.awaitEnd(0) !is PipelineEnd.TimedOut) Unit
+                    restarting = true
+                    val restarted = try {
+                        gst.restart(open, OPEN_TIMEOUT_NANOS)
+                    } finally {
+                        restarting = false
+                    }
+                    if (restarted) {
+                        seek(gst, open, pending.nanos, pending.attempt + 1)
+                    } else {
+                        // Left as it stands; an error the restart posted, the watcher reports.
+                        landing = null
+                    }
+                    restarted
+                }
+                else -> false
+            }
+        } == true
     }
 
     /**
@@ -243,7 +308,7 @@ internal class DesktopVideoPlayer(
                 this.gst = gst
                 this.pipeline = pipeline
                 applyVolume(pipeline)
-                pendingSeekNanos?.let { gst.seek(pipeline, clampToLastFrame(it)) }
+                pendingSeekNanos?.let { seek(gst, pipeline, it, attempt = 0) }
                 pendingSeekNanos = null
                 if (playing) gst.gst.gst_element_set_state(pipeline.checkOpen(), GstConstants.STATE_PLAYING)
             }
@@ -265,7 +330,7 @@ internal class DesktopVideoPlayer(
                 return
             }
             when (end) {
-                PipelineEnd.TimedOut -> Unit
+                PipelineEnd.TimedOut -> recoverPausedSeek(gst, failed = false)
                 PipelineEnd.EndOfStream -> {
                     if (looping) {
                         withPipeline { _, open -> gst.seek(open, 0) }
@@ -281,6 +346,7 @@ internal class DesktopVideoPlayer(
                     }
                 }
                 is PipelineEnd.Failed -> {
+                    if (NO_FRAMES_DECODED in end.message && recoverPausedSeek(gst, failed = true)) continue
                     events(VideoEvent.Failed(failureOf(end)))
                     return
                 }
@@ -299,9 +365,31 @@ internal class DesktopVideoPlayer(
         return minOf(nanos, maxOf(0, duration - LAST_FRAME_MARGIN_NANOS))
     }
 
+    /** A paused seek to [nanos], made at [madeAt], waiting for its frame. */
+    private class Landing(
+        /** Where the seek went, in nanoseconds. */
+        val nanos: Long,
+        /** How many times [recoverPausedSeek] tried this seek before. */
+        val attempt: Int,
+        /** When the seek was made, on [System.nanoTime]'s clock. */
+        val madeAt: Long,
+    )
+
     private companion object {
         /** How long a bus read waits before checking whether to stop. */
         const val PULL_NANOS = 20_000_000L
+
+        /**
+         * How long a paused seek has before a pipeline settled without its frame counts, so that
+         * the state read is the seek's own and not the one from before it.
+         */
+        const val SETTLE_NANOS = 100_000_000L
+
+        /** How many times a paused seek left without its frame is tried again. */
+        const val MAX_RECOVERIES = 2
+
+        /** What GStreamer's video decoders fail a stream with when it ends before any frame. */
+        const val NO_FRAMES_DECODED = "No valid frames decoded before end of stream"
 
         /** How long opening may take. */
         const val OPEN_TIMEOUT_NANOS = 10_000_000_000L
