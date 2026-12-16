@@ -2,6 +2,7 @@ package com.xlythe.camera.compose.desktop
 
 import com.xlythe.camera.compose.BurstPicture
 import com.xlythe.camera.compose.CameraCapture
+import com.xlythe.camera.compose.Capability
 import com.xlythe.camera.compose.CaptureException
 import com.xlythe.camera.compose.CaptureFailure
 import com.xlythe.camera.compose.CaptureLocation
@@ -11,6 +12,8 @@ import com.xlythe.camera.compose.MediaException
 import com.xlythe.camera.compose.MediaIo
 import com.xlythe.camera.compose.MediaOrientation
 import com.xlythe.camera.compose.MimeType
+import com.xlythe.camera.compose.extension
+import com.xlythe.camera.compose.PictureFormat
 import com.xlythe.camera.compose.PictureOptions
 import com.xlythe.camera.compose.PlatformRecording
 import com.xlythe.camera.compose.RecordingOptions
@@ -19,12 +22,14 @@ import com.xlythe.camera.compose.media.CaptureGeometry
 import com.xlythe.camera.compose.media.CaptureUnsupportedException
 import com.xlythe.camera.compose.media.CropRect
 import com.xlythe.camera.compose.media.EncoderCatalog
+import com.xlythe.camera.compose.media.EncoderSupport
 import com.xlythe.camera.compose.media.FrameHub
 import com.xlythe.camera.compose.media.MediaRuntime
 import com.xlythe.camera.compose.media.Recording
 import com.xlythe.camera.compose.media.RecordingRequest
 import com.xlythe.camera.compose.media.StillCapture
 import com.xlythe.camera.compose.media.StillEncoder
+import com.xlythe.camera.compose.media.StillFormat
 import com.xlythe.camera.compose.media.StillRequest
 import com.xlythe.camera.compose.media.VideoRecorder
 import com.xlythe.camera.compose.media.writeNew
@@ -55,7 +60,7 @@ internal class DesktopCameraCapture(
     /** Writes the files. */
     io: MediaIo = MediaIo(),
     /** What the machine can encode. */
-    catalog: EncoderCatalog = EncoderCatalog(runtime),
+    private val catalog: EncoderCatalog = EncoderCatalog(runtime),
 ) : CameraCapture, AutoCloseable {
     /** Where the stream hands each frame it shows, and captures take frames from. */
     val hub = FrameHub(runtime)
@@ -82,22 +87,40 @@ internal class DesktopCameraCapture(
     val hasMicrophone: Boolean
         get() = microphone() != null
 
-    override val pictureType: MimeType = MimeType.JPEG
-
     override val videoType: MimeType = MimeType.MP4
 
-    override suspend fun takePicture(path: String, options: PictureOptions): MediaOrientation =
-        captureFailures { stills.captureTo(path, stillRequest(options)).still.orientation }
+    /**
+     * The formats pictures are written in: JPEG and PNG, encoded from the camera's frame, where
+     * the machine has their encoders. A webcam sends frames it has already processed, so there
+     * are no sensor readings for a DNG, and no gain map for Ultra HDR; HEIF has no encoder here
+     * yet.
+     */
+    fun pictureFormats(): Map<PictureFormat, Capability<Unit>> = mapOf(
+        PictureFormat.JPEG to capabilityOf(catalog.still(StillFormat.JPEG)),
+        PictureFormat.HEIF to capabilityOf(catalog.still(StillFormat.HEIC)),
+        PictureFormat.PNG to capabilityOf(catalog.still(StillFormat.PNG)),
+        PictureFormat.RAW to Capability.Unsupported,
+        PictureFormat.ULTRA_HDR to Capability.Unsupported,
+    )
+
+    override suspend fun takePicture(
+        path: String,
+        options: PictureOptions,
+        format: PictureFormat,
+    ): MediaOrientation =
+        captureFailures { stills.captureTo(path, stillRequest(options, format)).still.orientation }
 
     override fun takeBurst(
         directory: String,
         count: Int,
         options: PictureOptions,
+        format: PictureFormat,
     ): Flow<BurstPicture> {
         var index = 0
-        return stills.burst(count, stillRequest(options))
+        val request = stillRequest(options, format)
+        return stills.burst(count, request)
             .map { taken ->
-                val path = File(directory, "burst-${index++}.jpg").path
+                val path = File(directory, "burst-${index++}.${request.format.mimeType.extension}").path
                 writeNew(path, taken.still.bytes)
                 BurstPicture(path, taken.still.orientation)
             }
@@ -138,9 +161,20 @@ internal class DesktopCameraCapture(
         encoder.close()
     }
 
-    /** A picture's request: the preview's shape, upright as it shows it, as [options] ask. */
-    private fun stillRequest(options: PictureOptions): StillRequest =
-        StillRequest(geometry = geometry(options.quality), location = placeOf(options.location))
+    /**
+     * A picture's request: the preview's shape, upright as it shows it, as [options] ask, in
+     * [format], one [pictureFormats] supports.
+     */
+    private fun stillRequest(options: PictureOptions, format: PictureFormat): StillRequest =
+        StillRequest(
+            format = when (format) {
+                PictureFormat.PNG -> StillFormat.PNG
+                PictureFormat.HEIF -> StillFormat.HEIC
+                else -> StillFormat.JPEG
+            },
+            geometry = geometry(options.quality),
+            location = placeOf(options.location),
+        )
 
     /**
      * Where a capture tagged as [location] says it was taken, or null to say nothing. The
@@ -163,6 +197,13 @@ internal class DesktopCameraCapture(
         }
         return CaptureGeometry(
             mirrored = shown?.mirrored ?: false, crop = crop, lines = linesOf(quality))
+    }
+
+    /** What [support] means for a capability. */
+    private fun capabilityOf(support: EncoderSupport): Capability<Unit> = when (support) {
+        is EncoderSupport.Supported -> Capability.Supported(Unit)
+        is EncoderSupport.Unsupported -> Capability.Unsupported
+        EncoderSupport.NotImplemented -> Capability.NotImplemented
     }
 
     /** A recording the session drives. */

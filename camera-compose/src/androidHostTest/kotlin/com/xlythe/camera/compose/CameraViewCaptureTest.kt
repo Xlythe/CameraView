@@ -2,6 +2,7 @@ package com.xlythe.camera.compose
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.hardware.Camera
 import android.media.CamcorderProfile
 import android.media.MediaRecorder
@@ -41,6 +42,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowCamcorderProfile
 import org.robolectric.shadows.ShadowCamera
 import org.robolectric.shadows.ShadowLooper
@@ -116,6 +118,47 @@ class CameraViewCaptureTest {
         assertEquals(supportedIf(view.isRecordingPauseSupported), capabilities.pause)
         assertEquals(supportedIf(view.isSnapshotWhileRecordingSupported), capabilities.snapshot)
         assertTrue(view.isRecordingPauseSupported, "every camera pauses from API 30")
+        // As camera-view writes them, with a PNG wherever it writes a JPEG.
+        val formats = capabilities.pictureFormats
+        assertEquals(Capability.Supported(Unit), formats[PictureFormat.JPEG])
+        assertEquals(Capability.Supported(Unit), formats[PictureFormat.PNG])
+        assertEquals(supportedIf(view.isPictureFormatSupported(CameraView.PictureFormat.HEIF)), formats[PictureFormat.HEIF])
+        assertEquals(supportedIf(view.isPictureFormatSupported(CameraView.PictureFormat.RAW)), formats[PictureFormat.RAW])
+        assertEquals(
+            supportedIf(view.isPictureFormatSupported(CameraView.PictureFormat.ULTRA_HDR)),
+            formats[PictureFormat.ULTRA_HDR])
+    }
+
+    /**
+     * A PNG is the camera's JPEG, taken at the highest quality and written again with its EXIF:
+     * its pixels turned upright, as the JPEG says to turn them, and marked upright. Nothing of the
+     * JPEG is left behind.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aPngIsTheCamerasJpegWrittenAgainWithItsExif() = runAndroidComposeUiTest<ComponentActivity> {
+        val harness = composeOnTheOldApi()
+        val view = assertNotNull(harness.view())
+        val quality = view.pictureQuality
+        val target = File(folder.root, "picture.png")
+
+        val taking = harness.takePicture(MediaDestination.File(target.path), format = PictureFormat.PNG)
+        await("the camera takes it") { ShadowJpegCamera.taking }
+        assertEquals(CameraView.PictureFormat.JPEG, view.pictureFormat)
+        assertEquals(100, view.pictureQuality, "the JPEG a PNG is written from loses as little as it can")
+        ShadowJpegCamera.deliver()
+        await("the picture is written") { taking.result != null }
+
+        val media = taking.result!!.getOrThrow()
+        assertEquals(MimeType.PNG, media.mimeType)
+        assertEquals(quality, view.pictureQuality, "the quality is put back")
+        val bytes = target.readBytes()
+        assertEquals(listOf(0x89, 0x50, 0x4E, 0x47), bytes.take(4).map { it.toInt() and 0xFF })
+        assertNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size), "it decodes")
+        val exif = assertNotNull(ExifBlock.fromPicture(bytes), "the JPEG's EXIF")
+        assertEquals(1L, exif.number(exif.primary, ExifBlock.TAG_ORIENTATION))
+        assertEquals(MediaOrientation.NORMAL, media.orientation)
+        assertEquals(listOf("picture.png"), folder.root.list()!!.toList(), "nothing else is left")
     }
 
     @Test
@@ -315,11 +358,21 @@ class CameraViewCaptureTest {
             return assertIs<CameraSessionState.Open>(result)
         }
 
-        /** Asks the session for a picture into [destination], with the flash at [flash]. */
-        fun takePicture(destination: MediaDestination, flash: FlashMode = FlashMode.OFF): Taking {
+        /**
+         * Asks the session for a picture into [destination], with the flash at [flash], in
+         * [format].
+         */
+        fun takePicture(
+            destination: MediaDestination,
+            flash: FlashMode = FlashMode.OFF,
+            format: PictureFormat = PictureFormat.JPEG,
+        ): Taking {
             lateinit var taking: Taking
             val job = scope.launch(start = CoroutineStart.LAZY) {
-                taking.result = runCatching { session.takePicture(destination, PictureOptions(flash)) }
+                taking.result = runCatching {
+                    session.setPictureFormat(format)
+                    session.takePicture(destination, PictureOptions(flash))
+                }
             }
             taking = Taking(job)
             job.start()

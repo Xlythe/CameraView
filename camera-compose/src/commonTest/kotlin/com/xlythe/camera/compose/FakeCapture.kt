@@ -16,7 +16,6 @@ import okio.use
  * the test says what the "camera" did, so each test decides the order things happen in.
  */
 internal class FakeCapture(
-    override val pictureType: MimeType = MimeType.JPEG,
     override val videoType: MimeType = MimeType.MP4,
 ) : CameraCapture {
     /** Every picture asked for, in order. */
@@ -28,8 +27,12 @@ internal class FakeCapture(
     /** Every recording asked for, in order. */
     val recordings = mutableListOf<FakeRecording>()
 
-    override suspend fun takePicture(path: String, options: PictureOptions): MediaOrientation {
-        val picture = FakePicture(path, options).also { pictures += it }
+    override suspend fun takePicture(
+        path: String,
+        options: PictureOptions,
+        format: PictureFormat,
+    ): MediaOrientation {
+        val picture = FakePicture(path, options, format).also { pictures += it }
         try {
             return picture.result.await()
         } catch (e: CancellationException) {
@@ -38,9 +41,14 @@ internal class FakeCapture(
         }
     }
 
-    override fun takeBurst(directory: String, count: Int, options: PictureOptions): Flow<BurstPicture> =
+    override fun takeBurst(
+        directory: String,
+        count: Int,
+        options: PictureOptions,
+        format: PictureFormat,
+    ): Flow<BurstPicture> =
         flow {
-            val burst = FakeBurst(directory, count, options).also { bursts += it }
+            val burst = FakeBurst(directory, count, options, format).also { bursts += it }
             try {
                 for (picture in burst.taken) emit(picture)
             } catch (e: CancellationException) {
@@ -72,6 +80,8 @@ internal class FakePicture(
     val path: String,
     /** How it was asked for. */
     val options: PictureOptions,
+    /** What it's written as. */
+    val format: PictureFormat = PictureFormat.JPEG,
 ) {
     /** How the "camera" answers. */
     val result = CompletableDeferred<MediaOrientation>()
@@ -107,6 +117,8 @@ internal class FakeBurst(
     val count: Int,
     /** How they were asked for. */
     val options: PictureOptions,
+    /** What they're written as. */
+    val format: PictureFormat = PictureFormat.JPEG,
 ) {
     /** The pictures taken so far, for the session to collect. */
     val taken = Channel<BurstPicture>(Channel.UNLIMITED)

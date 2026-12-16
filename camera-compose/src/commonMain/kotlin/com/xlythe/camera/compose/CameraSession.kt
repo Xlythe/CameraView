@@ -244,8 +244,8 @@ public class CameraSession internal constructor(
         try {
             return guarded(request) {
                 writing {
-                    io.writeFile(destination, capture.pictureType) { path ->
-                        capture.takePicture(path, options)
+                    io.writeFile(destination, request.format.mimeType) { path ->
+                        capture.takePicture(path, options, request.format)
                     }
                 }
             }
@@ -281,11 +281,11 @@ public class CameraSession internal constructor(
                 guarded(request) {
                     val files = writing { io.temporaryFolder() }.also { folder = it }
                     var index = 0
-                    capture.takeBurst(files, count, options).collect { picture ->
+                    capture.takeBurst(files, count, options, request.format).collect { picture ->
                         val media = writing {
                             io.copy(
                                 MediaSource.File(picture.path), destination(index),
-                                capture.pictureType, picture.orientation)
+                                request.format.mimeType, picture.orientation)
                         }
                         io.deleteFile(picture.path)
                         index++
@@ -505,6 +505,31 @@ public class CameraSession internal constructor(
     }
 
     /**
+     * Writes pictures in [format] from the next one on, as [CameraCapabilities.pictureFormats]
+     * allows; a picture or burst already asked for keeps the format it was asked in. Every camera
+     * opens writing [PictureFormat.JPEG].
+     *
+     * A camera may need to reconfigure for [PictureFormat.RAW] or [PictureFormat.ULTRA_HDR], which
+     * it does as the next picture is taken, so that picture can take a moment longer and the
+     * preview can pause. While the format is one of those, [CameraCapabilities.burst] and
+     * [CameraCapabilities.snapshot] are [Capability.Unavailable] for
+     * [UnavailableReason.Combination]; and a look or overlays set afterwards make the format
+     * itself unavailable, so a picture taken then fails until they're gone or another format is
+     * set.
+     *
+     * @throws ControlException where the camera can't write [format], as
+     *  [CameraCapabilities.pictureFormats] says, or where it closes or is interrupted first.
+     */
+    public suspend fun setPictureFormat(format: PictureFormat) {
+        val needs = { capabilities: CameraCapabilities ->
+            (capabilities.pictureFormats[format] ?: Capability.NotImplemented).controlFailure()
+        }
+        setting(needs, sessionsOwn = true) { _, _, _ ->
+            Applied(Unit) { it.copy(pictureFormat = format) }
+        }
+    }
+
+    /**
      * Grades the camera's frames with [look], or shows the camera's own colours again for null,
      * from the next frame on: in the preview, and in every picture and recording, which look as
      * the preview does. The look stays set as the session opens other cameras, and [look] says
@@ -543,14 +568,16 @@ public class CameraSession internal constructor(
      */
     private suspend fun <T> setting(
         needs: (CameraCapabilities) -> ControlFailure?,
+        sessionsOwn: Boolean = false,
         block: suspend (CameraControl, CameraCapabilities, CameraInfo) -> Applied<T>,
-    ): T = settings.withLock { control(needs, cancellable = false, block) }
+    ): T = settings.withLock { control(needs, cancellable = false, sessionsOwn, block) }
 
     /**
      * Sets a control on the open camera, once the loop finds [needs] met: [block] runs with the
      * camera's controls, what it can do and the camera itself, and what it returns is written to
      * [controls] before this returns. Where [cancellable], [block] is stopped as the camera
-     * closes or is interrupted, and cancelled with its caller.
+     * closes or is interrupted, and cancelled with its caller. A setting [sessionsOwn], which the
+     * session keeps itself, goes ahead on a camera whose platform sets no controls.
      *
      * @throws ControlException where the control may not be set, where it's stopped, or where
      *  the camera closed before what it set could be written.
@@ -558,9 +585,10 @@ public class CameraSession internal constructor(
     private suspend fun <T> control(
         needs: (CameraCapabilities) -> ControlFailure?,
         cancellable: Boolean,
+        sessionsOwn: Boolean = false,
         block: suspend (CameraControl, CameraCapabilities, CameraInfo) -> Applied<T>,
     ): T {
-        val request = ControlRequest(needs)
+        val request = ControlRequest(needs, sessionsOwn)
         deliver(Event.Control(request))
         var reported = false
         try {
@@ -707,8 +735,14 @@ public class CameraSession internal constructor(
     private fun handle(event: Event) {
         when (event) {
             is Event.Open -> start(event.attempt)
-            Event.LookChanged -> provider.setLook(mutableLook.value)
-            Event.OverlaysChanged -> provider.setOverlays(mutableOverlays.value)
+            Event.LookChanged -> {
+                provider.setLook(mutableLook.value)
+                current?.let(::publish)
+            }
+            Event.OverlaysChanged -> {
+                provider.setOverlays(mutableOverlays.value)
+                current?.let(::publish)
+            }
             is Event.GiveUp -> if (event.attempt === current) {
                 end()
                 mutableState.value = CameraSessionState.Closed
@@ -784,7 +818,10 @@ public class CameraSession internal constructor(
                 if (update == null) {
                     request.written.complete(Unit)
                 } else if (request.camera === current?.opened) {
+                    val before = mutableControls.value.pictureFormat
                     mutableControls.value = update(mutableControls.value)
+                    // What the format rules out is published with it.
+                    if (mutableControls.value.pictureFormat != before) current?.let(::publish)
                     request.written.complete(Unit)
                 } else {
                     // A camera closed meanwhile took what it was set to with it.
@@ -818,6 +855,7 @@ public class CameraSession internal constructor(
         }
         val opened = attempt?.opened
         val control = opened?.cameraControl
+            ?: if (request.sessionsOwn && opened != null) NoControls else null
         if (camera == null || control == null) {
             request.refuse(ControlFailure.NotImplemented)
             return
@@ -897,6 +935,7 @@ public class CameraSession internal constructor(
             when (request.kind) {
                 CaptureKind.PICTURE -> {
                     add(capabilities.photo)
+                    add(formatOf(request, capabilities))
                     // A recording a camera closed before this one still finishing isn't beside it.
                     val beside = recording
                     if (beside != null && beside.camera === current?.opened) {
@@ -905,6 +944,7 @@ public class CameraSession internal constructor(
                 }
                 CaptureKind.BURST -> {
                     add(capabilities.photo)
+                    add(formatOf(request, capabilities))
                     add(capabilities.burst)
                 }
                 CaptureKind.RECORDING -> {
@@ -916,6 +956,16 @@ public class CameraSession internal constructor(
             if (request.flash == FlashMode.ON) add(capabilities.flash)
         }
         return needed.firstNotNullOfOrNull { it.failure() }
+    }
+
+    /**
+     * Takes the format pictures are written in now as [request]'s, and returns whether the camera
+     * writes it now.
+     */
+    private fun formatOf(request: CaptureRequest, capabilities: CameraCapabilities): Capability<Unit> {
+        val format = mutableControls.value.pictureFormat
+        request.format = format
+        return capabilities.pictureFormats[format] ?: Capability.NotImplemented
     }
 
     /**
@@ -1002,7 +1052,8 @@ public class CameraSession internal constructor(
         val format = attempt.format ?: return
         val capabilities = attempt.capabilities ?: return
         val microphone = provider.permissionStatus(Permission.MICROPHONE).value
-        var now = capabilities
+        val drawn = mutableLook.value != null || mutableOverlays.value.isNotEmpty()
+        var now = capabilities.withPictureFormat(mutableControls.value.pictureFormat, drawn)
         if (microphone != PermissionStatus.GRANTED) {
             now = now.copy(
                 audio = now.audio.unavailableFor(
@@ -1186,6 +1237,8 @@ public class CameraSession internal constructor(
     private class ControlRequest(
         /** Why the camera can't take it, as its capabilities stand, or null where it can. */
         val needs: (CameraCapabilities) -> ControlFailure?,
+        /** Whether it's a setting the session keeps itself, which needs no platform controls. */
+        val sessionsOwn: Boolean = false,
     ) {
         /** The camera's controls once it may go ahead, or why it may not. */
         val answer = CompletableDeferred<Granted>()
@@ -1246,6 +1299,12 @@ public class CameraSession internal constructor(
 
         /** The platform's recording, once a recording has started. The loop's alone. */
         var platform: PlatformRecording? = null
+
+        /**
+         * What a picture or burst is written as, set by the loop as it lets it run, and read by
+         * the caller once it may.
+         */
+        var format: PictureFormat = PictureFormat.JPEG
 
         /** Answers that it may not run, for [failure]. */
         fun refuse(failure: CaptureFailure) {

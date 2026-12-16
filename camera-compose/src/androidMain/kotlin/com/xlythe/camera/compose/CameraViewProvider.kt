@@ -16,6 +16,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.xlythe.camera.compose.CameraViewCapture.Companion.toCameraView
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraView
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -75,6 +76,12 @@ internal class CameraViewProvider(
      * before then: its lenses, and the format it streams.
      */
     private val learned = mutableMapOf<CameraView.LensFacing, Learned>()
+
+    /**
+     * The picture formats each camera wrote the last time nothing was drawn on its frames, for
+     * the formats drawing rules out. On the main thread.
+     */
+    private val undrawnFormats = mutableMapOf<CameraView.LensFacing, Set<CameraView.PictureFormat>>()
 
     /** Written on the main thread only. */
     private val mutableCameras = MutableStateFlow(listCameras())
@@ -301,7 +308,7 @@ internal class CameraViewProvider(
             return
         }
         val geometry = view.geometry.value ?: return
-        val capabilities = capabilities()
+        val capabilities = capabilities(facing)
         val lenses = lensesOf(view)
         if (!open.reported) {
             val format = CameraFormat(
@@ -336,7 +343,7 @@ internal class CameraViewProvider(
      * camera's. A held lens rules out zooming, which camera-view says by not zooming while one is.
      */
     @MainThread
-    private fun capabilities(): CameraCapabilities {
+    private fun capabilities(facing: CameraView.LensFacing): CameraCapabilities {
         val minZoom = view.minZoomRatio
         val maxZoom = view.maxZoomRatio
         val step = view.exposureCompensationStep
@@ -374,7 +381,24 @@ internal class CameraViewProvider(
             look = supportedIf(view.isFrameEffectSupported),
             // Drawn by the same renderer as the look.
             overlays = supportedIf(view.isFrameEffectSupported),
+            pictureFormats = pictureFormats(facing),
         )
+    }
+
+    /**
+     * The formats the camera facing [facing] writes, as camera-view says. While the session's
+     * look or overlays draw, camera-view writes neither RAW nor Ultra HDR; the camera still can,
+     * as it said before they were drawn, and the session says why they're unavailable.
+     */
+    @MainThread
+    private fun pictureFormats(facing: CameraView.LensFacing): Map<PictureFormat, Capability<Unit>> {
+        val written = CameraView.PictureFormat.entries.filter { view.isPictureFormatSupported(it) }.toSet()
+        val formats = if (view.frameRenderer == null) {
+            written.also { undrawnFormats[facing] = it }
+        } else {
+            written + undrawnFormats[facing].orEmpty()
+        }
+        return PictureFormat.entries.associateWith { supportedIf(it.toCameraView() in formats) }
     }
 
     /** Lists the cameras again, as camera-view sees them now. */

@@ -19,6 +19,7 @@ import com.xlythe.camera.compose.OpenedCamera
 import com.xlythe.camera.compose.PendingOpen
 import com.xlythe.camera.compose.Permission
 import com.xlythe.camera.compose.PermissionStatus
+import com.xlythe.camera.compose.PictureFormat
 import com.xlythe.camera.compose.media.PreparedOverlay
 import com.xlythe.camera.compose.mirrorsPreview
 import kotlinx.coroutines.CoroutineScope
@@ -288,6 +289,8 @@ internal class DesktopCameraProvider(
             look = Capability.Supported(Unit),
             // Drawn on the CPU too, with the look.
             overlays = Capability.Supported(Unit),
+            pictureFormats = capture?.pictureFormats()
+                ?: PictureFormat.entries.associateWith { Capability.NotImplemented },
         )
     }
 

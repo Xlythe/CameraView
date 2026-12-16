@@ -26,6 +26,8 @@ public data class CameraControls internal constructor(
      * between them as it zooms.
      */
     public val lens: CameraLens? = null,
+    /** What pictures are written as. */
+    public val pictureFormat: PictureFormat = PictureFormat.JPEG,
 )
 
 /** A control that failed, for [failure]. */
@@ -114,4 +116,27 @@ internal interface CameraControl {
      * lets the camera switch lenses as it zooms again.
      */
     suspend fun setLens(lens: CameraLens?)
+}
+
+/**
+ * The controls of a camera whose platform sets none, for the settings the session keeps itself,
+ * such as the picture format. Every control the camera would set is not implemented.
+ */
+internal object NoControls : CameraControl {
+    override suspend fun setZoomRatio(ratio: Float): Float = notImplemented()
+
+    override suspend fun setExposureCompensation(ev: Float) = notImplemented()
+
+    override suspend fun focusAt(framePoint: Offset): Boolean = notImplemented()
+
+    override suspend fun setTorchEnabled(enabled: Boolean) = notImplemented()
+
+    override suspend fun setFocusLocked(locked: Boolean) = notImplemented()
+
+    override suspend fun setExposureLocked(locked: Boolean) = notImplemented()
+
+    override suspend fun setLens(lens: CameraLens?) = notImplemented()
+
+    /** Fails as a platform without the control does. */
+    private fun notImplemented(): Nothing = throw ControlException(ControlFailure.NotImplemented)
 }

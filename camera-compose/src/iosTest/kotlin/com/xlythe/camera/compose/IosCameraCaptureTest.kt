@@ -54,13 +54,56 @@ class IosCameraCaptureTest {
         val capture = capture(photos, CaptureView(turned, Rect(0.25f, 0.25f, 0.75f, 0.75f), 0, true))
         val path = (folder / "cut.jpg").toString()
 
-        val orientation = capture.takePicture(path, PictureOptions(flash = FlashMode.OFF))
+        val orientation = capture.takePicture(path, PictureOptions(flash = FlashMode.OFF), PictureFormat.JPEG)
 
         assertEquals(turned, photos.requests.single().orientation)
         val image = readImage(FileSystem.SYSTEM.read(path.toPath()) { readByteArray() })
         assertEquals(32 to 24, image.width to image.height, "the middle quarter")
         // Landscape on a back camera's sensor, mirrored: EXIF's mirrored-only tag.
         assertEquals(MediaOrientation.FLIP_HORIZONTAL, orientation)
+    }
+
+    /**
+     * Each format the camera writes reaches its photo pipeline: a PNG is its JPEG, cut to the
+     * viewfinder and written again upright, with the JPEG's place; a RAW picture is the sensor's
+     * whole frame, uncut.
+     */
+    @Test
+    fun eachPictureFormatIsWrittenAsItSays() = runBlocking {
+        val photos = FakePhotoOutput(
+            codecs = setOf(PhotoCodec.JPEG, PhotoCodec.HEIF, PhotoCodec.RAW), width = 64, height = 48)
+        val turned = CaptureOrientation(3, true)
+        val capture = capture(photos, CaptureView(turned, Rect(0.25f, 0.25f, 0.75f, 0.75f), 0, true))
+        val place = CaptureLocation.Given(GeoLocation(35.6586, 139.7454))
+        val formats = withCapture(BASE, capture).pictureFormats
+        assertEquals(Capability.Supported(Unit), formats[PictureFormat.PNG])
+        assertEquals(Capability.Supported(Unit), formats[PictureFormat.RAW])
+        assertEquals(Capability.NotImplemented, formats[PictureFormat.ULTRA_HDR])
+
+        val png = (folder / "cut.png").toString()
+        val orientation = capture.takePicture(png, PictureOptions(FlashMode.OFF, location = place), PictureFormat.PNG)
+        assertEquals(PhotoCodec.JPEG, photos.requests.last().codec)
+        val bytes = FileSystem.SYSTEM.read(png.toPath()) { readByteArray() }
+        val image = readImage(bytes)
+        assertEquals("public.png", image.type)
+        assertEquals(32 to 24, image.width to image.height, "the middle quarter")
+        assertEquals(MediaOrientation.NORMAL, orientation, "mirrored in its pixels, as the JPEG said")
+        val exif = assertNotNull(ExifBlock.fromPicture(bytes))
+        assertEquals(1L, exif.number(exif.primary, ExifBlock.TAG_ORIENTATION))
+        assertTrue(exif.gps.isNotEmpty(), "the place it was taken")
+
+        val heif = (folder / "cut.heic").toString()
+        capture.takePicture(heif, PictureOptions(FlashMode.OFF), PictureFormat.HEIF)
+        assertEquals(PhotoCodec.HEIF, photos.requests.last().codec)
+        assertEquals("public.heic", readImage(FileSystem.SYSTEM.read(heif.toPath()) { readByteArray() }).type)
+
+        val raw = (folder / "whole.dng").toString()
+        capture.takePicture(raw, PictureOptions(FlashMode.OFF, location = place), PictureFormat.RAW)
+        assertEquals(PhotoCodec.RAW, photos.requests.last().codec)
+        val sensor = readImage(FileSystem.SYSTEM.read(raw.toPath()) { readByteArray() })
+        assertEquals(64 to 48, sensor.width to sensor.height, "the sensor's whole frame")
+        assertNotNull(sensor.properties[PhotoKeys.gps], "the place it was taken")
+        Unit
     }
 
     /** A picture larger than its quality's lines shrinks to them, keeping its shape. */
@@ -74,7 +117,7 @@ class IosCameraCaptureTest {
             CaptureQuality.MAX to (1600 to 1200),
         )) {
             val path = (folder / "$quality.jpg").toString()
-            capture.takePicture(path, PictureOptions(flash = FlashMode.OFF, quality = quality))
+            capture.takePicture(path, PictureOptions(flash = FlashMode.OFF, quality = quality), PictureFormat.JPEG)
             val image = readImage(FileSystem.SYSTEM.read(path.toPath()) { readByteArray() })
             assertEquals(size, image.width to image.height, "$quality")
         }
@@ -85,7 +128,7 @@ class IosCameraCaptureTest {
     fun automaticFlashWithoutAFlashTakesThePictureWithout() = runBlocking {
         val photos = FakePhotoOutput(flashModes = setOf(PhotoFlash.OFF))
         val capture = capture(photos, upright())
-        capture.takePicture((folder / "auto.jpg").toString(), PictureOptions(flash = FlashMode.AUTO))
+        capture.takePicture((folder / "auto.jpg").toString(), PictureOptions(flash = FlashMode.AUTO), PictureFormat.JPEG)
         assertEquals(PhotoFlash.OFF, photos.requests.single().flash)
         assertEquals(false, capture.canFlash)
     }
@@ -112,7 +155,7 @@ class IosCameraCaptureTest {
 
         fun latitudeOf(location: CaptureLocation): Double? {
             val path = (folder / "${location::class.simpleName}.jpg").toString()
-            runBlocking { capture.takePicture(path, PictureOptions(FlashMode.OFF, location = location)) }
+            runBlocking { capture.takePicture(path, PictureOptions(FlashMode.OFF, location = location), PictureFormat.JPEG) }
             val image = readImage(FileSystem.SYSTEM.read(path.toPath()) { readByteArray() })
             val gps = image.properties[PhotoKeys.gps] as Map<*, *>? ?: return null
             return (gps[PhotoKeys.latitude] as NSNumber).doubleValue
@@ -241,6 +284,15 @@ class IosCameraCaptureTest {
     }
 
     private companion object {
+        /** A camera's capabilities before what it captures is added. */
+        val BASE = CameraCapabilities(
+            photo = Capability.NotImplemented,
+            video = Capability.NotImplemented,
+            audio = Capability.NotImplemented,
+            zoomRatio = Capability.Unsupported,
+            exposureCompensation = Capability.Unsupported,
+        )
+
         /** A frame's length at 30 frames a second. */
         const val FRAME_NANOS = 1_000_000_000L / 30
 

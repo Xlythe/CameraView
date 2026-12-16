@@ -704,6 +704,14 @@ What an app captures with, on `CameraSession`, in `commonMain` (#604):
   `PictureOptions` are camera-view's: a `FlashMode` (`OFF`, `ON`, `AUTO`) and a `CaptureQuality`
   (`LOW`, `MEDIUM`, `HIGH`, `MAX`: 480, 720 and 1080 lines, and the largest). Pictures are taken one
   at a time, in the order asked; a second waits for the first.
+- **Picture formats.** `setPictureFormat` picks what pictures are written as: `JPEG`, `HEIF`,
+  `PNG`, `RAW` (a DNG) or `ULTRA_HDR`, as `CameraCapabilities.pictureFormats` says the camera
+  writes, and `CameraControls.pictureFormat` says which is set. Every camera opens in JPEG. In
+  every format the EXIF orientation says how to turn the picture upright, and the EXIF says where
+  it was taken. RAW and Ultra HDR are the camera's whole frame, so a look or overlays rule them out
+  while they're set, and neither takes a burst or a picture beside a recording. A phone's PNG is
+  its JPEG, taken at the highest quality and written again, turned upright since few decoders
+  turn a PNG by its EXIF; the desktop writes the frame as a PNG directly.
 - **Bursts.** `takeBurst(count, destination, options)` is a `Flow` of up to `count` pictures, each
   written where `destination(index)` says. Collecting it starts the burst, and cancelling the
   collector ends it early, keeping what it emitted.
@@ -941,8 +949,10 @@ nothing to replace an Android-only capability with.
 | Zoom and zoom presets | Extension | Per camera | #618 | #618 | #618 | #618 |
 | Tap to focus, metering, exposure compensation and locks | Extension | Per camera | #618 | #618 | #618 | #618 |
 | Manual ISO, shutter, white balance and focus distance | Extension | Per camera | #618 | #618 | #618 | #618 |
-| HEIF and Ultra HDR pictures | Extension | Per device | #619 | #619 | #619 | #619 |
-| RAW pictures | Extension | Per camera | #619 | No | No | No |
+| HEIF pictures | Extension | Per device | The camera's HEVC codec | No encoder yet | No encoder yet | No encoder yet |
+| PNG pictures | Extension | The camera's JPEG, written again | The camera's JPEG, written again | The frame, through libpng | The frame, through libpng | The frame, through libpng |
+| RAW pictures, as DNG | Extension | Per camera | The camera's RAW pixel format | No: a webcam's frames are processed | No: a webcam's frames are processed | No: a webcam's frames are processed |
+| Ultra HDR pictures | Extension | Android 14 cameras that list JPEG_R | Not yet (#619) | No | No | No |
 | Photo modes and the deprecated extensions | Extension | Per camera | #619 | #619 | #619 | #619 |
 | Exposure brackets | Extension | Per camera | #619 | #619 | #619 | #619 |
 | Panorama and photosphere capture | Extension | With rotation sensors | #619 | #619 | #619 | #619 |

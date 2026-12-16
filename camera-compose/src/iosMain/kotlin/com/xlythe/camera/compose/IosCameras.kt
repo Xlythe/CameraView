@@ -197,6 +197,7 @@ internal fun withCapture(
     capture: IosCameraCapture,
 ): CameraCapabilities {
     val pictures = supportedIf(capture.takesPictures)
+    val codecs = capture.codecs
     return capabilities.copy(
         photo = pictures,
         video = Capability.Supported(Unit),
@@ -205,6 +206,16 @@ internal fun withCapture(
         pause = Capability.Supported(Unit),
         burst = pictures,
         flash = supportedIf(capture.canFlash),
+        pictureFormats = mapOf(
+            PictureFormat.JPEG to pictures,
+            PictureFormat.HEIF to supportedIf(PhotoCodec.HEIF in codecs),
+            // The camera's JPEG, written again by ImageIO.
+            PictureFormat.PNG to pictures,
+            PictureFormat.RAW to supportedIf(PhotoCodec.RAW in codecs),
+            // iOS writes a gain map of its own into HEIF; JPEG_R isn't written here yet.
+            PictureFormat.ULTRA_HDR to
+                if (capture.takesPictures) Capability.NotImplemented else Capability.Unsupported,
+        ),
     )
 }
 

@@ -53,6 +53,13 @@ public data class CameraCapabilities internal constructor(
      * [CameraSession.setOverlays] asks. Where it's anything but supported, neither shows them.
      */
     public val overlays: Capability<Unit> = Capability.NotImplemented,
+    /**
+     * Writing pictures in each [PictureFormat], as [CameraSession.setPictureFormat] picks one.
+     * Every format is listed. While a look or overlays are set, [PictureFormat.RAW] and
+     * [PictureFormat.ULTRA_HDR] are [Capability.Unavailable] for [UnavailableReason.Combination];
+     * while the format is one of those two, so are [burst] and [snapshot].
+     */
+    public val pictureFormats: Map<PictureFormat, Capability<Unit>> = JPEG_ONLY,
 )
 
 /**
@@ -149,6 +156,7 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         lensSelection = lensSelection.unavailableFor(reason),
         look = look.unavailableFor(reason),
         overlays = overlays.unavailableFor(reason),
+        pictureFormats = pictureFormats.mapValues { it.value.unavailableFor(reason) },
     )
 
 /**
