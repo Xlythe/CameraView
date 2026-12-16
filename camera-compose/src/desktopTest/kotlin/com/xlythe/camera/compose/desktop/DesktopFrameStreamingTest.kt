@@ -8,6 +8,7 @@ import com.xlythe.camera.compose.FrameFormat
 import com.xlythe.camera.compose.FrameLoopback
 import com.xlythe.camera.compose.FrameOptions
 import com.xlythe.camera.compose.FrameTransport
+import com.xlythe.camera.compose.analyzeFrames
 import com.xlythe.camera.compose.media.MediaRuntime
 import com.xlythe.camera.compose.streamFrames
 import com.xlythe.camera.compose.toImageBitmap
@@ -74,6 +75,22 @@ class DesktopFrameStreamingTest {
         println("DESKTOP reconnect: the first frame is ${(firstAfter - lastBefore) / 1_000_000} ms after the last before")
         assertTrue(firstAfter - lastBefore >= 400_000_000L, "no frame from before it came back")
         assertTrue(again.frames.size >= 10, "${again.frames.size} frames in 0.5 s")
+    }
+
+    @Test
+    fun aSlowPeerHoldsBackNoAnalyzerBesideIt() = withSession { session ->
+        val slow = SlowPeer(200)
+        val analyzed = java.util.concurrent.atomic.AtomicInteger()
+        val stream = launch { session.streamFrames(transport = slow) }
+        val analysis = launch {
+            session.analyzeFrames(FrameOptions(maxDimension = 320)) { analyzed.incrementAndGet() }
+        }
+        delay(2_000)
+        stream.cancelAndJoin()
+        analysis.cancelAndJoin()
+        println("DESKTOP beside a slow peer: the analyzer had ${analyzed.get()} frames in 2 s, the peer ${slow.frames.size}")
+        assertTrue(analyzed.get() in 40..70, "${analyzed.get()} frames in 2 s from a camera at 30")
+        assertTrue(slow.frames.size in 7..12, "${slow.frames.size} frames at 200 ms each")
     }
 
     /** A peer that takes [millis] for each frame. */

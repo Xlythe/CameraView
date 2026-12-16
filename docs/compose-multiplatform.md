@@ -599,8 +599,9 @@ Streaming frames
 ----------------
 `CameraSession.streamFrames(options, transport)` sends the open camera's frames to a peer, through
 a `FrameTransport` the app supplies (#628): a socket, a WebRTC track, or `FrameLoopback` in the
-same process. It runs on `analyzeFrames`, so it follows the session from camera to camera, and a
-session streams or analyzes, not both.
+same process. It runs on `analyzeFrames`, so it follows the session from camera to camera.
+Analyzers and streams share one start of the camera's frames, each in its own options and at its
+own pace: a slow one holds back none of the others.
 
 - **Frames.** Each is a copy that stays valid after the call, in the format and size
   `FrameOptions` asks for, with the camera's `timestampNanos` and its turn and mirroring to show

@@ -4,12 +4,18 @@ import com.xlythe.camera.compose.FakeCameraProvider.Companion.BACK
 import com.xlythe.camera.compose.FakeCameraProvider.Companion.PHONE_CAPABILITIES
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -146,12 +152,44 @@ class FrameStreamingTest : PlatformTest() {
     }
 
     @Test
-    fun aSessionStreamsToOneTransportAtATime() = runTest {
-        val session = openOn(FakeFrameSource())
-        backgroundScope.launch { session.streamFrames(transport = Peer()) }
+    fun aSlowPeerNeverHoldsBackAnAnalyzerBesideIt() = runTest {
+        val source = FakeFrameSource()
+        val session = openOn(source)
+        val peer = Peer().apply { gate = CompletableDeferred() }
+        backgroundScope.launch { session.streamFrames(transport = peer) }
+        val analyzed = MutableStateFlow(emptyList<Long>())
+        val wanted = CompletableDeferred<Unit>()
+        backgroundScope.launch {
+            session.analyzeFrames(FrameOptions(maxDimension = 1)) { frame ->
+                analyzed.update { it + frame.timestampNanos }
+                if (frame.timestampNanos == 5L) wanted.complete(Unit)
+            }
+        }
         runCurrent()
-        assertFailsWith<IllegalStateException> { session.streamFrames(transport = Peer()) }
-        assertFailsWith<IllegalStateException> { session.analyzeFrames { } }
+        val started = source.starts.single()
+
+        // Each frame waits until the analyzer, on a thread of its own, has had the one before.
+        for (frame in 1L..5L) {
+            started.offer(fakeFrame(frame, sequence = frame))
+            waitFor { frame in analyzed.value }
+        }
+        wanted.await()
+        waitFor { peer.frames.isNotEmpty() }
+
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), analyzed.value)
+        assertEquals(listOf(1L), peer.frames.map { it.timestampNanos }, "the peer still takes frame 1")
+        peer.gate!!.complete(Unit)
+        peer.gate = null
+        waitFor { peer.frames.size == 2 }
+        assertEquals(5L, peer.frames.last().timestampNanos)
+        assertEquals(3, peer.frames.last().droppedFrames, "frames 2 to 4, which it was too slow for")
+    }
+
+    /** Waits, on the wall clock, for [done], which threads of the hub's make true. */
+    private suspend fun waitFor(done: () -> Boolean) {
+        withContext(Dispatchers.Default) {
+            withTimeout(5_000) { while (!done()) delay(5) }
+        }
     }
 
     @Test

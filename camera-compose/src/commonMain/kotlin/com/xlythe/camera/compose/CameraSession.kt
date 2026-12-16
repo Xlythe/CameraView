@@ -30,7 +30,6 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.math.roundToInt
 import kotlin.time.TimeSource
@@ -116,16 +115,15 @@ public class CameraSession internal constructor(
      */
     internal val frameSource: StateFlow<FrameSource?> = mutableFrameSource.asStateFlow()
 
-    /** Whether [analyzeFrames] runs, which only one call may at a time. */
-    @OptIn(ExperimentalAtomicApi::class)
-    internal val analyzing = AtomicBoolean(false)
-
     /**
      * Held by whatever takes the camera's frames, [analyzeFrames] or a panorama, from starting
      * them until it has closed them, since a camera streams them to one taker and a late close
      * from one would stop the next's.
      */
     internal val frameUse = Mutex()
+
+    /** Shares the open camera's frames among every [analyzeFrames] call at once. */
+    internal val frameHub = FrameHub(scope, frameSource, frameUse)
 
     /**
      * The open the session is on, whose callbacks it takes, or null when it's on none. Every

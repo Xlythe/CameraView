@@ -30,7 +30,8 @@ public fun interface FrameTransport {
 /**
  * Streams the open camera's frames to [transport] until the caller is cancelled or [transport]
  * throws, which this rethrows. It follows the session as [analyzeFrames] does: frames come
- * while a camera is open and streaming, and from the next camera opened. Each frame carries the
+ * while a camera is open and streaming, and from the next camera opened. Analyzers and other
+ * streams take the same frames beside it, each at its own pace. Each frame carries the
  * camera's [CameraFrame.timestampNanos], so a peer can order the frames and pace them, and its
  * [CameraFrame.droppedFrames] counts the frames the peer was too slow for, as well as the
  * camera's own.
@@ -46,9 +47,6 @@ public fun interface FrameTransport {
  *     }
  * }
  * ```
- *
- * @throws IllegalStateException if the session's frames are already analyzed or streamed: a
- *     camera hands its frames to one consumer, which can hand them on to others.
  */
 @OptIn(ExperimentalAtomicApi::class)
 public suspend fun CameraSession.streamFrames(
