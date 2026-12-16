@@ -16,9 +16,11 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.xlythe.camera.compose.CameraViewCapture.Companion.toCameraView
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraLens as CameraViewLens
 import com.xlythe.view.camera.CameraView
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -76,6 +78,12 @@ internal class CameraViewProvider(
      * before then: its lenses, and the format it streams.
      */
     private val learned = mutableMapOf<CameraView.LensFacing, Learned>()
+
+    /**
+     * The picture formats each camera wrote the last time nothing ruled any out: nothing drawn
+     * on its frames and no photo mode on. On the main thread.
+     */
+    private val undrawnFormats = mutableMapOf<CameraView.LensFacing, Set<CameraView.PictureFormat>>()
 
     /**
      * The photo modes each camera takes, by the facing and lens camera-view opens it by, once
@@ -215,6 +223,10 @@ internal class CameraViewProvider(
         view.isTorchEnabled = false
         view.isFocusLocked = false
         view.isExposureLocked = false
+        view.iso = CameraView.ISO_AUTO
+        view.setExposureTime(CameraView.EXPOSURE_TIME_AUTO, TimeUnit.NANOSECONDS)
+        view.focusDistance = CameraView.FOCUS_DISTANCE_AUTO
+        view.colorTemperature = CameraView.COLOR_TEMPERATURE_AUTO
         view.setPhotoMode(CameraView.PhotoMode.NONE)
     }
 
@@ -313,7 +325,7 @@ internal class CameraViewProvider(
             return
         }
         val geometry = view.geometry.value ?: return
-        val capabilities = capabilities()
+        val capabilities = capabilities(facing)
         val lenses = lensesOf(view)
         if (!open.reported) {
             val format = CameraFormat(
@@ -343,12 +355,28 @@ internal class CameraViewProvider(
     }
 
     /**
+     * The exposure times the open camera takes, in seconds, where it exposes as told: a picture's
+     * up to the longest, as camera-view says.
+     */
+    @MainThread
+    private fun exposureTimes(): Capability<SupportedRange> {
+        val shortest = view.getMinExposureTime(TimeUnit.NANOSECONDS)
+        val longest = view.getMaxExposureTime(TimeUnit.NANOSECONDS)
+        return if (view.isManualExposureSupported && longest > shortest && shortest > 0) {
+            Capability.Supported(
+                SupportedRange(shortest / NANOS_PER_SECOND..longest / NANOS_PER_SECOND, 0f))
+        } else {
+            Capability.Unsupported
+        }
+    }
+
+    /**
      * What the open camera can do, as camera-view says. Every backend takes pictures, bursts and
      * recordings; a picture beside a recording, a pause, the flash and every control are the
      * camera's. A held lens rules out zooming, which camera-view says by not zooming while one is.
      */
     @MainThread
-    private fun capabilities(): CameraCapabilities {
+    private fun capabilities(facing: CameraView.LensFacing): CameraCapabilities {
         val minZoom = view.minZoomRatio
         val maxZoom = view.maxZoomRatio
         val step = view.exposureCompensationStep
@@ -375,6 +403,30 @@ internal class CameraViewProvider(
             } else {
                 Capability.Unsupported
             },
+            iso = if (view.isManualExposureSupported && view.maxIso > view.minIso) {
+                Capability.Supported(
+                    SupportedRange(view.minIso.toFloat()..view.maxIso.toFloat(), 1f))
+            } else {
+                Capability.Unsupported
+            },
+            exposureTime = exposureTimes(),
+            focusDistance = if (view.isManualFocusSupported && view.minimumFocusDistance > 0f) {
+                Capability.Supported(
+                    FocusDistances(
+                        SupportedRange(
+                            0f..if (view.isFocusDistanceCalibrated) view.minimumFocusDistance else 1f,
+                            0f),
+                        view.isFocusDistanceCalibrated))
+            } else {
+                Capability.Unsupported
+            },
+            colorTemperature = if (view.isColorTemperatureSupported) {
+                Capability.Supported(
+                    SupportedRange(
+                        view.minColorTemperature.toFloat()..view.maxColorTemperature.toFloat(), 1f))
+            } else {
+                Capability.Unsupported
+            },
             focusPoint = supportedIf(view.isFocusSupported),
             // Every way to meter but the whole frame is a way to meter at a point.
             meteringPoint = supportedIf(view.supportedMetering.size > 1),
@@ -387,7 +439,25 @@ internal class CameraViewProvider(
             look = supportedIf(view.isFrameEffectSupported),
             // Drawn by the same renderer as the look.
             overlays = supportedIf(view.isFrameEffectSupported),
+            pictureFormats = pictureFormats(facing),
         )
+    }
+
+    /**
+     * The formats the camera facing [facing] writes, as camera-view says. While the session's
+     * look or overlays draw, camera-view writes neither RAW nor Ultra HDR, and in a photo mode
+     * nothing but JPEG; the camera still can, as it said before, and the session says why
+     * they're unavailable.
+     */
+    @MainThread
+    private fun pictureFormats(facing: CameraView.LensFacing): Map<PictureFormat, Capability<Unit>> {
+        val written = CameraView.PictureFormat.entries.filter { view.isPictureFormatSupported(it) }.toSet()
+        val formats = if (view.frameRenderer == null && view.photoMode == CameraView.PhotoMode.NONE) {
+            written.also { undrawnFormats[facing] = it }
+        } else {
+            written + undrawnFormats[facing].orEmpty()
+        }
+        return PictureFormat.entries.associateWith { supportedIf(it.toCameraView() in formats) }
     }
 
     /**
@@ -617,6 +687,9 @@ internal class CameraViewProvider(
     )
 
     private companion object {
+        /** Nanoseconds in a second, camera-view's unit of exposure time against the shared one. */
+        const val NANOS_PER_SECOND = 1_000_000_000f
+
         /** The camera camera-view opens for [facing]. */
         fun idOf(facing: CameraView.LensFacing): CameraId = CameraId(facing.name)
 

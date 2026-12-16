@@ -995,6 +995,156 @@ class CaptureTest {
         return started.getCompleted()
     }
 
+    // Picture formats
+
+    @Test
+    fun aPictureAndABurstAreWrittenInTheFormatSet() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val capture = FakeCapture()
+        // No platform controls: the format is the session's own.
+        openWith(session, provider, capture, EVERY_FORMAT)
+
+        session.setPictureFormat(PictureFormat.PNG)
+        assertEquals(PictureFormat.PNG, session.controls.value.pictureFormat)
+        val result = async { session.takePicture(file("picture.png"), PictureOptions(FlashMode.OFF)) }
+        runCurrent()
+        val picture = capture.pictures.single()
+        assertEquals(PictureFormat.PNG, picture.format)
+        picture.succeed()
+        runCurrent()
+        assertEquals(MimeType.PNG, result.getCompleted().mimeType)
+
+        session.setPictureFormat(PictureFormat.HEIF)
+        val taken = async { session.takeBurst(2, { file("burst-$it.heic") }, PictureOptions(FlashMode.OFF)).toList() }
+        runCurrent()
+        val burst = capture.bursts.single()
+        assertEquals(PictureFormat.HEIF, burst.format)
+        repeat(2) { burst.take() }
+        burst.end()
+        runCurrent()
+        assertEquals(listOf(MimeType.HEIC, MimeType.HEIC), taken.getCompleted().map { it.mimeType })
+    }
+
+    @Test
+    fun aFormatTheCameraCantWriteIsRefusedAndEachOpenStartsInJpeg() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        openWith(session, provider, FakeCapture(), EVERYTHING)
+        assertEquals(
+            ControlFailure.NotImplemented,
+            assertFailsWith<ControlException> { session.setPictureFormat(PictureFormat.RAW) }.failure)
+        openWith(
+            session, provider, FakeCapture(),
+            EVERY_FORMAT.copy(pictureFormats = EVERY_FORMAT.pictureFormats + (PictureFormat.RAW to Capability.Unsupported)))
+        assertEquals(
+            ControlFailure.Unsupported,
+            assertFailsWith<ControlException> { session.setPictureFormat(PictureFormat.RAW) }.failure)
+        session.setPictureFormat(PictureFormat.ULTRA_HDR)
+        assertEquals(PictureFormat.ULTRA_HDR, session.controls.value.pictureFormat)
+
+        openWith(session, provider, FakeCapture(), EVERY_FORMAT, camera = FRONT)
+        assertEquals(PictureFormat.JPEG, session.controls.value.pictureFormat)
+    }
+
+    @Test
+    fun theCamerasOwnFormatsRuleOutBurstsAndSnapshots() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val capture = FakeCapture()
+        openWith(session, provider, capture, EVERY_FORMAT)
+        val unavailable = Capability.Unavailable(UnavailableReason.Combination)
+
+        for (format in listOf(PictureFormat.RAW, PictureFormat.ULTRA_HDR)) {
+            session.setPictureFormat(format)
+            val capabilities = assertIs<CameraSessionState.Open>(session.state.value).capabilities
+            assertEquals(unavailable, capabilities.burst)
+            assertEquals(unavailable, capabilities.snapshot)
+            assertEquals(
+                CaptureFailure.Unavailable(UnavailableReason.Combination),
+                failureOf { session.takeBurst(2, { file("burst-$it.dng") }).toList() })
+        }
+        session.setPictureFormat(PictureFormat.JPEG)
+        val capabilities = assertIs<CameraSessionState.Open>(session.state.value).capabilities
+        assertEquals(Capability.Supported(Unit), capabilities.burst)
+        assertEquals(Capability.Supported(Unit), capabilities.snapshot)
+        assertTrue(capture.bursts.isEmpty())
+    }
+
+    @Test
+    fun aLookRulesOutTheCamerasOwnFormats() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val capture = FakeCapture()
+        openWith(session, provider, capture, EVERY_FORMAT)
+        session.setPictureFormat(PictureFormat.RAW)
+        val unavailable = Capability.Unavailable(UnavailableReason.Combination)
+
+        session.setLook(Look(intensity = 0.5f))
+        runCurrent()
+        val formats = assertIs<CameraSessionState.Open>(session.state.value).capabilities.pictureFormats
+        assertEquals(unavailable, formats[PictureFormat.RAW])
+        assertEquals(unavailable, formats[PictureFormat.ULTRA_HDR])
+        assertEquals(Capability.Supported(Unit), formats[PictureFormat.HEIF])
+        assertEquals(Capability.Supported(Unit), formats[PictureFormat.PNG])
+        // The format stays set, and a picture in it fails until the look is gone.
+        assertEquals(
+            CaptureFailure.Unavailable(UnavailableReason.Combination),
+            failureOf { session.takePicture(file("picture.dng")) })
+        assertTrue(capture.pictures.isEmpty())
+
+        session.setLook(null)
+        runCurrent()
+        val result = async { session.takePicture(file("picture.dng"), PictureOptions(FlashMode.OFF)) }
+        runCurrent()
+        assertEquals(PictureFormat.RAW, capture.pictures.single().format)
+        capture.pictures.single().succeed()
+        runCurrent()
+        assertEquals(MimeType.DNG, result.getCompleted().mimeType)
+    }
+
+    @Test
+    fun aPhotoModeWritesJpegsAndTheFormatSetComesBackAfterIt() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val capture = FakeCapture()
+        val opening = async { session.open(BACK.id) }
+        runCurrent()
+        // The camera runs the mode itself, as Android's does.
+        provider.opens.last().succeed(
+            capabilities = EVERY_FORMAT.copy(
+                photoModes = PhotoMode.entries.associateWith { Capability.Supported(Unit) }),
+            capture = capture,
+            control = FakeCameraControl())
+        runCurrent()
+        assertIs<CameraSessionState.Open>(opening.getCompleted())
+        session.setPictureFormat(PictureFormat.HEIF)
+        val unavailable = Capability.Unavailable(UnavailableReason.Combination)
+
+        session.setPhotoMode(PhotoMode.NIGHT)
+        val formats = assertIs<CameraSessionState.Open>(session.state.value).capabilities.pictureFormats
+        assertEquals(Capability.Supported(Unit), formats[PictureFormat.JPEG])
+        for (format in PictureFormat.entries - PictureFormat.JPEG) assertEquals(unavailable, formats[format])
+        assertEquals(
+            ControlFailure.Unavailable(UnavailableReason.Combination),
+            assertFailsWith<ControlException> { session.setPictureFormat(PictureFormat.PNG) }.failure)
+        val inMode = async { session.takePicture(file("night.jpg"), PictureOptions(FlashMode.OFF)) }
+        runCurrent()
+        assertEquals(PictureFormat.JPEG, capture.pictures.single().format)
+        capture.pictures.single().succeed()
+        runCurrent()
+        assertEquals(MimeType.JPEG, inMode.getCompleted().mimeType)
+
+        session.setPhotoMode(null)
+        assertEquals(PictureFormat.HEIF, session.controls.value.pictureFormat)
+        val after = async { session.takePicture(file("after.heic"), PictureOptions(FlashMode.OFF)) }
+        runCurrent()
+        assertEquals(PictureFormat.HEIF, capture.pictures.last().format)
+        capture.pictures.last().succeed()
+        runCurrent()
+        assertEquals(MimeType.HEIC, after.getCompleted().mimeType)
+    }
+
     private companion object {
         /** A camera that can do everything the session asks of one. */
         val EVERYTHING = PHONE_CAPABILITIES.copy(
@@ -1002,6 +1152,11 @@ class CaptureTest {
             pause = Capability.Supported(Unit),
             burst = Capability.Supported(Unit),
             flash = Capability.Supported(Unit),
+        )
+
+        /** [EVERYTHING], in every picture format. */
+        val EVERY_FORMAT = EVERYTHING.copy(
+            pictureFormats = PictureFormat.entries.associateWith { Capability.Supported(Unit) },
         )
     }
 }

@@ -68,7 +68,16 @@ internal class AvfPhotoOutput(
                 AVVideoCodecTypeHEVC -> PhotoCodec.HEIF
                 else -> null
             }
-        }.toSet()
+        }.toSet() + if (rawFormat() != null) setOf(PhotoCodec.RAW) else emptySet()
+
+    /**
+     * The RAW pixel format a picture is taken in: the first Bayer one, as a DNG editor expects
+     * the sensor's readings, else the first listed; null where the camera lists none.
+     */
+    private fun rawFormat(): UInt? {
+        val formats = output.availableRawPhotoPixelFormatTypes.mapNotNull { (it as? NSNumber)?.unsignedIntValue }
+        return formats.firstOrNull { AVCapturePhotoOutput.isBayerRAWPixelFormat(it) } ?: formats.firstOrNull()
+    }
 
     override val flashModes: Set<PhotoFlash>
         get() = output.supportedFlashModes.mapNotNull {
@@ -99,13 +108,24 @@ internal class AvfPhotoOutput(
             connection.automaticallyAdjustsVideoMirroring = false
             connection.videoMirrored = settings.orientation.mirrored
         }
-        val format = mapOf<Any?, Any?>(
-            AVVideoCodecKey to when (settings.codec) {
-                PhotoCodec.JPEG -> AVVideoCodecTypeJPEG
-                PhotoCodec.HEIF -> AVVideoCodecTypeHEVC
-            },
-        )
-        val photoSettings = AVCapturePhotoSettings.photoSettingsWithFormat(format)
+        val photoSettings = when (settings.codec) {
+            PhotoCodec.RAW -> {
+                val raw = rawFormat()
+                if (raw == null) {
+                    done(PhotoResult.Failed(AVErrorUnknown))
+                    return
+                }
+                AVCapturePhotoSettings.photoSettingsWithRawPixelFormatType(raw)
+            }
+            else -> AVCapturePhotoSettings.photoSettingsWithFormat(
+                mapOf<Any?, Any?>(
+                    AVVideoCodecKey to if (settings.codec == PhotoCodec.HEIF) {
+                        AVVideoCodecTypeHEVC
+                    } else {
+                        AVVideoCodecTypeJPEG
+                    },
+                ))
+        }
         photoSettings.flashMode = when (settings.flash) {
             PhotoFlash.OFF -> AVCaptureFlashModeOff
             PhotoFlash.ON -> AVCaptureFlashModeOn

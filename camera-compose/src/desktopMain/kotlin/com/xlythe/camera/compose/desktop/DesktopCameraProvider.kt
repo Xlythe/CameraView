@@ -19,6 +19,7 @@ import com.xlythe.camera.compose.OpenedCamera
 import com.xlythe.camera.compose.PendingOpen
 import com.xlythe.camera.compose.Permission
 import com.xlythe.camera.compose.PermissionStatus
+import com.xlythe.camera.compose.PictureFormat
 import com.xlythe.camera.compose.PictureProcessing
 import com.xlythe.camera.compose.processedPhotoModes
 import com.xlythe.camera.compose.media.PreparedOverlay
@@ -229,7 +230,13 @@ internal class DesktopCameraProvider(
                 open.reported = true
                 val capabilities = capabilities(open.capturing)
                 open.callback.onOpened(
-                    open, format, controls?.let(capabilities::withV4l2Controls) ?: capabilities)
+                    open, format,
+                    controls?.let(capabilities::withV4l2Controls)
+                        ?: if (open.sources.any(::isMacCameraWithoutUsb)) {
+                            capabilities.withoutManualControls()
+                        } else {
+                            capabilities
+                        })
             }
             else -> open.fail(started)
         }
@@ -291,6 +298,8 @@ internal class DesktopCameraProvider(
             look = Capability.Supported(Unit),
             // Drawn on the CPU too, with the look.
             overlays = Capability.Supported(Unit),
+            pictureFormats = capture?.pictureFormats()
+                ?: PictureFormat.entries.associateWith { Capability.NotImplemented },
         )
     }
 

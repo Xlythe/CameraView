@@ -139,17 +139,45 @@ internal class LinuxV4l2Controls private constructor(
 }
 
 /**
- * The V4L2 controls of the camera [record] lists, where it's a Linux device node: v4l2src's own
- * listing, or PipeWire's of a node that wraps one. Null elsewhere, and where the node won't open.
+ * The controls of the camera [record] lists, behind V4L2's IDs: a Linux device node's own, from
+ * v4l2src's listing or PipeWire's of a node that wraps one; a USB camera's UVC controls through
+ * IOKit on macOS; and a camera's DirectShow properties through Media Foundation on Windows. Null
+ * where the camera has none of these, or they won't open.
  */
-internal fun v4l2ControlsOf(record: DeviceRecord): V4l2Controls? {
-    val path = when (SourceApi.of(record)) {
-        SourceApi.V4L2 -> record.properties["device.path"]
-        SourceApi.PIPEWIRE -> record.properties["api.v4l2.path"]
+internal fun v4l2ControlsOf(record: DeviceRecord): V4l2Controls? = try {
+    when (SourceApi.of(record)) {
+        SourceApi.V4L2 -> record.properties["device.path"]?.let(LinuxV4l2Controls::open)
+        SourceApi.PIPEWIRE -> record.properties["api.v4l2.path"]?.let(LinuxV4l2Controls::open)
+        SourceApi.AVFOUNDATION -> record.properties["avf.unique_id"]?.let(::macUvcControls)
+        SourceApi.MEDIA_FOUNDATION, SourceApi.KERNEL_STREAMING ->
+            record.properties["device.path"]?.let(MediaFoundationProperties::open)
+                ?.let(::KsV4l2Controls)
         else -> null
-    } ?: return null
-    return LinuxV4l2Controls.open(path)
+    }
+} catch (_: LinkageError) {
+    // An OS library that isn't there, as on a machine the camera's API doesn't run on.
+    null
 }
+
+/** The UVC controls of the USB camera AVFoundation names [uniqueId], through IOKit. */
+private fun macUvcControls(uniqueId: String): V4l2Controls? {
+    val device = IokitUvcDevice.open(uniqueId) ?: return null
+    val layout = UvcLayout.of(device.configuration)
+    if (layout == null) {
+        device.close()
+        return null
+    }
+    return UvcV4l2Controls(device, layout)
+}
+
+/**
+ * Whether [record] is a Mac camera that isn't a USB one, such as a Mac's own FaceTime camera or
+ * an iPhone's as a Continuity Camera: macOS lets no app set such a camera's exposure, focus or
+ * white balance, which AVFoundation offers only on iOS and IOKit only for USB cameras.
+ */
+internal fun isMacCameraWithoutUsb(record: DeviceRecord): Boolean =
+    SourceApi.of(record) == SourceApi.AVFOUNDATION &&
+        record.properties["avf.unique_id"]?.startsWith("0x") != true
 
 /** A V4L2 request number, as linux/ioctl.h's _IOC builds it on x86-64 and arm64. */
 internal fun ioc(direction: Int, number: Int, size: Int): Long =

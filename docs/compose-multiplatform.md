@@ -283,6 +283,12 @@ access with `AVCaptureDevice.requestAccess(for:)`; until the user answers, the c
 is `REQUESTABLE`. The system's prompt takes the app out of the active state and back, and the
 session hears the answer then.
 
+Manual controls (#618) are AVFoundation's own: ISO and exposure time as a custom exposure, the
+one not set worked out once from the exposure the camera last metered; focus as a lens position,
+uncalibrated, from 0 at the farthest to 1 at the closest; and white balance as the gains for a
+temperature, from 3000 K to 8000 K, the range Apple's own manual camera sample offers. A camera
+opens with all of them automatic.
+
 AVFoundation's preview layer draws an open camera's frames (#608), hosted in the viewfinder
 through Compose's UIKit interop, behind the overlay, and placed where the shared transform puts
 the frames. AVFoundation turns them upright as the interface stands, and mirrors a front camera's
@@ -384,9 +390,15 @@ The desktop's `CameraProvider`, in `desktopMain` (#612 to #615), runs on the
 - **Capabilities and failures.** Pictures and recordings are `Supported`, and sound where there's a
   microphone (#616, #617; see below). Controls (#618) are a V4L2 camera's own on Linux, through its
   device node beside the stream: zoom as UVC's ratio of focal lengths, exposure bias, focus and
-  exposure holds and an LED torch, where the camera has them, reset to the defaults as it opens.
-  V4L2 gives these cameras no point of interest, so tap to focus is unsupported. On macOS and
-  Windows, controls are `NotImplemented`. A camera another app holds is `InUse` as it opens and
+  exposure holds, an LED torch, and an exposure time, focus position and white balance
+  temperature set by hand, where the camera has them, reset to the defaults as it opens. A USB
+  camera on macOS gives the same UVC controls through IOKit, and a camera on Windows its
+  DirectShow camera and video properties through Media Foundation. A Mac's own camera, and an
+  iPhone's as a Continuity Camera, take none of these, which macOS keeps to itself, so they're
+  `Unsupported`. A webcam has no ISO, only a gain in units of its own, so ISO is `Unsupported`
+  too; its focus positions aren't distances, so `focusDistance` is uncalibrated, from 0 at its
+  farthest to 1 at its closest. V4L2 gives these cameras no point of interest, so tap to focus is
+  unsupported. A camera another app holds is `InUse` as it opens and
   `Interrupted` while it streams, until it's free again; one that's unplugged is `Disconnected`; a
   refusal is `PermissionDenied`, as `RESTRICTED` where the settings read granted.
 
@@ -704,6 +716,14 @@ What an app captures with, on `CameraSession`, in `commonMain` (#604):
   `PictureOptions` are camera-view's: a `FlashMode` (`OFF`, `ON`, `AUTO`) and a `CaptureQuality`
   (`LOW`, `MEDIUM`, `HIGH`, `MAX`: 480, 720 and 1080 lines, and the largest). Pictures are taken one
   at a time, in the order asked; a second waits for the first.
+- **Picture formats.** `setPictureFormat` picks what pictures are written as: `JPEG`, `HEIF`,
+  `PNG`, `RAW` (a DNG) or `ULTRA_HDR`, as `CameraCapabilities.pictureFormats` says the camera
+  writes, and `CameraControls.pictureFormat` says which is set. Every camera opens in JPEG. In
+  every format the EXIF orientation says how to turn the picture upright, and the EXIF says where
+  it was taken. RAW and Ultra HDR are the camera's whole frame, so a look or overlays rule them out
+  while they're set, and neither takes a burst or a picture beside a recording. A phone's PNG is
+  its JPEG, taken at the highest quality and written again, turned upright since few decoders
+  turn a PNG by its EXIF; the desktop writes the frame as a PNG directly.
 - **Bursts.** `takeBurst(count, destination, options)` is a `Flow` of up to `count` pictures, each
   written where `destination(index)` says. Collecting it starts the burst, and cancelling the
   collector ends it early, keeping what it emitted.
@@ -959,8 +979,10 @@ nothing to replace an Android-only capability with.
 | Zoom and zoom presets | Extension | Per camera | #618 | #618 | #618 | #618 |
 | Tap to focus, metering, exposure compensation and locks | Extension | Per camera | #618 | #618 | #618 | #618 |
 | Manual ISO, shutter, white balance and focus distance | Extension | Per camera | #618 | #618 | #618 | #618 |
-| HEIF and Ultra HDR pictures | Extension | Per device | #619 | #619 | #619 | #619 |
-| RAW pictures | Extension | Per camera | #619 | No | No | No |
+| HEIF pictures | Extension | Per device | The camera's HEVC codec | No encoder yet | No encoder yet | No encoder yet |
+| PNG pictures | Extension | The camera's JPEG, written again | The camera's JPEG, written again | The frame, through libpng | The frame, through libpng | The frame, through libpng |
+| RAW pictures, as DNG | Extension | Per camera | The camera's RAW pixel format | No: a webcam's frames are processed | No: a webcam's frames are processed | No: a webcam's frames are processed |
+| Ultra HDR pictures | Extension | Android 14 cameras that list JPEG_R | Not yet (#619) | No | No | No |
 | Photo modes and the deprecated extensions | Extension | Per camera | Night, HDR and auto, the library's own processing (#619) | Night, HDR and auto, the library's own processing (#619) | Night, HDR and auto, the library's own processing (#619) | Night, HDR and auto, the library's own processing (#619) |
 | Exposure brackets | Extension | Per camera | #619 | #619 | #619 | #619 |
 | Panorama and photosphere capture | Extension | With rotation sensors | #619 | #619 | #619 | #619 |

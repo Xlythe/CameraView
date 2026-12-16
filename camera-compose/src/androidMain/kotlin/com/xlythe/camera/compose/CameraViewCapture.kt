@@ -2,10 +2,14 @@ package com.xlythe.camera.compose
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.location.Location
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.annotation.MainThread
 import androidx.core.content.ContextCompat
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraView
@@ -21,6 +25,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import kotlin.coroutines.resume
@@ -60,45 +65,66 @@ internal class CameraViewCapture(
     @Volatile
     private var finishing: Recording? = null
 
-    override val pictureType: MimeType
-        get() = MimeType.JPEG
-
     override val videoType: MimeType
         get() = MimeType.MP4
 
-    override suspend fun takePicture(path: String, options: PictureOptions): MediaOrientation {
+    override suspend fun takePicture(
+        path: String,
+        options: PictureOptions,
+        format: PictureFormat,
+    ): MediaOrientation {
         val file = File(path)
-        val result = withContext(Dispatchers.Main.immediate) {
-            awaitFinishing()
-            requireOpen()
-            if (view.isRecording) {
-                // A picture beside a recording is a still of it, in the recording's settings,
-                // which a flash can't light. Its location is the recording's too: camera-view
-                // tags a recording again as it finishes, from the view's tagging then.
-                if (options.flash == FlashMode.ON) throw CaptureException(CaptureFailure.Unsupported)
-            } else {
-                view.flash = options.flash.toCameraView()
-                setQuality(options.quality)
-                tagWith(options.location)
-            }
-            suspendCancellableCoroutine { continuation ->
-                view.takePicture(file) { result ->
-                    // Taken after it was given up: deleted, as nothing will move it into place.
-                    if (!continuation.isActive) {
-                        if (result is CaptureResult.Success) file.delete()
-                    } else {
-                        continuation.resume(result)
+        // A PNG is the camera's JPEG written again, so the JPEG lands beside it first.
+        val taken = if (format == PictureFormat.PNG) File("$path.jpg") else file
+        try {
+            val result = withContext(Dispatchers.Main.immediate) {
+                awaitFinishing()
+                requireOpen()
+                if (view.isRecording) {
+                    // A picture beside a recording is a still of it, in the recording's settings,
+                    // which a flash can't light. Its location is the recording's too: camera-view
+                    // tags a recording again as it finishes, from the view's tagging then.
+                    if (options.flash == FlashMode.ON) throw CaptureException(CaptureFailure.Unsupported)
+                    setFormatBesideRecording(format)
+                } else {
+                    view.flash = options.flash.toCameraView()
+                    setQuality(options.quality)
+                    tagWith(options.location)
+                    view.pictureFormat = format.toCameraView()
+                }
+                withJpegQualityFor(format) {
+                    suspendCancellableCoroutine { continuation ->
+                        view.takePicture(taken) { result ->
+                            // Taken after it was given up: deleted, as nothing will move it into place.
+                            if (!continuation.isActive) {
+                                if (result is CaptureResult.Success) taken.delete()
+                            } else {
+                                continuation.resume(result)
+                            }
+                        }
                     }
                 }
             }
-        }
-        return when (result) {
-            is CaptureResult.Success -> orientationOf(result.metadata, file)
-            is CaptureResult.Failure -> throw CaptureException(failureOf(result.error), result.error)
+            return when (result) {
+                is CaptureResult.Success -> if (taken === file) {
+                    orientationOf(result.metadata, file)
+                } else {
+                    writePng(taken, file)
+                    MediaOrientation.NORMAL
+                }
+                is CaptureResult.Failure -> throw CaptureException(failureOf(result.error), result.error)
+            }
+        } finally {
+            if (taken !== file) taken.delete()
         }
     }
 
-    override fun takeBurst(directory: String, count: Int, options: PictureOptions): Flow<BurstPicture> =
+    override fun takeBurst(
+        directory: String,
+        count: Int,
+        options: PictureOptions,
+        format: PictureFormat,
+    ): Flow<BurstPicture> =
         callbackFlow {
             awaitFinishing()
             requireOpen()
@@ -107,6 +133,10 @@ internal class CameraViewCapture(
             if (options.flash == FlashMode.ON) throw CaptureException(CaptureFailure.Unsupported)
             setQuality(options.quality)
             tagWith(options.location)
+            view.pictureFormat = format.toCameraView()
+            // Held for the whole burst, which reads it as each picture is taken.
+            val quality = view.pictureQuality
+            if (format == PictureFormat.PNG) view.pictureQuality = MAX_JPEG_QUALITY
             // How many pictures have landed, and whether the burst has finished, after which
             // stopping it would stop another. Both on the main thread.
             var landed = 0
@@ -134,11 +164,24 @@ internal class CameraViewCapture(
                 }
             })
             awaitClose {
-                main.post { if (!finished) view.stopBurst() }
+                main.post {
+                    if (!finished) view.stopBurst()
+                    view.pictureQuality = quality
+                }
             }
         }
             .flowOn(Dispatchers.Main.immediate)
-            .map { file -> BurstPicture(file.path, orientationOf(null, file)) }
+            .map { file ->
+                if (format != PictureFormat.PNG) return@map BurstPicture(file.path, orientationOf(null, file))
+                // Written again beside it, as a PNG, in place of the JPEG.
+                val png = File(file.parentFile, file.nameWithoutExtension + ".png")
+                try {
+                    writePng(file, png)
+                } finally {
+                    file.delete()
+                }
+                BurstPicture(png.path, MediaOrientation.NORMAL)
+            }
 
     override suspend fun startRecording(path: String, options: RecordingOptions): PlatformRecording {
         val recording = withContext(Dispatchers.Main.immediate) {
@@ -195,6 +238,40 @@ internal class CameraViewCapture(
     /** Throws [CaptureFailure.CameraClosed] unless the camera is open and this open's. */
     private fun requireOpen() {
         if (!isCurrent() || !view.isOpen) throw CaptureException(CaptureFailure.CameraClosed)
+    }
+
+    /**
+     * Sets the format of a picture beside the recording under way where that needs no new
+     * session, which would cost the recording: the camera's JPEG, and what's encoded from it.
+     * A recording keeps the camera's own formats out, which the session's capabilities say, so
+     * what the view was left in before it can be only one of those or the format asked for.
+     */
+    @MainThread
+    private fun setFormatBesideRecording(format: PictureFormat) {
+        val wanted = format.toCameraView()
+        val fromJpeg = setOf(CameraView.PictureFormat.JPEG, CameraView.PictureFormat.HEIF)
+        when {
+            view.pictureFormat == wanted -> Unit
+            view.pictureFormat in fromJpeg && wanted in fromJpeg -> view.pictureFormat = wanted
+            else -> throw CaptureException(CaptureFailure.Unavailable(UnavailableReason.Combination))
+        }
+    }
+
+    /**
+     * Runs [take] with the view's JPEG at the highest quality where [format] is written from it
+     * again as a PNG, so the PNG loses as little as the camera's JPEG can, and puts the quality
+     * back after.
+     */
+    @MainThread
+    private suspend fun <T> withJpegQualityFor(format: PictureFormat, take: suspend () -> T): T {
+        if (format != PictureFormat.PNG) return take()
+        val quality = view.pictureQuality
+        view.pictureQuality = MAX_JPEG_QUALITY
+        try {
+            return take()
+        } finally {
+            view.pictureQuality = quality
+        }
     }
 
     /**
@@ -337,6 +414,65 @@ internal class CameraViewCapture(
     }
 
     internal companion object {
+        /** The highest quality camera-view writes a JPEG at, which a PNG is written from. */
+        private const val MAX_JPEG_QUALITY = 100
+
+        /** As camera-view says it: a PNG is written from the camera's JPEG. */
+        fun PictureFormat.toCameraView(): CameraView.PictureFormat = when (this) {
+            PictureFormat.JPEG, PictureFormat.PNG -> CameraView.PictureFormat.JPEG
+            PictureFormat.HEIF -> CameraView.PictureFormat.HEIF
+            PictureFormat.RAW -> CameraView.PictureFormat.RAW
+            PictureFormat.ULTRA_HDR -> CameraView.PictureFormat.ULTRA_HDR
+        }
+
+        /**
+         * Writes the JPEG at [jpeg] to [png] as a PNG, its pixels turned upright as the JPEG's
+         * EXIF says, with the JPEG's EXIF marked upright: the place it was taken and the rest.
+         *
+         * @throws CaptureException where the JPEG can't be read or the PNG written.
+         */
+        suspend fun writePng(jpeg: File, png: File) = withContext(Dispatchers.IO) {
+            try {
+                val bytes = jpeg.readBytes()
+                val stored = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    ?: throw CaptureException(CaptureFailure.WriteFailed(MediaFailure.IoError))
+                val upright = upright(stored, exifOrientationOf(bytes))
+                if (upright !== stored) stored.recycle()
+                val encoded = try {
+                    ByteArrayOutputStream().use {
+                        upright.compress(Bitmap.CompressFormat.PNG, MAX_JPEG_QUALITY, it)
+                        it.toByteArray()
+                    }
+                } finally {
+                    upright.recycle()
+                }
+                png.writeBytes(uprightPngWithExifOf(bytes, encoded, upright.width, upright.height))
+            } catch (e: IOException) {
+                throw CaptureException(CaptureFailure.WriteFailed(MediaFailure.IoError), e)
+            } catch (e: OutOfMemoryError) {
+                throw CaptureException(CaptureFailure.WriteFailed(MediaFailure.IoError), e)
+            }
+        }
+
+        /**
+         * [stored] turned and mirrored upright as EXIF [orientation] says, or [stored] itself
+         * where it's upright already.
+         */
+        private fun upright(stored: Bitmap, orientation: Int): Bitmap {
+            val matrix = Matrix()
+            when (orientation) {
+                2 -> matrix.setScale(-1f, 1f)
+                3 -> matrix.setRotate(180f)
+                4 -> matrix.setScale(1f, -1f)
+                5 -> matrix.apply { setRotate(90f); postScale(-1f, 1f) }
+                6 -> matrix.setRotate(90f)
+                7 -> matrix.apply { setRotate(-90f); postScale(-1f, 1f) }
+                8 -> matrix.setRotate(-90f)
+                else -> return stored
+            }
+            return Bitmap.createBitmap(stored, 0, 0, stored.width, stored.height, matrix, true)
+        }
+
         /** As camera-view says it. */
         fun FlashMode.toCameraView(): CameraView.Flash = when (this) {
             FlashMode.OFF -> CameraView.Flash.OFF

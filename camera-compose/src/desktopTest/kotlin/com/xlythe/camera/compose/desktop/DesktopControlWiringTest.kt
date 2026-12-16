@@ -78,6 +78,47 @@ class DesktopControlWiringTest {
         }
     }
 
+    @Test
+    fun aMacsOwnCameraHasNoManualControls() {
+        system.os = DesktopOs.MACOS
+        val provider = provider(
+            DeviceRecord(
+                1, "FaceTime HD Camera", "Video/Source", CAPS,
+                mapOf("device.api" to "avf", "avf.unique_id" to "47B4B64B-7067-4B9C-AD2B-AE273A71F4B5")))
+        try {
+            val callback = RecordingCallback()
+            provider.open(provider.cameras.value.single(), null, callback)
+            val open = callback.next<Event.Opened>()
+
+            assertEquals(Capability.Unsupported, open.capabilities.iso)
+            assertEquals(Capability.Unsupported, open.capabilities.exposureTime)
+            assertEquals(Capability.Unsupported, open.capabilities.focusDistance)
+            assertEquals(Capability.Unsupported, open.capabilities.colorTemperature)
+            assertEquals(Capability.NotImplemented, open.capabilities.zoomRatio)
+        } finally {
+            provider.close()
+        }
+    }
+
+    @Test
+    fun aMacsUsbCameraWithoutItsControlsKeepsThemUnimplemented() {
+        system.os = DesktopOs.MACOS
+        val provider = provider(
+            DeviceRecord(
+                1, "USB Camera", "Video/Source", CAPS,
+                mapOf("device.api" to "avf", "avf.unique_id" to "0x1410000046d085c")))
+        try {
+            val callback = RecordingCallback()
+            provider.open(provider.cameras.value.single(), null, callback)
+            val open = callback.next<Event.Opened>()
+
+            assertEquals(Capability.NotImplemented, open.capabilities.iso)
+            assertEquals(Capability.NotImplemented, open.capabilities.colorTemperature)
+        } finally {
+            provider.close()
+        }
+    }
+
     /** A provider over [record], whose V4L2 node, where it names one, is [node]. */
     private fun provider(record: DeviceRecord) = DesktopCameraProvider(
         system, FakeDevices(listOf(record)), streams, permissionPollMillis = 50,

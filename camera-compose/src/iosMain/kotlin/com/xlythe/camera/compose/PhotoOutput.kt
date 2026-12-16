@@ -10,6 +10,9 @@ internal enum class PhotoCodec(
 
     /** HEIF with HEVC inside, which cameras with a hardware HEVC encoder take. */
     HEIF(MimeType.HEIC),
+
+    /** A DNG of the sensor's own readings, which cameras that list a RAW pixel format take. */
+    RAW(MimeType.DNG),
 }
 
 /** Whether the flash fires for a picture, as AVFoundation's flash modes say. */

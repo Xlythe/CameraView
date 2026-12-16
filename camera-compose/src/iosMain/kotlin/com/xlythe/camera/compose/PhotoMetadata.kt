@@ -37,6 +37,7 @@ import platform.ImageIO.CGImageDestinationCreateWithData
 import platform.ImageIO.CGImageDestinationFinalize
 import platform.ImageIO.CGImageSourceCopyPropertiesAtIndex
 import platform.ImageIO.CGImageSourceCreateImageAtIndex
+import platform.ImageIO.CGImageSourceCreateThumbnailAtIndex
 import platform.ImageIO.CGImageSourceCreateWithData
 import platform.ImageIO.CGImageSourceGetType
 import platform.ImageIO.CGImageSourceRef
@@ -391,4 +392,68 @@ internal object PhotoKeys {
 
     /** [ref], a constant of ImageIO's, as the string it is. */
     private fun key(ref: CFStringRef?): String = CFBridgingRelease(CFRetain(ref)) as String
+}
+
+/** A PNG ImageIO wrote, and its size. */
+internal class UprightPng(
+    /** The file's bytes, with no metadata. */
+    val bytes: NSData,
+    /** Its width, in pixels. */
+    val width: Int,
+    /** Its height, in pixels. */
+    val height: Int,
+)
+
+/**
+ * The picture in [file], turned and mirrored upright as its EXIF orientation says, at its full
+ * size, written again as a PNG with no metadata, which the caller adds; null where ImageIO can't
+ * read or write it. The picture's colour profile goes with its pixels.
+ */
+internal fun uprightPngOf(file: NSData): UprightPng? {
+    val data = CFBridgingRetain(file) ?: return null
+    val out = NSMutableData()
+    val outRef = CFBridgingRetain(out)
+    val type = CFBridgingRetain("public.png")
+    try {
+        val source = CGImageSourceCreateWithData(data.reinterpret(), null) ?: return null
+        try {
+            val stored = (CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(source, 0u, null)) as? Map<*, *>)
+                ?: return null
+            val side = maxOf(
+                (stored["PixelWidth"] as? NSNumber)?.intValue ?: return null,
+                (stored["PixelHeight"] as? NSNumber)?.intValue ?: return null)
+            // A "thumbnail" of the whole picture, turned by its orientation, is the upright picture.
+            val options = CFBridgingRetain(
+                mapOf<Any?, Any?>(
+                    "kCGImageSourceCreateThumbnailFromImageAlways" to NSNumber(bool = true),
+                    "kCGImageSourceCreateThumbnailWithTransform" to NSNumber(bool = true),
+                    "kCGImageSourceThumbnailMaxPixelSize" to NSNumber(int = side),
+                ))
+            val image = try {
+                CGImageSourceCreateThumbnailAtIndex(source, 0u, options?.reinterpret()) ?: return null
+            } finally {
+                options?.let { CFRelease(it) }
+            }
+            try {
+                val destination =
+                    CGImageDestinationCreateWithData(outRef?.reinterpret(), type?.reinterpret(), 1u, null)
+                        ?: return null
+                try {
+                    CGImageDestinationAddImage(destination, image, null)
+                    if (!CGImageDestinationFinalize(destination)) return null
+                    return UprightPng(out, CGImageGetWidth(image).toInt(), CGImageGetHeight(image).toInt())
+                } finally {
+                    CFRelease(destination)
+                }
+            } finally {
+                CGImageRelease(image)
+            }
+        } finally {
+            CFRelease(source)
+        }
+    } finally {
+        CFRelease(data)
+        outRef?.let { CFRelease(it) }
+        type?.let { CFRelease(it) }
+    }
 }
