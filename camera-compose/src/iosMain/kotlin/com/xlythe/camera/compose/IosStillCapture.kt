@@ -4,6 +4,8 @@ import androidx.compose.ui.geometry.Rect
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import okio.FileSystem
+import platform.Foundation.NSUUID
 import kotlin.coroutines.resume
 
 /** How a picture is taken. */
@@ -27,6 +29,11 @@ internal class StillRequest(
     val lines: Int? = null,
     /** Whether the picture, taken as a JPEG, is written again as a PNG with the JPEG's EXIF. */
     val png: Boolean = false,
+    /**
+     * Whether the picture is a motion photo: a JPEG with its Live Photo movie's video after it,
+     * as [PictureExtras.withClip] writes Google's motion photos.
+     */
+    val motion: Boolean = false,
 )
 
 /** A picture taken: its file's bytes, and how to turn it upright. */
@@ -99,10 +106,22 @@ internal class IosStillCapture(
     val canFlash: Boolean
         get() = PhotoFlash.ON in output.flashModes
 
+    /** Whether the camera takes Live Photos, which a motion photo is made from. */
+    val livePhotoSupported: Boolean
+        get() = output.livePhotoSupported
+
+    /**
+     * Has the camera keep the moments around each picture for its movie, or stop, and returns
+     * whether it does as asked. On the session queue, as it reconfigures the session.
+     */
+    fun setLivePhotos(enabled: Boolean): Boolean = output.setLivePhotos(enabled)
+
     /** Why [request] can't be taken now, or null where it can. */
     fun unsupported(request: StillRequest): IosCaptureFailure? = when {
         request.codec !in output.codecs -> IosCaptureFailure.Unsupported("${request.codec} pictures")
         request.flash !in output.flashModes -> IosCaptureFailure.Unsupported("flash ${request.flash}")
+        request.motion && (request.codec != PhotoCodec.JPEG || request.png) ->
+            IosCaptureFailure.Unsupported("motion photos in ${request.codec}")
         else -> null
     }
 
@@ -114,15 +133,38 @@ internal class IosStillCapture(
      */
     suspend fun take(request: StillRequest): TakenPicture {
         unsupported(request)?.let { throw IosCaptureException(it) }
-        val settings = PhotoSettings(request.codec, request.flash, orientation())
+        val movie = if (request.motion) {
+            (FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "live-${NSUUID().UUIDString}.mov").toString()
+        } else {
+            null
+        }
+        val settings = PhotoSettings(request.codec, request.flash, orientation(), movie)
         // Read as the picture is asked for, so it's drawn on as the preview was then.
         val drawn = effects()
         val result = suspendCancellableCoroutine { continuation ->
             output.capture(settings, { camera -> photoMetadata(camera, request.metadata) }) {
-                if (continuation.isActive) continuation.resume(it)
+                if (continuation.isActive) {
+                    continuation.resume(it)
+                } else {
+                    // Given up: its movie, written after, goes with it.
+                    (it as? PhotoResult.Taken)?.movie?.let { made -> LivePhotoClips.delete(made.path) }
+                }
             }
         }
-        return when (result) {
+        try {
+            return taken(result, request, drawn)
+        } finally {
+            (result as? PhotoResult.Taken)?.movie?.let { LivePhotoClips.delete(it.path) }
+        }
+    }
+
+    /**
+     * The picture [result] is, as [request] asks: cut, shrunk, drawn on by [drawn] or written
+     * as a PNG where it says, and with its Live Photo movie's video after it as a motion photo's
+     * clip, where it asked for one and the camera made the movie.
+     */
+    private suspend fun taken(result: PhotoResult, request: StillRequest, drawn: CoreImageEffects?): TakenPicture =
+        when (result) {
             is PhotoResult.Taken -> {
                 // The picture as it's stored, before its orientation turns it, lies as the
                 // sensor's frame does, which the crop is in.
@@ -137,12 +179,18 @@ internal class IosStillCapture(
                         ?.toByteArray()
                         ?: throw IosCaptureException(IosCaptureFailure.EncodeFailed)
                 }
+                val clip = result.movie?.let { LivePhotoClips.clipOf(it.path, it.stillUs) }
                 if (request.png) {
                     val png = uprightPngOf(bytes.toNSData())
                         ?: throw IosCaptureException(IosCaptureFailure.EncodeFailed)
                     TakenPicture(
                         uprightPngWithExifOf(bytes, png.bytes.toByteArray(), png.width, png.height),
                         MimeType.PNG, MediaOrientation.NORMAL)
+                } else if (clip != null) {
+                    // A movie that couldn't be read leaves the picture a still alone.
+                    TakenPicture(
+                        PictureExtras.withClip(bytes, PictureExtras.read(bytes).xmp, clip),
+                        request.codec.mimeType, orientation)
                 } else {
                     TakenPicture(bytes, request.codec.mimeType, orientation)
                 }
@@ -150,7 +198,6 @@ internal class IosStillCapture(
             is PhotoResult.Failed ->
                 throw IosCaptureException(IosCaptureFailure.CameraFailed(result.code))
         }
-    }
 
     /**
      * Takes a picture as [request] says and writes it to [destination], which holds nothing of

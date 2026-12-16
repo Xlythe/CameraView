@@ -4,6 +4,7 @@ import kotlin.concurrent.Volatile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import platform.AVFoundation.AVErrorMediaServicesWereReset
 import platform.Foundation.NSLock
 
@@ -286,7 +287,7 @@ internal class IosCameraProvider(
                     val opened = cameraFormatOf(camera.device, configuration.format)
                     format = opened
                     val settings = control.settings(camera.mainZoomFactor)
-                    cameraControl = IosCameraControl(settings).apply { reset() }
+                    cameraControl = IosCameraControl(settings, ::setMotionPhoto).apply { reset() }
                     capabilities = capabilitiesOf(configuration, camera.mainZoomFactor)
                         .withControlsOf(settings)
                         // Drawn by Core Image from the session's frames, which every camera
@@ -314,6 +315,25 @@ internal class IosCameraProvider(
             lastStartRan = control.isRunning || control.isInterrupted
             if (lastStartRan) report() else stage = Stage.WAITING
         }
+
+        /**
+         * Makes the camera's pictures motion photos, or stills alone, on the queue, where its
+         * photo output reconfigures the session.
+         *
+         * @throws ControlException where the camera has closed, or takes no Live Photos.
+         */
+        private suspend fun setMotionPhoto(enabled: Boolean) =
+            suspendCancellableCoroutine { continuation ->
+                queue.async {
+                    continuation.resumeWith(runCatching {
+                        val capture = captures
+                        if (stage == Stage.ENDED || capture == null) {
+                            throw ControlException(ControlFailure.CameraClosed)
+                        }
+                        capture.setMotionPhoto(enabled)
+                    })
+                }
+            }
 
         /** Reports the camera open. */
         private fun report() {

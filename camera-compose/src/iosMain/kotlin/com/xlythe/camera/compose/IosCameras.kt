@@ -217,6 +217,8 @@ internal fun withCapture(
                 if (capture.takesPictures) Capability.NotImplemented else Capability.Unsupported,
         ),
         photoModes = processedPhotoModes(pictures, pictures),
+        // From the camera's Live Photos, which only some presets and formats take.
+        motionPhoto = supportedIf(capture.takesMotionPhotos),
     )
 }
 

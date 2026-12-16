@@ -3,6 +3,7 @@
 package com.xlythe.camera.compose
 
 import kotlinx.cinterop.BetaInteropApi
+import kotlinx.cinterop.CValue
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.usePinned
@@ -20,14 +21,18 @@ import platform.AVFoundation.AVErrorSessionNotRunning
 import platform.AVFoundation.AVErrorUnknown
 import platform.AVFoundation.AVMediaTypeVideo
 import platform.AVFoundation.AVVideoCodecKey
+import platform.AVFoundation.AVVideoCodecTypeH264
 import platform.AVFoundation.AVVideoCodecTypeHEVC
 import platform.AVFoundation.AVVideoCodecTypeJPEG
 import platform.AVFoundation.fileDataRepresentation
 import platform.AVFoundation.fileDataRepresentationWithCustomizer
+import platform.CoreMedia.CMTime
+import platform.CoreMedia.CMTimeGetSeconds
 import platform.Foundation.NSData
 import platform.Foundation.NSError
 import platform.Foundation.NSLock
 import platform.Foundation.NSNumber
+import platform.Foundation.NSURL
 import platform.Foundation.create
 import platform.darwin.NSObject
 import platform.posix.memcpy
@@ -89,6 +94,24 @@ internal class AvfPhotoOutput(
             }
         }.toSet()
 
+    override val livePhotoSupported: Boolean
+        get() = output.isLivePhotoCaptureSupported()
+
+    override fun setLivePhotos(enabled: Boolean): Boolean {
+        if (enabled && !output.isLivePhotoCaptureSupported()) return false
+        if (output.isLivePhotoCaptureEnabled() == enabled) return true
+        session.beginConfiguration()
+        try {
+            output.livePhotoCaptureEnabled = enabled
+            // A motion photo's clip runs a second and a half either side of its shutter, as on
+            // every platform, rather than cut short where the camera moved.
+            if (enabled && atLeastIos(15)) output.livePhotoAutoTrimmingEnabled = false
+        } finally {
+            session.commitConfiguration()
+        }
+        return output.isLivePhotoCaptureEnabled() == enabled
+    }
+
     override fun capture(
         settings: PhotoSettings,
         metadata: (Map<Any?, Any?>) -> Map<Any?, Any?>,
@@ -131,7 +154,16 @@ internal class AvfPhotoOutput(
             PhotoFlash.ON -> AVCaptureFlashModeOn
             PhotoFlash.AUTO -> AVCaptureFlashModeAuto
         }
-        val delegate = PhotoDelegate(metadata) { delegate, result ->
+        // A still alone where the session reconfigured since and Live Photos went off with it.
+        val movie = settings.movie?.takeIf { output.isLivePhotoCaptureEnabled() }
+        if (movie != null) {
+            photoSettings.livePhotoMovieFileURL = NSURL.fileURLWithPath(movie)
+            // H.264, which every gallery that plays a motion photo decodes.
+            if (AVVideoCodecTypeH264 in output.availableLivePhotoVideoCodecTypes) {
+                photoSettings.livePhotoVideoCodecType = AVVideoCodecTypeH264
+            }
+        }
+        val delegate = PhotoDelegate(metadata, live = movie != null) { delegate, result ->
             lock.lock()
             pending.remove(delegate)
             lock.unlock()
@@ -152,16 +184,25 @@ internal class AvfPhotoOutput(
 
 /**
  * Hears how one picture went, on AVFoundation's queue, and hands its file on once, with the
- * metadata [metadata] makes of the camera's.
+ * metadata [metadata] makes of the camera's: as soon as it's processed, or for a Live Photo once
+ * its movie is written too, which AVFoundation says last of all.
  */
 private class PhotoDelegate(
     /** Turns the camera's metadata into the file's. */
     private val metadata: (Map<Any?, Any?>) -> Map<Any?, Any?>,
+    /** Whether a Live Photo movie was asked for, which the picture waits for. */
+    private val live: Boolean,
     /** Takes this delegate and how the picture came out. */
     private val done: (PhotoDelegate, PhotoResult) -> Unit,
 ) : NSObject(), AVCapturePhotoCaptureDelegateProtocol {
     /** Whether [done] has been called; AVFoundation calls one delegate on one queue. */
     private var finished = false
+
+    /** A Live Photo's still, once processed, waiting for its movie. */
+    private var still: PhotoResult.Taken? = null
+
+    /** A Live Photo's movie, once written. */
+    private var movie: LiveMovie? = null
 
     override fun captureOutput(
         output: AVCapturePhotoOutput,
@@ -179,10 +220,33 @@ private class PhotoDelegate(
         }
         val written = metadata(camera)
         val data = fileData(didFinishProcessingPhoto, written)
-        done(
-            this,
-            if (data == null) PhotoResult.Failed(AVErrorUnknown)
-            else PhotoResult.Taken(data.toByteArray(), written))
+        if (data == null) {
+            done(this, PhotoResult.Failed(AVErrorUnknown))
+            return
+        }
+        val taken = PhotoResult.Taken(data.toByteArray(), written)
+        if (live) {
+            // Its movie comes after, and the end of the capture hands both on.
+            finished = false
+            still = taken
+        } else {
+            done(this, taken)
+        }
+    }
+
+    override fun captureOutput(
+        output: AVCapturePhotoOutput,
+        didFinishProcessingLivePhotoToMovieFileAtURL: NSURL,
+        duration: CValue<CMTime>,
+        photoDisplayTime: CValue<CMTime>,
+        resolvedSettings: AVCaptureResolvedPhotoSettings,
+        error: NSError?,
+    ) {
+        val path = didFinishProcessingLivePhotoToMovieFileAtURL.path ?: return
+        // A movie that failed is left out: the picture is a still alone.
+        if (error == null) {
+            movie = LiveMovie(path, (CMTimeGetSeconds(photoDisplayTime) * MICROS).toLong())
+        }
     }
 
     override fun captureOutput(
@@ -193,7 +257,11 @@ private class PhotoDelegate(
         // Always last: where the picture wasn't processed, this is how it failed.
         if (finished) return
         finished = true
-        done(this, PhotoResult.Failed(error?.code ?: AVErrorUnknown))
+        val taken = still
+        done(
+            this,
+            if (taken == null) PhotoResult.Failed(error?.code ?: AVErrorUnknown)
+            else PhotoResult.Taken(taken.bytes, taken.metadata, movie))
     }
 
     /**
@@ -207,6 +275,9 @@ private class PhotoDelegate(
             photo.fileDataRepresentation()?.let { withMetadata(it, metadata) }
         }
 }
+
+/** Microseconds in a second. */
+private const val MICROS = 1_000_000.0
 
 /** Tells AVFoundation to write [metadata] into a picture's file in place of its own. */
 private class MetadataCustomizer(

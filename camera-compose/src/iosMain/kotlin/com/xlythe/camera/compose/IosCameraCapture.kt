@@ -99,6 +99,31 @@ internal class IosCameraCapture(
     val canFlash: Boolean
         get() = stills?.canFlash == true
 
+    /**
+     * Whether the camera takes motion photos, from its Live Photos, as the photo pipeline knows
+     * once the session runs.
+     */
+    val takesMotionPhotos: Boolean
+        get() = stills?.livePhotoSupported == true
+
+    /** Whether each JPEG is a motion photo now. Set on the session queue, read from any thread. */
+    @Volatile
+    private var motionPhotos = false
+
+    /**
+     * Makes each JPEG from now on a motion photo, or a still alone, turning the camera's Live
+     * Photos on or off. On the session queue, as that reconfigures the session.
+     *
+     * @throws ControlException where the camera takes no Live Photos now.
+     */
+    fun setMotionPhoto(enabled: Boolean) {
+        val stills = stills
+        if (stills == null || !stills.setLivePhotos(enabled)) {
+            if (enabled) throw ControlException(ControlFailure.Unsupported)
+        }
+        motionPhotos = enabled
+    }
+
     /** Makes the recordings. */
     private val recorder = IosMovieRecorder(clock, writers, io, background)
 
@@ -218,6 +243,7 @@ internal class IosCameraCapture(
                 PictureFormat.JPEG, PictureFormat.PNG, PictureFormat.ULTRA_HDR -> PhotoCodec.JPEG
             },
             png = format == PictureFormat.PNG,
+            motion = motionPhotos && format == PictureFormat.JPEG,
             flash = flash,
             crop = view().visibleFrame,
             lines = linesOf(options.quality),

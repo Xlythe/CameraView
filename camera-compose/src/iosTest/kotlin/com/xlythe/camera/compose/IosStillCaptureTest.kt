@@ -7,6 +7,7 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import okio.FileSystem
@@ -53,6 +54,46 @@ class IosStillCaptureTest {
         bearing = 271f,
         time = 1_765_700_000_123,
     )
+
+    /**
+     * A motion photo is the camera's JPEG with its Live Photo movie's video after it, moved into
+     * MP4 frame for frame without its sound, the still where the movie showed it, and the movie
+     * deleted; a camera without Live Photos refuses one.
+     */
+    @Test
+    fun aMotionPhotoIsTheJpegWithItsLiveMoviesVideoAfterIt() = runBlocking {
+        val output = FakePhotoOutput()
+        val capture = IosStillCapture(output, { preview })
+        assertTrue(capture.setLivePhotos(true))
+        val picture = capture.take(StillRequest(motion = true))
+
+        val extras = PictureExtras.read(picture.bytes)
+        val clip = assertNotNull(extras.clip, "a clip")
+        assertEquals(FakePhotoOutput.MOVIE_STILL_US, clip.presentationUs)
+        assertEquals("1", extras.xmp?.get(XmpPacket.NS_CAMERA, "MotionPhoto"))
+        assertEquals(picture.bytes.size - clip.mp4.size, clip.cutAt, "the clip ends the file")
+        val still = picture.bytes.copyOfRange(0, clip.cutAt)
+        assertEquals(64 to 48, readImage(still).let { it.width to it.height }, "the camera's JPEG")
+        val mp4 = directory / "clip.mp4"
+        FileSystem.SYSTEM.write(mp4) { write(clip.mp4) }
+        val info = assertNotNull(Mp4Info.read(mp4.toString()), "an MP4")
+        assertEquals("ftyp", clip.mp4.copyOfRange(4, 8).decodeToString())
+        assertTrue(clip.mp4.copyOfRange(8, 12).decodeToString() != "qt  ", "not QuickTime's brand")
+        val video = assertNotNull(info.video)
+        assertEquals("avc1", video.format)
+        assertEquals(FakePhotoOutput.MOVIE_FRAMES.toLong(), video.sampleCount, "every frame, none encoded again")
+        assertEquals(FakePhotoOutput.MOVIE_WIDTH to FakePhotoOutput.MOVIE_HEIGHT, video.storedWidth to video.storedHeight)
+        assertEquals(null, info.audio, "silent")
+        assertTrue(info.durationUs in 2_900_000L..3_100_000L, "${info.durationUs} µs")
+        val movie = assertNotNull(output.requests.last().movie)
+        assertFalse(FileSystem.SYSTEM.exists(movie.toPath()), "the Live Photo movie is deleted")
+        println("IOS-SIM motion photo: ${picture.bytes.size} bytes, clip ${clip.mp4.size} bytes, " +
+            "${info.durationUs} µs, ${video.sampleCount} frames, still at ${clip.presentationUs} µs")
+
+        val without = IosStillCapture(FakePhotoOutput(livePhotoSupported = false), { preview })
+        assertFalse(without.setLivePhotos(true))
+        Unit
+    }
 
     @Test
     fun jpegAndHeifKeepTheirSizeOrientationAndLocation() = runTest {

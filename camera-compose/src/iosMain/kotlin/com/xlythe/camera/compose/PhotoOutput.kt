@@ -49,6 +49,11 @@ internal class PhotoSettings(
     val flash: PhotoFlash,
     /** How it's turned and mirrored: as the preview is when it's taken. */
     val orientation: CaptureOrientation,
+    /**
+     * Where its Live Photo movie is written, a QuickTime file of the moments around it, or null
+     * for a still alone. Only while [PhotoOutput.setLivePhotos] has them on.
+     */
+    val movie: String? = null,
 )
 
 /**
@@ -62,6 +67,19 @@ internal interface PhotoOutput {
 
     /** The flash modes the camera takes now: only [PhotoFlash.OFF] where it has no flash. */
     val flashModes: Set<PhotoFlash>
+
+    /**
+     * Whether the camera takes Live Photos now, as AVFoundation says once the output is in a
+     * running session: only in some presets and formats, and never beside a movie file output.
+     */
+    val livePhotoSupported: Boolean
+
+    /**
+     * Has the camera keep the moments around each picture for a Live Photo movie, or stop, and
+     * returns whether it does as asked. Turning them either way reconfigures the session, which
+     * pauses its frames for a moment. Called on the session queue.
+     */
+    fun setLivePhotos(enabled: Boolean): Boolean
 
     /**
      * Takes a picture as [settings] say, and calls [done] once, from any thread, with its file's
@@ -86,6 +104,8 @@ internal sealed interface PhotoResult {
         val bytes: ByteArray,
         /** The metadata written into them, as ImageIO's property dictionary. */
         val metadata: Map<Any?, Any?>,
+        /** Its Live Photo movie, where one was asked for and the camera made it, or null. */
+        val movie: LiveMovie? = null,
     ) : PhotoResult
 
     /** The camera failed it, with AVFoundation's error [code]. */
@@ -94,3 +114,11 @@ internal sealed interface PhotoResult {
         val code: Long,
     ) : PhotoResult
 }
+
+/** A picture's Live Photo movie, as AVFoundation wrote it. */
+internal class LiveMovie(
+    /** The QuickTime file, which the picture's taker deletes. */
+    val path: String,
+    /** Where in the movie's timeline the still is shown, in microseconds. */
+    val stillUs: Long,
+)
