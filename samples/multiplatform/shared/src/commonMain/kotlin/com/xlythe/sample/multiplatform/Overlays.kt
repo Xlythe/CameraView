@@ -206,7 +206,10 @@ private fun interruptionIcon(reason: InterruptionReason): ImageVector = when (re
     InterruptionReason.OTHER -> PauseCircleIcon
 }
 
-/** The grid switch at the top, and the camera picker at the bottom where there's a choice. */
+/**
+ * The grid and settings switches at the top, and at the bottom the camera picker where there's a
+ * choice, over [captureBar].
+ */
 @Composable
 internal fun Controls(
     cameras: List<CameraInfo>,
@@ -214,6 +217,8 @@ internal fun Controls(
     onPick: (CameraId) -> Unit,
     grid: Boolean,
     onGrid: () -> Unit,
+    onSettings: () -> Unit,
+    captureBar: @Composable () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.padding(16.dp)) {
@@ -224,22 +229,25 @@ internal fun Controls(
             Modifier.align(Alignment.TopStart),
             size = 44.dp,
         )
-        AnimatedVisibility(
-            cameras.size > 1,
+        RoundButton(SettingsIcon, "Settings", onSettings, Modifier.align(Alignment.TopEnd), size = 44.dp)
+        Column(
             Modifier.align(Alignment.BottomCenter),
-            enter = fadeIn(),
-            exit = fadeOut(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            Row(
-                Modifier.clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.45f))
-                    .padding(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                for (camera in cameras) {
-                    CameraChoice(camera, camera.id == selected?.id) { onPick(camera.id) }
+            AnimatedVisibility(cameras.size > 1, enter = fadeIn(), exit = fadeOut()) {
+                Row(
+                    Modifier.clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (camera in cameras) {
+                        CameraChoice(camera, camera.id == selected?.id) { onPick(camera.id) }
+                    }
                 }
             }
+            captureBar()
         }
     }
 }
