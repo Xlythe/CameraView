@@ -75,10 +75,12 @@ public class CameraFrame internal constructor(
         internal set
 
     /**
-     * The device's motion since the analyzer's previous frame, up to this one's [timestampNanos],
-     * in this frame's axes, oldest first: gyroscope and accelerometer readings, where
-     * [FrameOptions.motion] asked for them and the device has the sensors. Empty otherwise: a
-     * desktop camera isn't moved with the computer's sensors, so desktops give none.
+     * The device's motion read up to this frame's [timestampNanos] and not handed over with an
+     * earlier frame, in this frame's axes, oldest first: gyroscope and accelerometer readings,
+     * where [FrameOptions.motion] asked for them and the device has the sensors. Mostly they're
+     * the readings since the previous frame; one the sensors hand over late comes with the next.
+     * Empty otherwise: a desktop camera isn't moved with the computer's sensors, so desktops give
+     * none.
      */
     public var motion: List<MotionSample> = emptyList()
         internal set

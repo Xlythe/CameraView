@@ -178,9 +178,9 @@ class FrameDetailsDeviceTest {
     }
 
     /**
-     * Asked for the motion, each frame carries the gyroscope's and accelerometer's readings since
-     * the last frame, on the frames' clock and no later than the frame, with gravity's full
-     * weight in the camera's axes.
+     * Asked for the motion, each frame carries the gyroscope's and accelerometer's readings that
+     * came since the last frame, each once, on the frames' clock and no later than the frame, with
+     * gravity's full weight in the camera's axes.
      */
     @Test
     fun framesCarryTheMotionSinceTheLast() {
@@ -199,10 +199,14 @@ class FrameDetailsDeviceTest {
             val readings = frames.flatMap { it.second }
             val gravity = readings.filter { it.type == MotionType.ACCELERATION }
             val turns = readings.filter { it.type == MotionType.ROTATION_RATE }
-            val late = frames.zipWithNext().count { (last, frame) ->
-                frame.second.any {
-                    it.timestampNanos <= last.first || it.timestampNanos > frame.first
-                }
+            val future = frames.count { (time, motion) -> motion.any { it.timestampNanos > time } }
+            // A reading the sensors hand over after the frame it preceded comes with the next.
+            val lateMs = frames.zipWithNext { last, frame ->
+                frame.second.maxOfOrNull { (last.first - it.timestampNanos) / 1e6 } ?: 0.0
+            }.filter { it >= 0 }
+            val inOrder = MotionType.entries.all { type ->
+                readings.filter { it.type == type }.zipWithNext()
+                    .all { (a, b) -> a.timestampNanos < b.timestampNanos }
             }
             val weight = gravity.map { sqrt(it.x * it.x + it.y * it.y + it.z * it.z) }
             val mean = gravity.takeIf { it.isNotEmpty() }?.let { all ->
@@ -217,10 +221,14 @@ class FrameDetailsDeviceTest {
                 "motion", "frames" to frames.size,
                 "gyroPerSecond" to "%.0f".format(turns.size / seconds),
                 "accelPerSecond" to "%.0f".format(gravity.size / seconds),
-                "outsideTheirFrame" to late, "gravityInCameraAxes" to mean, "weight" to range)
+                "afterTheirFrame" to future, "framesWithLateReadings" to lateMs.size,
+                "latestMs" to lateMs.maxOrNull()?.let { "%.1f".format(it) },
+                "gravityInCameraAxes" to mean, "weight" to range)
             assertTrue(frames.size >= 5, "${frames.size} frames")
             assertTrue(frames.all { it.second.isNotEmpty() }, "a frame without motion")
-            assertEquals(0, late, "readings outside the time since the last frame")
+            assertEquals(0, future, "frames with readings after them")
+            assertTrue(inOrder, "a reading handed over twice or out of order")
+            assertTrue((lateMs.maxOrNull() ?: 0.0) < 100.0, "readings $lateMs ms late")
             assertTrue(turns.size / seconds >= 50 && gravity.size / seconds >= 25,
                 "${turns.size} and ${gravity.size} readings in $seconds s")
             assertTrue(weight.average() in 8.8..10.8, "gravity weighs ${weight.average()}")

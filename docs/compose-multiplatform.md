@@ -574,6 +574,11 @@ in `commonMain` (#621):
   analyzer's last frame and this one that it never got, counted from each frame's place among all
   the camera captured: 0 while it keeps up. An analyzer can lower `maxDimension` or skip work when
   it climbs. Only one frame is ever held for the analyzer, so the count is the whole cost.
+- **Motion.** With `FrameOptions(motion = true)`, `motion` holds the gyroscope's and
+  accelerometer's readings up to the frame's timestamp, in the frame's own axes (x along its
+  rows, y down its columns, z toward the scene), each handed over once. On a Galaxy S25 Ultra:
+  about 190 gyroscope and 50 accelerometer readings a second on every backend, and a phone lying
+  face up reads gravity as -9.71 along its back camera's z.
 - **Capture.** `exposureTimeNanos`, `iso` and `focusDistanceDiopters` are the camera's own report
   for that frame, or null where the platform has none (table below). On a Galaxy S25 Ultra they
   match the Exif of a picture taken among the frames: 41.622 ms against 41.667 ms, ISO 6938 for
@@ -587,6 +592,7 @@ in `commonMain` (#621):
 | Turn | The display's, as the preview's | The interface orientation's, as the preview's | None |
 | Exposure time, ISO | Each frame's capture result, on Camera2 and CameraX (ISO with the sensitivity boost, as Exif has it); none on the old camera API, which reports none | The Exif AVFoundation attaches to each frame | None: GStreamer's camera sources carry none |
 | Focus distance | Each frame's capture result, on Camera2 and CameraX, in diopters | None: AVFoundation's lens position has no unit | None |
+| Motion | camera-view's motion stream, on every backend | Core Motion's device motion, 100 times a second | None: a desktop camera doesn't move with the computer |
 | Dropped frames | Counted from every capture result, or every preview callback on the old camera API | Counted from every frame the output delivers or drops as late | Counted from the source's frame numbers where it numbers them (V4L2, the test source), else from the frames the stream took |
 
 Barcodes, text and documents
