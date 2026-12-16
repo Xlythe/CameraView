@@ -1,6 +1,7 @@
 package com.xlythe.camera.compose
 
 import androidx.compose.ui.geometry.Offset
+import com.xlythe.view.camera.CameraView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -65,6 +66,17 @@ internal class CameraViewControl(
         capabilitiesMayHaveChanged()
     }
 
+    override suspend fun setPhotoMode(mode: PhotoMode?) = onCamera {
+        val wanted = mode?.toCameraView() ?: CameraView.PhotoMode.NONE
+        // camera-view refuses a mode while frames are analyzed, which the session stops handing
+        // out while one is on anyway.
+        if (mode != null) view.stopFrameAnalysis()
+        view.setPhotoMode(wanted)
+        if (view.photoMode != wanted) {
+            throw ControlException(ControlFailure.Unavailable(UnavailableReason.Combination))
+        }
+    }
+
     /** Runs [action] on the view, on the main thread, while this open still has it. */
     private suspend fun <T> onCamera(action: () -> T): T =
         withContext(Dispatchers.Main.immediate) {
@@ -76,4 +88,13 @@ internal class CameraViewControl(
     private fun requireCurrent() {
         if (!isCurrent()) throw ControlException(ControlFailure.CameraClosed)
     }
+}
+
+/** camera-view's number for this mode. */
+internal fun PhotoMode.toCameraView(): Int = when (this) {
+    PhotoMode.NIGHT -> CameraView.PhotoMode.NIGHT
+    PhotoMode.HDR -> CameraView.PhotoMode.HDR
+    PhotoMode.AUTO -> CameraView.PhotoMode.AUTO
+    PhotoMode.FACE_RETOUCH -> CameraView.PhotoMode.FACE_RETOUCH
+    PhotoMode.BACKGROUND_BLUR -> CameraView.PhotoMode.BACKGROUND_BLUR
 }

@@ -60,6 +60,8 @@ internal class EncodedStill(
     val orientation: MediaOrientation,
     /** How long encoding took, from the frame to the finished bytes, in nanoseconds. */
     val encodeNanos: Long,
+    /** The EXIF written into it, for a picture processed from it to carry over. */
+    val exif: ExifMetadata,
 )
 
 /** What a picture records about where and when it was taken. */
@@ -159,25 +161,25 @@ internal class StillEncoder(
             throw t
         }
 
-        val tiff = ExifWriter.tiff(
-            ExifMetadata(
-                orientation = tag,
-                width = stored.first,
-                height = stored.second,
-                capturedAt = metadata.capturedAt,
-                zone = metadata.zone,
-                make = metadata.make,
-                model = metadata.model,
-                compressedYCbCr = format == StillFormat.JPEG,
-                location = metadata.location,
-            ),
+        val exif = ExifMetadata(
+            orientation = tag,
+            width = stored.first,
+            height = stored.second,
+            capturedAt = metadata.capturedAt,
+            zone = metadata.zone,
+            make = metadata.make,
+            model = metadata.model,
+            compressedYCbCr = format == StillFormat.JPEG,
+            location = metadata.location,
         )
+        val tiff = ExifWriter.tiff(exif)
         val bytes = when (format) {
             StillFormat.JPEG -> ExifWriter.intoJpeg(encoded, tiff)
             else -> ExifWriter.intoPng(encoded, tiff)
         }
         return EncodedStill(
-            bytes, format.mimeType, stored.first, stored.second, tag, System.nanoTime() - started)
+            bytes, format.mimeType, stored.first, stored.second, tag, System.nanoTime() - started,
+            exif)
     }
 
     /** Releases the kept pipeline. The encoder can still be used; it builds another. */

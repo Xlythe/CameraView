@@ -103,6 +103,13 @@ internal fun interface OpenedCamera {
      */
     val cameraControl: CameraControl?
         get() = null
+
+    /**
+     * What the session processes a [PhotoMode]'s pictures with, on a platform that leaves the
+     * modes to it, or null where the platform's own processing runs them, as Android's does.
+     */
+    val pictureProcessing: PictureProcessing?
+        get() = null
 }
 
 /**

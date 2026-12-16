@@ -30,6 +30,7 @@ import androidx.annotation.RestrictTo;
 import androidx.annotation.UiThread;
 import androidx.annotation.VisibleForTesting;
 import androidx.annotation.WorkerThread;
+import androidx.core.util.Consumer;
 import androidx.core.content.ContextCompat;
 
 import com.xlythe.view.camera.gl.BackgroundBlur;
@@ -52,6 +53,7 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
@@ -127,6 +129,17 @@ public abstract class ICameraModule {
     private static volatile PhotoModeProcessor sPhotoModeProcessorForTesting;
     /** Numbers the folders merge bursts write into, so no two share one. */
     private static final AtomicInteger MERGE_FOLDERS = new AtomicInteger();
+    /**
+     * Asks which photo modes the cameras run themselves, off the main thread: a question can wait
+     * on the phone maker's extension service, which some phones answer slowly or never. A thread
+     * for each question at once, so one that never returns holds up no other.
+     */
+    private static final ExecutorService PHOTO_MODE_QUESTIONS =
+            Executors.newCachedThreadPool(runnable -> {
+                Thread thread = new Thread(runnable, "CameraView-PhotoModes");
+                thread.setDaemon(true);
+                return thread;
+            });
     /** Runs the library's photo mode processing, one picture at a time, off the main thread. */
     private static final ExecutorService PHOTO_MODE_EXECUTOR =
             Executors.newSingleThreadExecutor(runnable -> {
@@ -2990,7 +3003,63 @@ public abstract class ICameraModule {
         if (photoMode == CameraView.PhotoMode.NONE) {
             return true;
         }
-        return usesOwnPhotoMode(photoMode) || canProcessPhotoMode(photoMode);
+        // The library's first: the camera's own can mean asking the extension service.
+        return canProcessPhotoMode(photoMode) || usesOwnPhotoMode(photoMode);
+    }
+
+    /**
+     * Asks which photo modes the active camera can take, as {@link #isPhotoModeSupported} says,
+     * and hands them to {@code answer} on the main thread, starting with NONE. The camera's own
+     * modes are asked for off the main thread, so a slow extension service holds up only the
+     * answer.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public final void askSupportedPhotoModes(@NonNull Consumer<int[]> answer) {
+        Callable<Set<Integer>> askOwn = askOwnPhotoModes();
+        PHOTO_MODE_QUESTIONS.execute(() -> {
+            Set<Integer> own;
+            try {
+                own = askOwn.call();
+            } catch (Exception error) {
+                Log.w(TAG, "The camera could not list its own photo modes", error);
+                own = Collections.emptySet();
+            }
+            List<Integer> supported = new ArrayList<>();
+            supported.add(CameraView.PhotoMode.NONE);
+            for (int photoMode = CameraView.PhotoMode.NONE + 1;
+                    photoMode <= CameraView.PhotoMode.AUTO; photoMode++) {
+                boolean ownUsed = own.contains(photoMode)
+                        && !(photoMode == CameraView.PhotoMode.BACKGROUND_BLUR
+                                && sBlurFallbackForced);
+                if (canProcessPhotoMode(photoMode) || ownUsed) {
+                    supported.add(photoMode);
+                }
+            }
+            int[] modes = new int[supported.size()];
+            for (int i = 0; i < modes.length; i++) {
+                modes[i] = supported.get(i);
+            }
+            onMainThread(() -> answer.accept(modes));
+        });
+    }
+
+    /**
+     * What to call, off the main thread, for the photo modes the active camera runs itself, as
+     * {@link #offersOwnPhotoMode} says. This one reads them here, which suits a backend that
+     * answers from what it already knows; one that asks a service for them overrides it.
+     */
+    @MainThread
+    @NonNull
+    protected Callable<Set<Integer>> askOwnPhotoModes() {
+        Set<Integer> own = new HashSet<>();
+        for (int photoMode = CameraView.PhotoMode.NONE + 1;
+                photoMode <= CameraView.PhotoMode.AUTO; photoMode++) {
+            if (offersOwnPhotoMode(photoMode)) {
+                own.add(photoMode);
+            }
+        }
+        return () -> own;
     }
 
     /**

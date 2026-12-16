@@ -26,6 +26,8 @@ public data class CameraControls internal constructor(
      * between them as it zooms.
      */
     public val lens: CameraLens? = null,
+    /** The photo mode pictures are taken in, or null for the camera's ordinary pictures. */
+    public val photoMode: PhotoMode? = null,
 )
 
 /** A control that failed, for [failure]. */
@@ -114,4 +116,36 @@ internal interface CameraControl {
      * lets the camera switch lenses as it zooms again.
      */
     suspend fun setLens(lens: CameraLens?)
+
+    /**
+     * Takes pictures in [mode], one [CameraCapabilities.photoModes] supports, or with null takes
+     * ordinary ones again. A platform whose own processing runs a mode, as Android's does, turns
+     * it on in the camera; the rest leave it to the session, which processes pictures itself
+     * with the camera's [PictureProcessing]. Never called with a mode while a recording or burst
+     * runs, nor while the torch is lit.
+     */
+    suspend fun setPhotoMode(mode: PhotoMode?) {}
+}
+
+/**
+ * The controls of a camera whose platform sets none, for what the session sees to itself there:
+ * a photo mode its own processing runs. Every control the camera would set is not implemented.
+ */
+internal object NoControls : CameraControl {
+    override suspend fun setZoomRatio(ratio: Float): Float = notImplemented()
+
+    override suspend fun setExposureCompensation(ev: Float) = notImplemented()
+
+    override suspend fun focusAt(framePoint: Offset): Boolean = notImplemented()
+
+    override suspend fun setTorchEnabled(enabled: Boolean) = notImplemented()
+
+    override suspend fun setFocusLocked(locked: Boolean) = notImplemented()
+
+    override suspend fun setExposureLocked(locked: Boolean) = notImplemented()
+
+    override suspend fun setLens(lens: CameraLens?) = notImplemented()
+
+    /** Fails as a platform without the control does. */
+    private fun notImplemented(): Nothing = throw ControlException(ControlFailure.NotImplemented)
 }

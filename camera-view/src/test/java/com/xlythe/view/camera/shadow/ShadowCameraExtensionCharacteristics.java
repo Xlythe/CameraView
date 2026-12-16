@@ -48,6 +48,9 @@ public class ShadowCameraExtensionCharacteristics {
     /** How many times any camera's modes were asked for. */
     private static int sQueries;
 
+    /** How many of those the main thread asked. */
+    private static int sMainThreadQueries;
+
     /**
      * How many of a mode's characteristics the main thread has read, each a binder round trip to
      * the phone maker's extension service on a phone.
@@ -107,6 +110,11 @@ public class ShadowCameraExtensionCharacteristics {
         return sQueries;
     }
 
+    /** How many times the main thread asked for any camera's modes since the last reset. */
+    public static int getMainThreadQueries() {
+        return sMainThreadQueries;
+    }
+
     /** How many of a mode's characteristics the main thread has read since the last reset. */
     public static int getMainThreadReads() {
         return sMainThreadReads;
@@ -116,12 +124,16 @@ public class ShadowCameraExtensionCharacteristics {
     public static void reset() {
         sListings.clear();
         sQueries = 0;
+        sMainThreadQueries = 0;
         sMainThreadReads = 0;
     }
 
     @Implementation
     protected List<Integer> getSupportedExtensions() {
         sQueries++;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            sMainThreadQueries++;
+        }
         Listing listing = listing();
         return listing == null ? Collections.<Integer>emptyList()
                 : Collections.unmodifiableList(listing.mExtensions);

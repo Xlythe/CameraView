@@ -2,6 +2,8 @@ import kotlinx.validation.KotlinApiBuildTask
 import kotlinx.validation.KotlinApiCompareTask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
+import java.time.Duration
+
 plugins {
     // AGP and the Kotlin Gradle plugin it depends on, 2.2.10, are on the root classpath, so these
     // three take no version, and this module compiles with that Kotlin like every other.
@@ -273,6 +275,12 @@ tasks.matching { it.name in ['klibApiMerge', 'klibApiMergeInferred'] }.configure
 // module has no Compose resources, so the copy has nothing to put there.
 tasks.matching { it.name == 'copyAndroidDeviceTestComposeResourcesToAndroidAssets' }.configureEach {
     outputDirectory.set(layout.buildDirectory.dir('generated/compose/androidDeviceTestAssets'))
+}
+
+// A test that hangs fails its run rather than holding the machine: every suite here takes
+// minutes at most.
+tasks.withType(AbstractTestTask).configureEach {
+    timeout = Duration.ofMinutes(30)
 }
 
 // The Android host tests load a Robolectric SDK for each level a test runs on, as camera-view's do,

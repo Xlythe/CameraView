@@ -2,6 +2,11 @@ package com.xlythe.camera.compose
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import com.xlythe.camera.compose.photo.ArgbPicture
+import com.xlythe.camera.compose.photo.PhotoModeProcessor
+import com.xlythe.camera.compose.photo.swapsSides
+import com.xlythe.camera.compose.photo.toStored
+import com.xlythe.camera.compose.photo.toUpright
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -244,6 +249,128 @@ abstract class PortraitContract {
         assertEquals(emptyList(), detector.detect(frame()).faces)
     }
 
+    /**
+     * A platform that processes its own photo modes offers face retouch where its face detector
+     * runs and background blur where its person matte does, and says why where they don't.
+     */
+    @Test
+    fun retouchAndBlurAreOfferedWhereTheirDetectorsRun() {
+        val supported = Capability.Supported(Unit)
+        val modes = processedPhotoModes(supported, supported)
+        assertEquals(faceAvailability, modes[PhotoMode.FACE_RETOUCH])
+        assertEquals(matteAvailability, modes[PhotoMode.BACKGROUND_BLUR])
+        assertEquals(faceAvailability is Capability.Supported, platformPictureFaces() != null)
+        assertEquals(matteAvailability is Capability.Supported, platformPictureSubjects() != null)
+    }
+
+    /**
+     * Face retouch smooths each face of a crew and leaves the rest of the picture as it was,
+     * however the picture is stored.
+     */
+    @Test
+    fun faceRetouchSmoothsEachFaceOfACrew() = whereFaces {
+        val upright = decode(PortraitFixtureImages.CREW)
+        val noses = PortraitFixturePlaces.CREW_NOSES
+        for (orientation in STORED_AS) {
+            val before = stored(upright, orientation)
+            val after = ArgbPicture(before.width, before.height, before.pixels.copyOf())
+            val processor = PhotoModeProcessor(platformPictureFaces(), null)
+            val start = TimeSource.Monotonic.markNow()
+            val changed = processor.process(after, PhotoMode.FACE_RETOUCH, orientation)
+            val millis = start.elapsedNow().inWholeMilliseconds
+            assertTrue(changed, "no face retouched, $orientation")
+            val original = uprightOf(before, orientation)
+            val retouched = uprightOf(after, orientation)
+            val near = IntArray(noses.size)
+            var away = 0
+            for (y in 0 until upright.height) {
+                for (x in 0 until upright.width) {
+                    val at = y * upright.width + x
+                    if (channelDifference(original[at], retouched[at]) <= RETOUCHED) continue
+                    val point = Offset((x + 0.5f) / upright.width, (y + 0.5f) / upright.height)
+                    val nose = noses.indices.minBy { distance(noses[it], point) }
+                    if (distance(noses[nose], point) < FACE_REACH) near[nose]++ else away++
+                }
+            }
+            log("crew retouch $orientation: $millis ms, ${near.toList()} near each nose, " +
+                "$away away")
+            assertTrue(
+                near.all { it >= MIN_RETOUCHED }, "faces retouched ${near.toList()}, $orientation")
+            assertEquals(0, away, "pixels retouched away from the faces, $orientation")
+        }
+    }
+
+    /**
+     * Background blur softens what's behind a person and leaves the person as sharp as taken,
+     * however the picture is stored.
+     */
+    @Test
+    fun backgroundBlurLeavesThePersonSharp() = whereMattes {
+        val upright = decode(PortraitFixtureImages.EDGE)
+        val truth = edgeTruth()
+        for (orientation in STORED_AS) {
+            val before = stored(upright, orientation)
+            val after = ArgbPicture(before.width, before.height, before.pixels.copyOf())
+            val processor = PhotoModeProcessor(null, platformPictureSubjects())
+            val start = TimeSource.Monotonic.markNow()
+            val changed = processor.process(after, PhotoMode.BACKGROUND_BLUR, orientation)
+            val millis = start.elapsedNow().inWholeMilliseconds
+            assertTrue(changed, "no background blurred, $orientation")
+            val original = uprightOf(before, orientation)
+            val blurred = uprightOf(after, orientation)
+            // How much each pixel differs from the next across and down, summed on either side.
+            val person = FloatArray(2)
+            val behind = FloatArray(2)
+            for (y in 0 until upright.height - 1) {
+                for (x in 0 until upright.width - 1) {
+                    val column = x * TRUTH_COLUMNS / upright.width
+                    val row = y * TRUTH_ROWS / upright.height
+                    if (nearEdge(truth, column, row)) continue
+                    val sums = if (truth[row * TRUTH_COLUMNS + column]) person else behind
+                    sums[0] += edgeAt(original, upright.width, x, y)
+                    sums[1] += edgeAt(blurred, upright.width, x, y)
+                }
+            }
+            val personKept = person[1] / person[0]
+            val behindKept = behind[1] / behind[0]
+            log("edge blur $orientation: $millis ms, the person keeps ${percent(personKept)} " +
+                "of their edges, the background ${percent(behindKept)}")
+            assertTrue(
+                personKept >= MIN_PERSON_EDGES, "person's edges $personKept, $orientation")
+            assertTrue(
+                behindKept <= MAX_BACKGROUND_EDGES, "background's edges $behindKept, $orientation")
+        }
+    }
+
+    /** [upright] as a camera stores it where [orientation] turns it to be shown. */
+    private fun stored(upright: Picture, orientation: MediaOrientation): ArgbPicture {
+        val width = if (orientation.swapsSides) upright.height else upright.width
+        val height = if (orientation.swapsSides) upright.width else upright.height
+        val pixels = IntArray(width * height)
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val shown = orientation.toUpright((x + 0.5f) / width, (y + 0.5f) / height)
+                val ux = (shown.x * upright.width).toInt().coerceIn(0, upright.width - 1)
+                val uy = (shown.y * upright.height).toInt().coerceIn(0, upright.height - 1)
+                pixels[y * width + x] = upright.argb[uy * upright.width + ux]
+            }
+        }
+        return ArgbPicture(width, height, pixels)
+    }
+
+    /** [stored]'s pixels, turned by [orientation] to be upright again. */
+    private fun uprightOf(stored: ArgbPicture, orientation: MediaOrientation): IntArray {
+        val width = if (orientation.swapsSides) stored.height else stored.width
+        val height = if (orientation.swapsSides) stored.width else stored.height
+        return IntArray(width * height) { at ->
+            val point = orientation.toStored(
+                (at % width + 0.5f) / width, (at / width + 0.5f) / height)
+            val sx = (point.x * stored.width).toInt().coerceIn(0, stored.width - 1)
+            val sy = (point.y * stored.height).toInt().coerceIn(0, stored.height - 1)
+            stored.pixels[sy * stored.width + sx]
+        }
+    }
+
     /** Runs [test] where faces can be found here, as the platform's test says. */
     private fun whereFaces(test: () -> Unit) {
         if (faceAvailability is Capability.Supported) test() else log("faces can't run here")
@@ -468,6 +595,42 @@ abstract class PortraitContract {
 
         /** How long a detector reads before [closingWhileReadingEndsTheRead] closes it. */
         const val CLOSE_AFTER_MILLIS = 1500L
+
+        /** How the photo mode tests store their pictures: as taken, turned, and mirrored. */
+        val STORED_AS = listOf(
+            MediaOrientation.NORMAL, MediaOrientation.ROTATE_90, MediaOrientation.ROTATE_270,
+            MediaOrientation.TRANSPOSE)
+
+        /** How far a colour value moves for a pixel to count as retouched. */
+        const val RETOUCHED = 2
+
+        /** How far from a nose, as a share of the picture, its face's retouching reaches. */
+        const val FACE_REACH = 0.2f
+
+        /** The fewest pixels of each face that face retouch changes. */
+        const val MIN_RETOUCHED = 200
+
+        /** The least share of the person's edges that background blur keeps. */
+        const val MIN_PERSON_EDGES = 0.9f
+
+        /** The most share of the background's edges that background blur keeps. */
+        const val MAX_BACKGROUND_EDGES = 0.6f
+
+        /** The most any colour value of [a] and [b] differs by. */
+        fun channelDifference(a: Int, b: Int): Int = maxOf(
+            abs((a shr 16 and 0xFF) - (b shr 16 and 0xFF)),
+            abs((a shr 8 and 0xFF) - (b shr 8 and 0xFF)),
+            abs((a and 0xFF) - (b and 0xFF)))
+
+        /** How much the pixel of [pixels] at [x] and [y] differs from the next across and down. */
+        fun edgeAt(pixels: IntArray, width: Int, x: Int, y: Int): Float {
+            val here = pixels[y * width + x]
+            return (channelDifference(here, pixels[y * width + x + 1]) +
+                channelDifference(here, pixels[(y + 1) * width + x])).toFloat()
+        }
+
+        /** [share] as a percentage, for the log. */
+        fun percent(share: Float): String = "${(share * 100).roundToInt()}%"
 
         /** The distance between two points. */
         fun distance(a: Offset, b: Offset): Float = hypot(a.x - b.x, a.y - b.y)

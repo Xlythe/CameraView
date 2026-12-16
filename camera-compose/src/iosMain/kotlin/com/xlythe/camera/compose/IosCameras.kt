@@ -205,6 +205,7 @@ internal fun withCapture(
         pause = Capability.Supported(Unit),
         burst = pictures,
         flash = supportedIf(capture.canFlash),
+        photoModes = processedPhotoModes(pictures, pictures),
     )
 }
 
