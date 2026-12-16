@@ -229,6 +229,10 @@ internal class CameraViewProvider(
         view.focusDistance = CameraView.FOCUS_DISTANCE_AUTO
         view.colorTemperature = CameraView.COLOR_TEMPERATURE_AUTO
         view.setPhotoMode(CameraView.PhotoMode.NONE)
+        view.isStabilizationEnabled = false
+        view.dynamicRange = CameraView.DynamicRange.SDR
+        view.videoFrameRate = CameraView.VIDEO_FRAME_RATE_AUTO
+        view.slowMotionFrameRate = 0
     }
 
     /** Opens the view for [open], or answers why it can't. */
@@ -448,6 +452,28 @@ internal class CameraViewProvider(
             pictureFormats = pictureFormats(facing),
             // camera-view writes Google's motion photos on every backend.
             motionPhoto = supportedIf(view.isMotionPhotoSupported),
+            stabilization = view.supportedStabilizationModes.let { modes ->
+                Stabilization.entries.associateWith {
+                    // camera-view lists OFF on every camera; it means something only beside a mode.
+                    supportedIf(it.toCameraView() in modes && modes.size > 1)
+                }
+            },
+            dynamicRanges = DynamicRange.entries.associateWith {
+                supportedIf(view.isDynamicRangeSupported(it.toCameraView()))
+            },
+            videoFrameRates = view.supportedVideoFrameRates.let {
+                if (it.isEmpty()) Capability.Unsupported else Capability.Supported(it.toList())
+            },
+            slowMotionFrameRates = view.supportedSlowMotionFrameRates.let {
+                when {
+                    it.isEmpty() -> Capability.Unsupported
+                    // camera-view's high-speed sessions stream to the encoder alone, so nothing
+                    // draws the session's look or overlays onto their frames.
+                    view.frameRenderer != null ->
+                        Capability.Unavailable(UnavailableReason.Combination)
+                    else -> Capability.Supported(it.toList())
+                }
+            },
         )
     }
 
