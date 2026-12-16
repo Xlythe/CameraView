@@ -97,6 +97,12 @@ internal fun interface FrameSource {
 internal fun interface FrameSink {
     /** Takes [frame], which is only valid until this returns. */
     fun onFrame(frame: CameraFrame)
+
+    /**
+     * Takes a reading of the device's motion in the camera's axes, from any thread, where the
+     * frames were asked for with [FrameOptions.motion]: the next frame after it carries it.
+     */
+    fun onMotion(sample: MotionSample) {}
 }
 
 /**
@@ -107,7 +113,8 @@ internal fun interface FrameSink {
  *
  * Each frame let through says how many the analyzer missed since the last: from the frames'
  * places among all the camera captured where the platform numbers them, and otherwise from the
- * frames the gate itself turned away.
+ * frames the gate itself turned away. Each carries the motion readings handed to the gate up to
+ * its timestamp, turned into its axes.
  */
 @OptIn(ExperimentalAtomicApi::class)
 internal class FrameGate(
@@ -124,6 +131,9 @@ internal class FrameGate(
 
     /** How many frames reached the analyzer. */
     private val analyzed = AtomicInt(0)
+
+    /** The motion readings not yet handed over with a frame. */
+    private val motion = MotionBuffer()
 
     /** How many frames the gate turned away since the last it let through. */
     private val refused = AtomicInt(0)
@@ -145,6 +155,9 @@ internal class FrameGate(
         try {
             analyzed.addAndFetch(1)
             frame.droppedFrames = dropped(frame.details.sequence, refused.exchange(0))
+            frame.motion = motion.takeUntil(frame.timestampNanos).map {
+                it.inFrame(frame.sensorTurn, frame.sensorMirrored)
+            }
             analyzer(frame)
         } catch (e: Throwable) {
             failure.complete(e)
@@ -156,6 +169,10 @@ internal class FrameGate(
                 drained.complete(Unit)
             }
         }
+    }
+
+    override fun onMotion(sample: MotionSample) {
+        motion.add(sample)
     }
 
     /**

@@ -13,6 +13,7 @@ import androidx.annotation.WorkerThread
 import androidx.core.content.ContextCompat
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.FrameStream
+import com.xlythe.view.camera.MotionStream
 import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -67,9 +68,23 @@ internal class CameraViewFrames(
         }
         if (started) {
             running = analysis
+            if (analysis.options.motion) analysis.moving = startMotion(analysis)
         } else {
             Log.w(TAG, "This camera streams no frames to analyze now")
         }
+    }
+
+    /**
+     * Starts camera-view's motion stream into [analysis]'s sink, in the frames' axes and on their
+     * clock, and says whether it started: not where the device has no gyroscope or
+     * accelerometer, or the app runs a motion stream of its own on this view.
+     */
+    @MainThread
+    private fun startMotion(analysis: Analysis): Boolean = try {
+        view.startMotionStream { sample -> analysis.onMotion(sample) }
+    } catch (e: IllegalStateException) {
+        Log.w(TAG, "camera-view wouldn't stream the camera's motion", e)
+        false
     }
 
     @MainThread
@@ -77,6 +92,8 @@ internal class CameraViewFrames(
         analysis.ended = true
         if (running !== analysis) return
         running = null
+        if (analysis.moving) view.stopMotionStream()
+        analysis.moving = false
         view.stopFrameAnalysis()
     }
 
@@ -97,6 +114,9 @@ internal class CameraViewFrames(
         /** Whether it was closed, after which it's never started. Main thread only. */
         var ended = false
 
+        /** Whether it started camera-view's motion stream, to stop with it. Main thread only. */
+        var moving = false
+
         /** Converts or scales frames that aren't as asked. camera-view's thread only. */
         private val reshaper = FrameReshaper(options)
 
@@ -116,12 +136,34 @@ internal class CameraViewFrames(
                 copies[index]
             })
         }
+
+        /** Hands a reading of camera-view's motion stream, already in the sensor's axes, on. */
+        @WorkerThread
+        fun onMotion(sample: MotionStream.Sample) {
+            motionSampleOf(sample)?.let(sink::onMotion)
+        }
     }
 
     private companion object {
         /** The log's tag. */
         const val TAG = "CameraViewFrames"
     }
+}
+
+/**
+ * [sample], one of camera-view's motion readings, in the sensor's axes and on the frames' clock,
+ * for [FrameSink.onMotion], or null for a kind the analyzer isn't given: lens shifts.
+ */
+internal fun motionSampleOf(sample: MotionStream.Sample): MotionSample? {
+    val type = when (sample.type) {
+        MotionStream.Sample.TYPE_GYROSCOPE -> MotionType.ROTATION_RATE
+        MotionStream.Sample.TYPE_ACCELEROMETER -> MotionType.ACCELERATION
+        else -> return null
+    }
+    val values = sample.values
+    if (values.size < 3) return null
+    return MotionSample(
+        type, sample.getTimestamp(TimeUnit.NANOSECONDS), values[0], values[1], values[2])
 }
 
 /**
