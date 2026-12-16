@@ -31,7 +31,8 @@ import kotlin.test.assertIs
  * with `-e backend CAMERA2`, `CAMERA_X` or `LEGACY`: a picture in each mode the camera takes, at
  * the camera's own exposure, at the lowest ISO and a short exposure time set on camera-view, and
  * at its brightest exposure compensation, with the ISO and exposure time its Exif reports and how
- * bright it is. The same manual exposure without a mode shows what honouring it looks like.
+ * bright it is. The same manual exposure without a mode shows what honouring it looks like. In
+ * each mode, the session says the manual controls it had are unavailable.
  *
  * The flash is off and the camera's sounds are silenced. Every picture stays on the device and is
  * deleted; the numbers are logged under [TAG].
@@ -119,6 +120,12 @@ class PhotoModeExposureDeviceTest {
             runBlocking { session.setPhotoMode(mode) }
             val inMode = assertIs<CameraSessionState.Open>(session.state.value).capabilities
             report("inMode", "mode" to mode, *manualOf(inMode))
+            // The phone maker's modes take none of these, so no mode claims them.
+            for ((before, now) in manualCapabilities(can).zip(manualCapabilities(inMode))) {
+                if (before is Capability.Supported) {
+                    assertEquals(Capability.Unavailable(UnavailableReason.Combination), now, "in $mode")
+                }
+            }
             Thread.sleep(SETTLE_MILLIS)
             shoot(session, mode.name, "auto")
             manual(view, iso, nanos)
@@ -131,6 +138,12 @@ class PhotoModeExposureDeviceTest {
             runBlocking { session.setPhotoMode(null) }
         }
     }
+
+    /** The manual controls in [capabilities], in the order [manualOf] reports them. */
+    private fun manualCapabilities(capabilities: CameraCapabilities): List<Capability<*>> = listOf(
+        capabilities.iso, capabilities.exposureTime, capabilities.focusDistance,
+        capabilities.colorTemperature, capabilities.exposureCompensation,
+    )
 
     /** The manual controls in [capabilities], as fields to report. */
     private fun manualOf(capabilities: CameraCapabilities): Array<Pair<String, Any?>> = arrayOf(

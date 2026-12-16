@@ -46,7 +46,8 @@ public data class CameraCapabilities internal constructor(
     /**
      * Taking pictures in each [PhotoMode], as [CameraSession.setPhotoMode] turns one on. Every
      * mode is listed. While a mode is on, the camera takes pictures and nothing else, so
-     * [video], [snapshot], [pause], [burst], [flash], [torch], [look] and [overlays] are
+     * [video], [snapshot], [pause], [burst], [flash], [torch], [look], [overlays], [iso],
+     * [exposureTime], [focusDistance], [colorTemperature] and [exposureCompensation] are
      * [Capability.Unavailable] for [UnavailableReason.Combination].
      */
     public val photoModes: Map<PhotoMode, Capability<Unit>> = NO_PHOTO_MODES,
@@ -214,8 +215,9 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
 
 /**
  * These capabilities while a photo mode is on, which takes JPEGs and nothing else: video,
- * snapshot, pause, burst, flash, torch, the look, the overlays and every picture format but JPEG
- * become unavailable for [UnavailableReason.Combination].
+ * snapshot, pause, burst, flash, torch, the look, the overlays, every picture format but JPEG,
+ * and the exposure, focus and white balance the app would set become unavailable for
+ * [UnavailableReason.Combination].
  */
 internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     video = video.unavailableFor(UnavailableReason.Combination),
@@ -226,6 +228,11 @@ internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     torch = torch.unavailableFor(UnavailableReason.Combination),
     look = look.unavailableFor(UnavailableReason.Combination),
     overlays = overlays.unavailableFor(UnavailableReason.Combination),
+    iso = iso.unavailableFor(UnavailableReason.Combination),
+    exposureTime = exposureTime.unavailableFor(UnavailableReason.Combination),
+    focusDistance = focusDistance.unavailableFor(UnavailableReason.Combination),
+    colorTemperature = colorTemperature.unavailableFor(UnavailableReason.Combination),
+    exposureCompensation = exposureCompensation.unavailableFor(UnavailableReason.Combination),
     pictureFormats = pictureFormats.mapValues { (format, capability) ->
         if (format == PictureFormat.JPEG) {
             capability

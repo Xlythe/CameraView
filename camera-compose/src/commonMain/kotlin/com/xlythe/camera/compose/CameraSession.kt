@@ -639,14 +639,18 @@ public class CameraSession internal constructor(
      * While a mode is on, the camera shows its preview and takes pictures, and nothing else:
      * [CameraCapabilities.video], [CameraCapabilities.snapshot], [CameraCapabilities.pause],
      * [CameraCapabilities.burst], [CameraCapabilities.flash], [CameraCapabilities.torch],
-     * [CameraCapabilities.look] and [CameraCapabilities.overlays] are [Capability.Unavailable] for
-     * [UnavailableReason.Combination], so a picture asking for [FlashMode.AUTO] is taken without
-     * the flash; a lit torch is put out as the mode comes on; neither the preview nor the pictures
-     * show the look or the overlays, which stay set and show again once the mode is off;
+     * [CameraCapabilities.look], [CameraCapabilities.overlays], [CameraCapabilities.iso],
+     * [CameraCapabilities.exposureTime], [CameraCapabilities.focusDistance],
+     * [CameraCapabilities.colorTemperature] and [CameraCapabilities.exposureCompensation] are
+     * [Capability.Unavailable] for [UnavailableReason.Combination], so a picture asking for
+     * [FlashMode.AUTO] is taken without the flash; a lit torch is put out, and a manual exposure,
+     * focus or white balance and an exposure compensation are given back to the camera, as the
+     * mode comes on, since the phone maker's modes choose their own; neither the preview nor the
+     * pictures show the look or the overlays, which stay set and show again once the mode is off;
      * pictures are JPEGs, every other of [CameraCapabilities.pictureFormats] being unavailable,
      * and the format set is written again once the mode is off; and [analyzeFrames] is handed no
-     * frames until the mode is off again. A picture can take a
-     * second or more in a mode that combines frames.
+     * frames until the mode is off again. A picture can take a second or more in a mode that
+     * combines frames.
      *
      * Every camera opens with no mode on.
      *
@@ -671,9 +675,26 @@ public class CameraSession internal constructor(
         setting(needs, sessionsOwn = { it.pictureProcessing != null }) { platform, _, _ ->
             val putOut = mode != null && controls.value.torchEnabled
             if (putOut) platform.setTorchEnabled(false)
+            // The phone maker's modes take their own exposure, focus and white balance, whatever
+            // the camera's set to, so every platform's modes start from the camera's own.
+            val on = mode != null
+            val now = controls.value
+            if (on && (now.iso != null || now.exposureTime != null)) {
+                platform.setManualExposure(null, null)
+            }
+            if (on && now.focusDistance != null) platform.setFocusDistance(null)
+            if (on && now.colorTemperature != null) platform.setColorTemperature(null)
+            if (on && now.exposureCompensation != 0f) platform.setExposureCompensation(0f)
             platform.setPhotoMode(mode)
             Applied(Unit) {
-                it.copy(photoMode = mode, torchEnabled = it.torchEnabled && !putOut)
+                val set = it.copy(photoMode = mode, torchEnabled = it.torchEnabled && !putOut)
+                if (on) {
+                    set.copy(
+                        iso = null, exposureTime = null, focusDistance = null,
+                        colorTemperature = null, exposureCompensation = 0f)
+                } else {
+                    set
+                }
             }
         }
     }
