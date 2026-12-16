@@ -61,6 +61,14 @@ public data class CameraCapabilities internal constructor(
      */
     public val overlays: Capability<Unit> = Capability.NotImplemented,
     /**
+     * Writing pictures in each [PictureFormat], as [CameraSession.setPictureFormat] picks one.
+     * Every format is listed. While a look or overlays are set, [PictureFormat.RAW] and
+     * [PictureFormat.ULTRA_HDR] are [Capability.Unavailable] for [UnavailableReason.Combination];
+     * while the format is one of those two, so are [burst] and [snapshot]. While a photo mode is
+     * on, pictures are JPEGs, and every other format is unavailable for the same reason.
+     */
+    public val pictureFormats: Map<PictureFormat, Capability<Unit>> = JPEG_ONLY,
+    /**
      * The ISO sensitivities the camera exposes at, as [CameraSession.setIso] sets them. A UVC
      * webcam has no ISO, only a gain on no scale, so it's [Capability.Unsupported] there.
      */
@@ -197,6 +205,7 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         photoModes = photoModes.mapValues { it.value.unavailableFor(reason) },
         look = look.unavailableFor(reason),
         overlays = overlays.unavailableFor(reason),
+        pictureFormats = pictureFormats.mapValues { it.value.unavailableFor(reason) },
         iso = iso.unavailableFor(reason),
         exposureTime = exposureTime.unavailableFor(reason),
         focusDistance = focusDistance.unavailableFor(reason),
@@ -204,9 +213,9 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
     )
 
 /**
- * These capabilities while a photo mode is on, which takes pictures and nothing else: video,
- * snapshot, pause, burst, flash, torch, the look and the overlays become unavailable for
- * [UnavailableReason.Combination].
+ * These capabilities while a photo mode is on, which takes JPEGs and nothing else: video,
+ * snapshot, pause, burst, flash, torch, the look, the overlays and every picture format but JPEG
+ * become unavailable for [UnavailableReason.Combination].
  */
 internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     video = video.unavailableFor(UnavailableReason.Combination),
@@ -217,6 +226,13 @@ internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     torch = torch.unavailableFor(UnavailableReason.Combination),
     look = look.unavailableFor(UnavailableReason.Combination),
     overlays = overlays.unavailableFor(UnavailableReason.Combination),
+    pictureFormats = pictureFormats.mapValues { (format, capability) ->
+        if (format == PictureFormat.JPEG) {
+            capability
+        } else {
+            capability.unavailableFor(UnavailableReason.Combination)
+        }
+    },
 )
 
 /**

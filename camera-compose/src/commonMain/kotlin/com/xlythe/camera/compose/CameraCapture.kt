@@ -16,32 +16,35 @@ import kotlinx.coroutines.flow.Flow
  * a picture beside a recording only where [CameraCapabilities.snapshot] allows it.
  */
 internal interface CameraCapture {
-    /** What a picture is written as, such as [MimeType.JPEG]. */
-    val pictureType: MimeType
-
     /** What a video is written as, such as [MimeType.MP4]. */
     val videoType: MimeType
 
     /**
-     * Takes a picture as [options] say into a new file at [path], and returns once the file is
-     * complete, with how to turn it upright.
+     * Takes a picture as [options] say into a new file at [path], written as [format], one
+     * [CameraCapabilities.pictureFormats] supports, and returns once the file is complete, with
+     * how to turn it upright.
      *
      * Cancelling the caller gives the picture up. A platform that can't stop a picture already
      * under way deletes the file it writes once it has, so nothing is left at [path].
      *
      * @throws CaptureException where the camera fails it.
      */
-    suspend fun takePicture(path: String, options: PictureOptions): MediaOrientation
+    suspend fun takePicture(path: String, options: PictureOptions, format: PictureFormat): MediaOrientation
 
     /**
      * Takes up to [count] pictures in quick succession as [options] say, each into a new file
-     * in [directory], and emits each as it's complete, in the order taken. The flow completes
-     * once there are [count], or earlier where the camera stops the burst. Cancelling the
-     * collector stops the burst; the files are the session's, which deletes them.
+     * in [directory] written as [format], and emits each as it's complete, in the order taken.
+     * The flow completes once there are [count], or earlier where the camera stops the burst.
+     * Cancelling the collector stops the burst; the files are the session's, which deletes them.
      *
      * @throws CaptureException where the camera fails it.
      */
-    fun takeBurst(directory: String, count: Int, options: PictureOptions): Flow<BurstPicture>
+    fun takeBurst(
+        directory: String,
+        count: Int,
+        options: PictureOptions,
+        format: PictureFormat,
+    ): Flow<BurstPicture>
 
     /**
      * Starts recording as [options] say into a new file at [path], and returns once it's
