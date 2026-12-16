@@ -9,6 +9,7 @@ import com.xlythe.camera.compose.CameraFacing
 import com.xlythe.camera.compose.CameraSession
 import com.xlythe.camera.compose.CameraSessionState
 import com.xlythe.camera.compose.Capability
+import com.xlythe.camera.compose.DynamicRange
 import com.xlythe.camera.compose.CaptureLocation
 import com.xlythe.camera.compose.CaptureQuality
 import com.xlythe.camera.compose.CaptureException
@@ -23,6 +24,7 @@ import com.xlythe.camera.compose.MediaOrientation
 import com.xlythe.camera.compose.PictureFormat
 import com.xlythe.camera.compose.PictureOptions
 import com.xlythe.camera.compose.RecordingOptions
+import com.xlythe.camera.compose.Stabilization
 import com.xlythe.camera.compose.Viewfinder
 import com.xlythe.camera.compose.media.AudioInput
 import com.xlythe.camera.compose.media.MediaRuntime
@@ -255,6 +257,52 @@ class DesktopCaptureSessionTest {
     }
 
     /**
+     * A camera streaming 120 frames a second records at a steady 30 by leaving frames out, and
+     * slow motion at 120 spread out four times, without sound though a microphone is there; one
+     * streaming 30 lists no slow motion. Neither can steady its frames or record HDR.
+     */
+    @Test
+    fun aRecordingTakesTheFrameRateAndSlowMotionSet() = runBlocking {
+        withCamera(CameraFacing.EXTERNAL, TONE, rate = "120/1") { session, open, folder ->
+            assertEquals(Capability.Supported(listOf(24, 25, 30, 48, 50, 60)), open.capabilities.videoFrameRates)
+            assertEquals(Capability.Supported(listOf(120)), open.capabilities.slowMotionFrameRates)
+            assertEquals(
+                Capability.Unsupported, open.capabilities.stabilization.getValue(Stabilization.OFF))
+            assertEquals(
+                Capability.Unsupported, open.capabilities.dynamicRanges.getValue(DynamicRange.HDR))
+            assertEquals(
+                Capability.Supported(Unit), open.capabilities.dynamicRanges.getValue(DynamicRange.SDR))
+
+            session.setVideoFrameRate(30)
+            val steady = record(session, folder, "steady.mp4").single { it.handler == "vide" }
+            val gaps = steady.decodeTimes.zipWithNext { a, b -> (b - a).toDouble() / steady.timescale }
+            assertTrue(steady.decodeTimes.size in 20..36, "${steady.decodeTimes.size} frames in a second")
+            assertTrue(gaps.all { kotlin.math.abs(it * 30 - Math.round(it * 30)) < 0.01 }, "on 30's beat: $gaps")
+
+            session.setSlowMotionFrameRate(120)
+            val tracks = record(session, folder, "slow.mp4")
+            val slow = tracks.single { it.handler == "vide" }
+            val seconds = (slow.decodeTimes.last() - slow.decodeTimes.first()).toDouble() / slow.timescale
+            assertTrue(tracks.none { it.handler == "soun" }, "no sound")
+            assertTrue(seconds in 2.4..4.4, "a second slowed four times plays $seconds s")
+            println("VideoModes steady=${steady.decodeTimes.size} frames slow=${slow.decodeTimes.size} frames over $seconds s")
+        }
+        withCamera(CameraFacing.EXTERNAL, null, rate = "30/1") { _, open, _ ->
+            assertEquals(Capability.Supported(listOf(24, 25, 30)), open.capabilities.videoFrameRates)
+            assertEquals(Capability.Unsupported, open.capabilities.slowMotionFrameRates)
+        }
+    }
+
+    /** Records a second, with sound asked for, into [name] in [folder], and returns its tracks. */
+    private suspend fun record(session: CameraSession, folder: Path, name: String): List<Mp4Reader.Track> {
+        val path = folder.resolve(name).toString()
+        val recording = session.startRecording(MediaDestination.File(path), RecordingOptions(audio = true))
+        delay(1_000)
+        recording.stop()
+        return Mp4Reader(File(path)).tracks
+    }
+
+    /**
      * Pictures and recordings shrink to their quality's lines, keeping what the viewfinder shows:
      * the middle 960 x 960 of a 1280 x 960 camera.
      */
@@ -292,12 +340,13 @@ class DesktopCaptureSessionTest {
         microphone: AudioInput?,
         size: Pair<Int, Int> = 640 to 480,
         source: String = "videotestsrc is-live=true pattern=smpte",
+        rate: String = "30/1",
         test: suspend (CameraSession, CameraSessionState.Open, Path) -> Unit,
     ) {
         val folder = Files.createTempDirectory("capture")
         val os = runtime.platform.os
         val record = TestPatternDevices.record(
-            os, 1, TestPatternDevices.rawCaps(size, format = "BGRA"), facing = facing)
+            os, 1, TestPatternDevices.rawCaps(size, format = "BGRA", rate = rate), facing = facing)
         // SMPTE bars: white at the left of the frame, blue at the right.
         val devices = TestPatternDevices(runtime, mapOf(record to source))
         val io = MediaIo(temporaryDirectory = folder.toOkioPath())

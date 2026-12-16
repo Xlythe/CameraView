@@ -320,6 +320,9 @@ internal class Recording(
     /** The caps of the first frame, which every frame recorded has. */
     private var caps: String? = null
 
+    /** [caps] at the rate the frames are stamped at, which the encoder is told. */
+    private var stampedCaps: String? = null
+
     /** The camera's frame rate. */
     private var fps = DEFAULT_FPS
 
@@ -536,7 +539,10 @@ internal class Recording(
         frameNanos = (NANOS_PER_SECOND / fps).roundToLong()
         // The encoder's caps say the rate the frames are stamped at, not the camera's.
         val stamped = if (steady == null) caps else caps.replace(FRAMERATE, "framerate=$steady/1")
-        synchronized(lock) { this.caps = stamped }
+        synchronized(lock) {
+            this.caps = caps
+            stampedCaps = stamped
+        }
     }
 
     /** The muxing pipeline: the encoders' video, and sound encoded here, into an MP4 file. */
@@ -640,7 +646,7 @@ internal class Recording(
         val description = encodingDescription(choice, video.format, faults.failAt(choice.element, attempt))
         val pipeline = runtime.pipeline(description)
         try {
-            pipeline.set("video", "caps", synchronized(lock) { caps }.orEmpty())
+            pipeline.set("video", "caps", synchronized(lock) { stampedCaps }.orEmpty())
             val (width, height) = size
             val bitRate = request.bitRate ?: defaultBitRate(width, height, fps, choice.codec)
             encoderSettings(choice.element, bitRate, fps).forEach { (name, value) ->

@@ -75,16 +75,20 @@ internal val NO_DYNAMIC_RANGES: Map<DynamicRange, Capability<Unit>> =
 
 /**
  * The steady rates and slow-motion rates of [STEADY_FRAME_RATES] and [SLOW_MOTION_FRAME_RATES]
- * that [ranges], a format's frame rate ranges, run. A slow-motion rate a camera's other formats
+ * that [ranges], a format's frame rate ranges, run, and where the recorder [dropsFrames] to hold
+ * a faster stream to a rate, every slower one too. A slow-motion rate a camera's other formats
  * run, as [elsewhere] lists them, is unavailable for [UnavailableReason.Combination], since opening
  * one of them allows it.
  */
 internal fun frameRateCapabilities(
     ranges: List<ClosedFloatingPointRange<Float>>,
     elsewhere: List<ClosedFloatingPointRange<Float>> = emptyList(),
+    dropsFrames: Boolean = false,
 ): Pair<Capability<List<Int>>, Capability<List<Int>>> {
-    fun runs(rate: Int, among: List<ClosedFloatingPointRange<Float>>) =
-        among.any { rate.toFloat() in it || kotlin.math.abs(it.endInclusive - rate) < RATE_SLACK }
+    fun runs(rate: Int, among: List<ClosedFloatingPointRange<Float>>) = among.any {
+        rate.toFloat() in it || kotlin.math.abs(it.endInclusive - rate) < RATE_SLACK ||
+            (dropsFrames && rate < it.endInclusive)
+    }
     val steady = STEADY_FRAME_RATES.filter { runs(it, ranges) }
     val slow = SLOW_MOTION_FRAME_RATES.filter { runs(it, ranges) }
     return Pair(

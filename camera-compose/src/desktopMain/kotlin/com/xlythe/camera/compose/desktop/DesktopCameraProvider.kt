@@ -290,10 +290,11 @@ internal class DesktopCameraProvider(
         formats: List<CameraFormat>,
     ): CameraCapabilities {
         val captures = if (capture == null) Capability.NotImplemented else Capability.Supported(Unit)
-        // The recorder stamps the stream's frames at a steady rate, or spreads them out for slow
-        // motion, so the rates are those the open format streams at.
+        // The recorder stamps the stream's frames at a steady rate, leaving out those that come
+        // too soon, or spreads them out for slow motion, so the rates are those up to the open
+        // format's fastest.
         val (steady, slowMotion) = frameRateCapabilities(
-            format.frameRates, formats.flatMap { it.frameRates })
+            format.frameRates, formats.flatMap { it.frameRates }, dropsFrames = true)
         return CameraCapabilities(
             photo = captures,
             video = captures,
