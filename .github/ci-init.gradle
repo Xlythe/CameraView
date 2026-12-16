@@ -1,0 +1,18 @@
+// Applied to every CI build from the runner's Gradle home, so local builds keep Gradle's defaults.
+//
+// Version ranges such as camera-view's guava:[33.8.0-android,) make Gradle list the module's
+// versions on Maven Central once its cached list is a day old. PR jobs only read the Gradle home
+// that master's jobs cache, so that list is usually older, and every PR job asks again. When
+// Maven Central is answering GitHub's runners with 429s, it keeps doing so longer than any retry
+// waits (17 minutes and more), so the build fails. A week-old list is fresh enough for CI: master
+// still lists again once a week, and only a job that finds the cache empty or stale asks at all.
+gradle.lifecycle.beforeProject {
+    configurations.configureEach {
+        resolutionStrategy.cacheDynamicVersionsFor(7, 'days')
+    }
+}
+
+// The retry settings come from ci-gradle.properties; this line shows they reached the build.
+logger.lifecycle("CI: version lists cached 7 days; Maven Central tries " +
+    "${System.getProperty('org.gradle.internal.repository.max.tentatives')} times from " +
+    "${System.getProperty('org.gradle.internal.repository.initial.backoff')} ms")
