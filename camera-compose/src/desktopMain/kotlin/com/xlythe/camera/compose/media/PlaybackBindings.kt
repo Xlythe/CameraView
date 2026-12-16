@@ -124,6 +124,9 @@ internal val MediaRuntime.playback: PlaybackBindings
 
 /** GStreamer's values that playback passes, beyond [GstConstants]. */
 internal object PlaybackConstants {
+    /** GST_STATE_READY: stopped, with every element reset. */
+    const val STATE_READY = 2
+
     /** GST_STATE_PAUSED: prerolled on a frame, with the clock stopped. */
     const val STATE_PAUSED = 3
 
@@ -168,6 +171,19 @@ internal fun MediaRuntime.awaitState(pipeline: MediaPipeline, timeoutNanos: Long
     val result = playback.gst.gst_element_get_state(pipeline.checkOpen(), null, null, timeoutNanos)
     return result == PlaybackConstants.STATE_CHANGE_SUCCESS ||
         result == PlaybackConstants.STATE_CHANGE_NO_PREROLL
+}
+
+/** How [pipeline]'s last state change stands, without waiting: a GST_STATE_CHANGE_ value. */
+internal fun MediaRuntime.stateChange(pipeline: MediaPipeline): Int =
+    playback.gst.gst_element_get_state(pipeline.checkOpen(), null, null, 0)
+
+/**
+ * Takes [pipeline] down to READY, which resets every element, and prerolls it again from the
+ * start, waiting up to [timeoutNanos]. False where it didn't preroll in time.
+ */
+internal fun MediaRuntime.restart(pipeline: MediaPipeline, timeoutNanos: Long): Boolean {
+    gst.gst_element_set_state(pipeline.checkOpen(), PlaybackConstants.STATE_READY)
+    return preroll(pipeline, timeoutNanos)
 }
 
 /** Moves [pipeline] to [nanos], landing on that exact frame. False where it refused. */
