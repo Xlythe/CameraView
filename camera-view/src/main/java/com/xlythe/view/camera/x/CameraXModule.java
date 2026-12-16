@@ -5202,6 +5202,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * The camera's profile for a quality, which a time-lapse of ours is set up from, or its
      * highest where it has none for it; null for a camera with no profile.
      */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
     @Nullable
     private static CamcorderProfile profileFor(@NonNull CameraInfo info,
             @NonNull Quality quality) {
@@ -5607,6 +5608,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     /** The size a Recorder records a quality at on this camera, in a shape, or null for none. */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
     @Nullable
     private static Size videoSizeOf(@NonNull CameraInfo info, @NonNull Quality quality,
             int aspectRatio) {
