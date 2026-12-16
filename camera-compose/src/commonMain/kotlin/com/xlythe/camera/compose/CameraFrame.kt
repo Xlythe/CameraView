@@ -74,6 +74,17 @@ public class CameraFrame internal constructor(
     public var droppedFrames: Int = 0
         internal set
 
+    /**
+     * The device's motion read up to this frame's [timestampNanos] and not handed over with an
+     * earlier frame, in this frame's axes, oldest first: gyroscope and accelerometer readings,
+     * where [FrameOptions.motion] asked for them and the device has the sensors. Mostly they're
+     * the readings since the previous frame; one the sensors hand over late comes with the next.
+     * Empty otherwise: a desktop camera isn't moved with the computer's sensors, so desktops give
+     * none.
+     */
+    public var motion: List<MotionSample> = emptyList()
+        internal set
+
     /** The planes, until the analyzer call returns. */
     private val heldPlanes: List<FramePlane> = planes
 
@@ -100,7 +111,8 @@ public class CameraFrame internal constructor(
     override fun toString(): String =
         "CameraFrame(${width}x$height $format, turn $rotationDegrees, " +
             "mirrored $mirrored, at $timestampNanos, exposed $exposureTimeNanos ns at ISO $iso, " +
-            "focused at $focusDistanceDiopters D, $droppedFrames dropped)"
+            "focused at $focusDistanceDiopters D, $droppedFrames dropped, " +
+            "${motion.size} motion readings)"
 }
 
 /**
@@ -212,21 +224,37 @@ internal class ArrayPlaneData(
  * longer, and where it has none that small, scales its frames down to fit; frames are often
  * smaller than asked for. Detection costs grow with pixels, and most detectors do as well with
  * far fewer than a preview has.
+ *
+ * With [motion], the device's gyroscope and accelerometer run while frames are analyzed, and
+ * each frame carries their readings since the last ([CameraFrame.motion]). They're off by
+ * default, as they cost power.
  */
 public class FrameOptions(
     /** The pixel layout the analyzer wants. */
     public val format: FrameFormat = FrameFormat.YUV_420,
     /** The longest a frame's longer side may be, in pixels, or null for the preview's size. */
     public val maxDimension: Int? = null,
+    /** Whether each frame carries the device's motion since the last. */
+    public val motion: Boolean = false,
 ) {
+    /** The options as they were before [motion]: kept so code built against them still runs. */
+    @Deprecated("Kept for binary compatibility", level = DeprecationLevel.HIDDEN)
+    public constructor(
+        format: FrameFormat = FrameFormat.YUV_420,
+        maxDimension: Int? = null,
+    ) : this(format, maxDimension, motion = false)
+
     init {
         require(maxDimension == null || maxDimension > 0) { "A frame needs pixels: $maxDimension" }
     }
 
     override fun equals(other: Any?): Boolean =
-        other is FrameOptions && other.format == format && other.maxDimension == maxDimension
+        other is FrameOptions && other.format == format && other.maxDimension == maxDimension &&
+            other.motion == motion
 
-    override fun hashCode(): Int = format.hashCode() * 31 + (maxDimension ?: 0)
+    override fun hashCode(): Int =
+        (format.hashCode() * 31 + (maxDimension ?: 0)) * 31 + motion.hashCode()
 
-    override fun toString(): String = "FrameOptions($format, at most $maxDimension)"
+    override fun toString(): String =
+        "FrameOptions($format, at most $maxDimension${if (motion) ", with motion" else ""})"
 }

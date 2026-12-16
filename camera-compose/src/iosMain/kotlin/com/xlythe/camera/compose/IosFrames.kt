@@ -77,6 +77,8 @@ internal class IosFrames(
     private val front: () -> Boolean,
     /** The interface's orientation. */
     private val orientation: InterfaceOrientation,
+    /** The device's motion sensors, for analyzers that ask for the motion. */
+    private val motion: DeviceMotion = CoreMotionDeviceMotion,
 ) : FrameSource {
     override fun start(options: FrameOptions, sink: FrameSink): AutoCloseable {
         val analysis = Analysis(options, sink)
@@ -103,6 +105,9 @@ internal class IosFrames(
         /** Following the interface's orientation, while it runs. On [queue]. */
         private var following: AutoCloseable? = null
 
+        /** Reading the device's motion, while it runs where it was asked to. On [queue]. */
+        private var moving: AutoCloseable? = null
+
         /** Whether the camera faces the user. Written on [queue] before the output starts. */
         private var mirrored = false
 
@@ -121,6 +126,13 @@ internal class IosFrames(
             }
             mirrored = front()
             following = orientation.follow()
+            if (options.motion) {
+                // The sensor's pixels read as a portrait device's turned home edge right.
+                val axes = cameraAxes(iosFrameTurn(INTERFACE_PORTRAIT, mirrored), mirrored)
+                moving = motion.start { type, nanos, x, y, z ->
+                    if (!stopped.load()) sink.onMotion(motionSampleOf(type, nanos, x, y, z, axes))
+                }
+            }
             if (output.start(format, this)) {
                 started = output
             } else {
@@ -133,6 +145,8 @@ internal class IosFrames(
             started = null
             following?.close()
             following = null
+            moving?.close()
+            moving = null
         }
 
         override fun onFrame(
@@ -198,6 +212,9 @@ internal fun iosTurnedFrameTurn(
     val turn = if (turnedTo.mirrored) -since else since
     return turn.mod(360) to (front != turnedTo.mirrored)
 }
+
+/** UIInterfaceOrientationPortrait. */
+internal const val INTERFACE_PORTRAIT = 1L
 
 /** UIInterfaceOrientationPortraitUpsideDown. */
 internal const val INTERFACE_PORTRAIT_UPSIDE_DOWN = 2L

@@ -219,6 +219,7 @@ public final class com/xlythe/camera/compose/CameraFrame {
 	public final fun getHeight ()I
 	public final fun getIso ()Ljava/lang/Integer;
 	public final fun getMirrored ()Z
+	public final fun getMotion ()Ljava/util/List;
 	public final fun getPlanes ()Ljava/util/List;
 	public final fun getRotationDegrees ()I
 	public final fun getTimestampNanos ()J
@@ -703,11 +704,14 @@ public final class com/xlythe/camera/compose/FrameFormat : java/lang/Enum {
 public final class com/xlythe/camera/compose/FrameOptions {
 	public static final field $stable I
 	public fun <init> ()V
-	public fun <init> (Lcom/xlythe/camera/compose/FrameFormat;Ljava/lang/Integer;)V
+	public synthetic fun <init> (Lcom/xlythe/camera/compose/FrameFormat;Ljava/lang/Integer;)V
 	public synthetic fun <init> (Lcom/xlythe/camera/compose/FrameFormat;Ljava/lang/Integer;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lcom/xlythe/camera/compose/FrameFormat;Ljava/lang/Integer;Z)V
+	public synthetic fun <init> (Lcom/xlythe/camera/compose/FrameFormat;Ljava/lang/Integer;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getFormat ()Lcom/xlythe/camera/compose/FrameFormat;
 	public final fun getMaxDimension ()Ljava/lang/Integer;
+	public final fun getMotion ()Z
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }
@@ -1015,6 +1019,26 @@ public final class com/xlythe/camera/compose/MimeType$Companion {
 	public final fun getMP4-LXoleAw ()Ljava/lang/String;
 	public final fun getPNG-LXoleAw ()Ljava/lang/String;
 	public final fun getQUICKTIME-LXoleAw ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/MotionSample {
+	public static final field $stable I
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getTimestampNanos ()J
+	public final fun getType ()Lcom/xlythe/camera/compose/MotionType;
+	public final fun getX ()F
+	public final fun getY ()F
+	public final fun getZ ()F
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/MotionType : java/lang/Enum {
+	public static final field ACCELERATION Lcom/xlythe/camera/compose/MotionType;
+	public static final field ROTATION_RATE Lcom/xlythe/camera/compose/MotionType;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/xlythe/camera/compose/MotionType;
+	public static fun values ()[Lcom/xlythe/camera/compose/MotionType;
 }
 
 public final class com/xlythe/camera/compose/Panorama {
