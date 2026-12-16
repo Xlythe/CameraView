@@ -429,6 +429,14 @@ public final class FrameRenderThread {
     /** Encodes a 10-bit HLG canvas in log, for the encoder. Made with {@link #mHdrInput}. */
     @Nullable private Texture2dProgram mLogProgram;
     /**
+     * Shows an SDR canvas on an HLG encoder, moved into HLG as a camera exposes its SDR stream
+     * beside its HLG one: for a recording carried on to a camera that streams no HLG. Made with
+     * {@link #mHdrInput}.
+     */
+    @Nullable private Texture2dProgram mSdrToHlgProgram;
+    /** {@link #mSdrToHlgProgram}, then encoded in log, for a log recording. Likewise. */
+    @Nullable private Texture2dProgram mSdrToLogProgram;
+    /**
      * Shows a 10-bit HLG canvas on an SDR output as the log LUT shows the recording: encoded in
      * log, then looked up in the LUT. Made the first time a log recording draws.
      */
@@ -1579,6 +1587,8 @@ public final class FrameRenderThread {
             }
             mToneMapProgram = new Texture2dProgram(TONE_MAP_SHADER);
             mLogProgram = new Texture2dProgram(LOG_SHADER);
+            mSdrToHlgProgram = new Texture2dProgram(SDR_TO_HLG_SHADER);
+            mSdrToLogProgram = new Texture2dProgram(SDR_TO_LOG_SHADER);
             mHlgFrameProgram = new Texture2dProgram();
             if (mFrame != null) {
                 mFrame.setProgram2d(mHlgFrameProgram);
@@ -1618,6 +1628,42 @@ public final class FrameRenderThread {
             + LogCurve.TO_LOG
             + "void main() {\n"
             + "  gl_FragColor = vec4(hlgToLog(texture2D(uTexture, vTextureCoordinate).rgb), 1.0);\n"
+            + "}\n";
+
+    /**
+     * Moves an SDR canvas into HLG for an HLG encoder: SDR's white lands where the camera's own
+     * HLG stream puts it ({@link HdrToneMap#SDR_WHITE}), so a stretch from a camera that streams
+     * no HLG looks in the file as it would have in SDR.
+     */
+    @VisibleForTesting
+    static final String SDR_TO_HLG_SHADER =
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+            + "precision highp float;\n"
+            + "#else\n"
+            + "precision mediump float;\n"
+            + "#endif\n"
+            + "uniform sampler2D uTexture;\n"
+            + "varying vec2 vTextureCoordinate;\n"
+            + HdrToneMap.EXTENDED_SRGB
+            + "void main() {\n"
+            + "  gl_FragColor = vec4(extendedSrgbToHlg("
+            + "texture2D(uTexture, vTextureCoordinate).rgb), 1.0);\n"
+            + "}\n";
+
+    /** {@link #SDR_TO_HLG_SHADER}, then encoded in log, as a log recording's encoder is. */
+    @VisibleForTesting
+    static final String SDR_TO_LOG_SHADER =
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+            + "precision highp float;\n"
+            + "#else\n"
+            + "precision mediump float;\n"
+            + "#endif\n"
+            + "uniform sampler2D uTexture;\n"
+            + "varying vec2 vTextureCoordinate;\n"
+            + LogCurve.TO_LOG
+            + "void main() {\n"
+            + "  gl_FragColor = vec4(hlgToLog(extendedSrgbToHlg("
+            + "texture2D(uTexture, vTextureCoordinate).rgb)), 1.0);\n"
             + "}\n";
 
     /**
@@ -1879,8 +1925,18 @@ public final class FrameRenderThread {
             FrameRenderer renderer = mRenderer;
             if (output.mHlg) {
                 if (mHlgFrameTexture == 0) {
-                    // An SDR frame, which an HLG window would show too bright: one still queued
-                    // from before the camera streamed HLG. The window keeps the frame before.
+                    // An SDR frame. An HLG encoder is drawn it moved into HLG: a recording carried
+                    // on to a camera that streams no HLG goes on in SDR's range. An HLG window
+                    // keeps the frame before, as this is one still queued from before the camera
+                    // streamed HLG, and it shows HLG again a frame later.
+                    if (output.mEncoder && output.mInputKey == null) {
+                        egl.makeCurrent();
+                        output.mTransform.onTextureTransform(mSurfaceTextureMatrix, mTextureMatrix);
+                        if (drawSdrOnHlg(output, renderer, frame, textureName, timestampNanos)) {
+                            egl.setPresentationTime(output.mEglSurface, presentationNanos);
+                            egl.swapBuffers(output.mEglSurface);
+                        }
+                    }
                     return;
                 }
                 // Drawn in the context everything else is, and only shown in the HLG one.
@@ -2049,6 +2105,111 @@ public final class FrameRenderThread {
         if (toneMap == null) {
             return;
         }
+        Turn turn = turnOf(output);
+        ShownCanvas canvas = output.mHdrCanvas;
+        if (canvas == null) {
+            canvas = new ShownCanvas(true /* tenBit */);
+            output.mHdrCanvas = canvas;
+        }
+        canvas.bind(turn.mShownSize);
+        GLES20.glClearColor(0f, 0f, 0f, 1f);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        int width = turn.mShownSize.getWidth();
+        int height = turn.mShownSize.getHeight();
+        // Upright, the frame is placed as the SDR path places it straight into the output, by
+        // the output's scale type; turned, it fills the canvas, as the SDR canvas does.
+        frame.setHlg(mHlgFrameTexture, turn.mUpright ? mTextureMatrix : turn.mCameraAsShown,
+                mSurfaceTextureMatrix, mGeometry, width, height, timestampNanos, turn.mUpright
+                        ? GlMath.viewport(output.mScaleType, output.mFrameSize, output.mSize)
+                        : new int[] {0, 0, width, height});
+        if (!(renderer instanceof HdrFrameRenderer) || !renderer.onDrawFrame(frame)) {
+            frame.drawCameraFrame();
+        }
+        canvas.unbind();
+        // Whatever the renderer left switched on would otherwise clip or blend the turn.
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+        GLES20.glDisable(GLES20.GL_BLEND);
+        if (output.mHlg) {
+            showOnHlgWindow(output, canvas.getTexture(), turn.mAsShown,
+                    mLogEncoding && output.mEncoder ? mLogProgram : mCanvasProgram);
+            return;
+        }
+        Texture2dProgram sdr = sdrProgram();
+        if (sdr == null) {
+            return;
+        }
+        GLES20.glClearColor(0f, 0f, 0f, 1f);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        sdr.draw(canvas.getTexture(), turn.mAsShown,
+                new int[] {0, 0, output.mSize.getWidth(), output.mSize.getHeight()});
+    }
+
+    /**
+     * Draws an SDR frame for an HLG encoder: the renderer draws it as it draws any SDR frame, the
+     * right way up as shown, into an 8-bit canvas, and the canvas is turned onto the encoder and
+     * moved into HLG ({@link #SDR_TO_HLG_SHADER}), or into log for a log recording. This is how a
+     * recording carried on to a camera that streams no HLG goes on.
+     *
+     * @return whether anything was drawn
+     */
+    private boolean drawSdrOnHlg(@NonNull Output output, @Nullable FrameRenderer renderer,
+            @NonNull GlFrame frame, int textureName, long timestampNanos) {
+        Texture2dProgram toHlg = mLogEncoding ? mSdrToLogProgram : mSdrToHlgProgram;
+        if (toHlg == null) {
+            return false;
+        }
+        Turn turn = turnOf(output);
+        ShownCanvas canvas = output.mCanvas;
+        if (canvas == null) {
+            canvas = new ShownCanvas();
+            output.mCanvas = canvas;
+        }
+        canvas.bind(turn.mShownSize);
+        GLES20.glClearColor(0f, 0f, 0f, 1f);
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+        int width = turn.mShownSize.getWidth();
+        int height = turn.mShownSize.getHeight();
+        frame.set(textureName, turn.mUpright ? mTextureMatrix : turn.mCameraAsShown,
+                mSurfaceTextureMatrix, geometryOf(output), width, height, timestampNanos,
+                turn.mUpright
+                        ? GlMath.viewport(output.mScaleType, output.mFrameSize, output.mSize)
+                        : new int[] {0, 0, width, height});
+        if (renderer == null || !renderer.onDrawFrame(frame)) {
+            frame.drawCameraFrame();
+        }
+        canvas.unbind();
+        GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+        GLES20.glDisable(GLES20.GL_BLEND);
+        showOnHlgWindow(output, canvas.getTexture(), turn.mAsShown, toHlg);
+        return true;
+    }
+
+    /** How an output's frame is turned from the way it is held to the way it is shown. */
+    private static final class Turn {
+        /** Turns the canvas, drawn as shown, onto the output. */
+        @NonNull final float[] mAsShown;
+        /** Samples the camera's texture as shown, for drawing into the canvas. */
+        @NonNull final float[] mCameraAsShown;
+        /** The size of the frame as shown, which the canvas takes. */
+        @NonNull final Size mShownSize;
+        /** Whether the output is held as it is shown, so the canvas needs no turn. */
+        final boolean mUpright;
+
+        Turn(@NonNull float[] asShown, @NonNull float[] cameraAsShown, @NonNull Size shownSize,
+                boolean upright) {
+            mAsShown = asShown;
+            mCameraAsShown = cameraAsShown;
+            mShownSize = shownSize;
+            mUpright = upright;
+        }
+    }
+
+    /**
+     * How the frame just consumed is turned for an output, from {@link #mTextureMatrix} as the
+     * output's transform left it.
+     */
+    @NonNull
+    private Turn turnOf(@NonNull Output output) {
         Shown shown = output.mShown != null ? output.mShown : mShown;
         Size inputSize = mInputSize;
         float[] asShown = GlMath.identity();
@@ -2069,42 +2230,7 @@ public final class FrameRenderThread {
             }
         }
         boolean upright = GlMath.isIdentity(asShown) && shownSize.equals(output.mSize);
-        ShownCanvas canvas = output.mHdrCanvas;
-        if (canvas == null) {
-            canvas = new ShownCanvas(true /* tenBit */);
-            output.mHdrCanvas = canvas;
-        }
-        canvas.bind(shownSize);
-        GLES20.glClearColor(0f, 0f, 0f, 1f);
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-        int width = shownSize.getWidth();
-        int height = shownSize.getHeight();
-        // Upright, the frame is placed as the SDR path places it straight into the output, by
-        // the output's scale type; turned, it fills the canvas, as the SDR canvas does.
-        frame.setHlg(mHlgFrameTexture, upright ? mTextureMatrix : cameraAsShown,
-                mSurfaceTextureMatrix, mGeometry, width, height, timestampNanos, upright
-                        ? GlMath.viewport(output.mScaleType, output.mFrameSize, output.mSize)
-                        : new int[] {0, 0, width, height});
-        if (!(renderer instanceof HdrFrameRenderer) || !renderer.onDrawFrame(frame)) {
-            frame.drawCameraFrame();
-        }
-        canvas.unbind();
-        // Whatever the renderer left switched on would otherwise clip or blend the turn.
-        GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
-        GLES20.glDisable(GLES20.GL_BLEND);
-        if (output.mHlg) {
-            showOnHlgWindow(output, canvas.getTexture(), asShown,
-                    mLogEncoding && output.mEncoder ? mLogProgram : mCanvasProgram);
-            return;
-        }
-        Texture2dProgram sdr = sdrProgram();
-        if (sdr == null) {
-            return;
-        }
-        GLES20.glClearColor(0f, 0f, 0f, 1f);
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-        sdr.draw(canvas.getTexture(), asShown,
-                new int[] {0, 0, output.mSize.getWidth(), output.mSize.getHeight()});
+        return new Turn(asShown, cameraAsShown, shownSize, upright);
     }
 
     /**
@@ -2275,6 +2401,14 @@ public final class FrameRenderThread {
         if (mLogProgram != null) {
             mLogProgram.release();
             mLogProgram = null;
+        }
+        if (mSdrToHlgProgram != null) {
+            mSdrToHlgProgram.release();
+            mSdrToHlgProgram = null;
+        }
+        if (mSdrToLogProgram != null) {
+            mSdrToLogProgram.release();
+            mSdrToLogProgram = null;
         }
         if (mLogPreviewProgram != null) {
             mLogPreviewProgram.release();
