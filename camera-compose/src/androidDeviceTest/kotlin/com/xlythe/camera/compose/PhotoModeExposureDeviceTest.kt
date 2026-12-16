@@ -218,11 +218,14 @@ class PhotoModeExposureDeviceTest {
         return value!!.getOrThrow()
     }
 
-    /** Waits for [read] to return something, polling, or fails saying what it waited for. */
+    /**
+     * Waits for [read], on the test's thread, to return something, polling, or fails saying what
+     * it waited for.
+     */
     private fun <T : Any> await(description: String, read: () -> T?): T {
         val deadline = System.currentTimeMillis() + TIMEOUT_MILLIS
         while (true) {
-            onMain(read)?.let { return it }
+            read()?.let { return it }
             check(System.currentTimeMillis() < deadline) { "Timed out waiting for $description" }
             Thread.sleep(POLL_MILLIS)
         }
