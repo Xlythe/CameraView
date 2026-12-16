@@ -59,6 +59,16 @@ internal data class RecordingRequest(
     val maxBytes: Long? = null,
     /** Where it was recorded, written as the movie's location once it's finished, or null. */
     val location: GeoLocation? = null,
+    /**
+     * The capture time from which frames are recorded, on the capture clock, or null for the
+     * moment the recording is asked for: earlier, for frames its feed kept from before then.
+     */
+    val fromNanos: Long? = null,
+    /**
+     * The capture time at which the recording stops by itself, on the capture clock, or null to
+     * record until it's stopped.
+     */
+    val untilNanos: Long? = null,
 )
 
 /** Where a recording's sound stands. */
@@ -138,6 +148,8 @@ internal fun interface EncoderFaults {
 internal class RecordingResult(
     /** Where it was written, which the caller closes. */
     val media: Media,
+    /** When its first frame was captured, on the capture clock: the video's zero. */
+    val startedAtNanos: Long,
     /** The video's width, in pixels. */
     val width: Int,
     /** The video's height, in pixels. */
@@ -206,8 +218,13 @@ internal class VideoRecorder(
      *
      * @throws CaptureUnsupportedException as [start] does
      */
-    fun record(path: String, request: RecordingRequest, scope: CoroutineScope): Recording =
-        prepare(request).also { recording ->
+    fun record(
+        path: String,
+        request: RecordingRequest,
+        scope: CoroutineScope,
+        frames: FrameFeed = hub,
+    ): Recording =
+        prepare(request, frames).also { recording ->
             recording.start(scope) { produce ->
                 try {
                     produce(path)
@@ -219,8 +236,8 @@ internal class VideoRecorder(
             }
         }
 
-    /** A recording of [request], once the machine is known to encode it. */
-    private fun prepare(request: RecordingRequest): Recording {
+    /** A recording of [request] from [frames], once the machine is known to encode it. */
+    private fun prepare(request: RecordingRequest, frames: FrameFeed = hub): Recording {
         val video = catalog.video(request.codec)
         if (video !is EncoderSupport.Supported) throw CaptureUnsupportedException(video)
         val audio = request.audio?.let {
@@ -229,8 +246,8 @@ internal class VideoRecorder(
             support.elements.first()
         }
         return Recording(
-            runtime, hub, request, catalog.videoChoices(request.codec), audio, catalog.direct3d,
-            faults, runtime.clockNanos(),
+            runtime, frames, request, catalog.videoChoices(request.codec), audio, catalog.direct3d,
+            faults, request.fromNanos ?: runtime.clockNanos(),
         )
     }
 }
@@ -242,8 +259,8 @@ internal class VideoRecorder(
 internal class Recording(
     /** The media runtime. */
     private val runtime: MediaRuntime,
-    /** The live camera's frames. */
-    private val hub: FrameHub,
+    /** The frames it records: the live camera's, or a motion photo's clip's. */
+    private val hub: FrameFeed,
     /** What was asked for. */
     private val request: RecordingRequest,
     /** The video encoders it may use, in the order it tries them; the first is what was asked for. */
@@ -413,7 +430,8 @@ internal class Recording(
             }
             val (width, height) = size
             val last = lastChoice
-            RecordingResult(media, width, height, last.element, last.codec, progress.value)
+            val zero = synchronized(lock) { timeline.startedAt }
+            RecordingResult(media, zero, width, height, last.element, last.codec, progress.value)
         }
         job.invokeOnCompletion { cause ->
             supervisor.complete()
@@ -427,6 +445,7 @@ internal class Recording(
 
     /** Records into the file at [path] until the recording stops, fails or is cancelled. */
     private suspend fun run(path: String) = coroutineScope {
+        request.untilNanos?.let { until -> synchronized(lock) { timeline.stop(until) } }
         val first = hub.awaitNewest(request.firstFrameTimeoutMillis)
             ?: throw IllegalStateException("The camera gave no frame")
         val firstCaps: String
