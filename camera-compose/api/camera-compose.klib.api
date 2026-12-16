@@ -179,6 +179,17 @@ final enum class com.xlythe.camera.compose/MediaOrientation : kotlin/Enum<com.xl
     final fun values(): kotlin/Array<com.xlythe.camera.compose/MediaOrientation> // com.xlythe.camera.compose/MediaOrientation.values|values#static(){}[0]
 }
 
+final enum class com.xlythe.camera.compose/MotionType : kotlin/Enum<com.xlythe.camera.compose/MotionType> { // com.xlythe.camera.compose/MotionType|null[0]
+    enum entry ACCELERATION // com.xlythe.camera.compose/MotionType.ACCELERATION|null[0]
+    enum entry ROTATION_RATE // com.xlythe.camera.compose/MotionType.ROTATION_RATE|null[0]
+
+    final val entries // com.xlythe.camera.compose/MotionType.entries|#static{}entries[0]
+        final fun <get-entries>(): kotlin.enums/EnumEntries<com.xlythe.camera.compose/MotionType> // com.xlythe.camera.compose/MotionType.entries.<get-entries>|<get-entries>#static(){}[0]
+
+    final fun valueOf(kotlin/String): com.xlythe.camera.compose/MotionType // com.xlythe.camera.compose/MotionType.valueOf|valueOf#static(kotlin.String){}[0]
+    final fun values(): kotlin/Array<com.xlythe.camera.compose/MotionType> // com.xlythe.camera.compose/MotionType.values|values#static(){}[0]
+}
+
 final enum class com.xlythe.camera.compose/Permission : kotlin/Enum<com.xlythe.camera.compose/Permission> { // com.xlythe.camera.compose/Permission|null[0]
     enum entry CAMERA // com.xlythe.camera.compose/Permission.CAMERA|null[0]
     enum entry MICROPHONE // com.xlythe.camera.compose/Permission.MICROPHONE|null[0]
@@ -915,6 +926,8 @@ final class com.xlythe.camera.compose/CameraFrame { // com.xlythe.camera.compose
 
     final var droppedFrames // com.xlythe.camera.compose/CameraFrame.droppedFrames|{}droppedFrames[0]
         final fun <get-droppedFrames>(): kotlin/Int // com.xlythe.camera.compose/CameraFrame.droppedFrames.<get-droppedFrames>|<get-droppedFrames>(){}[0]
+    final var motion // com.xlythe.camera.compose/CameraFrame.motion|{}motion[0]
+        final fun <get-motion>(): kotlin.collections/List<com.xlythe.camera.compose/MotionSample> // com.xlythe.camera.compose/CameraFrame.motion.<get-motion>|<get-motion>(){}[0]
 
     final fun toString(): kotlin/String // com.xlythe.camera.compose/CameraFrame.toString|toString(){}[0]
 }
@@ -1107,11 +1120,14 @@ final class com.xlythe.camera.compose/FocusDistances { // com.xlythe.camera.comp
 
 final class com.xlythe.camera.compose/FrameOptions { // com.xlythe.camera.compose/FrameOptions|null[0]
     constructor <init>(com.xlythe.camera.compose/FrameFormat = ..., kotlin/Int? = ...) // com.xlythe.camera.compose/FrameOptions.<init>|<init>(com.xlythe.camera.compose.FrameFormat;kotlin.Int?){}[0]
+    constructor <init>(com.xlythe.camera.compose/FrameFormat = ..., kotlin/Int? = ..., kotlin/Boolean = ...) // com.xlythe.camera.compose/FrameOptions.<init>|<init>(com.xlythe.camera.compose.FrameFormat;kotlin.Int?;kotlin.Boolean){}[0]
 
     final val format // com.xlythe.camera.compose/FrameOptions.format|{}format[0]
         final fun <get-format>(): com.xlythe.camera.compose/FrameFormat // com.xlythe.camera.compose/FrameOptions.format.<get-format>|<get-format>(){}[0]
     final val maxDimension // com.xlythe.camera.compose/FrameOptions.maxDimension|{}maxDimension[0]
         final fun <get-maxDimension>(): kotlin/Int? // com.xlythe.camera.compose/FrameOptions.maxDimension.<get-maxDimension>|<get-maxDimension>(){}[0]
+    final val motion // com.xlythe.camera.compose/FrameOptions.motion|{}motion[0]
+        final fun <get-motion>(): kotlin/Boolean // com.xlythe.camera.compose/FrameOptions.motion.<get-motion>|<get-motion>(){}[0]
 
     final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/FrameOptions.equals|equals(kotlin.Any?){}[0]
     final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/FrameOptions.hashCode|hashCode(){}[0]
@@ -1220,6 +1236,23 @@ final class com.xlythe.camera.compose/MediaProgress { // com.xlythe.camera.compo
     final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/MediaProgress.equals|equals(kotlin.Any?){}[0]
     final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/MediaProgress.hashCode|hashCode(){}[0]
     final fun toString(): kotlin/String // com.xlythe.camera.compose/MediaProgress.toString|toString(){}[0]
+}
+
+final class com.xlythe.camera.compose/MotionSample { // com.xlythe.camera.compose/MotionSample|null[0]
+    final val timestampNanos // com.xlythe.camera.compose/MotionSample.timestampNanos|{}timestampNanos[0]
+        final fun <get-timestampNanos>(): kotlin/Long // com.xlythe.camera.compose/MotionSample.timestampNanos.<get-timestampNanos>|<get-timestampNanos>(){}[0]
+    final val type // com.xlythe.camera.compose/MotionSample.type|{}type[0]
+        final fun <get-type>(): com.xlythe.camera.compose/MotionType // com.xlythe.camera.compose/MotionSample.type.<get-type>|<get-type>(){}[0]
+    final val x // com.xlythe.camera.compose/MotionSample.x|{}x[0]
+        final fun <get-x>(): kotlin/Float // com.xlythe.camera.compose/MotionSample.x.<get-x>|<get-x>(){}[0]
+    final val y // com.xlythe.camera.compose/MotionSample.y|{}y[0]
+        final fun <get-y>(): kotlin/Float // com.xlythe.camera.compose/MotionSample.y.<get-y>|<get-y>(){}[0]
+    final val z // com.xlythe.camera.compose/MotionSample.z|{}z[0]
+        final fun <get-z>(): kotlin/Float // com.xlythe.camera.compose/MotionSample.z.<get-z>|<get-z>(){}[0]
+
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/MotionSample.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/MotionSample.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/MotionSample.toString|toString(){}[0]
 }
 
 final class com.xlythe.camera.compose/Panorama { // com.xlythe.camera.compose/Panorama|null[0]
