@@ -1906,10 +1906,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     /**
      * True where a persistent recording can move to the other built-in camera: both record SDR at
-     * the same size for the quality, nothing is drawn into the frames, and no lens, photo mode,
-     * time-lapse, slow motion or camera beside this one pins the bind. During a recording, only
-     * once it has started and until it is stopping, and for the quality and shape its Recorder
-     * was built for.
+     * the same size for the quality, and no lens, photo mode, slow motion or camera beside this
+     * one pins the bind. During a recording, only once it has started and until it is stopping,
+     * and for the quality and shape its Recorder was built for.
+     *
+     * <p>A time-lapse and a recording with frames drawn into it move too. Each is drawn from a
+     * stream of its own by an effect of ours, which the bind on the other camera keeps: the
+     * caller's {@link #mFrameEffect} or {@link #mTimeLapseHost}, with the same {@link #mTimeLapse},
+     * whose schedule counts on from the first camera's frames. CameraX gives that effect the
+     * other camera's stream and the same encoder's surface, as it gives {@link #mRecordingHost}
+     * them for a plain recording.</p>
      */
     @Override
     @MainThread
@@ -1931,8 +1937,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private boolean isLensSwitchWhileRecordingSupported(@NonNull CameraView.Quality quality,
             @NonNull CameraView.AspectRatio aspectRatio) {
         if (mCameraProvider == null || mActiveCamera == null || mBesideOthers
-                || getSlowMotionFrameRate() > 0 || getTimeLapseSpeed() > 1
-                || getLens() != null || isPhotoModeOn() || isDrawingFrames()
+                || getSlowMotionFrameRate() > 0 || getLens() != null || isPhotoModeOn()
                 || mLensFacing == toCameraX(CameraView.LensFacing.EXTERNAL)
                 || (mVideoRecording != null && (!mPersistent || !mVideoStarted
                 || mState == State.STOPPING))) return false;

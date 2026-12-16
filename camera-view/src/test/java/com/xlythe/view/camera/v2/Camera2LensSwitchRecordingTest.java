@@ -2,6 +2,7 @@ package com.xlythe.view.camera.v2;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -202,6 +203,38 @@ public class Camera2LensSwitchRecordingTest {
 
         assertTrue(cameraView.isRecording());
         assertSame(recorder, recorderOf(activeVideoSession()));
+        stop();
+        assertOneReport();
+    }
+
+    /**
+     * A time-lapse is carried to the front camera like any recording: the same renderer draws
+     * the front camera's frames into the same recorder, on the same schedule, so its clock
+     * carries on rather than starting again.
+     */
+    @Test
+    public void aTimeLapseIsCarriedOnItsSchedule() throws Exception {
+        cameraView.setTimeLapseSpeed(8);
+        record();
+        assertTrue(cameraView.isLensSwitchWhileRecordingSupported());
+        VideoSession before = activeVideoSession();
+        assertEquals("drawn from its first frame",
+                RecordingPath.RECORDING_RENDERER, before.getRecordingPath());
+        Object recorder = recorderOf(before);
+        Object timeLapse = ReflectionHelpers.getField(recorder, "mTimeLapse");
+        assertNotNull("a renderer keeps the time-lapse's frames", timeLapse);
+        FrameRenderThread renderer = rendererOf(before);
+
+        cameraView.toggleCamera();
+        awaitCarriedOnto(CameraView.LensFacing.FRONT);
+
+        assertTrue("the time-lapse runs on", cameraView.isRecording());
+        VideoSession after = activeVideoSession();
+        assertSame("the same recorder writes the same file", recorder, recorderOf(after));
+        assertSame("on the same schedule", timeLapse,
+                ReflectionHelpers.getField(recorder, "mTimeLapse"));
+        assertSame("the renderer drawing it carries on", renderer, rendererOf(after));
+        assertTrue(after.drawsTimeLapse());
         stop();
         assertOneReport();
     }
