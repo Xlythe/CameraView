@@ -108,13 +108,11 @@ internal class RecordingTimeline(
      * is cut to the sample where the video is cut to the frame, and the sound either side of a
      * pause joins without a gap.
      *
-     * Each goes [leadFrames] earlier than it was captured, for an encoder whose decoders play that
-     * many samples of priming before the first sound; what that puts before zero is left out. A
-     * run that would overlap the sound already recorded starts where that ends, and one within
+     * A run that would overlap the sound already recorded starts where that ends, and one within
      * [JOIN_FRAMES] of it follows on exactly, so rounding never leaves a gap or an overlap; a
      * larger gap, as dropped buffers leave, stays.
      */
-    fun audio(captureNanos: Long, frames: Int, rate: Int, leadFrames: Int = 0): List<AudioPiece> {
+    fun audio(captureNanos: Long, frames: Int, rate: Int): List<AudioPiece> {
         if (startedAt < 0 || frames <= 0) return emptyList()
         if (audioRate == 0) audioRate = rate
         require(rate == audioRate) { "The sound changed rate from $audioRate to $rate" }
@@ -124,7 +122,7 @@ internal class RecordingTimeline(
             val inside = index < frames && records(captureNanos + index * NANOS_PER_SECOND / rate)
             if (inside && runStart < 0) runStart = index
             if (!inside && runStart >= 0) {
-                place(captureNanos, runStart, index - runStart, leadFrames)?.let(pieces::add)
+                place(captureNanos, runStart, index - runStart)?.let(pieces::add)
                 runStart = -1
             }
         }
@@ -132,15 +130,11 @@ internal class RecordingTimeline(
     }
 
     /** Places the run of [count] sample frames from [first], or null where none of it's left. */
-    private fun place(captureNanos: Long, first: Int, count: Int, leadFrames: Int): AudioPiece? {
+    private fun place(captureNanos: Long, first: Int, count: Int): AudioPiece? {
         val captured = captureNanos + first * NANOS_PER_SECOND / audioRate
         val fileNanos = captured - startedAt - pausedBefore(captured)
-        var frame = (fileNanos.toDouble() * audioRate / NANOS_PER_SECOND).roundToLong() - leadFrames
+        var frame = (fileNanos.toDouble() * audioRate / NANOS_PER_SECOND).roundToLong()
         var skipped = 0L
-        if (frame < 0) {
-            skipped = -frame
-            frame = 0
-        }
         if (audioEndFrame >= 0) {
             if (frame < audioEndFrame) {
                 skipped += audioEndFrame - frame
