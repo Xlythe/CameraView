@@ -984,10 +984,11 @@ frames, in `commonMain` (#624), for a video call's backdrop that every capture k
 
 On Android the canvases are kept by size, so a preview, a recording and a picture that take
 turns each keep theirs, and let go of once a size stops being drawn; a new GL context forgets
-them. `LookContract` stands in a segmenter that finds a person in the left half of every frame,
-and holds each platform to filling the other half with a colour, a grey look's grey and a
-striped picture's stripes, at the same place in the preview, a picture and a recording, and to
-drawing only the last of many changes made faster than the frames come.
+them. `LookContract` stands in a segmenter that finds a person in the left half of every frame, and
+holds each platform to filling the other half with a colour, a grey look's grey and a striped
+picture's stripes, meeting where the shape shown puts them, at the same place in the preview, a
+picture and a recording, and to drawing only the last of many changes made faster than the frames
+come.
 
 
 Capability matrix

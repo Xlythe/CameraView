@@ -275,8 +275,9 @@ abstract class LookContract {
 
     /**
      * A picture as a background fills the picture shown, centred and cropped to its shape, and
-     * the same way round whether or not the preview is mirrored: its stripes, magenta then
-     * yellow, land where the picture's shape puts them in the preview and in every capture.
+     * the same way round whether or not the preview is mirrored: the stripes either side of its
+     * middle, yellow on the left and magenta on the right, give way to the next where the
+     * picture's shape puts them, in the preview and in every capture.
      */
     @Test
     fun aPictureBackgroundFillsWhatsShownTheSameWayRound() = withLookCamera {
@@ -288,34 +289,34 @@ abstract class LookContract {
         var shown: Rect? = null
         for (what in CAPTURES) {
             val pixels = captureWhole(what, "picture-background")
-            val left = pixels.within(AWAY_FROM_LEFT).share { isMagenta(it) || isYellow(it) }
-            val right = pixels.within(AWAY_FROM_RIGHT).share { isMagenta(it) || isYellow(it) }
+            val left = pixels.within(AWAY_FROM_LEFT).share(::isStripe)
+            val right = pixels.within(AWAY_FROM_RIGHT).share(::isStripe)
             val half = when {
                 left >= MOST && right < HALF -> LEFT_OF_FRAME
                 right >= MOST && left < HALF -> RIGHT_OF_FRAME
                 else -> null
             }
             if (what == "preview") shown = half
-            // Where the picture's stripes meet in that half: a square picture fills a frame
-            // taller than it is wide by its height, so its quarters land further out.
-            val spread = 0.25f * maxOf(1f, pixels.height / pixels.width.toFloat())
-            val searched = if (half == LEFT_OF_FRAME) AWAY_FROM_LEFT else AWAY_FROM_RIGHT
-            val area = pixels.within(searched)
-            val magenta = area.boundsOf(::isMagenta)?.let { searched.left + it.right * searched.width }
-            val yellow = area.boundsOf(::isYellow)?.let { searched.left + it.left * searched.width }
-            val expected = if (half == LEFT_OF_FRAME) 0.5f - spread else 0.5f + spread
+            // A square picture fills a frame taller than it is wide by its height, so its
+            // stripes land further out from the middle.
+            val spread = STRIPE * maxOf(1f, pixels.height / pixels.width.toFloat())
+            val onLeft = half == LEFT_OF_FRAME
+            val searched = if (onLeft) AWAY_FROM_LEFT else AWAY_FROM_RIGHT
+            val (from, to) = if (onLeft) searched.right to searched.left else searched.left to searched.right
+            val inner: (Int) -> Boolean = if (onLeft) ::isYellow else ::isMagenta
+            val outer: (Int) -> Boolean = if (onLeft) ::isMagenta else ::isYellow
+            val edge = pixels.stripeEdge(from, to, inner, outer)
+            val expected = if (onLeft) 0.5f - spread else 0.5f + spread
             report(
                 "picture-background", "of" to what, "size" to "${pixels.width}x${pixels.height}",
-                "leftShare" to left, "rightShare" to right, "magentaEnds" to magenta, "yellowStarts" to yellow,
-                "expected" to expected)
+                "leftShare" to left, "rightShare" to right, "edge" to edge, "expected" to expected)
             assertTrue(half != null, "$what: one half is the picture")
             assertEquals(shown, half, "$what: the picture is behind the half the preview has it")
             if (expected > searched.left + EDGE && expected < searched.right - EDGE) {
-                assertTrue(magenta != null && abs(magenta - expected) <= EDGE, "$what: magenta ends at $expected, not $magenta")
-                assertTrue(yellow != null && abs(yellow - expected) <= EDGE, "$what: yellow starts at $expected, not $yellow")
+                assertTrue(edge != null && abs(edge - expected) <= EDGE, "$what: the stripes meet at $expected, not $edge")
             } else {
-                // A frame so tall its quarters land past the half: only the middle stripes show.
-                val share = if (half == LEFT_OF_FRAME) area.share(::isYellow) else area.share(::isMagenta)
+                // A frame so tall the next stripe lands past the half: only the middle one shows.
+                val share = pixels.within(searched).share(inner)
                 assertTrue(share >= MOST, "$what: only the stripe by the middle shows, not $share of it")
             }
         }
@@ -489,16 +490,55 @@ abstract class LookContract {
         /** How long the camera streams between some of the changes, so some reach the frames. */
         const val CHANGE_MILLIS = 40L
 
+        /** The width of each of [stripes]' stripes, as a fraction of the picture. */
+        const val STRIPE = 0.125f
+
         /**
-         * A square picture of four upright stripes, magenta, yellow, magenta and yellow, so
-         * where a quarter lands shows how it fills the frame, and a mirror shows.
+         * A square picture of eight upright stripes, magenta and yellow by turns from the left,
+         * so where the ones by its middle end shows how it fills the frame, and a mirror shows.
          */
         fun stripes(): ImageBitmap = ImageBitmap(64, 64).also { image ->
             val canvas = Canvas(image)
-            for (i in 0 until 4) {
+            for (i in 0 until 8) {
                 val color = if (i % 2 == 0) Color.Magenta else Color.Yellow
-                canvas.drawRect(i * 16f, 0f, (i + 1) * 16f, 64f, Paint().apply { this.color = color })
+                canvas.drawRect(i * 8f, 0f, (i + 1) * 8f, 64f, Paint().apply { this.color = color })
             }
+        }
+
+        /**
+         * Whether a pixel is plainly [stripes]', magenta, yellow or a mix of the two where a
+         * scaler or a codec blurs their edges: full red, and green and blue making one between them.
+         */
+        fun isStripe(pixel: Int): Boolean {
+            val c = channels(pixel)
+            return c[0] > 0.75f && abs(c[1] + c[2] - 1f) < 0.3f
+        }
+
+        /** Whether most of column [x]'s pixels, in the middle two fifths down, [matches] takes. */
+        fun Pixels.columnIs(x: Int, matches: (Int) -> Boolean): Boolean {
+            val top = height * 3 / 10
+            val bottom = height * 7 / 10
+            var count = 0
+            for (y in top until bottom) if (matches(argb[y * width + x])) count++
+            return count * 2 > bottom - top
+        }
+
+        /**
+         * Where the stripe [inner] takes, at [from] across, gives way to one [outer] takes, going
+         * towards [to], both fractions of the picture: the edge between them as a fraction, or
+         * null where [from] isn't [inner] or no stripe [outer] takes comes.
+         */
+        fun Pixels.stripeEdge(from: Float, to: Float, inner: (Int) -> Boolean, outer: (Int) -> Boolean): Float? {
+            val start = (from * width).toInt().coerceIn(0, width - 1)
+            val end = (to * width).toInt().coerceIn(0, width - 1)
+            if (!columnIs(start, inner)) return null
+            val step = if (end > start) 1 else -1
+            var x = start
+            while (x != end) {
+                x += step
+                if (columnIs(x, outer)) return (if (step > 0) x else x + 1) / width.toFloat()
+            }
+            return null
         }
 
         /** Whether a pixel is within [levels] of [rgb] in every channel. */

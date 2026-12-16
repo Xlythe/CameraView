@@ -23,6 +23,7 @@ import com.xlythe.camera.compose.PermissionStatus
 import com.xlythe.camera.compose.PictureFormat
 import com.xlythe.camera.compose.Resolution
 import com.xlythe.camera.compose.media.DesktopOs
+import com.xlythe.camera.compose.platformMatteAvailability
 import com.xlythe.camera.compose.rememberCameraSession
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -133,6 +134,8 @@ class DesktopCameraProviderTest {
                 overlays = Capability.Supported(Unit),
                 // Without a capture, no picture in any format.
                 pictureFormats = PictureFormat.entries.associateWith { Capability.NotImplemented },
+                // Drawn wherever the segmenter's model is.
+                background = platformMatteAvailability(),
             ),
             opened.capabilities)
         val start = streams.started.single()
