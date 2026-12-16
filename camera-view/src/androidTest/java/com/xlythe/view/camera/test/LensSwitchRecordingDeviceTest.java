@@ -111,7 +111,21 @@ public final class LensSwitchRecordingDeviceTest {
         /** One frame in {@link #TIME_LAPSE_SPEED}, played back that many times as fast. */
         TIME_LAPSE,
         /** Every frame, drawn by a renderer of the app's that leaves the colours as they are. */
-        DRAWN
+        DRAWN,
+        /** Every frame, in HDR: HLG, in HEVC Main 10. */
+        HDR,
+        /** In HDR, drawn by the library's own filter, which draws HLG. */
+        HDR_DRAWN;
+
+        /** Whether this kind is recorded in HDR. */
+        boolean isHdr() {
+            return this == HDR || this == HDR_DRAWN;
+        }
+
+        /** Whether a renderer draws this kind's frames. */
+        boolean isDrawn() {
+            return this == DRAWN || this == HDR_DRAWN;
+        }
     }
 
     /** The grid the frames are compared at, coarse enough that two captures of a scene agree. */
@@ -322,6 +336,30 @@ public final class LensSwitchRecordingDeviceTest {
         carry(CameraView.LensFacing.FRONT, CameraView.LensFacing.BACK, null, Kind.DRAWN);
     }
 
+    /** An HDR recording, carried from the back camera to the front, into one HLG file. */
+    @Test
+    public void anHdrRecordingCarriedFromTheBackToTheFront() throws Exception {
+        carry(CameraView.LensFacing.BACK, CameraView.LensFacing.FRONT, null, Kind.HDR);
+    }
+
+    /** And from the front camera to the back. */
+    @Test
+    public void anHdrRecordingCarriedFromTheFrontToTheBack() throws Exception {
+        carry(CameraView.LensFacing.FRONT, CameraView.LensFacing.BACK, null, Kind.HDR);
+    }
+
+    /** An HDR recording the library's filter draws, carried from the back camera to the front. */
+    @Test
+    public void aDrawnHdrRecordingCarriedFromTheBackToTheFront() throws Exception {
+        carry(CameraView.LensFacing.BACK, CameraView.LensFacing.FRONT, null, Kind.HDR_DRAWN);
+    }
+
+    /** And from the front camera to the back. */
+    @Test
+    public void aDrawnHdrRecordingCarriedFromTheFrontToTheBack() throws Exception {
+        carry(CameraView.LensFacing.FRONT, CameraView.LensFacing.BACK, null, Kind.HDR_DRAWN);
+    }
+
     /**
      * Records on one camera and switches to the other part way through, where the view says it
      * can carry the recording, and checks the one file it reports: both cameras' stretches in
@@ -384,13 +422,28 @@ public final class LensSwitchRecordingDeviceTest {
                 onMain(() -> {
                     if (kind == Kind.TIME_LAPSE) {
                         session.camera.setTimeLapseSpeed(TIME_LAPSE_SPEED);
-                    } else {
+                    }
+                    if (kind.isDrawn()) {
                         session.camera.setFrameRenderer(new ColorFilter(ColorMatrix.identity()));
                     }
+                    if (kind.isHdr()) {
+                        session.camera.setDynamicRange(CameraView.DynamicRange.HDR);
+                    }
                 });
-                // A renderer binds the camera again.
+                // A renderer, or another range, binds the camera again.
                 SystemClock.sleep(SETTLE_MILLIS);
+                if (kind.isHdr()) {
+                    Assume.assumeTrue(mBackend + " records no HDR here",
+                            onMain(() -> session.camera.isDynamicRangeSupported(
+                                    CameraView.DynamicRange.HDR)));
+                }
                 boolean carries = onMain(session.camera::isLensSwitchWhileRecordingSupported);
+                if (kind == Kind.HDR_DRAWN && mBackend == CameraView.Backend.CAMERA_X) {
+                    // Written through CameraX's stream sharing, which loses the video at a
+                    // switch (CameraXModule.carriesRange), so CameraX waits for it.
+                    assertFalse("CAMERA_X offers to carry a drawn HDR recording", carries);
+                    Assume.assumeTrue("CAMERA_X waits for a drawn HDR recording", false);
+                }
                 assertTrue(mBackend + " carries a plain recording but not a " + kind, carries);
             }
             Rect uncovered = ShownFrames.uncovered(session.camera);
@@ -432,7 +485,8 @@ public final class LensSwitchRecordingDeviceTest {
                             + " gapMs=%d gapEndMs=%d askedAtMs=%d largestGapMs=%d"
                             + " switchMs=%d lengthMs=%d recordedMs=%d expectedFrames=%d"
                             + " fpsBefore=%.1f fpsAfter=%.1f audioSamples=%d audioGapMs=%d"
-                            + " audioRegressions=%d audioLengthMs=%d %s=%s %s=%s",
+                            + " audioRegressions=%d audioLengthMs=%d %s=%s %s=%s"
+                            + " video=%s transfer=%d",
                     mBackend, kind, from, to, aspectRatio != null ? aspectRatio : "view",
                     tracks.video.size(), split, after, gapUs / 1000,
                     tracks.video.get(split) / 1000, session.switchedAt - session.startedAt,
@@ -441,7 +495,14 @@ public final class LensSwitchRecordingDeviceTest {
                     expectedFrames(tracks, split, session), fpsBefore, fpsAfter,
                     tracks.audio.size(),
                     tracks.largestAudioGap() / 1000, tracks.audioRegressions(),
-                    tracks.audioEnd() / 1000, from, fromMirror, to, toMirror));
+                    tracks.audioEnd() / 1000, from, fromMirror, to, toMirror,
+                    tracks.videoMime, tracks.transfer));
+            if (kind.isHdr()) {
+                assertEquals(mBackend + " wrote no HEVC", MediaFormat.MIMETYPE_VIDEO_HEVC,
+                        tracks.videoMime);
+                assertEquals(mBackend + " wrote no HLG", MediaFormat.COLOR_TRANSFER_HLG,
+                        tracks.transfer);
+            }
 
             long maxGap = (DeviceState.isEmulator() ? MAX_EMULATOR_SWITCH_GAP_US
                     : MAX_SWITCH_GAP_US) / session.speed;
@@ -768,6 +829,10 @@ public final class LensSwitchRecordingDeviceTest {
         final List<Long> video = new ArrayList<>();
         /** Each sound sample's time, in the order the file holds them. */
         final List<Long> audio = new ArrayList<>();
+        /** The video track's type, or null without one. */
+        @Nullable String videoMime;
+        /** The video track's colour transfer, or 0 where the file says none. */
+        int transfer;
 
         @NonNull
         static Tracks of(@NonNull File file) throws Exception {
@@ -776,8 +841,13 @@ public final class LensSwitchRecordingDeviceTest {
             try {
                 extractor.setDataSource(file.getAbsolutePath());
                 for (int i = 0; i < extractor.getTrackCount(); i++) {
-                    String mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+                    MediaFormat format = extractor.getTrackFormat(i);
+                    String mime = format.getString(MediaFormat.KEY_MIME);
                     if (mime != null && mime.startsWith("video/")) {
+                        tracks.videoMime = mime;
+                        if (format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
+                            tracks.transfer = format.getInteger(MediaFormat.KEY_COLOR_TRANSFER);
+                        }
                         readTrack(extractor, i, tracks.video);
                     } else if (mime != null && mime.startsWith("audio/")) {
                         readTrack(extractor, i, tracks.audio);
