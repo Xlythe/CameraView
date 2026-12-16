@@ -37,6 +37,7 @@ import org.robolectric.shadows.ShadowCamera;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
@@ -171,6 +172,8 @@ public class LegacyFrameAnalysisTest {
         assertNull(frame.imageError);
         assertNull("the old API says nothing of a frame's exposure", frame.readings);
         assertTrue("counted as it came", frame.sequence >= 0);
+        // The callback stamps a frame as it comes, which Robolectric's clock does only as it moves.
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(33));
         assertTrue("each frame after the last", nextFrame(size).sequence > frame.sequence);
     }
 

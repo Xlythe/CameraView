@@ -212,8 +212,12 @@ public final class com/xlythe/camera/compose/CameraFormat {
 
 public final class com/xlythe/camera/compose/CameraFrame {
 	public static final field $stable I
+	public final fun getDroppedFrames ()I
+	public final fun getExposureTimeNanos ()Ljava/lang/Long;
+	public final fun getFocusDistanceDiopters ()Ljava/lang/Float;
 	public final fun getFormat ()Lcom/xlythe/camera/compose/FrameFormat;
 	public final fun getHeight ()I
+	public final fun getIso ()Ljava/lang/Integer;
 	public final fun getMirrored ()Z
 	public final fun getPlanes ()Ljava/util/List;
 	public final fun getRotationDegrees ()I
