@@ -208,6 +208,50 @@ class PhotoModeTest {
     }
 
     @Test
+    fun aModeGivesTheExposureFocusAndWhiteBalanceBackToTheCamera() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val control = FakeCameraControl()
+        openWith(session, provider, control, capabilities = WITH_MODES.copy(
+            iso = Capability.Supported(SupportedRange(32f..3200f, 1f)),
+            exposureTime = Capability.Supported(SupportedRange(0.0001f..0.5f, 0f)),
+            focusDistance = Capability.Supported(
+                FocusDistances(SupportedRange(0f..10f, 0f), calibrated = true)),
+            colorTemperature = Capability.Supported(SupportedRange(2000f..8000f, 1f))))
+        session.setIso(100f)
+        session.setFocusDistance(2f)
+        session.setColorTemperature(5000f)
+        session.setExposureCompensation(1f)
+        control.calls.clear()
+
+        session.setPhotoMode(PhotoMode.NIGHT)
+
+        assertEquals(
+            listOf(
+                "manual exposure null null", "focus distance null", "white balance null",
+                "exposure 0.0", "photo mode NIGHT"),
+            control.calls)
+        val controls = session.controls.value
+        assertEquals(CameraControls(photoMode = PhotoMode.NIGHT), controls)
+        val combination = Capability.Unavailable(UnavailableReason.Combination)
+        val inMode = session.capabilities()
+        assertEquals(combination, inMode.iso)
+        assertEquals(combination, inMode.exposureTime)
+        assertEquals(combination, inMode.focusDistance)
+        assertEquals(combination, inMode.colorTemperature)
+        assertEquals(combination, inMode.exposureCompensation)
+        assertEquals(ControlFailure.Unavailable(UnavailableReason.Combination), failureOf { session.setIso(400f) })
+        assertEquals(
+            ControlFailure.Unavailable(UnavailableReason.Combination),
+            failureOf { session.setExposureCompensation(1f) })
+
+        session.setPhotoMode(null)
+
+        assertEquals(Capability.Supported(SupportedRange(32f..3200f, 1f)), session.capabilities().iso)
+        assertEquals(400f, session.setIso(400f))
+    }
+
+    @Test
     fun framesAreHandedOutForAnalysisOnlyWhileNoModeIsOn() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
