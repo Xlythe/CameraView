@@ -892,10 +892,16 @@ final class com.xlythe.camera.compose/CameraFormat { // com.xlythe.camera.compos
 }
 
 final class com.xlythe.camera.compose/CameraFrame { // com.xlythe.camera.compose/CameraFrame|null[0]
+    final val exposureTimeNanos // com.xlythe.camera.compose/CameraFrame.exposureTimeNanos|{}exposureTimeNanos[0]
+        final fun <get-exposureTimeNanos>(): kotlin/Long? // com.xlythe.camera.compose/CameraFrame.exposureTimeNanos.<get-exposureTimeNanos>|<get-exposureTimeNanos>(){}[0]
+    final val focusDistanceDiopters // com.xlythe.camera.compose/CameraFrame.focusDistanceDiopters|{}focusDistanceDiopters[0]
+        final fun <get-focusDistanceDiopters>(): kotlin/Float? // com.xlythe.camera.compose/CameraFrame.focusDistanceDiopters.<get-focusDistanceDiopters>|<get-focusDistanceDiopters>(){}[0]
     final val format // com.xlythe.camera.compose/CameraFrame.format|{}format[0]
         final fun <get-format>(): com.xlythe.camera.compose/FrameFormat // com.xlythe.camera.compose/CameraFrame.format.<get-format>|<get-format>(){}[0]
     final val height // com.xlythe.camera.compose/CameraFrame.height|{}height[0]
         final fun <get-height>(): kotlin/Int // com.xlythe.camera.compose/CameraFrame.height.<get-height>|<get-height>(){}[0]
+    final val iso // com.xlythe.camera.compose/CameraFrame.iso|{}iso[0]
+        final fun <get-iso>(): kotlin/Int? // com.xlythe.camera.compose/CameraFrame.iso.<get-iso>|<get-iso>(){}[0]
     final val mirrored // com.xlythe.camera.compose/CameraFrame.mirrored|{}mirrored[0]
         final fun <get-mirrored>(): kotlin/Boolean // com.xlythe.camera.compose/CameraFrame.mirrored.<get-mirrored>|<get-mirrored>(){}[0]
     final val planes // com.xlythe.camera.compose/CameraFrame.planes|{}planes[0]
@@ -906,6 +912,9 @@ final class com.xlythe.camera.compose/CameraFrame { // com.xlythe.camera.compose
         final fun <get-timestampNanos>(): kotlin/Long // com.xlythe.camera.compose/CameraFrame.timestampNanos.<get-timestampNanos>|<get-timestampNanos>(){}[0]
     final val width // com.xlythe.camera.compose/CameraFrame.width|{}width[0]
         final fun <get-width>(): kotlin/Int // com.xlythe.camera.compose/CameraFrame.width.<get-width>|<get-width>(){}[0]
+
+    final var droppedFrames // com.xlythe.camera.compose/CameraFrame.droppedFrames|{}droppedFrames[0]
+        final fun <get-droppedFrames>(): kotlin/Int // com.xlythe.camera.compose/CameraFrame.droppedFrames.<get-droppedFrames>|<get-droppedFrames>(){}[0]
 
     final fun toString(): kotlin/String // com.xlythe.camera.compose/CameraFrame.toString|toString(){}[0]
 }

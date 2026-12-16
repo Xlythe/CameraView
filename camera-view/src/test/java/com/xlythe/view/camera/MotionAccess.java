@@ -48,6 +48,18 @@ public final class MotionAccess {
         return module.getLensCalibration(timestampNs, width, height);
     }
 
+    /** What the camera read as it captured a frame the module was told of, or null. */
+    public static CameraReadings capturedReadings(ICameraModule module, long timestampNs) {
+        ICameraModule.CapturedFrame captured = module.getCapturedFrame(timestampNs);
+        return captured == null ? null : captured.readings();
+    }
+
+    /** A frame's place among those the module was told of, or -1 for one it wasn't. */
+    public static long capturedSequence(ICameraModule module, long timestampNs) {
+        ICameraModule.CapturedFrame captured = module.getCapturedFrame(timestampNs);
+        return captured == null ? -1 : captured.sequence;
+    }
+
     /** Sets how long a frame's lens calibration waits for what the camera says of the frame. */
     public static void setFrameDetailsWait(ICameraModule module, long millis) {
         module.setFrameDetailsWaitForTesting(millis);

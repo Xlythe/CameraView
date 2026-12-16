@@ -226,7 +226,8 @@ internal class FrameReshaper(
 
     /**
      * The [width] by [height] frame in [source], laid out as [format], as [options] ask for it,
-     * turned and mirrored as the camera's was and taken at [timestampNanos].
+     * turned and mirrored as the camera's was, taken at [timestampNanos] and captured as
+     * [details] says.
      */
     fun reshape(
         format: FrameFormat,
@@ -238,6 +239,7 @@ internal class FrameReshaper(
         timestampNanos: Long,
         sensorTurn: Int = 0,
         sensorMirrored: Boolean = false,
+        details: FrameDetails = FrameDetails.NONE,
     ): CameraFrame {
         val (targetWidth, targetHeight) = FramePixels.fitted(width, height, options.maxDimension)
         val planes = when (options.format) {
@@ -265,6 +267,6 @@ internal class FrameReshaper(
         }
         return CameraFrame(
             targetWidth, targetHeight, options.format, planes, rotationDegrees, mirrored,
-            timestampNanos, sensorTurn, sensorMirrored)
+            timestampNanos, sensorTurn, sensorMirrored, details)
     }
 }

@@ -182,12 +182,13 @@ final class LegacyFrameFeed {
     /**
      * Takes one NV21 preview frame from the camera's callback. Returns at once; {@code release}
      * runs once nothing reads the frame's bytes any more: it is written, or its planes are let go
-     * of, or it is dropped for a newer one.
+     * of, or it is dropped for a newer one. {@code timestampNanos} is when the callback got the
+     * frame, on {@link #bootNanos}'s clock, as the old API says nothing of when it was exposed.
      */
     @AnyThread
     void onPreviewFrame(@NonNull byte[] data, int width, int height, int orientation,
-            boolean front, @NonNull Runnable release) {
-        Preview frame = new Preview(data, width, height, orientation, front, bootNanos(),
+            boolean front, long timestampNanos, @NonNull Runnable release) {
+        Preview frame = new Preview(data, width, height, orientation, front, timestampNanos,
                 release);
         Preview dropped;
         synchronized (mLock) {
@@ -381,7 +382,7 @@ final class LegacyFrameFeed {
     }
 
     /** The boot clock, in nanoseconds, which {@link SystemClock} gives in them from API 17. */
-    private static long bootNanos() {
+    static long bootNanos() {
         return Build.VERSION.SDK_INT >= 17 ? SystemClock.elapsedRealtimeNanos()
                 : SystemClock.elapsedRealtime() * 1_000_000L;
     }

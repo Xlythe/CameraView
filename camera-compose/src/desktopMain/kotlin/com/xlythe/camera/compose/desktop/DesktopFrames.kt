@@ -2,6 +2,7 @@ package com.xlythe.camera.compose.desktop
 
 import com.sun.jna.Pointer
 import com.xlythe.camera.compose.CameraFrame
+import com.xlythe.camera.compose.FrameDetails
 import com.xlythe.camera.compose.FrameFormat
 import com.xlythe.camera.compose.FrameOptions
 import com.xlythe.camera.compose.FramePlane
@@ -23,7 +24,9 @@ import java.util.concurrent.locks.LockSupport
  *
  * The frames come upright, as a desktop camera turns with nothing, and mirrored as the preview is.
  * Their timestamp is when the stream took them out of the pipeline, on [System.nanoTime]'s clock:
- * GStreamer's sources don't all carry the camera's own capture time through.
+ * GStreamer's sources don't all carry the camera's own capture time through. Each knows its place
+ * among the camera's frames, so it can say how many the analyzer missed; GStreamer's sources say
+ * nothing of a frame's exposure.
  */
 internal class DesktopFrames(
     /** Whether the preview shows the frames mirrored. */
@@ -40,13 +43,14 @@ internal class DesktopFrames(
         get() = running.get() != null
 
     /**
-     * Hands [sample], a [width] by [height] BGRA frame whose rows are [stride] bytes apart, to
-     * the running analysis, which closes it; or says there's none, and the caller keeps it.
+     * Hands [sample], a [width] by [height] BGRA frame whose rows are [stride] bytes apart and
+     * the camera's [sequence]th, to the running analysis, which closes it; or says there's none,
+     * and the caller keeps it.
      */
-    fun offer(sample: Sample, width: Int, height: Int, stride: Int): Boolean {
+    fun offer(sample: Sample, width: Int, height: Int, stride: Int, sequence: Long): Boolean {
         val analysis = running.get() ?: return false
         handed.incrementAndGet()
-        analysis.offer(Pending(sample, width, height, stride, System.nanoTime()))
+        analysis.offer(Pending(sample, width, height, stride, System.nanoTime(), sequence))
         return true
     }
 
@@ -73,6 +77,7 @@ internal class DesktopFrames(
         val height: Int,
         val stride: Int,
         val arrivedNanos: Long,
+        val sequence: Long,
     )
 
     /** One start: a thread that takes the newest sample whenever the analyzer is free. */
@@ -131,14 +136,16 @@ internal class DesktopFrames(
                     width, height, FrameFormat.BGRA_8888,
                     listOf(FramePlane(
                         pending.stride, BYTES_PER_PIXEL, NativePlaneData(address, size))),
-                    0, mirrored, pending.arrivedNanos)
+                    0, mirrored, pending.arrivedNanos,
+                    details = FrameDetails(sequence = pending.sequence))
             } else {
                 if (copy.size < size) copy = ByteArray(size)
                 address.read(0, copy, 0, size)
                 reshaper.reshape(
                     FrameFormat.BGRA_8888,
                     listOf(PlaneBytes(copy, 0, pending.stride, BYTES_PER_PIXEL)),
-                    width, height, 0, mirrored, pending.arrivedNanos)
+                    width, height, 0, mirrored, pending.arrivedNanos,
+                    details = FrameDetails(sequence = pending.sequence))
             }
             sink.onFrame(frame)
         }

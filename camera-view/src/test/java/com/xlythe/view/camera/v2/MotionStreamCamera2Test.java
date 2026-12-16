@@ -25,6 +25,7 @@ import android.view.Surface;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.xlythe.view.camera.CameraReadings;
 import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.LensCalibration;
 import com.xlythe.view.camera.MotionAccess;
@@ -117,6 +118,36 @@ public class MotionStreamCamera2Test {
         assertEquals(20, calibration.getRollingShutterSkew(TimeUnit.MILLISECONDS));
         assertNull("a frame the camera never said anything of",
                 MotionAccess.lensCalibration(module, analyzed + 1, 1920, 1080));
+    }
+
+    @Test
+    public void aFrameStreamsFramesCarryTheirReadingsAndTheirPlace() throws Exception {
+        ShadowCallbackCameraCaptureSession.setResultValue(CaptureResult.SENSOR_SENSITIVITY, 200);
+        ShadowCallbackCameraCaptureSession.setResultValue(
+                CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST, 150);
+        ShadowCallbackCameraCaptureSession.setResultValue(CaptureResult.LENS_FOCUS_DISTANCE, 2.5f);
+        module.open();
+        FakeCamera2.idleMainLooper();
+        module.attachSurface(frames);
+        FakeCamera2.idleMainLooper();
+        FakeCamera2.idleMainLooper();
+        long[] stamps = new long[3];
+        for (int i = 0; i < stamps.length; i++) {
+            ShadowCallbackCameraCaptureSession.deliverRepeatingFrame();
+            FakeCamera2.idleMainLooper();
+            stamps[i] = ShadowCallbackCameraCaptureSession.getLastSensorTimestamp();
+        }
+
+        CameraReadings readings = MotionAccess.capturedReadings(module, stamps[2]);
+        assertNotNull(readings);
+        assertEquals("the sensor's ISO boosted, as Exif has it", 300, readings.getIso());
+        assertEquals(10, readings.getExposureTime(TimeUnit.MILLISECONDS));
+        assertEquals(2.5f, readings.getFocusDistance(), 0f);
+        long first = MotionAccess.capturedSequence(module, stamps[0]);
+        assertTrue(first >= 0);
+        assertEquals(first + 1, MotionAccess.capturedSequence(module, stamps[1]));
+        assertEquals(first + 2, MotionAccess.capturedSequence(module, stamps[2]));
+        assertEquals(-1, MotionAccess.capturedSequence(module, stamps[2] + 1));
     }
 
     @Test

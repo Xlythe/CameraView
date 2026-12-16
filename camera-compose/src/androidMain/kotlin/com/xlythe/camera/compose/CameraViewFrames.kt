@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.FrameStream
 import java.nio.ByteBuffer
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 /**
@@ -110,7 +111,7 @@ internal class CameraViewFrames(
             sink.onFrame(cameraFrameOf(
                 frame.format, window.width, window.height, frame.timestamp,
                 if (whole) planes else planes.inWindow(window), frame.rotationDegrees,
-                frame.isMirrored, reshaper) { index, size ->
+                frame.isMirrored, reshaper, detailsOf(frame)) { index, size ->
                 if (copies[index].size < size) copies[index] = ByteArray(size)
                 copies[index]
             })
@@ -121,6 +122,23 @@ internal class CameraViewFrames(
         /** The log's tag. */
         const val TAG = "CameraViewFrames"
     }
+}
+
+/**
+ * What camera-view's camera noted of [frame] as it captured it: the exposure, ISO and focus its
+ * capture result gave, where the backend's camera reports each frame's, and the frame's place
+ * among all it captured, where the backend counts them. Waits a few frames' time at most for a
+ * result that comes after its frame.
+ */
+@WorkerThread
+internal fun detailsOf(frame: FrameStream.Frame): FrameDetails {
+    val readings = frame.readingsForLibrary
+    return FrameDetails(
+        exposureTimeNanos = readings?.getExposureTime(TimeUnit.NANOSECONDS)?.takeIf { it > 0 },
+        iso = readings?.iso?.takeIf { it > 0 },
+        focusDistanceDiopters = readings?.focusDistance?.takeIf { !it.isNaN() },
+        sequence = frame.sequenceForLibrary,
+    )
 }
 
 /** A part of a frame, in its pixels: [width] by [height] from [left], [top]. */
@@ -195,8 +213,8 @@ internal class YuvPlane(
 )
 
 /**
- * A camera frame of [format], [width] by [height], taken at [timestampNanos], as a frame turned
- * by [rotationDegrees] and [mirrored]: its own [planes] where it's as [reshaper] asks, or else
+ * A camera frame of [format], [width] by [height], taken at [timestampNanos] and captured as
+ * [details] says, as a frame turned by [rotationDegrees] and [mirrored]: its own [planes] where it's as [reshaper] asks, or else
  * converted through arrays [copyArray] lends, by plane index and the size it needs.
  */
 @WorkerThread
@@ -209,6 +227,7 @@ internal fun cameraFrameOf(
     rotationDegrees: Int,
     mirrored: Boolean,
     reshaper: FrameReshaper,
+    details: FrameDetails = FrameDetails.NONE,
     copyArray: (index: Int, size: Int) -> ByteArray,
 ): CameraFrame {
     check(format == ImageFormat.YUV_420_888 && planes.size == 3) {
@@ -218,7 +237,7 @@ internal fun cameraFrameOf(
         return CameraFrame(
             width, height, FrameFormat.YUV_420,
             planes.map { FramePlane(it.rowStride, it.pixelStride, BufferPlaneData(it.buffer)) },
-            rotationDegrees, mirrored, timestampNanos)
+            rotationDegrees, mirrored, timestampNanos, details = details)
     }
     val source = planes.mapIndexed { index, plane ->
         val buffer = plane.buffer.duplicate()
@@ -227,7 +246,8 @@ internal fun cameraFrameOf(
         PlaneBytes(bytes, 0, plane.rowStride, plane.pixelStride)
     }
     return reshaper.reshape(
-        FrameFormat.YUV_420, source, width, height, rotationDegrees, mirrored, timestampNanos)
+        FrameFormat.YUV_420, source, width, height, rotationDegrees, mirrored, timestampNanos,
+        details = details)
 }
 
 /** A plane's bytes in the camera's own buffer. */

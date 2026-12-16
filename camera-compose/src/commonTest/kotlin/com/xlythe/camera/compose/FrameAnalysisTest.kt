@@ -198,6 +198,45 @@ class FrameAnalysisTest {
     }
 
     @Test
+    fun eachFrameSaysHowManyTheCameraCapturedThatTheAnalyzerMissed() = runTest {
+        val dropped = mutableListOf<Int>()
+        val gate = FrameGate({ dropped += it.droppedFrames }, CompletableDeferred())
+        for (sequence in listOf(10L, 11L, 15L, 40L)) gate.onFrame(fakeFrame(sequence, sequence))
+        // A camera that switched counts from its own start.
+        gate.onFrame(fakeFrame(41, sequence = 2))
+        gate.onFrame(fakeFrame(42, sequence = 4))
+        assertEquals(listOf(0, 0, 3, 24, 0, 1), dropped)
+    }
+
+    @Test
+    fun aPlatformThatCantCountItsFramesCountsTheOnesTheGateTurnedAway() = runTest {
+        val dropped = mutableListOf<Int>()
+        lateinit var gate: FrameGate
+        gate = FrameGate({ frame ->
+            dropped += frame.droppedFrames
+            // Two come while this runs, as a platform's second thread may hand them over.
+            if (frame.timestampNanos == 1L) repeat(2) { gate.onFrame(fakeFrame(9)) }
+        }, CompletableDeferred())
+        gate.onFrame(fakeFrame(1))
+        gate.onFrame(fakeFrame(2))
+        gate.onFrame(fakeFrame(3))
+        assertEquals(listOf(0, 2, 0), dropped)
+    }
+
+    @Test
+    fun aFrameSaysWhatThePlatformSaidOfItsCapture() {
+        val frame = fakeFrame(1, details = FrameDetails(8_333_333L, 640, 2.5f))
+        assertEquals(8_333_333L, frame.exposureTimeNanos)
+        assertEquals(640, frame.iso)
+        assertEquals(2.5f, frame.focusDistanceDiopters)
+        val silent = fakeFrame(2)
+        assertNull(silent.exposureTimeNanos)
+        assertNull(silent.iso)
+        assertNull(silent.focusDistanceDiopters)
+        assertEquals(0, silent.droppedFrames)
+    }
+
+    @Test
     fun aGateClosedBetweenCallsReturnsAtOnce() = runTest {
         val seen = mutableListOf<Long>()
         val gate = FrameGate({ seen += it.timestampNanos }, CompletableDeferred())
@@ -249,8 +288,15 @@ internal class FakeFrameSource : FrameSource {
     }
 }
 
-/** A 1x1 BGRA frame taken at [timestampNanos]. */
-internal fun fakeFrame(timestampNanos: Long): CameraFrame = CameraFrame(
+/**
+ * A 1x1 BGRA frame taken at [timestampNanos], the camera's [sequence]th, or with no number where
+ * that's -1, and captured as [details] says otherwise.
+ */
+internal fun fakeFrame(
+    timestampNanos: Long,
+    sequence: Long = -1,
+    details: FrameDetails = FrameDetails(sequence = sequence),
+): CameraFrame = CameraFrame(
     1, 1, FrameFormat.BGRA_8888,
     listOf(FramePlane(4, 4, ArrayPlaneData(byteArrayOf(1, 2, 3, -1)))),
-    rotationDegrees = 90, mirrored = false, timestampNanos = timestampNanos)
+    rotationDegrees = 90, mirrored = false, timestampNanos = timestampNanos, details = details)
