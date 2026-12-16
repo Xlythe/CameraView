@@ -84,6 +84,8 @@ internal class IosCameraCapture(
     io: MediaIo = MediaIo(),
     /** Where the device is, for captures tagged with it, which closing the camera stops. */
     private val deviceLocation: DeviceLocation = NoDeviceLocation,
+    /** The camera's angle of view across its frames' longer side now, or null where unknown. */
+    private val fieldOfView: () -> Float? = { null },
 ) : CameraCapture, AutoCloseable {
     /**
      * The look and overlays the preview draws, which every picture and every frame recorded from
@@ -212,6 +214,8 @@ internal class IosCameraCapture(
             IosPictureProcessing.writeJpeg(picture, path, properties)
         }
     }
+
+    override suspend fun frameFieldOfView(): Float? = fieldOfView()
 
     /** Stops the recording under way, keeping what it recorded, as the camera closes. */
     override fun close() {

@@ -1,5 +1,9 @@
 package com.xlythe.camera.compose
 
+import kotlin.math.PI
+import kotlin.math.atan
+import kotlin.math.tan
+
 /**
  * The part of AVFoundation the iOS cameras use, in plain values and calls: [AvfCaptureSystem] is
  * AVFoundation itself, and the tests stand a fake in its place. The simulator has no camera, so
@@ -100,12 +104,23 @@ internal interface CaptureControl {
         get() = null
 
     /**
+     * The angle of view across the longer side of the camera's frames, in degrees, as its zoom
+     * stands now, or null where the camera doesn't say. Frames for analysis are the whole
+     * format's, so the viewfinder's crop doesn't narrow it.
+     */
+    fun fieldOfView(): Float? = null
+
+    /**
      * Where the session's frames come out for the preview a look draws, or null where it gives
      * none, and so draws no look.
      */
     val effectFrames: EffectFrames?
         get() = null
 }
+
+/** The angle of view, in degrees, of a lens [degrees] wide once zoomed [zoomFactor] times. */
+internal fun zoomedFieldOfView(degrees: Float, zoomFactor: Double): Float =
+    (2 * atan(tan(degrees * PI / 360) / zoomFactor.coerceAtLeast(1.0)) * 180 / PI).toFloat()
 
 /** How adding a camera to a session went. */
 internal sealed interface Configuration {

@@ -48,6 +48,7 @@ import platform.AVFoundation.maxExposureTargetBias
 import platform.AVFoundation.minAvailableVideoZoomFactor
 import platform.AVFoundation.minExposureTargetBias
 import platform.AVFoundation.position
+import platform.AVFoundation.videoZoomFactor
 import platform.AVFoundation.virtualDeviceSwitchOverVideoZoomFactors
 import platform.CoreMedia.CMFormatDescriptionGetMediaSubType
 import platform.CoreMedia.CMVideoFormatDescriptionGetDimensions
@@ -207,6 +208,11 @@ private class AvfCaptureControl(
 
     override fun settings(mainLensFactor: Double): DeviceSettings =
         AvfDeviceSettings(device, mainLensFactor)
+
+    /** The active format's horizontal angle of view, its longer side's, narrowed by the zoom. */
+    override fun fieldOfView(): Float? =
+        device.activeFormat.videoFieldOfView.takeIf { it > 0f }
+            ?.let { zoomedFieldOfView(it, device.videoZoomFactor) }
 
     /** The photo output, once configured with the session's taking it. */
     private var photoOutput: AvfPhotoOutput? = null
