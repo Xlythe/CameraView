@@ -71,6 +71,49 @@ abstract class CaptureContract {
         assertEquals(0xD9, bytes.last().toInt() and 0xFF, "a JPEG's end")
     }
 
+    /**
+     * A motion photo is a JPEG with its clip after it, as Google's motion photos are: the reader
+     * every platform's edits use finds the XMP, the container directory's lengths and the clip,
+     * which is an MP4 with video and no sound, with the still inside it and some of the clip
+     * either side of it.
+     */
+    @Test
+    fun aMotionPhotoIsAJpegWithItsClipAfterIt() = withCamera {
+        if (capabilities.motionPhoto !is Capability.Supported) return@withCamera
+        session.setMotionPhoto(true)
+        // Long enough for the clip to hold the moments before the shutter.
+        stream(MOTION_LEAD_MILLIS)
+        val path = file("motion.jpg")
+        val media = session.takePicture(MediaDestination.File(path), NO_FLASH)
+        assertEquals(MimeType.JPEG, media.mimeType)
+        val bytes = read(path)
+        val extras = PictureExtras.read(bytes)
+        val clip = assertNotNull(extras.clip, "a clip")
+        val xmp = assertNotNull(extras.xmp, "XMP")
+        assertEquals("1", xmp.get(XmpPacket.NS_CAMERA, "MotionPhoto")?.trim())
+        assertEquals(clip.presentationUs.toString(), xmp.get(XmpPacket.NS_CAMERA, "MotionPhotoPresentationTimestampUs")?.trim())
+        val listed = xmp.directory()
+        assertEquals("Primary", listed.first()["Semantic"])
+        assertEquals("MotionPhoto", listed.last()["Semantic"])
+        assertEquals(clip.mp4.size.toString(), listed.last()["Length"], "the clip's length")
+        assertEquals(bytes.size - clip.mp4.size, clip.cutAt, "the clip ends the file")
+        assertEquals(0xD9, bytes[clip.cutAt - 1].toInt() and 0xFF, "the JPEG ends where the clip starts")
+        val movie = file("motion-clip.mp4")
+        FileSystem.SYSTEM.write(movie.toPath()) { write(clip.mp4) }
+        assertMovie(movie)
+        val info = assertNotNull(Mp4Info.read(movie), "an MP4")
+        val video = assertNotNull(info.video, "a video track")
+        assertNull(info.audio, "a silent clip")
+        assertTrue(video.sampleCount >= MOTION_MIN_FRAMES, "${video.sampleCount} frames")
+        assertTrue(
+            clip.presentationUs in MOTION_SIDE_US..info.durationUs - MOTION_SIDE_US,
+            "the still at ${clip.presentationUs} µs of ${info.durationUs}")
+        println("CaptureContract motion photo: ${bytes.size} bytes, clip ${clip.mp4.size} bytes, " +
+            "${info.durationUs} µs, ${video.sampleCount} frames ${video.storedWidth}x${video.storedHeight}, " +
+            "still at ${clip.presentationUs} µs")
+        session.setMotionPhoto(false)
+    }
+
     /** A picture given up before it's written leaves nothing behind. */
     @Test
     fun aPictureGivenUpLeavesNothing() = withCamera {
@@ -303,6 +346,15 @@ abstract class CaptureContract {
 
         /** How long a recording records before it's stopped. */
         const val RECORD_MILLIS = 1_500L
+
+        /** How long the camera streams with motion photos on before one is taken. */
+        const val MOTION_LEAD_MILLIS = 2_000L
+
+        /** The least of a motion photo's clip either side of its still, in microseconds. */
+        const val MOTION_SIDE_US = 250_000L
+
+        /** The fewest frames a motion photo's clip holds. */
+        const val MOTION_MIN_FRAMES = 10L
 
         /** How long a capture given up has to leave nothing. */
         const val SETTLE_MILLIS = 500L

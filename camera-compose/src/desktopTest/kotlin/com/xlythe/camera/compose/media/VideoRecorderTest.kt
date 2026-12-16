@@ -3,6 +3,7 @@ package com.xlythe.camera.compose.media
 import com.xlythe.camera.compose.MediaDestination
 import com.xlythe.camera.compose.MediaIo
 import com.xlythe.camera.compose.MediaSource
+import com.xlythe.camera.compose.Mp4Info
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -143,6 +144,31 @@ class VideoRecorderTest {
             assertFailsWith<CancellationException> { recording.await() }
             assertEquals(emptyList(), folder.list()!!.toList(), "nothing left, not even a .part file")
         }
+    }
+
+    /**
+     * The sound goes in as it was captured, and the file's edit list starts it past the encoder's
+     * priming, with the roll group Apple's encoders write: Apple's players otherwise drop 2112
+     * samples of their own and play the sound early (#756).
+     */
+    @Test
+    fun theSoundTrackSkipsItsPrimingAsApplesPlayersExpect() = runBlocking {
+        val hub = FrameHub(runtime)
+        val target = File(tempDir(), "primed.mp4")
+        val encoder = assertIs<EncoderSupport.Supported>(EncoderCatalog(runtime).audio()).elements.first()
+        SyntheticCamera(runtime, hub).use {
+            val recording = VideoRecorder(runtime, hub, MediaIo()).start(
+                MediaDestination.File(target.path), RecordingRequest(audio = tone()), this)
+            recording.awaitStarted()
+            delay(1_000)
+            assertTrue(recording.stop())
+            recording.await()
+        }
+        val sound = Mp4Info.read(target.path)?.audio
+        val edit = sound?.edits?.singleOrNull()
+        assertEquals(EncoderCatalog.aacPrimingSamples(encoder).toLong(), edit?.mediaTime, "$encoder's priming is skipped")
+        val boxes = String(target.readBytes(), Charsets.ISO_8859_1)
+        assertTrue("sgpd" in boxes && "sbgp" in boxes && "roll" in boxes, "a roll group and its samples")
     }
 
     @Test

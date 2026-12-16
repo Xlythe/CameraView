@@ -2,6 +2,7 @@ package com.xlythe.camera.compose
 
 import com.xlythe.camera.compose.photo.ArgbPicture
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 
 /**
  * What an open camera captures, which each platform implements and [CameraSession] drives. The
@@ -46,6 +47,24 @@ internal interface CameraCapture {
         options: PictureOptions,
         format: PictureFormat,
     ): Flow<BurstPicture>
+
+    /**
+     * Takes one picture for each of [steps], in order, each exposed that many EV from the
+     * exposure the camera meters, without the flash, as [options] otherwise say, each into a new
+     * JPEG in [directory], and emits each as it's complete. The flow completes after the last,
+     * or earlier where the camera stops the bracket. Cancelling the collector stops it; the files
+     * are the session's, which deletes them. Once it ends the camera goes back to
+     * [compensation], the exposure compensation the session holds, in EV.
+     *
+     * @throws CaptureException where the camera fails it, or [CaptureFailure.NotImplemented]
+     *  where the platform takes no brackets.
+     */
+    fun takeExposureBracket(
+        directory: String,
+        steps: List<Float>,
+        options: PictureOptions,
+        compensation: Float,
+    ): Flow<BurstPicture> = flow { throw CaptureException(CaptureFailure.NotImplemented) }
 
     /**
      * Starts recording as [options] say into a new file at [path], and returns once it's

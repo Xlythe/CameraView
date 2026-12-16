@@ -15,6 +15,7 @@ import com.xlythe.camera.compose.CaptureException
 import com.xlythe.camera.compose.ControlException
 import com.xlythe.camera.compose.ControlFailure
 import com.xlythe.camera.compose.ExifBlock
+import com.xlythe.camera.compose.FlashMode
 import com.xlythe.camera.compose.GeoLocation
 import com.xlythe.camera.compose.MediaDestination
 import com.xlythe.camera.compose.MediaIo
@@ -32,6 +33,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import okio.Path.Companion.toOkioPath
@@ -58,6 +60,9 @@ import kotlin.test.fail
 class DesktopCaptureSessionTest {
     /** The runtime. */
     private val runtime = MediaRuntime.get()
+
+    /** The capture [withCamera] built for the camera it opened. */
+    private var built: DesktopCameraCapture? = null
 
     /** Each camera's capabilities say what it captures, sound only where there's a microphone. */
     @Test
@@ -156,6 +161,44 @@ class DesktopCaptureSessionTest {
                 val mirrored = facing == CameraFacing.FRONT
                 assertTrue(if (mirrored) isBlue(left) else isWhite(left), "$facing left ${argb(left)}")
                 assertTrue(if (mirrored) isWhite(right) else isBlue(right), "$facing right ${argb(right)}")
+            }
+        }
+    }
+
+    /**
+     * A bracket sets each step's exposure, gives the webcam's frames time to follow, and takes a
+     * JPEG of what the viewfinder shows; then it gives the exposure back at the session's
+     * compensation. A camera with no exposure control the desktop reaches has no bracket.
+     */
+    @Test
+    fun aBracketTakesAPictureAtEachBias() = runBlocking {
+        withCamera(CameraFacing.EXTERNAL, null) { _, open, folder ->
+            // A test pattern has no exposure to step: unsupported where it stands in for a Mac's
+            // own camera, and otherwise not implemented, as no controls are reached.
+            assertTrue(open.capabilities.exposureBracket !is Capability.Supported)
+            val capture = assertNotNull(built)
+            val biases = mutableListOf<Float>()
+            capture.exposureSteps = {
+                object : ExposureSteps {
+                    override suspend fun step(ev: Float) {
+                        biases += ev
+                    }
+
+                    override suspend fun finish(compensation: Float) {
+                        biases += compensation
+                    }
+                }
+            }
+            val directory = Files.createDirectory(folder.resolve("bracket")).toString()
+
+            val taken = capture.takeExposureBracket(
+                directory, listOf(-1f, 0f, 1f), PictureOptions(FlashMode.OFF), 0.5f).toList()
+
+            assertEquals(listOf(-1f, 0f, 1f, 0.5f), biases)
+            assertEquals(3, taken.size)
+            for (picture in taken) {
+                val image = ImageIO.read(File(picture.path))
+                assertEquals(480 to 480, image.width to image.height, "the middle square")
             }
         }
     }
@@ -260,7 +303,9 @@ class DesktopCaptureSessionTest {
         val io = MediaIo(temporaryDirectory = folder.toOkioPath())
         val provider = DesktopCameraProvider(
             GrantedSystem(os), devices, GstStreamFactory(runtime, devices),
-            captures = { preview -> DesktopCameraCapture(runtime, preview, { microphone }, io) },
+            captures = { preview ->
+                DesktopCameraCapture(runtime, preview, { microphone }, io).also { built = it }
+            },
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val session = CameraSession(provider, scope, io = io)

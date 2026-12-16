@@ -123,6 +123,13 @@ internal interface DeviceSettings {
 internal class IosCameraControl(
     /** The camera's settings. */
     private val settings: DeviceSettings,
+    /**
+     * Turns the camera's motion photos on or off, as [CameraControl.setMotionPhoto] does: through
+     * its photo pipeline's Live Photos, where it has one.
+     */
+    private val motionPhotos: suspend (Boolean) -> Unit = { enabled ->
+        if (enabled) throw ControlException(ControlFailure.NotImplemented)
+    },
 ) : CameraControl {
     /** Whether the app holds the focus, so a new point is focused on once and held. */
     private var focusHeld = false
@@ -187,6 +194,8 @@ internal class IosCameraControl(
         settings.setWhiteBalanceTemperature(kelvin)
         return kelvin
     }
+
+    override suspend fun setMotionPhoto(enabled: Boolean) = motionPhotos(enabled)
 
     /** Puts the camera's manual settings back to automatic, as every camera opens. */
     fun reset() = settings.resetManualSettings()

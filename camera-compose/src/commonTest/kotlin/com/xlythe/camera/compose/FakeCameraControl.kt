@@ -80,6 +80,8 @@ internal class FakeCameraControl : CameraControl {
     }
     override suspend fun setPhotoMode(mode: PhotoMode?) = set("photo mode $mode")
 
+    override suspend fun setMotionPhoto(enabled: Boolean) = set("motion photo $enabled")
+
     /** Lets every held setter return. */
     fun release() {
         held.forEach { it.complete(Unit) }

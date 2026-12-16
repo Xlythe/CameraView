@@ -8,6 +8,7 @@ import com.xlythe.camera.compose.FocusDistances
 import com.xlythe.camera.compose.ManualExposure
 import com.xlythe.camera.compose.SupportedRange
 import kotlinx.coroutines.test.runTest
+import kotlin.math.log2
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -28,6 +29,33 @@ class KsV4l2ControlsTest {
         assertEquals(-5 to false, camera.values[EXPOSURE])
         assertEquals(ManualExposure(null, null), control.setManualExposure(null, null))
         assertEquals(-5 to true, camera.values[EXPOSURE])
+    }
+
+    /**
+     * A Windows camera has no exposure bias, so a bracket steps its exposure by hand from what it
+     * metered, a power of two seconds a stop, then its gain past the exposure's limit, and gives
+     * both back to the camera.
+     */
+    @Test
+    fun aBracketStepsAWindowsCamerasExposureAndGain() = runTest {
+        val camera = FakeProperties()
+        val controls = KsV4l2Controls(camera)
+        val photos = NONE.copy(photo = Capability.Supported(Unit))
+        val span = log2(5000f / 5)
+        assertEquals(
+            Capability.Supported(SupportedRange(-span..span, 0f)),
+            photos.withV4l2Controls(controls).exposureBracket)
+
+        val steps = V4l2CameraControl(controls).exposureSteps()
+        steps.step(-2f)
+        assertEquals(-8 to false, camera.values[EXPOSURE])
+        assertEquals(32 to true, camera.values[GAIN], "the gain is left to the camera")
+        steps.step(6f)
+        assertEquals(-1 to false, camera.values[EXPOSURE])
+        assertEquals(64 to false, camera.values[GAIN])
+        steps.finish(0f)
+        assertEquals(-6 to true, camera.values[EXPOSURE])
+        assertEquals(32 to true, camera.values[GAIN])
     }
 
     @Test
@@ -112,11 +140,13 @@ class KsV4l2ControlsTest {
             EXPOSURE to KsRange(-11, -1, 1, auto = true, manual = true),
             FOCUS to KsRange(0, 250, 5, auto = true, manual = true),
             WHITE_BALANCE to KsRange(2800, 6500, 10, auto = true, manual = true),
+            GAIN to KsRange(0, 255, 1, auto = true, manual = true),
         ),
     ) : KsProperties, AutoCloseable {
         /** Each property's value and whether it's automatic. */
         val values = mutableMapOf(
-            EXPOSURE to (-6 to true), FOCUS to (0 to true), WHITE_BALANCE to (4600 to true))
+            EXPOSURE to (-6 to true), FOCUS to (0 to true), WHITE_BALANCE to (4600 to true),
+            GAIN to (32 to true))
 
         /** The properties the camera refuses, as one busy elsewhere does. */
         val refused = mutableSetOf<Pair<Boolean, Int>>()
@@ -152,6 +182,9 @@ class KsV4l2ControlsTest {
 
         /** VideoProcAmp_WhiteBalance. */
         val WHITE_BALANCE = true to 7
+
+        /** VideoProcAmp_Gain. */
+        val GAIN = true to 9
 
         /** Capabilities with none of the controls, for [withV4l2Controls] to fill in. */
         val NONE = CameraCapabilities(

@@ -220,6 +220,7 @@ internal class CameraViewProvider(
         view.lens = null
         view.setZoomRatio(1f)
         view.exposureCompensation = 0
+        view.isMotionPhotoEnabled = false
         view.isTorchEnabled = false
         view.isFocusLocked = false
         view.isExposureLocked = false
@@ -380,6 +381,13 @@ internal class CameraViewProvider(
         val minZoom = view.minZoomRatio
         val maxZoom = view.maxZoomRatio
         val step = view.exposureCompensationStep
+        val compensation = if (view.isExposureCompensationSupported && step > 0f) {
+            Capability.Supported(
+                SupportedRange(
+                    view.minExposureCompensation * step..view.maxExposureCompensation * step, step))
+        } else {
+            Capability.Unsupported
+        }
         return CameraCapabilities(
             photo = Capability.Supported(Unit),
             video = Capability.Supported(Unit),
@@ -397,14 +405,10 @@ internal class CameraViewProvider(
                 maxZoom > minZoom -> Capability.Supported(SupportedRange(minZoom..maxZoom, 0f))
                 else -> Capability.Unsupported
             },
-            exposureCompensation = if (view.isExposureCompensationSupported && step > 0f) {
-                Capability.Supported(
-                    SupportedRange(
-                        view.minExposureCompensation * step..view.maxExposureCompensation * step,
-                        step))
-            } else {
-                Capability.Unsupported
-            },
+            exposureCompensation = compensation,
+            // camera-view steps by ISO and exposure time where it can, and otherwise by
+            // compensation; the session holds the steps to the compensation's range either way.
+            exposureBracket = compensation,
             iso = if (view.isManualExposureSupported && view.maxIso > view.minIso) {
                 Capability.Supported(
                     SupportedRange(view.minIso.toFloat()..view.maxIso.toFloat(), 1f))
@@ -442,6 +446,8 @@ internal class CameraViewProvider(
             // Drawn by the same renderer as the look.
             overlays = supportedIf(view.isFrameEffectSupported),
             pictureFormats = pictureFormats(facing),
+            // camera-view writes Google's motion photos on every backend.
+            motionPhoto = supportedIf(view.isMotionPhotoSupported),
         )
     }
 

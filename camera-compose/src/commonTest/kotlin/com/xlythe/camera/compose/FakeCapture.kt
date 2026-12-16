@@ -28,6 +28,9 @@ internal class FakeCapture(
     /** Every recording asked for, in order. */
     val recordings = mutableListOf<FakeRecording>()
 
+    /** Every exposure bracket asked for, in order. */
+    val brackets = mutableListOf<FakeBracket>()
+
     /** Every panorama written, by its path, with how wide and tall it was and where it was taken. */
     val panoramas = mutableListOf<Triple<String, Pair<Int, Int>, CaptureLocation>>()
 
@@ -57,6 +60,23 @@ internal class FakeCapture(
                 for (picture in burst.taken) emit(picture)
             } catch (e: CancellationException) {
                 burst.cancelled = true
+                throw e
+            }
+        }
+
+    override fun takeExposureBracket(
+        directory: String,
+        steps: List<Float>,
+        options: PictureOptions,
+        compensation: Float,
+    ): Flow<BurstPicture> =
+        flow {
+            val bracket = FakeBracket(steps, compensation, FakeBurst(directory, steps.size, options))
+            brackets += bracket
+            try {
+                for (picture in bracket.pictures.taken) emit(picture)
+            } catch (e: CancellationException) {
+                bracket.pictures.cancelled = true
                 throw e
             }
         }
@@ -156,6 +176,16 @@ internal class FakeBurst(
         taken.close(CaptureException(failure))
     }
 }
+
+/** One exposure bracket the session asked for. */
+internal class FakeBracket(
+    /** The steps it was asked to take, in EV. */
+    val steps: List<Float>,
+    /** The exposure compensation the camera goes back to after it, in EV. */
+    val compensation: Float,
+    /** Its pictures, which the test takes one at a time as it does a burst's. */
+    val pictures: FakeBurst,
+)
 
 /** One recording the session asked for. */
 internal class FakeRecording(

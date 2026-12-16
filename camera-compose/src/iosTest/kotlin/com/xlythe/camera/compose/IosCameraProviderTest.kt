@@ -4,6 +4,11 @@ import com.xlythe.camera.compose.Devices.threeLensPhone
 import com.xlythe.camera.compose.Devices.usb
 import com.xlythe.camera.compose.RecordingCallback.Companion.INTERRUPTION_ENDED
 import com.xlythe.camera.compose.RecordingCallback.Companion.OPENED
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import platform.AVFoundation.AVAuthorizationStatusRestricted
 import platform.AVFoundation.AVCaptureSessionInterruptionReasonAudioDeviceInUseByAnotherClient
 import platform.AVFoundation.AVCaptureSessionInterruptionReasonVideoDeviceInUseByAnotherClient
@@ -445,5 +450,84 @@ class IosCameraProviderTest {
 
         assertEquals(listOf<Any>(OPENED, CameraFailure.Disconnected), callback.reports)
         assertEquals(1, session.releases)
+    }
+
+    /**
+     * A provider whose cameras take Live Photos only as [support] says, moving their sessions
+     * from 1080p to 4032 x 3024 and back as the photo preset would.
+     */
+    private fun livePhotoProvider(support: LivePhotoSupport) = IosCameraProvider(
+        system, queue, main, library = null,
+        newCapture = { control, view ->
+            val fake = control as FakeControl
+            val photos = FakePhotoOutput(livePhotos = support) { inPhotoPreset ->
+                fake.activeFormat = fake.device.formats[if (inPhotoPreset) 3 else 1]
+            }
+            IosCameraCapture(photos, control::recordingOutputs, view)
+        },
+    )
+
+    /** Turns motion photos on or off on [opened]'s camera, running the queue, and returns how it went. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun TestScope.setMotionPhoto(opened: RecordingCallback, enabled: Boolean): Result<Unit> {
+        val control = assertNotNull(opened.opened?.cameraControl)
+        val set = async { runCatching { control.setMotionPhoto(enabled) } }
+        runCurrent()
+        queue.runAll()
+        runCurrent()
+        return set.getCompleted()
+    }
+
+    /**
+     * Motion photos on a camera that takes Live Photos only in the photo preset move its session
+     * there while they're on, and the format it streams there is reported; turned off, the
+     * session moves back and that's reported too.
+     */
+    @Test
+    fun motionPhotosMoveTheSessionToThePhotoPresetAndBack() = runTest {
+        system.nextConfiguration = { device, _ -> Configuration.Done(device.formats[1], 1.0..1.0, 0f..0f) }
+        val provider = livePhotoProvider(LivePhotoSupport.PHOTO_PRESET)
+        val callback = RecordingCallback()
+        provider.open(provider.cameras.value.first { it.id == CameraId("triple") }, null, callback)
+        queue.runAll()
+        assertEquals(Capability.Supported(Unit), callback.capabilities?.motionPhoto)
+        val opened = assertNotNull(callback.format)
+        val device = system.sessions.single().device
+        val photoPreset = cameraFormatOf(device, device.formats[3])
+        assertTrue(photoPreset != opened, "the photo preset streams another format")
+
+        assertTrue(setMotionPhoto(callback, true).isSuccess)
+        assertEquals(photoPreset, callback.format)
+        assertEquals(photoPreset, callback.reports.last())
+
+        assertTrue(setMotionPhoto(callback, false).isSuccess)
+        assertEquals(opened, callback.format)
+        assertEquals(listOf<Any>(OPENED, photoPreset, opened), callback.reports)
+    }
+
+    /**
+     * A camera opened in a format the app chose, which takes no Live Photos though the photo
+     * preset would, says motion photos are unavailable in that combination, and refuses them;
+     * a camera that takes none anywhere says it can't.
+     */
+    @Test
+    fun motionPhotosOutsideTheirFormatAreUnavailableAndRefused() = runTest {
+        val chosen = livePhotoProvider(LivePhotoSupport.NOT_IN_FORMAT)
+        val inFormat = RecordingCallback()
+        val triple = chosen.cameras.value.first { it.id == CameraId("triple") }
+        chosen.open(triple, triple.formats[1], inFormat)
+        queue.runAll()
+        assertEquals(Capability.Unavailable(UnavailableReason.Combination), inFormat.capabilities?.motionPhoto)
+        val refused = assertIs<ControlException>(setMotionPhoto(inFormat, true).exceptionOrNull())
+        assertEquals(ControlFailure.Unavailable(UnavailableReason.Combination), refused.failure)
+        assertEquals(listOf<Any>(OPENED), inFormat.reports, "the format stays")
+
+        val never = livePhotoProvider(LivePhotoSupport.NEVER)
+        val without = RecordingCallback()
+        never.open(never.cameras.value.first { it.id == CameraId("triple") }, null, without)
+        queue.runAll()
+        assertEquals(Capability.Unsupported, without.capabilities?.motionPhoto)
+        val unsupported = assertIs<ControlException>(setMotionPhoto(without, true).exceptionOrNull())
+        assertEquals(ControlFailure.Unsupported, unsupported.failure)
     }
 }

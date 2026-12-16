@@ -8,9 +8,11 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import platform.AVFoundation.AVErrorDeviceAlreadyUsedByAnotherSession
@@ -94,6 +96,13 @@ internal class IosCameraCapture(
     @Volatile
     var effects: CoreImageEffects? = null
 
+    /**
+     * The camera's exposure bias, which an exposure bracket steps, or null where it can't be
+     * set, so brackets aren't implemented. Set once the camera is configured.
+     */
+    @Volatile
+    var exposure: DeviceSettings? = null
+
     /** Takes the pictures, or null without a photo pipeline. */
     private val stills = photos?.let { output ->
         IosStillCapture(output, { view().orientation }, io) { effects }
@@ -106,6 +115,40 @@ internal class IosCameraCapture(
     /** Whether the camera has a flash, as the photo pipeline knows once the session runs. */
     val canFlash: Boolean
         get() = stills?.canFlash == true
+
+    /** Where the camera takes motion photos, from its Live Photos. */
+    val motionPhotoSupport: LivePhotoSupport
+        get() = stills?.livePhotos ?: LivePhotoSupport.NEVER
+
+    /** Whether each JPEG is a motion photo now. Set on the session queue, read from any thread. */
+    @Volatile
+    private var motionPhotos = false
+
+    /**
+     * Makes each JPEG from now on a motion photo, or a still alone, turning the camera's Live
+     * Photos on or off. On the session queue, as that reconfigures the session.
+     *
+     * Moving the session's preset changes the frames a recording under way is writing, so
+     * motion photos that need it don't start during one, and stopping them during one leaves the
+     * session in the photo preset until they're next turned on and off.
+     *
+     * @throws ControlException where the camera takes no Live Photos, or can't in the format the
+     *   app chose, or where taking them moves the session's preset while a recording runs.
+     */
+    fun setMotionPhoto(enabled: Boolean) {
+        val stills = stills
+        val combination = ControlException(ControlFailure.Unavailable(UnavailableReason.Combination))
+        when (motionPhotoSupport) {
+            LivePhotoSupport.NOW -> Unit
+            LivePhotoSupport.PHOTO_PRESET -> if (enabled && recording()) throw combination
+            LivePhotoSupport.NOT_IN_FORMAT -> if (enabled) throw combination
+            LivePhotoSupport.NEVER -> if (enabled) throw ControlException(ControlFailure.Unsupported)
+        }
+        if (stills == null || !stills.setLivePhotos(enabled, keepPreset = recording())) {
+            if (enabled) throw ControlException(ControlFailure.Unsupported)
+        }
+        motionPhotos = enabled
+    }
 
     /** Makes the recordings. */
     private val recorder = IosMovieRecorder(clock, writers, io, background)
@@ -149,6 +192,33 @@ internal class IosCameraCapture(
             .catch { throw (it as? IosCaptureException)?.let(::captureException) ?: it }
     }
 
+    override fun takeExposureBracket(
+        directory: String,
+        steps: List<Float>,
+        options: PictureOptions,
+        compensation: Float,
+    ): Flow<BurstPicture> {
+        val stills = stills ?: throw CaptureException(CaptureFailure.Unsupported)
+        val exposure = exposure ?: throw CaptureException(CaptureFailure.NotImplemented)
+        if (options.flash == FlashMode.ON) throw CaptureException(CaptureFailure.Unsupported)
+        val unlit = PictureOptions(FlashMode.OFF, options.quality, options.location)
+        val request = stillRequest(stills, unlit, PictureFormat.JPEG)
+        return flow {
+            try {
+                for ((index, step) in steps.withIndex()) {
+                    // Returns once frames come with the bias, so each picture is exposed at it.
+                    exposure.setExposureBias(step.coerceIn(exposure.exposureBiases))
+                    val path = "${directory.trimEnd('/')}/bracket-$index.jpg"
+                    emit(BurstPicture(path, stills.takePicture(path, request)))
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    exposure.setExposureBias(compensation.coerceIn(exposure.exposureBiases))
+                }
+            }
+        }.catch { throw (it as? IosCaptureException)?.let(::captureException) ?: it }
+    }
+
     override suspend fun startRecording(
         path: String,
         options: RecordingOptions,
@@ -188,6 +258,14 @@ internal class IosCameraCapture(
             grades.close()
             throw t
         }
+    }
+
+    /** Whether a recording is under way. */
+    private fun recording(): Boolean {
+        lock.lock()
+        val recording = active
+        lock.unlock()
+        return recording != null && recording.state.value != MovieState.ENDED
     }
 
     /**
@@ -253,6 +331,7 @@ internal class IosCameraCapture(
                 PictureFormat.JPEG, PictureFormat.PNG, PictureFormat.ULTRA_HDR -> PhotoCodec.JPEG
             },
             png = format == PictureFormat.PNG,
+            motion = motionPhotos && format == PictureFormat.JPEG,
             flash = flash,
             crop = view().visibleFrame,
             lines = linesOf(options.quality),

@@ -63,14 +63,32 @@ internal val PictureFormat.isCamerasOwn: Boolean
  * [drawn], the formats the camera writes itself and panoramas, which nothing is drawn on; and
  * while [format] is one of those formats, bursts and pictures beside a recording.
  */
-internal fun CameraCapabilities.withPictureFormat(format: PictureFormat, drawn: Boolean): CameraCapabilities {
+internal fun CameraCapabilities.withPictureFormat(
+    format: PictureFormat,
+    drawn: Boolean,
+    motionPhoto: Boolean = false,
+): CameraCapabilities {
     var now = this
     if (drawn) {
         now = now.copy(
             pictureFormats = now.pictureFormats.mapValues { (it, capability) ->
                 if (it.isCamerasOwn) capability.unavailableFor(UnavailableReason.Combination) else capability
             },
-            panorama = now.panorama.unavailableFor(UnavailableReason.Combination))
+            panorama = now.panorama.unavailableFor(UnavailableReason.Combination),
+            motionPhoto = now.motionPhoto.unavailableFor(UnavailableReason.Combination))
+    }
+    // A motion photo is a JPEG with its clip after it, taken one picture at a time.
+    if (format != PictureFormat.JPEG) {
+        now = now.copy(motionPhoto = now.motionPhoto.unavailableFor(UnavailableReason.Combination))
+    }
+    if (motionPhoto) {
+        now = now.copy(
+            burst = now.burst.unavailableFor(UnavailableReason.Combination),
+            exposureBracket = now.exposureBracket.unavailableFor(UnavailableReason.Combination),
+            snapshot = now.snapshot.unavailableFor(UnavailableReason.Combination),
+            pictureFormats = now.pictureFormats.mapValues { (it, capability) ->
+                if (it == PictureFormat.JPEG) capability else capability.unavailableFor(UnavailableReason.Combination)
+            })
     }
     if (format.isCamerasOwn) {
         now = now.copy(

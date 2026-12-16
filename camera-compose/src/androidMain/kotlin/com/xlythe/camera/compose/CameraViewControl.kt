@@ -109,6 +109,10 @@ internal class CameraViewControl(
         }
     }
 
+    override suspend fun setMotionPhoto(enabled: Boolean) = onCamera {
+        view.isMotionPhotoEnabled = enabled
+    }
+
     /** Runs [action] on the view, on the main thread, while this open still has it. */
     private suspend fun <T> onCamera(action: () -> T): T =
         withContext(Dispatchers.Main.immediate) {

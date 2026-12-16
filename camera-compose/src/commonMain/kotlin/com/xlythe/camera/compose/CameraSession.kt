@@ -296,15 +296,63 @@ public class CameraSession internal constructor(
         options: PictureOptions = PictureOptions(),
     ): Flow<Media> {
         require(count >= 1) { "A burst takes at least one picture" }
+        return pictures(CaptureKind.BURST, options.flash, destination) { capture, files, request ->
+            capture.takeBurst(files, count, options, request.format)
+        }
+    }
+
+    /**
+     * Takes one picture for each of [steps], in order, each exposed that many EV from the
+     * exposure the camera meters, held to [CameraCapabilities.exposureBracket]'s range, as
+     * [options] say, writes the picture at each index, from 0, to the destination [destination]
+     * names for it, and emits each once it's written, as an HDR merge or a pro's bracket wants.
+     * The bracket starts as the flow is collected; cancelling the collector ends it early, keeping
+     * the pictures already emitted. Each picture is a JPEG, whatever [setPictureFormat] set, and
+     * is taken without the flash, so [FlashMode.ON] fails as [CaptureFailure.Unsupported]. Each
+     * step is given time to settle, so a bracket takes longer than a burst.
+     *
+     * The flow fails with [CaptureException] where the camera can't take a bracket, as
+     * [CameraCapabilities.exposureBracket] says; where a recording, a burst or another bracket is
+     * under way; or where the camera closes, is interrupted or fails first.
+     *
+     * @throws IllegalArgumentException where [steps] is empty or holds a number that isn't finite.
+     */
+    public fun takeExposureBracket(
+        steps: List<Float>,
+        destination: (index: Int) -> MediaDestination,
+        options: PictureOptions = PictureOptions(),
+    ): Flow<Media> {
+        require(steps.isNotEmpty() && steps.all { it.isFinite() }) {
+            "A bracket takes at least one step, each a number of EV: $steps"
+        }
+        return pictures(CaptureKind.BRACKET, options.flash, destination) { capture, files, request ->
+            val range = (request.capabilities?.exposureBracket as? Capability.Supported)?.value
+            capture.takeExposureBracket(
+                files, steps.map { range?.fit(it) ?: it }, options,
+                mutableControls.value.exposureCompensation)
+        }
+    }
+
+    /**
+     * Takes the pictures of a capture of [kind], with [flash], with [take] once the camera lets
+     * it go ahead, into a temporary folder; writes each to the destination [destination] names
+     * for its index; and emits each once it's written. Each collection is a capture of its own.
+     */
+    private fun pictures(
+        kind: CaptureKind,
+        flash: FlashMode,
+        destination: (index: Int) -> MediaDestination,
+        take: (CameraCapture, String, CaptureRequest) -> Flow<BurstPicture>,
+    ): Flow<Media> {
         return channelFlow {
-            val request = CaptureRequest(CaptureKind.BURST, options.flash, audio = false)
+            val request = CaptureRequest(kind, flash, audio = false)
             val capture = acquire(request)
             var folder: String? = null
             try {
                 guarded(request) {
                     val files = writing { io.temporaryFolder() }.also { folder = it }
                     var index = 0
-                    capture.takeBurst(files, count, options, request.format).collect { picture ->
+                    take(capture, files, request).collect { picture ->
                         val media = writing {
                             io.copy(
                                 MediaSource.File(picture.path), destination(index),
@@ -738,6 +786,38 @@ public class CameraSession internal constructor(
     }
 
     /**
+     * Makes each picture from now on a motion photo, or with false a still alone, as
+     * [CameraCapabilities.motionPhoto] allows: a JPEG with a short silent clip of about a second
+     * and a half either side of the shutter, in the shape Google's motion photos take, turned and
+     * mirrored as the picture is. Every platform writes that same shape, so galleries play it, and
+     * an edit with [PictureEdits] keeps its clip. Each camera opens with them off.
+     *
+     * Turning them on may reconfigure the camera, so its preview can pause for a moment, or move it
+     * into another format that takes them, as [CameraSessionState.Open.format] then says, until
+     * they're off; the camera then keeps the last moments it saw, which costs some battery. A
+     * picture is returned once its clip is in, about a second and a half after its shutter, and its
+     * clip holds only what the camera saw since it opened. While they're on,
+     * [CameraCapabilities.burst], [CameraCapabilities.exposureBracket],
+     * [CameraCapabilities.snapshot] and every format but [PictureFormat.JPEG] are
+     * [Capability.Unavailable] for [UnavailableReason.Combination]; a look, overlays or a photo
+     * mode set afterwards make motion photos unavailable, so a picture taken then fails until
+     * they're gone or motion photos are off.
+     *
+     * @throws ControlException where turning them on isn't possible, as
+     *  [CameraCapabilities.motionPhoto] says, or where the camera closes or is interrupted first.
+     *  Turning them off is refused only for those last two.
+     */
+    public suspend fun setMotionPhoto(enabled: Boolean) {
+        val needs = { capabilities: CameraCapabilities ->
+            if (enabled) capabilities.motionPhoto.controlFailure() else null
+        }
+        setting(needs) { platform, _, _ ->
+            platform.setMotionPhoto(enabled)
+            Applied(Unit) { it.copy(motionPhoto = enabled) }
+        }
+    }
+
+    /**
      * Takes pictures in [mode] from now on, or with null takes the camera's ordinary pictures
      * again, as [CameraCapabilities.photoModes] allows. Changing the mode may reconfigure the
      * camera, so its preview can pause for a moment.
@@ -1035,6 +1115,13 @@ public class CameraSession internal constructor(
                 mutableState.value = CameraSessionState.Closed
             }
             is Event.Opened -> opened(event)
+            is Event.FormatChanged -> {
+                val attempt = event.attempt
+                if (attempt === current && attempt.opened != null) {
+                    attempt.format = event.format
+                    publish(attempt)
+                }
+            }
             is Event.CapabilitiesChanged -> {
                 val attempt = event.attempt
                 if (attempt === current && attempt.opened != null) {
@@ -1107,8 +1194,10 @@ public class CameraSession internal constructor(
                     mutableControls.value = update(mutableControls.value)
                     if (mutableControls.value.photoMode != before.photoMode) {
                         photoModeChanged()
-                    } else if (mutableControls.value.pictureFormat != before.pictureFormat) {
-                        // What the format rules out is published with it.
+                    } else if (mutableControls.value.pictureFormat != before.pictureFormat ||
+                        mutableControls.value.motionPhoto != before.motionPhoto
+                    ) {
+                        // What the format and motion photos rule out is published with them.
                         current?.let(::publish)
                     }
                     request.written.complete(Unit)
@@ -1235,14 +1324,18 @@ public class CameraSession internal constructor(
 
     /**
      * Takes [request] in turn, or refuses it at once where something under way rules it out:
-     * one recording at a time, and nothing beside a burst or a panorama but a recording's own end.
+     * one recording at a time, and nothing beside a burst, a bracket or a panorama but a
+     * recording's own end.
      */
     private fun enqueue(request: CaptureRequest) {
         val queued = listOfNotNull(still, recording) + waiting
         val busy = when (request.kind) {
             CaptureKind.PICTURE ->
-                queued.any { it.kind == CaptureKind.BURST || it.kind == CaptureKind.PANORAMA }
-            CaptureKind.BURST, CaptureKind.PANORAMA, CaptureKind.RECORDING ->
+                queued.any {
+                    it.kind == CaptureKind.BURST || it.kind == CaptureKind.BRACKET ||
+                        it.kind == CaptureKind.PANORAMA
+                }
+            CaptureKind.BURST, CaptureKind.BRACKET, CaptureKind.PANORAMA, CaptureKind.RECORDING ->
                 queued.any { it.kind != CaptureKind.PICTURE }
         }
         if (busy) {
@@ -1286,6 +1379,8 @@ public class CameraSession internal constructor(
                 CaptureKind.PICTURE -> {
                     add(capabilities.photo)
                     add(formatOf(request, capabilities))
+                    // A look or overlays set since make a motion photo's clip impossible.
+                    if (mutableControls.value.motionPhoto) add(capabilities.motionPhoto)
                     // A recording a camera closed before this one still finishing isn't beside it.
                     val beside = recording
                     if (beside != null && beside.camera === current?.opened) {
@@ -1296,6 +1391,14 @@ public class CameraSession internal constructor(
                     add(capabilities.photo)
                     add(formatOf(request, capabilities))
                     add(capabilities.burst)
+                }
+                CaptureKind.BRACKET -> {
+                    add(capabilities.photo)
+                    add(capabilities.exposureBracket)
+                    // Without the flash, which would light each step alike.
+                    if (request.flash == FlashMode.ON) add(Capability.Unsupported)
+                    request.format = PictureFormat.JPEG
+                    request.capabilities = capabilities
                 }
                 CaptureKind.PANORAMA -> {
                     add(capabilities.photo)
@@ -1412,8 +1515,9 @@ public class CameraSession internal constructor(
         val capabilities = attempt.capabilities ?: return
         val microphone = provider.permissionStatus(Permission.MICROPHONE).value
         val drawn = mutableLook.value != null || mutableOverlays.value.isNotEmpty()
-        var now = capabilities.withPictureFormat(mutableControls.value.pictureFormat, drawn)
-        if (mutableControls.value.photoMode != null) now = now.inPhotoMode()
+        val chosen = mutableControls.value
+        var now = capabilities.withPictureFormat(chosen.pictureFormat, drawn, chosen.motionPhoto)
+        if (chosen.photoMode != null) now = now.inPhotoMode()
         if (microphone != PermissionStatus.GRANTED) {
             now = now.copy(
                 audio = now.audio.unavailableFor(
@@ -1514,6 +1618,9 @@ public class CameraSession internal constructor(
         override fun onCapabilitiesChanged(capabilities: CameraCapabilities) =
             deliver(Event.CapabilitiesChanged(this, capabilities))
 
+        override fun onFormatChanged(format: CameraFormat) =
+            deliver(Event.FormatChanged(this, format))
+
         override fun onInterrupted(reason: InterruptionReason) =
             deliver(Event.Interrupted(this, reason))
 
@@ -1546,6 +1653,9 @@ public class CameraSession internal constructor(
 
         /** [attempt]'s camera can now do [capabilities]. */
         class CapabilitiesChanged(val attempt: Attempt, val capabilities: CameraCapabilities) : Event
+
+        /** [attempt]'s camera streams in [format] now. */
+        class FormatChanged(val attempt: Attempt, val format: CameraFormat) : Event
 
         /** The system stopped [attempt]'s camera for [reason]. */
         class Interrupted(val attempt: Attempt, val reason: InterruptionReason) : Event
@@ -1670,6 +1780,12 @@ public class CameraSession internal constructor(
          */
         var format: PictureFormat = PictureFormat.JPEG
 
+        /**
+         * What the camera could do as the loop let it go ahead, for a bracket to hold its steps
+         * to. Written by the loop before the capture starts, and read by it after.
+         */
+        var capabilities: CameraCapabilities? = null
+
         /** Answers that it may not run, for [failure]. */
         fun refuse(failure: CaptureFailure) {
             answer.completeExceptionally(CaptureException(failure))
@@ -1683,6 +1799,9 @@ public class CameraSession internal constructor(
 
         /** Pictures in quick succession, from [takeBurst]. */
         BURST,
+
+        /** A picture for each exposure step, from [takeExposureBracket]. */
+        BRACKET,
 
         /** A panorama, from [startPanorama], which takes the camera's frames while it runs. */
         PANORAMA,

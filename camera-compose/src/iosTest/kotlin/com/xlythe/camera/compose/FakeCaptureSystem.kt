@@ -117,6 +117,9 @@ internal class FakeControl(
 
     override var isInterrupted = false
 
+    /** The format it streams now, where a test moves it as Live Photos would; null where it never moves. */
+    override var activeFormat: DeviceFormat? = null
+
     override fun configure(): Configuration {
         configures++
         return configuration
@@ -220,6 +223,11 @@ internal class RecordingCallback : CameraCallback {
 
     override fun onCapabilitiesChanged(capabilities: CameraCapabilities) {
         reports += capabilities
+    }
+
+    override fun onFormatChanged(format: CameraFormat) {
+        this.format = format
+        reports += format
     }
 
     override fun onInterrupted(reason: InterruptionReason) {

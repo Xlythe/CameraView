@@ -7,6 +7,7 @@ import com.xlythe.camera.compose.MediaIo
 import com.xlythe.camera.compose.MediaOrientation
 import com.xlythe.camera.compose.MediaSource
 import com.xlythe.camera.compose.MimeType
+import com.xlythe.camera.compose.Mp4Priming
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -59,6 +60,16 @@ internal data class RecordingRequest(
     val maxBytes: Long? = null,
     /** Where it was recorded, written as the movie's location once it's finished, or null. */
     val location: GeoLocation? = null,
+    /**
+     * The capture time from which frames are recorded, on the capture clock, or null for the
+     * moment the recording is asked for: earlier, for frames its feed kept from before then.
+     */
+    val fromNanos: Long? = null,
+    /**
+     * The capture time at which the recording stops by itself, on the capture clock, or null to
+     * record until it's stopped.
+     */
+    val untilNanos: Long? = null,
 )
 
 /** Where a recording's sound stands. */
@@ -138,6 +149,8 @@ internal fun interface EncoderFaults {
 internal class RecordingResult(
     /** Where it was written, which the caller closes. */
     val media: Media,
+    /** When its first frame was captured, on the capture clock: the video's zero. */
+    val startedAtNanos: Long,
     /** The video's width, in pixels. */
     val width: Int,
     /** The video's height, in pixels. */
@@ -206,8 +219,13 @@ internal class VideoRecorder(
      *
      * @throws CaptureUnsupportedException as [start] does
      */
-    fun record(path: String, request: RecordingRequest, scope: CoroutineScope): Recording =
-        prepare(request).also { recording ->
+    fun record(
+        path: String,
+        request: RecordingRequest,
+        scope: CoroutineScope,
+        frames: FrameFeed = hub,
+    ): Recording =
+        prepare(request, frames).also { recording ->
             recording.start(scope) { produce ->
                 try {
                     produce(path)
@@ -219,8 +237,8 @@ internal class VideoRecorder(
             }
         }
 
-    /** A recording of [request], once the machine is known to encode it. */
-    private fun prepare(request: RecordingRequest): Recording {
+    /** A recording of [request] from [frames], once the machine is known to encode it. */
+    private fun prepare(request: RecordingRequest, frames: FrameFeed = hub): Recording {
         val video = catalog.video(request.codec)
         if (video !is EncoderSupport.Supported) throw CaptureUnsupportedException(video)
         val audio = request.audio?.let {
@@ -229,8 +247,8 @@ internal class VideoRecorder(
             support.elements.first()
         }
         return Recording(
-            runtime, hub, request, catalog.videoChoices(request.codec), audio, catalog.direct3d,
-            faults, runtime.clockNanos(),
+            runtime, frames, request, catalog.videoChoices(request.codec), audio, catalog.direct3d,
+            faults, request.fromNanos ?: runtime.clockNanos(),
         )
     }
 }
@@ -242,8 +260,8 @@ internal class VideoRecorder(
 internal class Recording(
     /** The media runtime. */
     private val runtime: MediaRuntime,
-    /** The live camera's frames. */
-    private val hub: FrameHub,
+    /** The frames it records: the live camera's, or a motion photo's clip's. */
+    private val hub: FrameFeed,
     /** What was asked for. */
     private val request: RecordingRequest,
     /** The video encoders it may use, in the order it tries them; the first is what was asked for. */
@@ -302,9 +320,8 @@ internal class Recording(
     private var frameNanos = DEFAULT_FRAME_NANOS
 
     /**
-     * How many sample frames earlier the sound goes into the file than it was captured: the AAC
-     * encoder's priming, which decoders play before the first sound, so the sound plays as it
-     * was captured.
+     * How many sample frames of priming the AAC encoder puts before the first sound, which the
+     * finished file's edit list skips.
      */
     private val primingFrames = audioEncoder?.let(EncoderCatalog::aacPrimingSamples) ?: 0
 
@@ -413,7 +430,8 @@ internal class Recording(
             }
             val (width, height) = size
             val last = lastChoice
-            RecordingResult(media, width, height, last.element, last.codec, progress.value)
+            val zero = synchronized(lock) { timeline.startedAt }
+            RecordingResult(media, zero, width, height, last.element, last.codec, progress.value)
         }
         job.invokeOnCompletion { cause ->
             supervisor.complete()
@@ -427,6 +445,7 @@ internal class Recording(
 
     /** Records into the file at [path] until the recording stops, fails or is cancelled. */
     private suspend fun run(path: String) = coroutineScope {
+        request.untilNanos?.let { until -> synchronized(lock) { timeline.stop(until) } }
         val first = hub.awaitNewest(request.firstFrameTimeoutMillis)
             ?: throw IllegalStateException("The camera gave no frame")
         val firstCaps: String
@@ -444,6 +463,7 @@ internal class Recording(
                 null
             }
         }
+        var muxed = false
         try {
             readFirstFrame(firstCaps, format)
             val pipeline = runtime.pipeline(muxDescription(sound != null))
@@ -466,6 +486,7 @@ internal class Recording(
                     startNext(video, why = null)
                     frames = hub.subscribe(::onFrame)
                     supervise(pipeline, video, path, startedAt = runtime.clockNanos())
+                    muxed = true
                 } finally {
                     frames?.close()
                     val last = synchronized(lock) {
@@ -489,6 +510,10 @@ internal class Recording(
         } finally {
             sound?.close()
         }
+        // mp4mux writes nothing about the encoder's priming, so the file says it as Apple's and
+        // Android's encoders do, and every player skips it: Apple's players otherwise drop 2112
+        // samples of their own, whatever the encoder's priming.
+        if (muxed && sound != null) Mp4Priming.mark(path, primingFrames.toLong())
     }
 
     /**
@@ -909,7 +934,7 @@ internal class Recording(
             if (closed || ending || audioSource == null) return
             lastAudioCaptureEnd = captured.captureNanos + duration
             if (progress.value.audio == AudioState.Starting) publish { copy(audio = AudioState.Recording) }
-            timeline.audio(captured.captureNanos, frames, AudioCapture.SAMPLE_RATE, primingFrames)
+            timeline.audio(captured.captureNanos, frames, AudioCapture.SAMPLE_RATE)
         }
         if (pieces.isEmpty()) return
         controls.apply(samples, count)

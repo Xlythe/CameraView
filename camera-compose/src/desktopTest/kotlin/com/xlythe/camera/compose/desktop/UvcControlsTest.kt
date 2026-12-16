@@ -8,6 +8,7 @@ import com.xlythe.camera.compose.FocusDistances
 import com.xlythe.camera.compose.ManualExposure
 import com.xlythe.camera.compose.SupportedRange
 import kotlinx.coroutines.test.runTest
+import kotlin.math.log2
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -24,7 +25,7 @@ class UvcControlsTest {
         assertEquals(TERMINAL, layout.cameraTerminal)
         assertEquals(0x02002AL, layout.terminalControls)
         assertEquals(UNIT, layout.processingUnit)
-        assertEquals(0x1040L, layout.unitControls)
+        assertEquals(0x1240L, layout.unitControls)
     }
 
     @Test
@@ -137,6 +138,30 @@ class UvcControlsTest {
         assertEquals(1, camera.current(WB_AUTO))
     }
 
+    /**
+     * A UVC webcam has no exposure bias, so a bracket steps its exposure time by hand from what
+     * it metered, then its gain past the time's limit, and gives it back aperture priority.
+     */
+    @Test
+    fun aBracketStepsAUvcCamerasTimeAndGain() = runTest {
+        val camera = FakeUvcCamera()
+        val controls = UvcV4l2Controls(camera, UvcLayout.of(WEBCAM)!!)
+        val photos = NONE.copy(photo = Capability.Supported(Unit))
+        val span = log2(2047f / 3)
+        assertEquals(
+            Capability.Supported(SupportedRange(-span..span, 0f)),
+            photos.withV4l2Controls(controls).exposureBracket)
+
+        val steps = V4l2CameraControl(controls).exposureSteps()
+        steps.step(-1f)
+        assertEquals(1 to 78, camera.current(AE_MODE) to camera.current(EXPOSURE_TIME))
+        steps.step(4f)
+        assertEquals(2047 to 78, camera.current(EXPOSURE_TIME) to camera.current(GAIN))
+        steps.finish(0f)
+        assertEquals(8, camera.current(AE_MODE), "aperture priority")
+        assertEquals(156 to 64, camera.current(EXPOSURE_TIME) to camera.current(GAIN))
+    }
+
     @Test
     fun closingTheControlsLetsGoOfTheCamera() {
         val camera = FakeUvcCamera()
@@ -186,7 +211,7 @@ class UvcControlsTest {
         /** What each control holds. */
         private val values = mutableMapOf(
             AE_MODE to 8, EXPOSURE_TIME to 156, FOCUS to 0, FOCUS_AUTO to 1,
-            WB_TEMPERATURE to 4600, WB_AUTO to 1)
+            WB_TEMPERATURE to 4600, WB_AUTO to 1, GAIN to 64)
 
         /** The controls the camera stalls every request to, as a busy one does. */
         val stalls = mutableSetOf<Control>()
@@ -252,13 +277,17 @@ class UvcControlsTest {
         /** Whether it balances white by itself. */
         val WB_AUTO = Control(UNIT, 0x0B, 1, 0, 1, 1)
 
+        /** The sensor's gain. */
+        val GAIN = Control(UNIT, 0x04, 2, 0, 255, 1)
+
         /** Every control the camera has. */
-        val CONTROLS = listOf(AE_MODE, EXPOSURE_TIME, FOCUS, FOCUS_AUTO, WB_TEMPERATURE, WB_AUTO)
+        val CONTROLS =
+            listOf(AE_MODE, EXPOSURE_TIME, FOCUS, FOCUS_AUTO, WB_TEMPERATURE, WB_AUTO, GAIN)
 
         /**
          * A webcam's configuration: an interface association, the VideoControl interface with a
          * camera terminal (exposure mode, exposure time, focus and auto focus), a processing unit
-         * (white balance and its automatic) and an output terminal, then a streaming interface
+         * (white balance, its automatic, and gain) and an output terminal, then a streaming interface
          * whose frame descriptor shares the processing unit's subtype.
          */
         val WEBCAM by lazy {
@@ -267,7 +296,7 @@ class UvcControlsTest {
                 interfaceDescriptor(0, cls = 0x0E, subclass = 0x01),
                 HEADER,
                 CAMERA_TERMINAL,
-                bytes(11, 0x24, 0x05, UNIT, TERMINAL, 0, 0, 2, 0x40, 0x10, 0),
+                bytes(11, 0x24, 0x05, UNIT, TERMINAL, 0, 0, 2, 0x40, 0x12, 0),
                 bytes(9, 0x24, 0x03, 3, 0x01, 0x01, 0, UNIT, 0),
                 bytes(7, 0x05, 0x83, 0x03, 0x10, 0x00, 6),
                 interfaceDescriptor(1, cls = 0x0E, subclass = 0x02),
