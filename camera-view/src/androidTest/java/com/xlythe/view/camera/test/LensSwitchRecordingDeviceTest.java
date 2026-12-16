@@ -23,6 +23,8 @@ import androidx.test.core.app.ApplicationProvider;
 import androidx.test.rule.GrantPermissionRule;
 
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.gl.ColorFilter;
+import com.xlythe.view.camera.gl.ColorMatrix;
 
 import org.junit.After;
 import org.junit.Assume;
@@ -95,6 +97,22 @@ public final class LensSwitchRecordingDeviceTest {
 
     /** How far before the end of a stretch its frame is read back, after its preview is taken. */
     private static final long COMPARE_MARGIN_MILLIS = 500;
+
+    /**
+     * How many times faster than it happened a carried time-lapse plays: the lowest speed, which
+     * keeps the most frames in each camera's stretch to count and compare.
+     */
+    private static final int TIME_LAPSE_SPEED = 2;
+
+    /** What a carried recording draws into its file, beside its shape. */
+    private enum Kind {
+        /** Every frame, as the camera took it. */
+        PLAIN,
+        /** One frame in {@link #TIME_LAPSE_SPEED}, played back that many times as fast. */
+        TIME_LAPSE,
+        /** Every frame, drawn by a renderer of the app's that leaves the colours as they are. */
+        DRAWN
+    }
 
     /** The grid the frames are compared at, coarse enough that two captures of a scene agree. */
     private static final int GRID = 16;
@@ -278,6 +296,33 @@ public final class LensSwitchRecordingDeviceTest {
     }
 
     /**
+     * A time-lapse carried from the back camera to the front: one file, on one schedule, that
+     * goes on through the switch at the time-lapse's pace.
+     */
+    @Test
+    public void aTimeLapseCarriedFromTheBackToTheFront() throws Exception {
+        carry(CameraView.LensFacing.BACK, CameraView.LensFacing.FRONT, null, Kind.TIME_LAPSE);
+    }
+
+    /** And from the front camera to the back. */
+    @Test
+    public void aTimeLapseCarriedFromTheFrontToTheBack() throws Exception {
+        carry(CameraView.LensFacing.FRONT, CameraView.LensFacing.BACK, null, Kind.TIME_LAPSE);
+    }
+
+    /** A recording whose frames a renderer draws, carried from the back camera to the front. */
+    @Test
+    public void aDrawnRecordingCarriedFromTheBackToTheFront() throws Exception {
+        carry(CameraView.LensFacing.BACK, CameraView.LensFacing.FRONT, null, Kind.DRAWN);
+    }
+
+    /** And from the front camera to the back. */
+    @Test
+    public void aDrawnRecordingCarriedFromTheFrontToTheBack() throws Exception {
+        carry(CameraView.LensFacing.FRONT, CameraView.LensFacing.BACK, null, Kind.DRAWN);
+    }
+
+    /**
      * Records on one camera and switches to the other part way through, where the view says it
      * can carry the recording, and checks the one file it reports: both cameras' stretches in
      * it, the gap at the switch, sound running through it in order, and each stretch shown as
@@ -304,6 +349,21 @@ public final class LensSwitchRecordingDeviceTest {
      */
     private void carry(@NonNull CameraView.LensFacing from, @NonNull CameraView.LensFacing to,
             @Nullable CameraView.AspectRatio aspectRatio) throws Exception {
+        carry(from, to, aspectRatio, Kind.PLAIN);
+    }
+
+    /**
+     * {@link #carry}, in the given shape, of the given kind of recording. Where the backend can
+     * carry a plain recording, it has to carry a time-lapse and a drawn one too: what the file
+     * is drawn with is ours, not the device's, to decide.
+     *
+     * <p>A time-lapse's file runs {@link #TIME_LAPSE_SPEED} times as fast as the time it
+     * recorded, so every time measured in it is compared at that pace, and it has no sound.</p>
+     *
+     * @param aspectRatio the recording's shape, or null for the view's
+     */
+    private void carry(@NonNull CameraView.LensFacing from, @NonNull CameraView.LensFacing to,
+            @Nullable CameraView.AspectRatio aspectRatio, @NonNull Kind kind) throws Exception {
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
             Session session = open(scenario);
@@ -319,6 +379,20 @@ public final class LensSwitchRecordingDeviceTest {
             SystemClock.sleep(SETTLE_MILLIS);
             Assume.assumeTrue(mBackend + " cannot carry a recording through a switch here",
                     onMain(session.camera::isLensSwitchWhileRecordingSupported));
+            session.speed = kind == Kind.TIME_LAPSE ? TIME_LAPSE_SPEED : 1;
+            if (kind != Kind.PLAIN) {
+                onMain(() -> {
+                    if (kind == Kind.TIME_LAPSE) {
+                        session.camera.setTimeLapseSpeed(TIME_LAPSE_SPEED);
+                    } else {
+                        session.camera.setFrameRenderer(new ColorFilter(ColorMatrix.identity()));
+                    }
+                });
+                // A renderer binds the camera again.
+                SystemClock.sleep(SETTLE_MILLIS);
+                assertTrue(mBackend + " carries a plain recording but not a " + kind,
+                        onMain(session.camera::isLensSwitchWhileRecordingSupported));
+            }
             Rect uncovered = ShownFrames.uncovered(session.camera);
 
             startRecording(session);
@@ -346,21 +420,20 @@ public final class LensSwitchRecordingDeviceTest {
             long gapUs = tracks.gapAt(split);
             // The first camera's frame from before both the gap and the switch being asked for,
             // as an emulator's back camera can leave a longer gap of its own after the switch.
-            long askedAtUs = (session.switchedAt - session.startedAt) * 1_000;
+            long askedAtUs = (session.switchedAt - session.startedAt) * 1_000 / session.speed;
             long fromAt = split == 0 ? askedAtUs
                     : Math.min(tracks.video.get(split - 1), askedAtUs);
-            String fromMirror = mirrorOf(saved, fromPreview, uncovered,
-                    fromAt - COMPARE_MARGIN_MILLIS * 1_000);
-            String toMirror = mirrorOf(saved, toPreview, uncovered,
-                    tracks.end() - COMPARE_MARGIN_MILLIS * 1_000);
+            long marginUs = COMPARE_MARGIN_MILLIS * 1_000 / session.speed;
+            String fromMirror = mirrorOf(saved, fromPreview, uncovered, fromAt - marginUs);
+            String toMirror = mirrorOf(saved, toPreview, uncovered, tracks.end() - marginUs);
             double fpsBefore = tracks.framesPerSecond(0, split);
             double fpsAfter = tracks.framesPerSecond(split, tracks.video.size());
-            Log.i(TAG, String.format(Locale.US, "PROOF %s %s>%s shape=%s frames=%d (%d+%d)"
+            Log.i(TAG, String.format(Locale.US, "PROOF %s %s %s>%s shape=%s frames=%d (%d+%d)"
                             + " gapMs=%d gapEndMs=%d askedAtMs=%d largestGapMs=%d"
                             + " switchMs=%d lengthMs=%d recordedMs=%d expectedFrames=%d"
                             + " fpsBefore=%.1f fpsAfter=%.1f audioSamples=%d audioGapMs=%d"
                             + " audioRegressions=%d audioLengthMs=%d %s=%s %s=%s",
-                    mBackend, from, to, aspectRatio != null ? aspectRatio : "view",
+                    mBackend, kind, from, to, aspectRatio != null ? aspectRatio : "view",
                     tracks.video.size(), split, after, gapUs / 1000,
                     tracks.video.get(split) / 1000, session.switchedAt - session.startedAt,
                     tracks.largestGap() / 1000,
@@ -370,14 +443,17 @@ public final class LensSwitchRecordingDeviceTest {
                     tracks.largestAudioGap() / 1000, tracks.audioRegressions(),
                     tracks.audioEnd() / 1000, from, fromMirror, to, toMirror));
 
-            long maxGap = DeviceState.isEmulator() ? MAX_EMULATOR_SWITCH_GAP_US : MAX_SWITCH_GAP_US;
+            long maxGap = (DeviceState.isEmulator() ? MAX_EMULATOR_SWITCH_GAP_US
+                    : MAX_SWITCH_GAP_US) / session.speed;
             assertTrue(mBackend + " left a " + tracks.largestGap() + " us gap: " + tracks,
                     tracks.largestGap() <= maxGap);
             assertBothStretches(tracks, session);
-            // An emulator's microphone has no audio behind it and writes sound at the wrong
-            // rate, so the sound is judged on a phone.
             if (!DeviceState.isEmulator()) {
                 assertKeptThroughout(tracks, split, session);
+            }
+            // An emulator's microphone has no audio behind it and writes sound at the wrong
+            // rate, so the sound is judged on a phone. A time-lapse records none.
+            if (!DeviceState.isEmulator() && kind != Kind.TIME_LAPSE) {
                 assertFalse(mBackend + " recorded no sound", tracks.audio.isEmpty());
                 assertEquals(mBackend + " wrote sound out of order", 0,
                         tracks.audioRegressions());
@@ -535,8 +611,8 @@ public final class LensSwitchRecordingDeviceTest {
      */
     private void assertBothStretches(@NonNull Tracks tracks, @NonNull Session session) {
         long switched = session.switchedAt - session.startedAt + session.switchMillis;
-        long needed = DeviceState.isEmulator() ? switched + EMULATOR_PAST_SWITCH_MILLIS
-                : switched + switchAllowanceMillis() + RECORD_MILLIS / 2;
+        long needed = (DeviceState.isEmulator() ? switched + EMULATOR_PAST_SWITCH_MILLIS
+                : switched + switchAllowanceMillis() + RECORD_MILLIS / 2) / session.speed;
         assertTrue(mBackend + " ended the recording at " + tracks.end() / 1000 + " ms, short of "
                         + needed + " ms for both cameras' stretches: " + tracks,
                 tracks.end() / 1000 >= needed);
@@ -553,9 +629,9 @@ public final class LensSwitchRecordingDeviceTest {
      */
     private void assertKeptThroughout(@NonNull Tracks tracks, int split,
             @NonNull Session session) {
-        long recorded = session.recordedMillis();
+        long recorded = session.recordedMillis() / session.speed;
         assertTrue(mBackend + " recorded " + tracks.end() / 1000 + " ms of the " + recorded
-                        + " ms it ran: " + tracks,
+                        + " ms it ran, at its pace: " + tracks,
                 tracks.end() / 1000 >= recorded - MAX_SHORTFALL_MILLIS);
         int expected = expectedFrames(tracks, split, session);
         assertTrue(mBackend + " kept " + tracks.video.size() + " frames of the " + expected
@@ -570,7 +646,7 @@ public final class LensSwitchRecordingDeviceTest {
     private static int expectedFrames(@NonNull Tracks tracks, int split,
             @NonNull Session session) {
         double fps = tracks.framesPerSecond(0, split);
-        long streamingUs = session.recordedMillis() * 1_000 - tracks.gapAt(split);
+        long streamingUs = session.recordedMillis() * 1_000 / session.speed - tracks.gapAt(split);
         return (int) (fps * Math.max(0, streamingUs) / 1_000_000);
     }
 
@@ -582,9 +658,9 @@ public final class LensSwitchRecordingDeviceTest {
      */
     private static int switchIndex(@NonNull Tracks tracks, @NonNull Session session) {
         long askedAt = session.switchedAt - session.startedAt;
-        return tracks.largestGapIndex((askedAt - SWITCH_WINDOW_MILLIS) * 1000,
+        return tracks.largestGapIndex((askedAt - SWITCH_WINDOW_MILLIS) * 1000 / session.speed,
                 (askedAt + session.switchMillis + switchAllowanceMillis() + SWITCH_WINDOW_MILLIS)
-                        * 1000);
+                        * 1000 / session.speed);
     }
 
     /**
@@ -634,6 +710,11 @@ public final class LensSwitchRecordingDeviceTest {
         long switchMillis;
         /** When the latest recording was asked to stop, on the same clock. */
         long stoppedAt;
+        /**
+         * How many times faster than it was recorded the latest recording plays: a time-lapse's
+         * speed, or 1.
+         */
+        int speed = 1;
 
         Session(@NonNull CameraView camera) {
             this.camera = camera;
