@@ -190,6 +190,37 @@ public class LegacyLensSwitchRecordingTest {
         assertOneReport();
     }
 
+    /**
+     * A time-lapse is carried to the front camera like any recording drawn through GL: the same
+     * renderer draws the front camera into the same recorder, on the same schedule, so its clock
+     * carries on rather than starting again.
+     */
+    @Test
+    public void aTimeLapseIsCarriedOnItsSchedule() throws Exception {
+        cameraView.setTimeLapseSpeed(8);
+        record();
+        assertTrue(cameraView.isLensSwitchWhileRecordingSupported());
+        MediaRecorder recorder = recorder();
+        Object timeLapse = ReflectionHelpers.getField(module, "mRecordingTimeLapse");
+        assertNotNull("the renderer keeps the time-lapse's frames", timeLapse);
+        LegacyEffect effect = module.getEffect();
+        assertNotNull(effect);
+
+        cameraView.toggleCamera();
+        idle();
+
+        assertEquals(CameraView.LensFacing.FRONT, cameraView.getLensFacing());
+        assertTrue("the time-lapse runs on", cameraView.isRecording());
+        assertSame("the same recorder writes the same file", recorder, recorder());
+        assertSame("on the same schedule", timeLapse,
+                ReflectionHelpers.getField(module, "mRecordingTimeLapse"));
+        assertSame("the same renderer draws it", effect, module.getEffect());
+        assertSame("the front camera writes into the renderer",
+                rendererOf(effect).getInputSurfaceTexture(), previewTexture());
+        stop();
+        assertOneReport();
+    }
+
     /** Closing the camera after a switch ends the carried recording there, with one report. */
     @Test
     public void closingAfterASwitchReportsTheRecording() throws Exception {

@@ -2,6 +2,7 @@ package com.xlythe.view.camera.x;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
@@ -13,11 +14,14 @@ import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraManager;
 import android.util.Size;
 
+import androidx.annotation.NonNull;
 import androidx.camera.core.CameraState;
 import androidx.lifecycle.LiveData;
 
 import com.xlythe.view.camera.CameraStateRecorder;
 import com.xlythe.view.camera.CameraView;
+import com.xlythe.view.camera.gl.FrameRenderer;
+import com.xlythe.view.camera.gl.GlFrame;
 import com.xlythe.view.camera.shadow.ShadowAnnouncingCameraManager;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
 import com.xlythe.view.camera.shadow.ShadowCallbackCameraCaptureSession;
@@ -47,7 +51,7 @@ import java.util.List;
  * recording is persistent and moves to the other camera; otherwise the switch waits for it.
  *
  * <p>The fake back and front cameras have the same sizes and record SDR, so a plain recording
- * can move between them, and a time-lapse, drawn through GL, cannot.</p>
+ * and one with frames drawn into it can move between them, and a time-lapse cannot.</p>
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37}, qualifiers = "w360dp-h800dp-xxxhdpi",
@@ -105,15 +109,24 @@ public class CameraXLensSwitchRecordingTest {
         CameraView.setDefaultBackend(CameraView.Backend.AUTO);
     }
 
-    /** Two cameras that record alike can carry a recording; a time-lapse cannot. */
+    /**
+     * Two cameras that record alike can carry a recording, one with frames drawn into it among
+     * them, which an effect of ours draws that the next bind keeps. A time-lapse can't: CameraX
+     * starts the encoder again at that bind, and drops the frames a time-lapse stamps behind it.
+     */
     @Test
     public void camerasThatRecordAlikeCanSwitch() {
         assertTrue(view.isLensSwitchWhileRecordingSupported());
 
         view.setTimeLapseSpeed(8);
+        assertFalse("a time-lapse", view.isLensSwitchWhileRecordingSupported());
 
-        assertFalse("a time-lapse is drawn through GL",
-                view.isLensSwitchWhileRecordingSupported());
+        view.setTimeLapseSpeed(1);
+        view.setFrameRenderer(new PlainRenderer());
+        FakeCameraXHost.idle();
+        assertTrue("frames are drawn",
+                ReflectionHelpers.getField(module, "mFrameEffect") != null);
+        assertTrue("drawn frames", view.isLensSwitchWhileRecordingSupported());
     }
 
     /**
@@ -293,5 +306,78 @@ public class CameraXLensSwitchRecordingTest {
         assertTrue("the time-lapse is reported", FakeCameraXHost.await(() -> !view.isRecording()));
         assertTrue("the front camera binds", FakeCameraXHost.await(
                 () -> view.getLensFacing() == CameraView.LensFacing.FRONT));
+    }
+
+    /**
+     * A recording with frames drawn into it moves to the front camera, drawn by the caller's
+     * renderer through the same effect, from a stream of the front camera's own.
+     */
+    @Test
+    public void aDrawnRecordingMovesToTheOtherCamera() throws Exception {
+        view.setFrameRenderer(new PlainRenderer());
+        FakeCameraXHost.idle();
+        startAndMarkStarted();
+        FrameEffect effect = ReflectionHelpers.getField(module, "mFrameEffect");
+        assertNotNull("frames are drawn", effect);
+        Object processor = ReflectionHelpers.getField(effect, "mRecordingProcessor");
+        assertNotNull("the recording is drawn from a stream of its own", processor);
+
+        String state = switchToTheFront();
+
+        assertSame("the same effect draws it: " + state, effect,
+                ReflectionHelpers.getField(module, "mFrameEffect"));
+        Object next = ReflectionHelpers.getField(effect, "mRecordingProcessor");
+        assertNotNull("a stream for the front camera: " + state, next);
+        assertNotSame("taken from the front camera: " + state, processor, next);
+    }
+
+    /**
+     * Starts a recording and leaves what the Recorder's Start event would, which the fake camera
+     * never sends. The recording is then persistent and can move.
+     */
+    private void startAndMarkStarted() throws Exception {
+        view.startRecording(folder.newFile("a.mp4"));
+        assertTrue("the recording starts", FakeCameraXHost.await(
+                () -> ReflectionHelpers.getField(module, "mVideoRecording") != null));
+        ReflectionHelpers.setField(module, "mVideoStarted", true);
+        assertTrue("the recording is persistent",
+                ReflectionHelpers.<Boolean>getField(module, "mPersistent"));
+        assertTrue(view.isLensSwitchWhileRecordingSupported());
+    }
+
+    /**
+     * Toggles to the front camera and checks that the same recording and VideoCapture are bound
+     * to it, read before the main looper runs again (see {@link #aRecordingMovesToTheOtherCamera}).
+     *
+     * @return the module's state, for the caller's messages
+     */
+    @NonNull
+    private String switchToTheFront() {
+        Object recording = ReflectionHelpers.getField(module, "mVideoRecording");
+        Object capture = ReflectionHelpers.getField(module, "mVideoCapture");
+        Object backCamera = ReflectionHelpers.getField(module, "mActiveCamera");
+
+        view.toggleCamera();
+
+        String state = "state " + ReflectionHelpers.getField(module, "mState")
+                + ", pending lens " + ReflectionHelpers.getField(module, "mPendingLensFacing");
+        assertEquals(state, CameraView.LensFacing.FRONT, view.getLensFacing());
+        assertTrue("the recording carries on: " + state, view.isRecording());
+        assertSame(state, recording, ReflectionHelpers.getField(module, "mVideoRecording"));
+        assertSame("the same VideoCapture is kept: " + state,
+                capture, ReflectionHelpers.getField(module, "mVideoCapture"));
+        assertNotSame("the front camera is bound: " + state,
+                backCamera, ReflectionHelpers.getField(module, "mActiveCamera"));
+        assertTrue("the VideoCapture is bound to it: " + state, ReflectionHelpers
+                .<List<?>>getField(module, "mBoundUseCases").contains(capture));
+        return state;
+    }
+
+    /** A renderer that draws the camera's frames as they are. */
+    private static final class PlainRenderer implements FrameRenderer {
+        @Override
+        public boolean onDrawFrame(@NonNull GlFrame frame) {
+            return false;
+        }
     }
 }
