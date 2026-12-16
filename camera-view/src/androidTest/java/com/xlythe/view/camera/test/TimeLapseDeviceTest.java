@@ -136,6 +136,13 @@ public final class TimeLapseDeviceTest {
     /** How well the closer of the two must correlate before they count as the same scene. */
     private static final double SAME_SCENE = 0.5;
 
+    /**
+     * The least spread of brightness, out of 255, a recorded frame needs for its correlation with
+     * the preview to say anything. A camera facing nothing records a black frame, whose noise of
+     * a level or two can still correlate with the controls drawn over the preview.
+     */
+    private static final float MIN_CONTRAST = 24f;
+
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
         return Arrays.asList(CameraView.Backend.CAMERA2, CameraView.Backend.CAMERA_X,
@@ -331,6 +338,15 @@ public final class TimeLapseDeviceTest {
         Bitmap frame = ShownFrames.centredTo(shownFrame, preview.getWidth(), preview.getHeight());
         float[] shown = ShownFrames.brightness(preview, GRID, GRID);
         float[] recorded = ShownFrames.brightness(frame, GRID, GRID);
+        float darkest = Float.MAX_VALUE;
+        float brightest = 0f;
+        for (float cell : recorded) {
+            darkest = Math.min(darkest, cell);
+            brightest = Math.max(brightest, cell);
+        }
+        Assume.assumeTrue(String.format(Locale.US, "the time-lapse is too dark or too even to"
+                        + " compare (brightness %.0f to %.0f of 255)", darkest, brightest),
+                brightest - darkest > MIN_CONTRAST);
         double same = ShownFrames.correlation(recorded, shown);
         double mirrored = ShownFrames.correlation(
                 recorded, ShownFrames.mirrored(shown, GRID, GRID));
