@@ -3,10 +3,14 @@
 package com.xlythe.camera.compose
 
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.unit.IntSize
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import okio.FileSystem
@@ -27,6 +31,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.microseconds
 
 class IosStillCaptureTest {
     /** A directory of this test's own, deleted after it. */
@@ -53,6 +58,88 @@ class IosStillCaptureTest {
         bearing = 271f,
         time = 1_765_700_000_123,
     )
+
+    /**
+     * A motion photo is the camera's JPEG with its Live Photo movie's video after it, encoded
+     * again as MP4 without its sound and turned upright in its pixels as the still is once
+     * turned, the still where the movie showed it, and the movie deleted; a camera without Live
+     * Photos refuses one.
+     */
+    @Test
+    fun aMotionPhotoIsTheJpegWithItsLiveMoviesVideoAfterIt() = runBlocking {
+        val output = FakePhotoOutput()
+        val capture = IosStillCapture(output, { preview })
+        assertTrue(capture.setLivePhotos(true))
+        val picture = capture.take(StillRequest(motion = true))
+
+        val extras = PictureExtras.read(picture.bytes)
+        val clip = assertNotNull(extras.clip, "a clip")
+        assertEquals(FakePhotoOutput.MOVIE_STILL_US, clip.presentationUs)
+        assertEquals("1", extras.xmp?.get(XmpPacket.NS_CAMERA, "MotionPhoto"))
+        assertEquals(picture.bytes.size - clip.mp4.size, clip.cutAt, "the clip ends the file")
+        val still = picture.bytes.copyOfRange(0, clip.cutAt)
+        assertEquals(64 to 48, readImage(still).let { it.width to it.height }, "the camera's JPEG")
+        val mp4 = directory / "clip.mp4"
+        FileSystem.SYSTEM.write(mp4) { write(clip.mp4) }
+        val info = assertNotNull(Mp4Info.read(mp4.toString()), "an MP4")
+        assertEquals("ftyp", clip.mp4.copyOfRange(4, 8).decodeToString())
+        assertTrue(clip.mp4.copyOfRange(8, 12).decodeToString() != "qt  ", "not QuickTime's brand")
+        val video = assertNotNull(info.video)
+        assertEquals("avc1", video.format)
+        assertTrue(video.sampleCount >= FakePhotoOutput.MOVIE_FRAMES - 5, "${video.sampleCount} frames")
+        // Portrait, as the preview was: turned in its pixels, as nothing need turn it to play.
+        assertEquals(FakePhotoOutput.MOVIE_HEIGHT to FakePhotoOutput.MOVIE_WIDTH, video.storedWidth to video.storedHeight)
+        assertEquals(0 to false, video.rotationDegrees to video.mirrored)
+        assertEquals(corners(readImage(still).upright), corners(clipFrame(mp4, clip.presentationUs, video)))
+        assertEquals(null, info.audio, "silent")
+        assertTrue(info.durationUs in 2_900_000L..3_100_000L, "${info.durationUs} µs")
+        val movie = assertNotNull(output.requests.last().movie)
+        assertFalse(FileSystem.SYSTEM.exists(movie.toPath()), "the Live Photo movie is deleted")
+        println("IOS-SIM motion photo: ${picture.bytes.size} bytes, clip ${clip.mp4.size} bytes, " +
+            "${info.durationUs} µs, ${video.sampleCount} frames, still at ${clip.presentationUs} µs")
+
+        val without = IosStillCapture(FakePhotoOutput(livePhotos = LivePhotoSupport.NEVER), { preview })
+        assertFalse(without.setLivePhotos(true))
+        Unit
+    }
+
+    /**
+     * A motion photo's clip keeps the part of the frame the viewfinder showed, turned and
+     * mirrored as the still is, so both show what the preview did: a 16:9 part of the frame from
+     * the back camera held upright, and from a front camera's mirrored preview held upright and
+     * on its side.
+     */
+    @Test
+    fun aMotionPhotosClipIsCutTurnedAndMirroredAsItsStillIs() = runBlocking {
+        val crop = Rect(0f, 0f, 1f, 0.75f)
+        for (held in listOf(CaptureOrientation(1, false), CaptureOrientation(1, true), CaptureOrientation(3, true))) {
+            preview = held
+            val capture = IosStillCapture(FakePhotoOutput(), { preview })
+            assertTrue(capture.setLivePhotos(true))
+            val picture = capture.take(StillRequest(crop = crop, motion = true))
+
+            val clip = assertNotNull(PictureExtras.read(picture.bytes).clip, "a clip")
+            val still = readImage(picture.bytes.copyOfRange(0, clip.cutAt)).upright
+            val mp4 = directory / "clip-${held.videoOrientation}-${held.mirrored}.mp4"
+            FileSystem.SYSTEM.write(mp4) { write(clip.mp4) }
+            val video = assertNotNull(Mp4Info.read(mp4.toString())?.video)
+            // The still's 64 x 36 of the sensor's 64 x 48 and the movie's 160 x 90 of its
+            // 160 x 120, each upright.
+            assertEquals(
+                still[0].size * 5 / 2 to still.size * 5 / 2, video.storedWidth to video.storedHeight, "$held")
+            assertEquals(corners(still), corners(clipFrame(mp4, clip.presentationUs, video)), "$held")
+            println("IOS-SIM motion photo clip, preview $held: ${video.storedWidth}x${video.storedHeight}, " +
+                "corners ${corners(still)}")
+        }
+    }
+
+    /** The frame of the clip at [path] showing at [atUs], as a player shows it, as 0xRRGGBB rows. */
+    private suspend fun clipFrame(path: Path, atUs: Long, video: Mp4Info.Track): Array<IntArray> {
+        val media = IosMedia(MediaIo(temporaryDirectory = directory), sound = false)
+        val frame = media.videoFrame(path.toString(), atUs.microseconds, IntSize(video.storedWidth, video.storedHeight))
+            .toPixelMap()
+        return Array(frame.height) { y -> IntArray(frame.width) { x -> frame[x, y].toArgb() and 0xFFFFFF } }
+    }
 
     @Test
     fun jpegAndHeifKeepTheirSizeOrientationAndLocation() = runTest {

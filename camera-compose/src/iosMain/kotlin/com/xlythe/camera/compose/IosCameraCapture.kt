@@ -109,6 +109,40 @@ internal class IosCameraCapture(
     val canFlash: Boolean
         get() = stills?.canFlash == true
 
+    /** Where the camera takes motion photos, from its Live Photos. */
+    val motionPhotoSupport: LivePhotoSupport
+        get() = stills?.livePhotos ?: LivePhotoSupport.NEVER
+
+    /** Whether each JPEG is a motion photo now. Set on the session queue, read from any thread. */
+    @Volatile
+    private var motionPhotos = false
+
+    /**
+     * Makes each JPEG from now on a motion photo, or a still alone, turning the camera's Live
+     * Photos on or off. On the session queue, as that reconfigures the session.
+     *
+     * Moving the session's preset changes the frames a recording under way is writing, so
+     * motion photos that need it don't start during one, and stopping them during one leaves the
+     * session in the photo preset until they're next turned on and off.
+     *
+     * @throws ControlException where the camera takes no Live Photos, or can't in the format the
+     *   app chose, or where taking them moves the session's preset while a recording runs.
+     */
+    fun setMotionPhoto(enabled: Boolean) {
+        val stills = stills
+        val combination = ControlException(ControlFailure.Unavailable(UnavailableReason.Combination))
+        when (motionPhotoSupport) {
+            LivePhotoSupport.NOW -> Unit
+            LivePhotoSupport.PHOTO_PRESET -> if (enabled && recording()) throw combination
+            LivePhotoSupport.NOT_IN_FORMAT -> if (enabled) throw combination
+            LivePhotoSupport.NEVER -> if (enabled) throw ControlException(ControlFailure.Unsupported)
+        }
+        if (stills == null || !stills.setLivePhotos(enabled, keepPreset = recording())) {
+            if (enabled) throw ControlException(ControlFailure.Unsupported)
+        }
+        motionPhotos = enabled
+    }
+
     /** Makes the recordings. */
     private val recorder = IosMovieRecorder(clock, writers, io, background)
 
@@ -219,6 +253,14 @@ internal class IosCameraCapture(
         }
     }
 
+    /** Whether a recording is under way. */
+    private fun recording(): Boolean {
+        lock.lock()
+        val recording = active
+        lock.unlock()
+        return recording != null && recording.state.value != MovieState.ENDED
+    }
+
     /** Stops the recording under way, keeping what it recorded, as the camera closes. */
     override fun close() {
         lock.lock()
@@ -255,6 +297,7 @@ internal class IosCameraCapture(
                 PictureFormat.JPEG, PictureFormat.PNG, PictureFormat.ULTRA_HDR -> PhotoCodec.JPEG
             },
             png = format == PictureFormat.PNG,
+            motion = motionPhotos && format == PictureFormat.JPEG,
             flash = flash,
             crop = view().visibleFrame,
             lines = linesOf(options.quality),

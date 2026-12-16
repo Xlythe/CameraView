@@ -466,6 +466,36 @@ class CameraSessionTest {
         assertEquals(CameraSessionState.Open(BACK, still, uhdCapabilities), session.state.value)
     }
 
+    /**
+     * A format the platform moves the open camera to, as iOS's session moves to the photo preset
+     * for Live Photos, is the one published; a late report from an earlier open is not.
+     */
+    @Test
+    fun aFormatThePlatformMovesToIsPublished() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val (still, uhd) = BACK.formats
+        val inUhd = async { session.open(BACK.id, uhd) }
+        runCurrent()
+        val first = provider.opens.last()
+        first.succeed()
+        runCurrent()
+        assertEquals(CameraSessionState.Open(BACK, uhd, PHONE_CAPABILITIES), inUhd.getCompleted())
+
+        first.callback.onFormatChanged(still)
+        runCurrent()
+        assertEquals(CameraSessionState.Open(BACK, still, PHONE_CAPABILITIES), session.state.value)
+
+        val front = async { session.open(FRONT.id) }
+        runCurrent()
+        provider.opens.last().succeed()
+        runCurrent()
+        val opened = front.getCompleted()
+        first.callback.onFormatChanged(still)
+        runCurrent()
+        assertEquals(opened, session.state.value)
+    }
+
     @Test
     fun aFormatTheCameraDoesNotListFailsBeforeThePlatformIsAsked() = runTest {
         val provider = FakeCameraProvider()

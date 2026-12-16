@@ -680,6 +680,38 @@ public class CameraSession internal constructor(
     }
 
     /**
+     * Makes each picture from now on a motion photo, or with false a still alone, as
+     * [CameraCapabilities.motionPhoto] allows: a JPEG with a short silent clip of about a second
+     * and a half either side of the shutter, in the shape Google's motion photos take, turned and
+     * mirrored as the picture is. Every platform writes that same shape, so galleries play it, and
+     * an edit with [PictureEdits] keeps its clip. Each camera opens with them off.
+     *
+     * Turning them on may reconfigure the camera, so its preview can pause for a moment, or move it
+     * into another format that takes them, as [CameraSessionState.Open.format] then says, until
+     * they're off; the camera then keeps the last moments it saw, which costs some battery. A
+     * picture is returned once its clip is in, about a second and a half after its shutter, and its
+     * clip holds only what the camera saw since it opened. While they're on,
+     * [CameraCapabilities.burst], [CameraCapabilities.exposureBracket],
+     * [CameraCapabilities.snapshot] and every format but [PictureFormat.JPEG] are
+     * [Capability.Unavailable] for [UnavailableReason.Combination]; a look, overlays or a photo
+     * mode set afterwards make motion photos unavailable, so a picture taken then fails until
+     * they're gone or motion photos are off.
+     *
+     * @throws ControlException where turning them on isn't possible, as
+     *  [CameraCapabilities.motionPhoto] says, or where the camera closes or is interrupted first.
+     *  Turning them off is refused only for those last two.
+     */
+    public suspend fun setMotionPhoto(enabled: Boolean) {
+        val needs = { capabilities: CameraCapabilities ->
+            if (enabled) capabilities.motionPhoto.controlFailure() else null
+        }
+        setting(needs) { platform, _, _ ->
+            platform.setMotionPhoto(enabled)
+            Applied(Unit) { it.copy(motionPhoto = enabled) }
+        }
+    }
+
+    /**
      * Takes pictures in [mode] from now on, or with null takes the camera's ordinary pictures
      * again, as [CameraCapabilities.photoModes] allows. Changing the mode may reconfigure the
      * camera, so its preview can pause for a moment.
@@ -977,6 +1009,13 @@ public class CameraSession internal constructor(
                 mutableState.value = CameraSessionState.Closed
             }
             is Event.Opened -> opened(event)
+            is Event.FormatChanged -> {
+                val attempt = event.attempt
+                if (attempt === current && attempt.opened != null) {
+                    attempt.format = event.format
+                    publish(attempt)
+                }
+            }
             is Event.CapabilitiesChanged -> {
                 val attempt = event.attempt
                 if (attempt === current && attempt.opened != null) {
@@ -1047,8 +1086,10 @@ public class CameraSession internal constructor(
                     mutableControls.value = update(mutableControls.value)
                     if (mutableControls.value.photoMode != before.photoMode) {
                         photoModeChanged()
-                    } else if (mutableControls.value.pictureFormat != before.pictureFormat) {
-                        // What the format rules out is published with it.
+                    } else if (mutableControls.value.pictureFormat != before.pictureFormat ||
+                        mutableControls.value.motionPhoto != before.motionPhoto
+                    ) {
+                        // What the format and motion photos rule out is published with them.
                         current?.let(::publish)
                     }
                     request.written.complete(Unit)
@@ -1214,6 +1255,8 @@ public class CameraSession internal constructor(
                 CaptureKind.PICTURE -> {
                     add(capabilities.photo)
                     add(formatOf(request, capabilities))
+                    // A look or overlays set since make a motion photo's clip impossible.
+                    if (mutableControls.value.motionPhoto) add(capabilities.motionPhoto)
                     // A recording a camera closed before this one still finishing isn't beside it.
                     val beside = recording
                     if (beside != null && beside.camera === current?.opened) {
@@ -1342,8 +1385,9 @@ public class CameraSession internal constructor(
         val capabilities = attempt.capabilities ?: return
         val microphone = provider.permissionStatus(Permission.MICROPHONE).value
         val drawn = mutableLook.value != null || mutableOverlays.value.isNotEmpty()
-        var now = capabilities.withPictureFormat(mutableControls.value.pictureFormat, drawn)
-        if (mutableControls.value.photoMode != null) now = now.inPhotoMode()
+        val chosen = mutableControls.value
+        var now = capabilities.withPictureFormat(chosen.pictureFormat, drawn, chosen.motionPhoto)
+        if (chosen.photoMode != null) now = now.inPhotoMode()
         if (microphone != PermissionStatus.GRANTED) {
             now = now.copy(
                 audio = now.audio.unavailableFor(
@@ -1444,6 +1488,9 @@ public class CameraSession internal constructor(
         override fun onCapabilitiesChanged(capabilities: CameraCapabilities) =
             deliver(Event.CapabilitiesChanged(this, capabilities))
 
+        override fun onFormatChanged(format: CameraFormat) =
+            deliver(Event.FormatChanged(this, format))
+
         override fun onInterrupted(reason: InterruptionReason) =
             deliver(Event.Interrupted(this, reason))
 
@@ -1476,6 +1523,9 @@ public class CameraSession internal constructor(
 
         /** [attempt]'s camera can now do [capabilities]. */
         class CapabilitiesChanged(val attempt: Attempt, val capabilities: CameraCapabilities) : Event
+
+        /** [attempt]'s camera streams in [format] now. */
+        class FormatChanged(val attempt: Attempt, val format: CameraFormat) : Event
 
         /** The system stopped [attempt]'s camera for [reason]. */
         class Interrupted(val attempt: Attempt, val reason: InterruptionReason) : Event

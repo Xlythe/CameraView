@@ -3,6 +3,7 @@ package com.xlythe.camera.compose.desktop
 import com.xlythe.camera.compose.CameraCallback
 import com.xlythe.camera.compose.CameraCapabilities
 import com.xlythe.camera.compose.CameraControl
+import com.xlythe.camera.compose.NoControls
 import com.xlythe.camera.compose.CameraCapture
 import com.xlythe.camera.compose.CameraFailure
 import com.xlythe.camera.compose.CameraFormat
@@ -226,9 +227,10 @@ internal class DesktopCameraProvider(
             null -> if (!open.done) {
                 val controls = open.sources.firstNotNullOfOrNull(v4l2Controls)
                 open.v4l2 = controls
-                val control = controls?.let { V4l2CameraControl(it).apply { reset() } }
-                open.cameraControl = control
-                open.capturing?.exposureSteps = control?.let { it::exposureSteps }
+                val v4l2 = controls?.let { V4l2CameraControl(it).apply { reset() } }
+                // Motion photos are the capture's, which every camera that captures has.
+                open.cameraControl = open.capturing?.let { DesktopCameraControl(v4l2 ?: NoControls, it) } ?: v4l2
+                open.capturing?.exposureSteps = v4l2?.let { it::exposureSteps }
                 open.reported = true
                 val capabilities = capabilities(open.capturing)
                 open.callback.onOpened(
@@ -302,6 +304,8 @@ internal class DesktopCameraProvider(
             overlays = Capability.Supported(Unit),
             pictureFormats = capture?.pictureFormats()
                 ?: PictureFormat.entries.associateWith { Capability.NotImplemented },
+            // A clip is recorded as a recording is.
+            motionPhoto = captures,
         )
     }
 

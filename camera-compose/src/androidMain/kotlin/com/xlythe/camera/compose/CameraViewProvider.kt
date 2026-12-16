@@ -220,6 +220,7 @@ internal class CameraViewProvider(
         view.lens = null
         view.setZoomRatio(1f)
         view.exposureCompensation = 0
+        view.isMotionPhotoEnabled = false
         view.isTorchEnabled = false
         view.isFocusLocked = false
         view.isExposureLocked = false
@@ -443,6 +444,8 @@ internal class CameraViewProvider(
             // Drawn by the same renderer as the look.
             overlays = supportedIf(view.isFrameEffectSupported),
             pictureFormats = pictureFormats(facing),
+            // camera-view writes Google's motion photos on every backend.
+            motionPhoto = supportedIf(view.isMotionPhotoSupported),
         )
     }
 

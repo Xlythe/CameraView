@@ -4,6 +4,7 @@ import kotlin.concurrent.Volatile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import platform.AVFoundation.AVErrorMediaServicesWereReset
 import platform.Foundation.NSLock
 
@@ -233,6 +234,9 @@ internal class IosCameraProvider(
         /** Whether the camera faces the user, once [start] has found it. */
         private var front = false
 
+        /** The camera's device, once [start] has found it. On the queue. */
+        private var device: CaptureDevice? = null
+
         /** Its frames for analysis, through its session. */
         private val frameSource =
             IosFrames(queue, { control?.frameOutput }, { front }, interfaceOrientation)
@@ -263,6 +267,7 @@ internal class IosCameraProvider(
                 return
             }
             front = camera.device.position == DevicePosition.FRONT
+            device = camera.device
             val deviceFormat = if (requested == null) {
                 null
             } else {
@@ -286,7 +291,7 @@ internal class IosCameraProvider(
                     val opened = cameraFormatOf(camera.device, configuration.format)
                     format = opened
                     val settings = control.settings(camera.mainZoomFactor)
-                    cameraControl = IosCameraControl(settings).apply { reset() }
+                    cameraControl = IosCameraControl(settings, ::setMotionPhoto).apply { reset() }
                     capabilities = capabilitiesOf(configuration, camera.mainZoomFactor)
                         .withControlsOf(settings)
                         // Drawn by Core Image from the session's frames, which every camera
@@ -314,6 +319,40 @@ internal class IosCameraProvider(
             if (givenUp) return release()
             lastStartRan = control.isRunning || control.isInterrupted
             if (lastStartRan) report() else stage = Stage.WAITING
+        }
+
+        /**
+         * Makes the camera's pictures motion photos, or stills alone, on the queue, where its
+         * photo output reconfigures the session.
+         *
+         * Where taking them moves the session to the photo preset, the format the camera streams
+         * changes, which the preview follows and the session is told of.
+         *
+         * @throws ControlException where the camera has closed, takes no Live Photos, or can't in
+         *   its format or while a recording runs.
+         */
+        private suspend fun setMotionPhoto(enabled: Boolean) =
+            suspendCancellableCoroutine { continuation ->
+                queue.async {
+                    continuation.resumeWith(runCatching {
+                        val capture = captures
+                        if (stage == Stage.ENDED || capture == null) {
+                            throw ControlException(ControlFailure.CameraClosed)
+                        }
+                        capture.setMotionPhoto(enabled)
+                        formatMoved()
+                    })
+                }
+            }
+
+        /** Reports the format the camera streams in, where the session's preset has changed it. */
+        private fun formatMoved() {
+            val device = device ?: return
+            val now = control?.activeFormat?.let { cameraFormatOf(device, it) } ?: return
+            if (now == format) return
+            format = now
+            viewfinderFrames?.resize(now.resolution)
+            callback.onFormatChanged(now)
         }
 
         /** Reports the camera open. */

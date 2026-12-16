@@ -123,6 +123,12 @@ internal interface CameraCallback {
     /** What the open camera can do has changed, as it does when its combination changes. */
     fun onCapabilitiesChanged(capabilities: CameraCapabilities)
 
+    /**
+     * The open camera streams in [format] now, as iOS's does while its session moves to the
+     * photo preset for Live Photos. A platform whose format never moves once open never calls it.
+     */
+    fun onFormatChanged(format: CameraFormat) = Unit
+
     /** The system has stopped the camera for [reason], and will give it back. */
     fun onInterrupted(reason: InterruptionReason)
 

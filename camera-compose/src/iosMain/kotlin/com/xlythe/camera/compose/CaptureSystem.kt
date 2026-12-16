@@ -76,6 +76,13 @@ internal interface CaptureControl {
     val photos: PhotoOutput?
         get() = null
 
+    /**
+     * The format the camera streams now, once it's configured, which moves with the session's
+     * preset as Live Photos turn on and off; null where it never moves.
+     */
+    val activeFormat: DeviceFormat?
+        get() = null
+
     /** Whether the device has a microphone a recording can take sound from. */
     val hasMicrophone: Boolean
         get() = false

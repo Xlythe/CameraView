@@ -63,6 +63,7 @@ public final class com/xlythe/camera/compose/CameraCapabilities {
 	public final fun component22 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component23 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component24 ()Lcom/xlythe/camera/compose/Capability;
+	public final fun component25 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component3 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component4 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component5 ()Lcom/xlythe/camera/compose/Capability;
@@ -86,6 +87,7 @@ public final class com/xlythe/camera/compose/CameraCapabilities {
 	public final fun getLensSelection ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getLook ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getMeteringPoint ()Lcom/xlythe/camera/compose/Capability;
+	public final fun getMotionPhoto ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getOverlays ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getPause ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getPhoto ()Lcom/xlythe/camera/compose/Capability;
@@ -106,6 +108,7 @@ public final class com/xlythe/camera/compose/CameraControls {
 	public final fun component10 ()Ljava/lang/Float;
 	public final fun component11 ()Ljava/lang/Float;
 	public final fun component12 ()Lcom/xlythe/camera/compose/PhotoMode;
+	public final fun component13 ()Z
 	public final fun component2 ()F
 	public final fun component3 ()Z
 	public final fun component4 ()Z
@@ -123,6 +126,7 @@ public final class com/xlythe/camera/compose/CameraControls {
 	public final fun getFocusLocked ()Z
 	public final fun getIso ()Ljava/lang/Float;
 	public final fun getLens ()Lcom/xlythe/camera/compose/CameraLens;
+	public final fun getMotionPhoto ()Z
 	public final fun getPhotoMode ()Lcom/xlythe/camera/compose/PhotoMode;
 	public final fun getPictureFormat ()Lcom/xlythe/camera/compose/PictureFormat;
 	public final fun getTorchEnabled ()Z
@@ -289,6 +293,7 @@ public final class com/xlythe/camera/compose/CameraSession {
 	public final fun setIso (Ljava/lang/Float;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setLens (Lcom/xlythe/camera/compose/CameraLens;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setLook (Lcom/xlythe/camera/compose/Look;)V
+	public final fun setMotionPhoto (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setOverlays (Ljava/util/List;)V
 	public final fun setPhotoMode (Lcom/xlythe/camera/compose/PhotoMode;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setPictureFormat (Lcom/xlythe/camera/compose/PictureFormat;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;

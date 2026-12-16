@@ -44,6 +44,8 @@ public data class CameraControls internal constructor(
     public val colorTemperature: Float? = null,
     /** The photo mode pictures are taken in, or null for the camera's ordinary pictures. */
     public val photoMode: PhotoMode? = null,
+    /** Whether each picture is a motion photo, with a clip of the moments around it. */
+    public val motionPhoto: Boolean = false,
 )
 
 /** A control that failed, for [failure]. */
@@ -164,6 +166,15 @@ internal interface CameraControl {
      * runs, nor while the torch is lit.
      */
     suspend fun setPhotoMode(mode: PhotoMode?) {}
+
+    /**
+     * Makes each picture from now on a motion photo, or with false a still alone, as
+     * [CameraCapabilities.motionPhoto] allows. The camera keeps the moments before each shutter
+     * while it's on, so it may reconfigure.
+     */
+    suspend fun setMotionPhoto(enabled: Boolean) {
+        if (enabled) throw ControlException(ControlFailure.NotImplemented)
+    }
 }
 
 /**
