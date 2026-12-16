@@ -46,9 +46,9 @@ public data class CameraCapabilities internal constructor(
     /**
      * Taking pictures in each [PhotoMode], as [CameraSession.setPhotoMode] turns one on. Every
      * mode is listed. While a mode is on, the camera takes pictures and nothing else, so
-     * [video], [snapshot], [pause], [burst], [flash], [torch], [look], [overlays], [iso],
-     * [exposureTime], [focusDistance], [colorTemperature] and [exposureCompensation] are
-     * [Capability.Unavailable] for [UnavailableReason.Combination].
+     * [video], [snapshot], [pause], [burst], [exposureBracket], [flash], [torch], [look],
+     * [overlays], [iso], [exposureTime], [focusDistance], [colorTemperature] and
+     * [exposureCompensation] are [Capability.Unavailable] for [UnavailableReason.Combination].
      */
     public val photoModes: Map<PhotoMode, Capability<Unit>> = NO_PHOTO_MODES,
     /**
@@ -86,6 +86,12 @@ public data class CameraCapabilities internal constructor(
      * [CameraSession.setColorTemperature] sets them.
      */
     public val colorTemperature: Capability<SupportedRange> = Capability.NotImplemented,
+    /**
+     * Taking an exposure bracket, as [CameraSession.takeExposureBracket] does: the steps it takes,
+     * in EV from the exposure the camera meters, each held to this range. Unavailable for
+     * [UnavailableReason.Combination] while a photo mode is on.
+     */
+    public val exposureBracket: Capability<SupportedRange> = Capability.NotImplemented,
 )
 
 /** The distances a lens can be told to focus at, from the farthest to the closest. */
@@ -211,13 +217,14 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         exposureTime = exposureTime.unavailableFor(reason),
         focusDistance = focusDistance.unavailableFor(reason),
         colorTemperature = colorTemperature.unavailableFor(reason),
+        exposureBracket = exposureBracket.unavailableFor(reason),
     )
 
 /**
  * These capabilities while a photo mode is on, which takes JPEGs and nothing else: video,
- * snapshot, pause, burst, flash, torch, the look, the overlays, every picture format but JPEG,
- * and the exposure, focus and white balance the app would set become unavailable for
- * [UnavailableReason.Combination].
+ * snapshot, pause, burst, exposure brackets, flash, torch, the look, the overlays, every picture
+ * format but JPEG, and the exposure, focus and white balance the app would set become
+ * unavailable for [UnavailableReason.Combination].
  */
 internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     video = video.unavailableFor(UnavailableReason.Combination),
@@ -233,6 +240,7 @@ internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     focusDistance = focusDistance.unavailableFor(UnavailableReason.Combination),
     colorTemperature = colorTemperature.unavailableFor(UnavailableReason.Combination),
     exposureCompensation = exposureCompensation.unavailableFor(UnavailableReason.Combination),
+    exposureBracket = exposureBracket.unavailableFor(UnavailableReason.Combination),
     pictureFormats = pictureFormats.mapValues { (format, capability) ->
         if (format == PictureFormat.JPEG) {
             capability

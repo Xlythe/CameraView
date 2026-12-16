@@ -62,6 +62,7 @@ public final class com/xlythe/camera/compose/CameraCapabilities {
 	public final fun component21 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component22 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component23 ()Lcom/xlythe/camera/compose/Capability;
+	public final fun component24 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component3 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component4 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component5 ()Lcom/xlythe/camera/compose/Capability;
@@ -73,6 +74,7 @@ public final class com/xlythe/camera/compose/CameraCapabilities {
 	public final fun getAudio ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getBurst ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getColorTemperature ()Lcom/xlythe/camera/compose/Capability;
+	public final fun getExposureBracket ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getExposureCompensation ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getExposureLock ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getExposureTime ()Lcom/xlythe/camera/compose/Capability;
@@ -296,6 +298,8 @@ public final class com/xlythe/camera/compose/CameraSession {
 	public static synthetic fun startRecording$default (Lcom/xlythe/camera/compose/CameraSession;Lcom/xlythe/camera/compose/MediaDestination;Lcom/xlythe/camera/compose/RecordingOptions;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun takeBurst (ILkotlin/jvm/functions/Function1;Lcom/xlythe/camera/compose/PictureOptions;)Lkotlinx/coroutines/flow/Flow;
 	public static synthetic fun takeBurst$default (Lcom/xlythe/camera/compose/CameraSession;ILkotlin/jvm/functions/Function1;Lcom/xlythe/camera/compose/PictureOptions;ILjava/lang/Object;)Lkotlinx/coroutines/flow/Flow;
+	public final fun takeExposureBracket (Ljava/util/List;Lkotlin/jvm/functions/Function1;Lcom/xlythe/camera/compose/PictureOptions;)Lkotlinx/coroutines/flow/Flow;
+	public static synthetic fun takeExposureBracket$default (Lcom/xlythe/camera/compose/CameraSession;Ljava/util/List;Lkotlin/jvm/functions/Function1;Lcom/xlythe/camera/compose/PictureOptions;ILjava/lang/Object;)Lkotlinx/coroutines/flow/Flow;
 	public final fun takePicture (Lcom/xlythe/camera/compose/MediaDestination;Lcom/xlythe/camera/compose/PictureOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun takePicture$default (Lcom/xlythe/camera/compose/CameraSession;Lcom/xlythe/camera/compose/MediaDestination;Lcom/xlythe/camera/compose/PictureOptions;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 }

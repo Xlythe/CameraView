@@ -5,6 +5,7 @@ import com.xlythe.camera.compose.CameraCapture
 import com.xlythe.camera.compose.Capability
 import com.xlythe.camera.compose.CaptureException
 import com.xlythe.camera.compose.CaptureFailure
+import com.xlythe.camera.compose.ControlException
 import com.xlythe.camera.compose.CaptureLocation
 import com.xlythe.camera.compose.CaptureQuality
 import com.xlythe.camera.compose.GeoLocation
@@ -37,10 +38,14 @@ import com.xlythe.camera.compose.media.writeNew
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -100,6 +105,13 @@ internal class DesktopCameraCapture(
     override val videoType: MimeType = MimeType.MP4
 
     /**
+     * Starts an exposure bracket's steps on the camera, or null where the desktop reaches none of
+     * its controls, so brackets aren't implemented. Set once the camera's controls are known.
+     */
+    @Volatile
+    var exposureSteps: (() -> ExposureSteps)? = null
+
+    /**
      * The formats pictures are written in: JPEG and PNG, encoded from the camera's frame, where
      * the machine has their encoders. A webcam sends frames it has already processed, so there
      * are no sensor readings for a DNG, and no gain map for Ultra HDR; HEIF has no encoder here
@@ -123,6 +135,40 @@ internal class DesktopCameraCapture(
             remember(path, still.exif)
             still.orientation
         }
+
+    override fun takeExposureBracket(
+        directory: String,
+        steps: List<Float>,
+        options: PictureOptions,
+        compensation: Float,
+    ): Flow<BurstPicture> {
+        val start = exposureSteps ?: throw CaptureException(CaptureFailure.NotImplemented)
+        val request = stillRequest(options, PictureFormat.JPEG)
+        return flow {
+            val exposure = try {
+                start()
+            } catch (e: ControlException) {
+                throw CaptureException(CaptureFailure.Unsupported, e)
+            }
+            try {
+                for ((index, step) in steps.withIndex()) {
+                    exposure.step(step)
+                    // A webcam never says when its frames have the exposure; they follow it
+                    // within this long.
+                    delay(EXPOSURE_SETTLE_MILLIS)
+                    val path = File(directory, "bracket-$index.jpg").path
+                    val orientation = captureFailures {
+                        val still = stills.captureTo(path, request).still
+                        remember(path, still.exif)
+                        still.orientation
+                    }
+                    emit(BurstPicture(path, orientation))
+                }
+            } finally {
+                withContext(NonCancellable) { exposure.finish(compensation) }
+            }
+        }
+    }
 
     override fun takeBurst(
         directory: String,
@@ -323,3 +369,18 @@ internal class DesktopCameraCapture(
         }
     }
 }
+
+/**
+ * An exposure bracket's steps on a camera, from the exposure it metered as the bracket began.
+ * Each call is the camera's, on the caller's thread.
+ */
+internal interface ExposureSteps {
+    /** Sets the exposure [ev] stops from the metered one. */
+    suspend fun step(ev: Float)
+
+    /** Gives the exposure back to the camera, at the session's compensation of [compensation] EV. */
+    suspend fun finish(compensation: Float)
+}
+
+/** How long a webcam's frames are given to follow a new exposure. */
+private const val EXPOSURE_SETTLE_MILLIS = 1_000L

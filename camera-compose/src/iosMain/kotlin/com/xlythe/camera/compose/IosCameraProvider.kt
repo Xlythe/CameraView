@@ -304,6 +304,7 @@ internal class IosCameraProvider(
                         control.effectFrames, interfaceOrientation)
                     viewfinderFrames = preview
                     captures = newCapture(control) { preview.captureView() }
+                        .also { it.exposure = settings }
                     live += this
                     draw(effects)
                 }
