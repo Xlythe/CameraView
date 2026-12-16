@@ -235,6 +235,11 @@ public final class FrameStream implements Closeable {
         private final int mRotationDegrees;
         /** Whether the frame came from a user-facing lens. */
         private final boolean mMirrored;
+        /** What the camera noted of the frame as it captured it, once looked up, or null. */
+        @Nullable
+        private ICameraModule.CapturedFrame mCaptured;
+        /** Whether {@link #mCaptured} has been looked up, so a frame never waits twice. */
+        private boolean mCapturedLooked;
 
         @RequiresApi(19)
         Frame(@NonNull Image image, int rotationDegrees, boolean mirrored) {
@@ -366,6 +371,48 @@ public final class FrameStream implements Closeable {
             CameraView view = mCameraView;
             return view == null ? null
                     : view.getLensCalibration(mTimestampNanos, getWidth(), getHeight());
+        }
+
+        /**
+         * What the camera read as it captured this frame: its ISO, exposure time and focus
+         * distance, with no colour temperature. Null where the camera says nothing of each frame,
+         * as the old camera API doesn't. Waits, as {@link #getLensCalibration} does, for a camera
+         * that hands the frame over before it says how it captured it.
+         *
+         * @hide
+         */
+        @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+        @WorkerThread
+        @Nullable
+        public CameraReadings getReadingsForLibrary() {
+            ICameraModule.CapturedFrame captured = captured();
+            return captured == null || Build.VERSION.SDK_INT < 21 ? null : captured.readings();
+        }
+
+        /**
+         * This frame's place among every frame its camera captured, counting up from any start,
+         * so the gap from an earlier frame's is how many frames came between them; or -1 where
+         * it isn't known.
+         *
+         * @hide
+         */
+        @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+        @WorkerThread
+        public long getSequenceForLibrary() {
+            ICameraModule.CapturedFrame captured = captured();
+            return captured == null ? -1 : captured.sequence;
+        }
+
+        /** What the camera noted of this frame as it captured it, looked up once, or null. */
+        @WorkerThread
+        @Nullable
+        private ICameraModule.CapturedFrame captured() {
+            if (!mCapturedLooked) {
+                CameraView view = mCameraView;
+                mCaptured = view == null ? null : view.getCapturedFrame(mTimestampNanos);
+                mCapturedLooked = true;
+            }
+            return mCaptured;
         }
 
         /**

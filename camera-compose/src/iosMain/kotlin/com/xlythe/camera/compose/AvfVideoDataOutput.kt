@@ -4,6 +4,7 @@ package com.xlythe.camera.compose
 
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.cinterop.ObjCSignatureOverride
 import kotlinx.cinterop.useContents
 import platform.AVFoundation.AVCaptureConnection
 import platform.AVFoundation.AVCaptureOutput
@@ -58,7 +59,11 @@ internal class AvfVideoDataOutput(
     /** Where the frames are handed over, one at a time. */
     private val queue = dispatch_queue_create("camera.video", null)
 
-    override fun add(pixelFormat: UInt?, frames: (CMSampleBufferRef) -> Unit): Boolean {
+    override fun add(
+        pixelFormat: UInt?,
+        frames: (CMSampleBufferRef) -> Unit,
+        dropped: () -> Unit,
+    ): Boolean {
         remove()
         val output = AVCaptureVideoDataOutput()
         output.alwaysDiscardsLateVideoFrames = true
@@ -66,7 +71,7 @@ internal class AvfVideoDataOutput(
             output.videoSettings = mapOf<Any?, Any?>(
                 pixelFormatKey to NSNumber(unsignedInt = pixelFormat))
         }
-        val delegate = FrameDelegate(frames)
+        val delegate = FrameDelegate(frames, dropped)
         output.setSampleBufferDelegate(delegate, queue)
         session.beginConfiguration()
         try {
@@ -111,17 +116,29 @@ internal class AvfVideoDataOutput(
         sensorOrientation = null
     }
 
-    /** Hands each frame to [frames]. */
+    /** Hands each frame to [frames], and tells [dropped] of each the output drops. */
     private class FrameDelegate(
         /** Takes the frames. */
         private val frames: (CMSampleBufferRef) -> Unit,
+        /** Hears of each frame the output drops. */
+        private val dropped: () -> Unit,
     ) : NSObject(), AVCaptureVideoDataOutputSampleBufferDelegateProtocol {
+        @ObjCSignatureOverride
         override fun captureOutput(
             output: AVCaptureOutput,
             didOutputSampleBuffer: CMSampleBufferRef?,
             fromConnection: AVCaptureConnection,
         ) {
             didOutputSampleBuffer?.let(frames)
+        }
+
+        @ObjCSignatureOverride
+        override fun captureOutput(
+            output: AVCaptureOutput,
+            didDropSampleBuffer: CMSampleBufferRef?,
+            fromConnection: AVCaptureConnection,
+        ) {
+            dropped()
         }
     }
 

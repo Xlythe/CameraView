@@ -113,10 +113,27 @@ public final class FrameCalibration {
         /** The frame's own lens position from the gyroscope, or null. */
         @Nullable final float[] poseTranslation;
 
+        /**
+         * The frame's ISO: the sensor's sensitivity times any boost after it, as a JPEG's Exif
+         * gives it, or 0 where the camera does not say.
+         */
+        final int iso;
+
+        /** Where the lens was focused, in diopters, or NaN where the camera does not say. */
+        final float focusDiopters;
+
         Frame(long timestampNs, @NonNull Rect cropRegion, float zoomRatio, boolean corrected,
                 long exposureNs, long skewNs, @Nullable float[] intrinsics,
                 @Nullable float[] distortion, @Nullable float[] poseRotation,
                 @Nullable float[] poseTranslation) {
+            this(timestampNs, cropRegion, zoomRatio, corrected, exposureNs, skewNs, intrinsics,
+                    distortion, poseRotation, poseTranslation, 0, Float.NaN);
+        }
+
+        Frame(long timestampNs, @NonNull Rect cropRegion, float zoomRatio, boolean corrected,
+                long exposureNs, long skewNs, @Nullable float[] intrinsics,
+                @Nullable float[] distortion, @Nullable float[] poseRotation,
+                @Nullable float[] poseTranslation, int iso, float focusDiopters) {
             this.timestampNs = timestampNs;
             this.cropRegion = cropRegion;
             this.zoomRatio = zoomRatio;
@@ -127,6 +144,8 @@ public final class FrameCalibration {
             this.distortion = distortion;
             this.poseRotation = poseRotation;
             this.poseTranslation = poseTranslation;
+            this.iso = iso;
+            this.focusDiopters = focusDiopters;
         }
     }
 
@@ -260,8 +279,26 @@ public final class FrameCalibration {
         }
         Long exposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
         Long skew = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);
+        Float focus = result.get(CaptureResult.LENS_FOCUS_DISTANCE);
         return new Frame(timestamp, crop, zoom, corrected, exposure == null ? 0 : exposure,
-                skew == null ? 0 : skew, intrinsics, distortion, rotation, translation);
+                skew == null ? 0 : skew, intrinsics, distortion, rotation, translation,
+                iso(result), focus == null || focus < 0 ? Float.NaN : focus);
+    }
+
+    /**
+     * A frame's ISO, or 0 where the camera does not say: the sensor's sensitivity, times the
+     * boost applied after the raw image from Android 7, as Camera2 defines the output's ISO and
+     * a JPEG's Exif records it.
+     */
+    @AnyThread
+    static int iso(@NonNull CaptureResult result) {
+        Integer sensitivity = result.get(CaptureResult.SENSOR_SENSITIVITY);
+        if (sensitivity == null || sensitivity <= 0) {
+            return 0;
+        }
+        Integer boost = Build.VERSION.SDK_INT >= 24
+                ? result.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST) : null;
+        return boost == null || boost <= 0 ? sensitivity : sensitivity * boost / 100;
     }
 
     /**

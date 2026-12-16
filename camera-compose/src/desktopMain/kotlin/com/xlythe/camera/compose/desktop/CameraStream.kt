@@ -15,6 +15,7 @@ import com.xlythe.camera.compose.media.MediaSample
 import com.xlythe.camera.compose.media.PipelineEnd
 import com.xlythe.camera.compose.media.devices
 import com.xlythe.camera.compose.media.graded
+import com.xlythe.camera.compose.media.offsetOf
 import com.xlythe.camera.compose.media.useSystemClock
 import com.xlythe.camera.compose.overlayPlacement
 import java.util.concurrent.ConcurrentHashMap
@@ -210,6 +211,12 @@ internal class GstStreamFactory(
         /** The caps string last read and the size it gave, so each frame isn't parsed again. */
         private var lastCaps: Pair<String, Pair<Int, Int>>? = null
 
+        /** The last frame's place among the camera's frames, counting from 0. Pump only. */
+        private var frameNumber = -1L
+
+        /** The last frame's buffer offset, or none. Pump only. */
+        private var lastOffset = GstConstants.BUFFER_OFFSET_NONE
+
         fun start(timeoutMillis: Long, cancelled: () -> Boolean): StreamStart {
             pump.start()
             watcher.start()
@@ -285,13 +292,29 @@ internal class GstStreamFactory(
                     preview.frames.offer(frame)
                     // Captures take their own reference first, as analysis may close the sample.
                     preview.captures?.deliver(pipeline, shown)
-                    handed = preview.analysis.offer(sample.forAnalysis(), width, height, stride)
+                    val sequence = numbered(runtime.offsetOf(sample))
+                    handed = preview.analysis.offer(
+                        sample.forAnalysis(), width, height, stride, sequence)
                     if (size.compareAndSet(null, width to height)) firstFrame.countDown()
                 } finally {
                     graded?.close()
                     if (!handed) sample.close()
                 }
             }
+        }
+
+        /**
+         * The place among the camera's frames of the one whose buffer offset is [offset]: the
+         * next after the last, or further on where the source numbers its frames, as V4L2 and
+         * the test source do, and its numbers say frames were lost before the pump, as the
+         * leaky queue and the sink lose them while it's busy. Pump only.
+         */
+        private fun numbered(offset: Long): Long {
+            val last = lastOffset
+            lastOffset = offset
+            val step = offset - last
+            frameNumber += if (offset >= 0 && last >= 0 && step in 1..MAX_OFFSET_STEP) step else 1
+            return frameNumber
         }
 
         /**
@@ -377,6 +400,13 @@ internal class GstStreamFactory(
 
         /** The appsink frames come out of. */
         private const val FRAMES = "frames"
+
+        /**
+         * The most frames a source's numbers may skip between two frames and still be taken as
+         * its frame count: ten seconds at 30 a second, more than any stall the stream survives.
+         * A source that numbers its buffers some other way skips more, and is counted by the pump.
+         */
+        private const val MAX_OFFSET_STEP = 300L
 
         /** How long a frame pull or bus read waits before checking whether to stop. */
         private const val PULL_TIMEOUT_NANOS = 100_000_000L

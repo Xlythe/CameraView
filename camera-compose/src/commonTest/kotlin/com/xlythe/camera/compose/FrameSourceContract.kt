@@ -49,6 +49,13 @@ internal abstract class FrameSourceContract : PlatformTest() {
         /** How many frames it has streamed so far, as a preview would have them. */
         val streamed: Int
 
+        /**
+         * Whether its frames say how many the analyzer missed, as a real camera's do where the
+         * platform numbers them; a test's stand-in that hands frames straight over doesn't.
+         */
+        val countsDroppedFrames: Boolean
+            get() = false
+
         /** Now, on the clock the frames are stamped on. */
         fun nowNanos(): Long
     }
@@ -66,6 +73,7 @@ internal abstract class FrameSourceContract : PlatformTest() {
         val timestampNanos: Long,
         val strides: List<Pair<Int, Int>>,
         val colour: Triple<Int, Int, Int>,
+        val droppedFrames: Int,
     )
 
     @Test
@@ -129,6 +137,12 @@ internal abstract class FrameSourceContract : PlatformTest() {
         val expected = camera.framesPerSecond * stall.inWholeMilliseconds / 1000
         assertTrue(streamedDuring.load() >= expected / 2,
             "the camera streamed ${streamedDuring.load()} of about $expected frames meanwhile")
+        assertEquals(0, seen[0].droppedFrames, "the first frame counts from itself")
+        if (camera.countsDroppedFrames) {
+            // The frames streamed during the stall, give or take one at either end.
+            assertTrue(next.droppedFrames in streamedDuring.load() - 2..streamedDuring.load() + 2,
+                "${next.droppedFrames} dropped while ${streamedDuring.load()} streamed")
+        }
     }
 
     @Test
@@ -207,7 +221,8 @@ internal abstract class FrameSourceContract : PlatformTest() {
         }
         return Seen(
             frame.width, frame.height, frame.format, frame.rotationDegrees, frame.mirrored,
-            frame.timestampNanos, planes.map { it.rowStride to it.pixelStride }, colour)
+            frame.timestampNanos, planes.map { it.rowStride to it.pixelStride }, colour,
+            frame.droppedFrames)
     }
 
     /** Asserts [actual] is [expected], give or take what YUV and video ranges lose. */

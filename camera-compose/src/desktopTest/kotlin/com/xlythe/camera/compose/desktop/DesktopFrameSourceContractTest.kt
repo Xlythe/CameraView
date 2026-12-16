@@ -55,6 +55,9 @@ internal class PatternCamera(
     override val streamed: Int
         get() = preview.frames.stats.received.get().toInt()
 
+    override val countsDroppedFrames: Boolean
+        get() = true
+
     override fun nowNanos(): Long = System.nanoTime()
 
     override fun close() = stream.close()
