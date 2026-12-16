@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.annotation.MainThread
 import androidx.core.content.ContextCompat
+import com.xlythe.view.camera.Bracket
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
@@ -182,6 +183,51 @@ internal class CameraViewCapture(
                 }
                 BurstPicture(png.path, MediaOrientation.NORMAL)
             }
+
+    override fun takeExposureBracket(
+        directory: String,
+        steps: List<Float>,
+        options: PictureOptions,
+        compensation: Float,
+    ): Flow<BurstPicture> =
+        // camera-view puts back the settings a bracket steps once it ends.
+        callbackFlow {
+            awaitFinishing()
+            requireOpen()
+            if (options.flash == FlashMode.ON) throw CaptureException(CaptureFailure.Unsupported)
+            view.flash = CameraView.Flash.OFF
+            setQuality(options.quality)
+            tagWith(options.location)
+            view.pictureFormat = PictureFormat.JPEG.toCameraView()
+            // How many pictures have landed. On the main thread.
+            var landed = 0
+            val bracket = Bracket.exposure(*steps.toFloatArray())
+            view.takeBracket(File(directory), bracket, object : Bracket.Callback {
+                override fun onBracketImageCaptured(file: File, step: Float) {
+                    landed++
+                    // Landed after the collector stopped: nothing will move it anywhere.
+                    if (trySend(file).isFailure) file.delete()
+                }
+
+                override fun onBracketFinished(count: Int) {
+                    if (landed == 0 && count == 0) {
+                        // camera-view refuses a bracket it can't start by finishing it at once.
+                        val failure = if (isCurrent() && view.isOpen) {
+                            CaptureFailure.SystemError(0)
+                        } else {
+                            CaptureFailure.CameraClosed
+                        }
+                        close(CaptureException(failure))
+                    } else {
+                        close()
+                    }
+                }
+            })
+            // camera-view can't stop a bracket part way; the rest land and are deleted.
+            awaitClose()
+        }
+            .flowOn(Dispatchers.Main.immediate)
+            .map { file -> BurstPicture(file.path, orientationOf(null, file)) }
 
     override suspend fun startRecording(path: String, options: RecordingOptions): PlatformRecording {
         val recording = withContext(Dispatchers.Main.immediate) {

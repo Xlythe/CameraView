@@ -234,16 +234,19 @@ internal fun CameraCapabilities.withV4l2Controls(controls: V4l2Controls): Camera
     val zoom = controls.query(V4L2_CID_ZOOM_ABSOLUTE)
         ?.takeIf { it.minimum > 0 && it.maximum > it.minimum }
     val bias = controls.query(V4L2_CID_AUTO_EXPOSURE_BIAS)?.takeIf { it.maximum > it.minimum }
+    val compensation = bias?.let {
+        Capability.Supported(
+            SupportedRange(it.minimum / MILLI_EV..it.maximum / MILLI_EV, it.step / MILLI_EV))
+    } ?: Capability.Unsupported
     return copy(
         zoomRatio = zoom?.let {
             Capability.Supported(
                 SupportedRange(
                     1f..it.maximum.toFloat() / it.minimum, it.step.toFloat() / it.minimum))
         } ?: Capability.Unsupported,
-        exposureCompensation = bias?.let {
-            Capability.Supported(
-                SupportedRange(it.minimum / MILLI_EV..it.maximum / MILLI_EV, it.step / MILLI_EV))
-        } ?: Capability.Unsupported,
+        exposureCompensation = compensation,
+        // Stepped through the bias, by the pictures the desktop takes.
+        exposureBracket = if (photo is Capability.Supported) compensation else Capability.NotImplemented,
         focusPoint = Capability.Unsupported,
         meteringPoint = Capability.Unsupported,
         focusLock = supportedIf(

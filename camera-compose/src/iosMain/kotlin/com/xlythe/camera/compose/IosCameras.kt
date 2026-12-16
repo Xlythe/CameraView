@@ -187,8 +187,8 @@ internal fun capabilitiesOf(
 }
 
 /**
- * [capabilities] with what [capture] takes: pictures, bursts and a picture beside a recording
- * where it has a photo pipeline, the flash where the camera has one, and recordings, paused as
+ * [capabilities] with what [capture] takes: pictures, bursts, exposure brackets and a picture
+ * beside a recording where it has a photo pipeline, the flash where the camera has one, and recordings, paused as
  * the recorder pauses them, with sound where there's a microphone. Its permission is the
  * session's to weigh.
  */
@@ -205,6 +205,12 @@ internal fun withCapture(
         snapshot = pictures,
         pause = Capability.Supported(Unit),
         burst = pictures,
+        // Stepped through the exposure bias, so over its range.
+        exposureBracket = when {
+            !capture.takesPictures -> Capability.Unsupported
+            capture.exposure == null -> Capability.NotImplemented
+            else -> capabilities.exposureCompensation
+        },
         flash = supportedIf(capture.canFlash),
         pictureFormats = mapOf(
             PictureFormat.JPEG to pictures,

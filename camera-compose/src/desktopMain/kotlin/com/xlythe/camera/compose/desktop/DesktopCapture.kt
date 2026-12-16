@@ -37,10 +37,14 @@ import com.xlythe.camera.compose.media.writeNew
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -100,6 +104,14 @@ internal class DesktopCameraCapture(
     override val videoType: MimeType = MimeType.MP4
 
     /**
+     * Sets the camera's exposure bias, in EV, which an exposure bracket steps, or null where the
+     * camera has no controls to set it with, so brackets aren't implemented. Set once the
+     * camera's controls are known.
+     */
+    @Volatile
+    var exposureBias: (suspend (Float) -> Unit)? = null
+
+    /**
      * The formats pictures are written in: JPEG and PNG, encoded from the camera's frame, where
      * the machine has their encoders. A webcam sends frames it has already processed, so there
      * are no sensor readings for a DNG, and no gain map for Ultra HDR; HEIF has no encoder here
@@ -123,6 +135,35 @@ internal class DesktopCameraCapture(
             remember(path, still.exif)
             still.orientation
         }
+
+    override fun takeExposureBracket(
+        directory: String,
+        steps: List<Float>,
+        options: PictureOptions,
+        compensation: Float,
+    ): Flow<BurstPicture> {
+        val bias = exposureBias ?: throw CaptureException(CaptureFailure.NotImplemented)
+        val request = stillRequest(options, PictureFormat.JPEG)
+        return flow {
+            try {
+                for ((index, step) in steps.withIndex()) {
+                    bias(step)
+                    // A webcam never says when its frames have the bias; its metering follows it
+                    // within this long.
+                    delay(BIAS_SETTLE_MILLIS)
+                    val path = File(directory, "bracket-$index.jpg").path
+                    val orientation = captureFailures {
+                        val still = stills.captureTo(path, request).still
+                        remember(path, still.exif)
+                        still.orientation
+                    }
+                    emit(BurstPicture(path, orientation))
+                }
+            } finally {
+                withContext(NonCancellable) { bias(compensation) }
+            }
+        }
+    }
 
     override fun takeBurst(
         directory: String,
@@ -323,3 +364,6 @@ internal class DesktopCameraCapture(
         }
     }
 }
+
+/** How long a webcam's metering is given to follow a new exposure bias. */
+private const val BIAS_SETTLE_MILLIS = 1_000L

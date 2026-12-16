@@ -227,6 +227,7 @@ internal class DesktopCameraProvider(
                 val controls = open.sources.firstNotNullOfOrNull(v4l2Controls)
                 open.v4l2 = controls
                 open.cameraControl = controls?.let { V4l2CameraControl(it).apply { reset() } }
+                open.capturing?.exposureBias = open.cameraControl?.let { it::setExposureCompensation }
                 open.reported = true
                 val capabilities = capabilities(open.capturing)
                 open.callback.onOpened(

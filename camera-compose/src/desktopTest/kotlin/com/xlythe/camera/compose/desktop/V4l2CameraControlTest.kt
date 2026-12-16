@@ -45,9 +45,13 @@ class V4l2CameraControlTest {
     fun anExposureBiasIsInThousandthsOfAnEv() = runTest {
         val camera = FakeV4l2(BIAS to V4l2Control(-2000, 2000, 333))
 
+        val bias = Capability.Supported(SupportedRange(-2f..2f, 0.333f))
+        assertEquals(bias, NONE.withV4l2Controls(camera).exposureCompensation)
+        // A bracket steps the bias, where the desktop takes pictures.
+        assertEquals(Capability.NotImplemented, NONE.withV4l2Controls(camera).exposureBracket)
         assertEquals(
-            Capability.Supported(SupportedRange(-2f..2f, 0.333f)),
-            NONE.withV4l2Controls(camera).exposureCompensation)
+            bias,
+            NONE.copy(photo = Capability.Supported(Unit)).withV4l2Controls(camera).exposureBracket)
         V4l2CameraControl(camera).setExposureCompensation(0.666f)
         assertEquals(-2000 + 8 * 333, camera.values[BIAS])
     }
