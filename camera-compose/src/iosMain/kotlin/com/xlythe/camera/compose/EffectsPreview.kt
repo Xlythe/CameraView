@@ -122,7 +122,12 @@ internal class EffectsPreview(
     /** The frame shown last, retained for the caller to release, or null before the first. */
     fun shownFrame(): CVPixelBufferRef? = locked { lastShown?.also { CVPixelBufferRetain(it) } }
 
-    override fun onFrame(pixels: CVPixelBufferRef, timestampNanos: Long, turnedTo: CaptureOrientation?) {
+    override fun onFrame(
+        pixels: CVPixelBufferRef,
+        timestampNanos: Long,
+        turnedTo: CaptureOrientation?,
+        details: FrameDetails,
+    ) {
         val (effects, pool) = locked { effects to pool }
         if (effects == null || pool == null) return
         val (turn, mirror) = if (turnedTo == null) {

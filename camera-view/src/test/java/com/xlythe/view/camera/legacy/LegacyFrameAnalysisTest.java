@@ -19,6 +19,7 @@ import android.os.SystemClock;
 import android.util.Size;
 import android.view.Surface;
 
+import com.xlythe.view.camera.CameraReadings;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.FrameStream;
 import com.xlythe.view.camera.shadow.ShadowAvailableTextureView;
@@ -36,6 +37,7 @@ import org.robolectric.shadows.ShadowCamera;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
@@ -92,6 +94,10 @@ public class LegacyFrameAnalysisTest {
         final boolean hasImage;
         /** What asking for the frame's image threw, or null. */
         final RuntimeException imageError;
+        /** The frame's place among the camera's frames, as camera-compose reads it. */
+        final long sequence;
+        /** What the camera read as it captured the frame, as camera-compose reads it. */
+        final CameraReadings readings;
 
         Seen(FrameStream.Frame frame) {
             FrameStream.Plane[] planes = frame.getPlanes();
@@ -111,6 +117,8 @@ public class LegacyFrameAnalysisTest {
                 error = thrown;
             }
             imageError = error;
+            sequence = frame.getSequenceForLibrary();
+            readings = frame.getReadingsForLibrary();
         }
     }
 
@@ -162,6 +170,11 @@ public class LegacyFrameAnalysisTest {
         assertTrue("stamped as it came", frame.timestampNanos >= before);
         assertTrue("written into an image", frame.hasImage);
         assertNull(frame.imageError);
+        assertNull("the old API says nothing of a frame's exposure", frame.readings);
+        assertTrue("counted as it came", frame.sequence >= 0);
+        // The callback stamps a frame as it comes, which Robolectric's clock does only as it moves.
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(33));
+        assertTrue("each frame after the last", nextFrame(size).sequence > frame.sequence);
     }
 
     /**

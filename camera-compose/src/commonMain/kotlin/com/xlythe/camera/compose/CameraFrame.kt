@@ -40,7 +40,40 @@ public class CameraFrame internal constructor(
      * so they're a mirror image of the scene.
      */
     internal val sensorMirrored: Boolean = false,
+    /** What the platform said of how the camera captured the frame, beside its pixels. */
+    internal val details: FrameDetails = FrameDetails.NONE,
 ) {
+    /**
+     * How long the sensor exposed the frame, in nanoseconds, or null where the platform doesn't
+     * say: desktop cameras and Android's old camera API report none.
+     */
+    public val exposureTimeNanos: Long?
+        get() = details.exposureTimeNanos
+
+    /**
+     * The frame's ISO speed, the sensor's sensitivity as a picture's Exif records it, or null
+     * where the platform doesn't say: desktop cameras and Android's old camera API report none.
+     */
+    public val iso: Int?
+        get() = details.iso
+
+    /**
+     * Where the lens was focused for the frame, in diopters (one over the distance in metres, so
+     * 0 is infinity), or null where the platform doesn't say: only Android's newer camera API
+     * reports it, as iOS gives its lens position in no unit and desktop cameras give none.
+     */
+    public val focusDistanceDiopters: Float?
+        get() = details.focusDistanceDiopters
+
+    /**
+     * How many frames the camera captured between the analyzer's previous frame and this one
+     * that the analyzer never got, as it was still busy: 0 while it keeps up, and for the first
+     * frame from each camera. Where a platform can't count the camera's own drops, it counts the
+     * frames the library dropped.
+     */
+    public var droppedFrames: Int = 0
+        internal set
+
     /** The planes, until the analyzer call returns. */
     private val heldPlanes: List<FramePlane> = planes
 
@@ -66,7 +99,31 @@ public class CameraFrame internal constructor(
 
     override fun toString(): String =
         "CameraFrame(${width}x$height $format, turn $rotationDegrees, " +
-            "mirrored $mirrored, at $timestampNanos)"
+            "mirrored $mirrored, at $timestampNanos, exposed $exposureTimeNanos ns at ISO $iso, " +
+            "focused at $focusDistanceDiopters D, $droppedFrames dropped)"
+}
+
+/**
+ * What a platform says of how the camera captured a frame, each value null where it doesn't say,
+ * and the frame's place among every frame the camera captured.
+ */
+internal class FrameDetails(
+    /** How long the sensor exposed the frame, in nanoseconds, or null. */
+    val exposureTimeNanos: Long? = null,
+    /** The frame's ISO speed, or null. */
+    val iso: Int? = null,
+    /** Where the lens was focused, in diopters, or null. */
+    val focusDistanceDiopters: Float? = null,
+    /**
+     * The frame's place among every frame the camera captured, counting up from any start, so
+     * the gap from an earlier frame's is how many came between them; or -1 where it's not known.
+     */
+    val sequence: Long = -1,
+) {
+    internal companion object {
+        /** What a platform that says nothing of its frames gives. */
+        val NONE = FrameDetails()
+    }
 }
 
 /** How a frame's pixels are laid out. */

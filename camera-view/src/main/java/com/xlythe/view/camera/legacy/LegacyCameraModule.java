@@ -4234,10 +4234,13 @@ public class LegacyCameraModule extends ICameraModule {
                 if (stream != null && data != null) {
                     stream.onPreviewFrame(data, source);
                 }
-                if (size != null && whole) {
+                if (size != null && whole && !feeds.isEmpty()) {
+                    // One time for every stream, which is also how analysis counts the frames.
+                    long timestampNanos = LegacyFrameFeed.bootNanos();
+                    onFrameCaptured(timestampNanos);
                     for (LegacyFrameFeed feed : feeds) {
                         feed.onPreviewFrame(data, size.width, size.height, rotation, frontFacing,
-                                frame.hold());
+                                timestampNanos, frame.hold());
                     }
                 }
             } finally {

@@ -144,7 +144,7 @@ internal class SimulatedCamera(
                     dispatch_async(delivery) {
                         val began = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID.convert())
                         try {
-                            target.onFrame(pixels, timestamp, null)
+                            target.onFrame(pixels, timestamp, null, FrameDetails.NONE)
                         } finally {
                             handingNanos.addAndFetch(
                                 (clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID.convert()) - began).toLong())

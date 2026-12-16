@@ -104,6 +104,10 @@ internal fun interface FrameSink {
  * is running to return, so nothing reaches the analyzer after [close]. A frame is only valid
  * during its call, so it's invalidated as the call returns. A failure of the analyzer is told to
  * [failure], and lets nothing more through.
+ *
+ * Each frame let through says how many the analyzer missed since the last: from the frames'
+ * places among all the camera captured where the platform numbers them, and otherwise from the
+ * frames the gate itself turned away.
  */
 @OptIn(ExperimentalAtomicApi::class)
 internal class FrameGate(
@@ -121,6 +125,12 @@ internal class FrameGate(
     /** How many frames reached the analyzer. */
     private val analyzed = AtomicInt(0)
 
+    /** How many frames the gate turned away since the last it let through. */
+    private val refused = AtomicInt(0)
+
+    /** The last let-through frame's place among the camera's, or -1. Read and written while BUSY. */
+    private var lastSequence = -1L
+
     /** How many frames reached the analyzer, for tests and measurements. */
     val analyzedFrames: Int
         get() = analyzed.load()
@@ -128,9 +138,13 @@ internal class FrameGate(
     override fun onFrame(frame: CameraFrame) {
         // A frame that comes while another is analyzed, as a platform's second thread may hand
         // one, is dropped: the camera's next frame is newer.
-        if (!state.compareAndSet(IDLE, BUSY)) return
+        if (!state.compareAndSet(IDLE, BUSY)) {
+            refused.addAndFetch(1)
+            return
+        }
         try {
             analyzed.addAndFetch(1)
+            frame.droppedFrames = dropped(frame.details.sequence, refused.exchange(0))
             analyzer(frame)
         } catch (e: Throwable) {
             failure.complete(e)
@@ -142,6 +156,19 @@ internal class FrameGate(
                 drained.complete(Unit)
             }
         }
+    }
+
+    /**
+     * How many frames came between the last let through and this one, at [sequence]: the gap
+     * between their places where both are known and in order (a camera that switched counts
+     * again from its own start), or else the [refused] frames the gate turned away.
+     */
+    private fun dropped(sequence: Long, refused: Int): Int {
+        val last = lastSequence
+        lastSequence = sequence
+        if (sequence < 0) return refused
+        if (last < 0 || sequence <= last) return 0
+        return (sequence - last - 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 
     /** Lets nothing more through, and returns once no call is running. */

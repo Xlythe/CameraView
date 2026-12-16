@@ -3,14 +3,24 @@
 package com.xlythe.camera.compose
 
 import kotlinx.cinterop.ExperimentalForeignApi
+import platform.CoreFoundation.CFRetain
+import platform.CoreFoundation.CFStringRef
+import platform.CoreMedia.CMGetAttachment
 import platform.CoreMedia.CMSampleBufferGetImageBuffer
 import platform.CoreMedia.CMSampleBufferGetPresentationTimeStamp
 import platform.CoreMedia.CMSampleBufferRef
 import platform.CoreVideo.CVPixelBufferRelease
 import platform.CoreVideo.CVPixelBufferRetain
+import platform.Foundation.CFBridgingRelease
 import platform.Foundation.NSLock
+import platform.Foundation.NSNumber
+import platform.ImageIO.kCGImagePropertyExifDictionary
+import platform.ImageIO.kCGImagePropertyExifExposureTime
+import platform.ImageIO.kCGImagePropertyExifISOSpeedRatings
 import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.math.roundToLong
 
 /**
  * A capture session's video data output, in plain calls: [AvfVideoDataOutput] is AVFoundation's
@@ -20,10 +30,11 @@ internal interface VideoDataOutput {
     /**
      * Adds the output to the session, its frames in Core Video's [pixelFormat] or, where that's
      * null, in the camera's own, and hands each to [frames] on a queue of the output's own. The
-     * frames come as the sensor reads them, unturned and unmirrored. Says whether the session
-     * took the output.
+     * frames come as the sensor reads them, unturned and unmirrored. Tells [dropped] of each
+     * frame the output drops as late, from the same queue. Says whether the session took the
+     * output.
      */
-    fun add(pixelFormat: UInt?, frames: (CMSampleBufferRef) -> Unit): Boolean
+    fun add(pixelFormat: UInt?, frames: (CMSampleBufferRef) -> Unit, dropped: () -> Unit): Boolean
 
     /**
      * Turns and mirrors the frames from now on as [orientation] says, or hands them over as the
@@ -98,6 +109,12 @@ internal class SharedVideoOutput(
     /** Whether the analyzer has a frame now, so the next is dropped. */
     private val analyzing = AtomicBoolean(false)
 
+    /**
+     * How many frames the camera has captured since the output joined the session, the ones it
+     * dropped as late included, which numbers the next.
+     */
+    private val captured = AtomicLong(0)
+
     /** Whether the look has a frame now, so the next is dropped. */
     private val grading = AtomicBoolean(false)
 
@@ -165,7 +182,7 @@ internal class SharedVideoOutput(
     /** Adds the output to the session, in [pixelFormat], unless it's there already. */
     private fun join(pixelFormat: UInt?): Boolean {
         if (added) return true
-        added = output.add(pixelFormat, ::onFrame)
+        added = output.add(pixelFormat, ::onFrame) { captured.addAndFetch(1) }
         return added
     }
 
@@ -179,6 +196,7 @@ internal class SharedVideoOutput(
 
     /** Hands [sample] to the recording, and to the analyzer and the look unless they're busy. */
     private fun onFrame(sample: CMSampleBufferRef) {
+        val sequence = captured.fetchAndAdd(1)
         var take: ((MediaBuffer) -> Unit)? = null
         var analyzer: FrameListener? = null
         var grader: FrameListener? = null
@@ -190,14 +208,19 @@ internal class SharedVideoOutput(
             turned = turnedTo
         }
         take?.let { SampleBuffer.retain(sample).use(it) }
-        analyzer?.let { hand(sample, it, turned, analyzing, analysisQueue) { analysis } }
-        grader?.let { hand(sample, it, turned, grading, effectsQueue) { look } }
+        analyzer?.let {
+            hand(sample, it, turned, analyzing, analysisQueue, sequence, details = true) {
+                analysis
+            }
+        }
+        grader?.let { hand(sample, it, turned, grading, effectsQueue, sequence) { look } }
     }
 
     /**
      * Hands [sample]'s pixels to [listener] on [queue], unless [busy] says it still has the last,
      * and only while [current] still names it: not to one that has stopped since, whose stop has
-     * returned.
+     * returned. The frame is the camera's [sequence]th, and with [details], says what the
+     * sample's Exif says of its exposure.
      */
     private fun hand(
         sample: CMSampleBufferRef,
@@ -205,6 +228,8 @@ internal class SharedVideoOutput(
         turned: CaptureOrientation?,
         busy: AtomicBoolean,
         queue: SerialQueue,
+        sequence: Long,
+        details: Boolean = false,
         current: () -> FrameListener?,
     ) {
         if (!busy.compareAndSet(false, true)) return
@@ -214,10 +239,14 @@ internal class SharedVideoOutput(
             return
         }
         val timestamp = nanosOf(CMSampleBufferGetPresentationTimeStamp(sample))
+        val noted =
+            if (details) frameDetailsOf(sample, sequence) else FrameDetails(sequence = sequence)
         CVPixelBufferRetain(pixels)
         queue.async {
             try {
-                if (locked(current) === listener) listener.onFrame(pixels, timestamp, turned)
+                if (locked(current) === listener) {
+                    listener.onFrame(pixels, timestamp, turned, noted)
+                }
             } finally {
                 CVPixelBufferRelease(pixels)
                 busy.store(false)
@@ -243,3 +272,24 @@ internal class SharedVideoOutput(
         }
     }
 }
+
+/**
+ * What [sample]'s Exif attachment says of how it was exposed, as AVFoundation attaches one to
+ * each camera frame, for the camera's [sequence]th frame. iOS gives its lens position in no unit,
+ * so no focus distance.
+ */
+internal fun frameDetailsOf(sample: CMSampleBufferRef, sequence: Long): FrameDetails {
+    val attached = CMGetAttachment(sample, kCGImagePropertyExifDictionary, null)
+    val exif = attached?.let { CFBridgingRelease(CFRetain(it)) } as? Map<*, *>
+    val seconds = (exif?.get(keyOf(kCGImagePropertyExifExposureTime)) as? NSNumber)?.doubleValue
+    val iso = (exif?.get(keyOf(kCGImagePropertyExifISOSpeedRatings)) as? List<*>)
+        ?.firstOrNull() as? NSNumber
+    return FrameDetails(
+        exposureTimeNanos = seconds?.takeIf { it > 0 }?.let { (it * 1e9).roundToLong() },
+        iso = iso?.intValue?.takeIf { it > 0 },
+        sequence = sequence,
+    )
+}
+
+/** An Image I/O property key as the bridged dictionary's keys are: a Foundation string. */
+private fun keyOf(key: CFStringRef?): Any? = key?.let { CFBridgingRelease(CFRetain(it)) }

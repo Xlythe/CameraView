@@ -49,9 +49,14 @@ internal fun interface FrameListener {
     /**
      * Takes [pixels], taken at [timestampNanos] on the host clock, valid until this returns: as
      * the sensor reads them, or where a recording has turned and mirrored them as its preview
-     * shows them, as [turnedTo] says.
+     * shows them, as [turnedTo] says; captured as [details] says.
      */
-    fun onFrame(pixels: CVPixelBufferRef, timestampNanos: Long, turnedTo: CaptureOrientation?)
+    fun onFrame(
+        pixels: CVPixelBufferRef,
+        timestampNanos: Long,
+        turnedTo: CaptureOrientation?,
+        details: FrameDetails,
+    )
 }
 
 /**
@@ -134,6 +139,7 @@ internal class IosFrames(
             pixels: CVPixelBufferRef,
             timestampNanos: Long,
             turnedTo: CaptureOrientation?,
+            details: FrameDetails,
         ) {
             if (stopped.load()) return
             val (turn, mirror) = if (turnedTo == null) {
@@ -148,7 +154,7 @@ internal class IosFrames(
                 pixels, turn, mirror, timestampNanos, reshaper, { index, size ->
                     if (copies[index].size < size) copies[index] = ByteArray(size)
                     copies[index]
-                }, sensorTurn, sensorMirrored) { sink.onFrame(it) }
+                }, sensorTurn, sensorMirrored, details) { sink.onFrame(it) }
         }
     }
 }
@@ -207,7 +213,7 @@ internal const val INTERFACE_LANDSCAPE_HOME_LEFT = 4L
  * [timestampNanos]: its own planes, locked for reading while [block] runs, where it's as
  * [reshaper] asks, or else converted through arrays [copyArray] lends, by plane and size.
  * [sensorTurn] and [sensorMirrored] say how the pixels were made from the sensor's, where a
- * recording turned them first.
+ * recording turned them first, and [details] how the camera captured them.
  */
 internal fun withCameraFrame(
     pixels: CVPixelBufferRef,
@@ -218,6 +224,7 @@ internal fun withCameraFrame(
     copyArray: (index: Int, size: Int) -> ByteArray,
     sensorTurn: Int = 0,
     sensorMirrored: Boolean = false,
+    details: FrameDetails = FrameDetails.NONE,
     block: (CameraFrame) -> Unit,
 ) {
     CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly)
@@ -229,11 +236,11 @@ internal fun withCameraFrame(
             CameraFrame(
                 width, height, format,
                 planes.map { FramePlane(it.rowStride, it.pixelStride, it) },
-                rotationDegrees, mirrored, timestampNanos, sensorTurn, sensorMirrored)
+                rotationDegrees, mirrored, timestampNanos, sensorTurn, sensorMirrored, details)
         } else {
             reshaper.reshape(
                 format, planes.map { it.copied(copyArray) }, width, height, rotationDegrees,
-                mirrored, timestampNanos, sensorTurn, sensorMirrored)
+                mirrored, timestampNanos, sensorTurn, sensorMirrored, details)
         }
         block(frame)
     } finally {

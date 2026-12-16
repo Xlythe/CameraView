@@ -33,6 +33,9 @@ internal class FakeVideoDataOutput : VideoDataOutput {
     /** Takes its frames while it's in the session. */
     private var frames: ((CMSampleBufferRef) -> Unit)? = null
 
+    /** Hears of the frames it drops while it's in the session. */
+    private var dropped: (() -> Unit)? = null
+
     /** Whether the session refuses it, as it refuses an output it has no room for. */
     var refuses = false
 
@@ -59,13 +62,18 @@ internal class FakeVideoDataOutput : VideoDataOutput {
     val isAdded: Boolean
         get() = locked { frames != null }
 
-    override fun add(pixelFormat: UInt?, frames: (CMSampleBufferRef) -> Unit): Boolean = locked {
+    override fun add(
+        pixelFormat: UInt?,
+        frames: (CMSampleBufferRef) -> Unit,
+        dropped: () -> Unit,
+    ): Boolean = locked {
         if (refuses || this.frames != null) {
             refused++
             return@locked false
         }
         addedIn += pixelFormat
         this.frames = frames
+        this.dropped = dropped
         true
     }
 
@@ -74,11 +82,17 @@ internal class FakeVideoDataOutput : VideoDataOutput {
     override fun remove() = locked {
         if (frames != null) removed++
         frames = null
+        dropped = null
     }
 
     /** Hands [sample] over, as the camera would, while the output is in the session. */
     fun push(sample: CMSampleBufferRef) {
         locked { frames }?.invoke(sample)
+    }
+
+    /** Drops a frame as late, as AVFoundation does while its queue is still busy. */
+    fun drop() {
+        locked { dropped }?.invoke()
     }
 
     /**

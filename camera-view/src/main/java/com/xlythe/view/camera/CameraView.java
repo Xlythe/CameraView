@@ -5643,6 +5643,16 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * The frame the camera captured at a timestamp, with what it noted of it, or null where it
+     * noted nothing. May wait a few frames for the camera to.
+     */
+    @WorkerThread
+    @Nullable
+    ICameraModule.CapturedFrame getCapturedFrame(long timestampNs) {
+        return mCameraModule.getCapturedFrame(timestampNs);
+    }
+
+    /**
      * What a sweep covers.
      *
      * @see #startPanorama

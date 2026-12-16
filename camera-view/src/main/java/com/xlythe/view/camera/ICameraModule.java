@@ -2287,11 +2287,20 @@ public abstract class ICameraModule {
     /** How many frames' capture details are kept: more than are ever waiting to be analyzed. */
     private static final int FRAME_DETAILS = 32;
 
-    /** The last frames' capture details, a ring of {@link #FRAME_DETAILS}. Guarded by itself. */
+    /**
+     * The last frames the camera captured, a ring of {@link #FRAME_DETAILS}
+     * {@link CapturedFrame}s. Guarded by itself.
+     */
     private final Object[] mFrameDetails = new Object[FRAME_DETAILS];
 
     /** Where the next frame's details go in {@link #mFrameDetails}. Guarded by it. */
     private int mNextFrameDetails;
+
+    /**
+     * How many frames the camera has been heard capturing, which numbers the next. Guarded by
+     * {@link #mFrameDetails}.
+     */
+    private long mFramesCaptured;
 
     /**
      * The newest frame the camera has said anything of, by timestamp, or the earliest time
@@ -2312,6 +2321,41 @@ public abstract class ICameraModule {
      * never decides how the wait ends.
      */
     private volatile long mFrameDetailsWaitMs = FRAME_DETAILS_WAIT_MS;
+
+    /** One frame the camera captured: when, its place among the others, and what it said of it. */
+    static final class CapturedFrame {
+        /** When the frame's exposure started, on the clock that stamps its image. */
+        final long timestampNs;
+
+        /**
+         * Its place among every frame the module has heard of, counting from 0, so a gap
+         * between two frames' is how many were captured between them.
+         */
+        final long sequence;
+
+        /**
+         * What the camera said of it, a {@link FrameCalibration.Frame}, or null where it says
+         * nothing of its frames: an Object, so this loads below API 21.
+         */
+        @Nullable final Object details;
+
+        CapturedFrame(long timestampNs, long sequence, @Nullable Object details) {
+            this.timestampNs = timestampNs;
+            this.sequence = sequence;
+            this.details = details;
+        }
+
+        /** What the camera read as it captured the frame, or null where it said nothing. */
+        @RequiresApi(21)
+        @Nullable
+        CameraReadings readings() {
+            if (details == null) {
+                return null;
+            }
+            FrameCalibration.Frame frame = (FrameCalibration.Frame) details;
+            return new CameraReadings(frame.iso, frame.exposureNs, frame.focusDiopters, 0);
+        }
+    }
 
     /** Notes the motion stream that runs now, or that none does, for the backend to ask for. */
     @MainThread
@@ -2346,10 +2390,27 @@ public abstract class ICameraModule {
     @AnyThread
     @RequiresApi(21)
     public final void onFrameDetails(@NonNull FrameCalibration.Frame frame) {
+        onFrameCaptured(frame.timestampNs, frame);
+    }
+
+    /**
+     * Notes a frame the camera captured at {@code timestampNs}, for a backend whose camera says
+     * nothing else of its frames, so analysis can count the frames it never got.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @AnyThread
+    public final void onFrameCaptured(long timestampNs) {
+        onFrameCaptured(timestampNs, null);
+    }
+
+    /** Notes a frame the camera captured, and what it said of it, if anything. */
+    @AnyThread
+    private void onFrameCaptured(long timestampNs, @Nullable Object details) {
         synchronized (mFrameDetails) {
-            mFrameDetails[mNextFrameDetails] = frame;
+            mFrameDetails[mNextFrameDetails] =
+                    new CapturedFrame(timestampNs, mFramesCaptured++, details);
             mNextFrameDetails = (mNextFrameDetails + 1) % FRAME_DETAILS;
-            mNewestFrameDetailsNs = Math.max(mNewestFrameDetailsNs, frame.timestampNs);
+            mNewestFrameDetailsNs = Math.max(mNewestFrameDetailsNs, timestampNs);
             mFrameDetails.notifyAll();
         }
     }
@@ -2382,7 +2443,21 @@ public abstract class ICameraModule {
         if (lens == null) {
             return null;
         }
-        FrameCalibration.Frame frame;
+        CapturedFrame captured = getCapturedFrame(timestampNs);
+        return captured == null || captured.details == null ? null
+                : FrameCalibration.calibrate(lens, (FrameCalibration.Frame) captured.details,
+                        width, height);
+    }
+
+    /**
+     * The frame the camera captured at {@code timestampNs}, or null where it has not been heard
+     * of. Waits up to {@link #FRAME_DETAILS_WAIT_MS} for what the camera says of a frame newer
+     * than any it has said anything of yet.
+     */
+    @WorkerThread
+    @Nullable
+    CapturedFrame getCapturedFrame(long timestampNs) {
+        CapturedFrame frame;
         long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(mFrameDetailsWaitMs);
         synchronized (mFrameDetails) {
             while ((frame = frameDetails(timestampNs)) == null
@@ -2402,7 +2477,7 @@ public abstract class ICameraModule {
                 }
             }
         }
-        return frame == null ? null : FrameCalibration.calibrate(lens, frame, width, height);
+        return frame;
     }
 
     /** Sets how long a frame's lens calibration waits for what the camera says of the frame. */
@@ -2412,14 +2487,12 @@ public abstract class ICameraModule {
         mFrameDetailsWaitMs = millis;
     }
 
-    /** What the camera said of a frame, by its timestamp, or null. Holds mFrameDetails. */
-    @RequiresApi(21)
+    /** The frame the camera captured, by its timestamp, or null. Holds mFrameDetails. */
     @Nullable
-    private FrameCalibration.Frame frameDetails(long timestampNs) {
+    private CapturedFrame frameDetails(long timestampNs) {
         for (Object details : mFrameDetails) {
-            if (details != null
-                    && ((FrameCalibration.Frame) details).timestampNs == timestampNs) {
-                return (FrameCalibration.Frame) details;
+            if (details != null && ((CapturedFrame) details).timestampNs == timestampNs) {
+                return (CapturedFrame) details;
             }
         }
         return null;

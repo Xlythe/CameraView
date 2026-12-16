@@ -85,7 +85,8 @@ class IosFrameReadingTest : FrameReadingContract() {
             val pixels = bgraOf(scene, mirrored)
             try {
                 assertNotNull(output.listener).onFrame(
-                    pixels, 0L, CaptureOrientation(INTERFACE_PORTRAIT, mirrored))
+                    pixels, 0L, CaptureOrientation(INTERFACE_PORTRAIT, mirrored),
+                    FrameDetails.NONE)
             } finally {
                 CVPixelBufferRelease(pixels)
                 started.close()

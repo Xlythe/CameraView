@@ -127,6 +127,12 @@ internal object GstConstants {
     /** GstBuffer.duration. */
     const val BUFFER_DURATION_OFFSET = BUFFER_DTS_OFFSET + 8
 
+    /** GstBuffer.offset: for a camera's frames, the frame's number where its source counts. */
+    const val BUFFER_OFFSET_OFFSET = BUFFER_DURATION_OFFSET + 8
+
+    /** GST_BUFFER_OFFSET_NONE, an unset offset. */
+    const val BUFFER_OFFSET_NONE = -1L
+
     /** sizeof(GstMapInfo): memory, flags, data, size, maxsize, and eight pointers of padding. */
     const val MAP_INFO_SIZE = 104L
 

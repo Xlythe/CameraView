@@ -4,12 +4,18 @@ package com.xlythe.camera.compose
 
 import kotlinx.cinterop.ExperimentalForeignApi
 import platform.AVFoundation.AVCaptureSession
+import platform.CoreFoundation.CFRelease
 import platform.CoreMedia.CMSampleBufferRef
+import platform.CoreMedia.CMSetAttachment
+import platform.CoreMedia.kCMAttachmentMode_ShouldPropagate
 import platform.CoreVideo.kCVPixelFormatType_32BGRA
+import platform.Foundation.CFBridgingRetain
+import platform.ImageIO.kCGImagePropertyExifDictionary
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -30,9 +36,13 @@ class SharedVideoOutputTest {
     /** What the analyzer was handed: each frame's timestamp and how it was turned. */
     private val analyzed = mutableListOf<Pair<Long, CaptureOrientation?>>()
 
+    /** What the analyzer was told of each frame's capture. */
+    private val details = mutableListOf<FrameDetails>()
+
     /** Takes frames for analysis. */
-    private val analyzer = FrameListener { _, timestampNanos, turnedTo ->
+    private val analyzer = FrameListener { _, timestampNanos, turnedTo, captured ->
         analyzed += timestampNanos to turnedTo
+        details += captured
     }
 
     /** The timestamps the recording was handed. */
@@ -112,6 +122,26 @@ class SharedVideoOutputTest {
     }
 
     @Test
+    fun eachFrameSaysItsExposureAndItsPlaceAmongTheCamerasFrames() {
+        shared.start(BGRA, analyzer)
+        frame(1, exposureSeconds = 1.0 / 120, iso = 640)
+        // The analyzer is busy with the second while two more come, and AVFoundation drops one.
+        push(2)
+        push(3)
+        output.drop()
+        push(4)
+        analysisQueue.runAll()
+        frame(5)
+        assertEquals(listOf(1L, 2L, 5L), analyzed.map { it.first })
+        assertEquals(listOf(0L, 1L, 5L), details.map { it.sequence }, "3, 4 and the dropped one")
+        assertEquals(8_333_333L, details[0].exposureTimeNanos)
+        assertEquals(640, details[0].iso)
+        assertNull(details[0].focusDistanceDiopters, "iOS gives its lens position in no unit")
+        assertNull(details[1].exposureTimeNanos, "a frame without Exif says nothing")
+        assertNull(details[1].iso)
+    }
+
+    @Test
     fun anAnalyzerThatStoppedGetsNoFrameItWasntYetHanded() {
         shared.start(BGRA, analyzer)
         shared.startRecording { recorded += it.ptsNanos }
@@ -176,9 +206,20 @@ class SharedVideoOutputTest {
         }
     }
 
-    /** Pushes a frame stamped [pts] and lets the analyzer run. */
-    private fun frame(pts: Long) {
-        push(pts)
+    /**
+     * Pushes a frame stamped [pts] and lets the analyzer run; with an [exposureSeconds] and an
+     * [iso], the frame carries the Exif AVFoundation attaches to a camera's.
+     */
+    private fun frame(pts: Long, exposureSeconds: Double? = null, iso: Int? = null) {
+        val sample = sample(pts)
+        if (exposureSeconds != null && iso != null) {
+            val exif = CFBridgingRetain(
+                mapOf("ExposureTime" to exposureSeconds, "ISOSpeedRatings" to listOf(iso)))
+            CMSetAttachment(
+                sample, kCGImagePropertyExifDictionary, exif, kCMAttachmentMode_ShouldPropagate)
+            CFRelease(exif)
+        }
+        output.push(sample)
         analysisQueue.runAll()
     }
 

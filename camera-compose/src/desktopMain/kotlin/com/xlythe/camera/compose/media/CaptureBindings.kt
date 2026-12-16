@@ -154,6 +154,15 @@ internal fun MediaRuntime.ptsOf(sample: MediaSample): Long {
     return buffer.getLong(GstConstants.BUFFER_PTS_OFFSET)
 }
 
+/**
+ * The offset of [sample]'s buffer, or [GstConstants.BUFFER_OFFSET_NONE]: the frame's number for
+ * a camera source that counts its frames, as V4L2's and the test source do.
+ */
+internal fun MediaRuntime.offsetOf(sample: MediaSample): Long {
+    val buffer = gst.gst_sample_get_buffer(sample.checkOpen()) ?: return GstConstants.BUFFER_OFFSET_NONE
+    return buffer.getLong(GstConstants.BUFFER_OFFSET_OFFSET)
+}
+
 /** The duration of [sample]'s buffer, or [GstConstants.CLOCK_TIME_NONE]. */
 internal fun MediaRuntime.durationOf(sample: MediaSample): Long {
     val buffer = gst.gst_sample_get_buffer(sample.checkOpen()) ?: return GstConstants.CLOCK_TIME_NONE
