@@ -7,6 +7,7 @@ import android.util.Log;
 import android.util.Size;
 import android.view.Surface;
 
+import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -154,6 +155,22 @@ final class FrameEffect extends CameraEffect {
      */
     void setFrameRenderer(@Nullable FrameRenderer renderer) {
         mProcessor.mRenderThread.setFrameRenderer(renderer);
+    }
+
+    /** The thread that draws every output of this effect, which an encoder of ours can join. */
+    @NonNull
+    FrameRenderThread getRenderThread() {
+        return mProcessor.mRenderThread;
+    }
+
+    /**
+     * The size of the frames the camera writes into this effect's own stream, the one it is bound
+     * on, or null before CameraX has asked for it. Read on the render thread, as the frames come.
+     */
+    @AnyThread
+    @Nullable
+    Size getInputSize() {
+        return mProcessor.mInputSize;
     }
 
     /**
@@ -398,6 +415,12 @@ final class FrameEffect extends CameraEffect {
         /** Whether the effect has been released, after which new surfaces are refused. */
         private boolean mReleased;
 
+        /**
+         * The size of the camera's frames in the stream this processor was last given, set on the
+         * main thread and read on the render thread; null before one is given.
+         */
+        @Nullable private volatile Size mInputSize;
+
         /** Whether outputs are drawn in HLG, as the bind they come from asked. Main thread only. */
         private boolean mHlgOutput;
 
@@ -431,6 +454,7 @@ final class FrameEffect extends CameraEffect {
             if (!mOwnStream) {
                 mRenderThread.setInputBufferSize(request.getResolution());
             }
+            mInputSize = request.getResolution();
             // A new Surface per request over the one SurfaceTexture, which is how a rebind at a
             // different resolution is honoured. The previous one is released from the result
             // consumer rather than here, because that only runs once CameraX has stopped writing

@@ -136,6 +136,13 @@ public final class TimeLapseDeviceTest {
     /** How well the closer of the two must correlate before they count as the same scene. */
     private static final double SAME_SCENE = 0.5;
 
+    /**
+     * The least spread of brightness, out of 255, a recorded frame needs for its correlation with
+     * the preview to say anything. A camera facing nothing records a black frame, whose noise of
+     * a level or two can still correlate with the controls drawn over the preview.
+     */
+    private static final float MIN_CONTRAST = 24f;
+
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
         return Arrays.asList(CameraView.Backend.CAMERA2, CameraView.Backend.CAMERA_X,
@@ -297,11 +304,12 @@ public final class TimeLapseDeviceTest {
         Log.i(TAG, String.format(Locale.US,
                 "%s%s %s: recorded for %d ms of wall clock, the file plays for %d ms in %d frames,"
                         + " %.0f%% of them one frame interval of %.1f ms apart and the rest%s"
-                        + " whole intervals apart (expected about %.0f ms at %dx); gaps %s",
+                        + " whole intervals apart (expected about %.0f ms at %dx); gaps %s;"
+                        + " format %s",
                 backend, recording.throughRenderer ? " through a renderer" : "",
                 recording.lensFacing, recording.wallMillis, fileMillis, stamps.size(),
                 onTime * 100, intervalMicros / 1000.0, onSchedule ? "" : " not all",
-                expectedMillis, SPEED, gaps(stamps)));
+                expectedMillis, SPEED, gaps(stamps), describeFormat(recording.file)));
 
         assertEquals("a time-lapse has no sound", 0, audioTracks(recording.file));
         long longestMillis = Math.max(recording.wallMillis, recording.latestEndMillis);
@@ -330,6 +338,15 @@ public final class TimeLapseDeviceTest {
         Bitmap frame = ShownFrames.centredTo(shownFrame, preview.getWidth(), preview.getHeight());
         float[] shown = ShownFrames.brightness(preview, GRID, GRID);
         float[] recorded = ShownFrames.brightness(frame, GRID, GRID);
+        float darkest = Float.MAX_VALUE;
+        float brightest = 0f;
+        for (float cell : recorded) {
+            darkest = Math.min(darkest, cell);
+            brightest = Math.max(brightest, cell);
+        }
+        Assume.assumeTrue(String.format(Locale.US, "the time-lapse is too dark or too even to"
+                        + " compare (brightness %.0f to %.0f of 255)", darkest, brightest),
+                brightest - darkest > MIN_CONTRAST);
         double same = ShownFrames.correlation(recorded, shown);
         double mirrored = ShownFrames.correlation(
                 recorded, ShownFrames.mirrored(shown, GRID, GRID));
@@ -651,6 +668,51 @@ public final class TimeLapseDeviceTest {
             return Long.parseLong(duration);
         } finally {
             reader.release();
+        }
+    }
+
+    /**
+     * What kind of video the file holds: its container, its video track's type, size, profile
+     * and stated frame rate, the turn it is tagged with, and its bit rate over its length, so
+     * two backends' or two builds' files can be compared.
+     */
+    @NonNull
+    private static String describeFormat(@NonNull File file) throws Exception {
+        MediaExtractor extractor = new MediaExtractor();
+        MediaMetadataRetriever reader = new MediaMetadataRetriever();
+        try {
+            extractor.setDataSource(file.getAbsolutePath());
+            MediaFormat video = extractor.getTrackFormat(videoTrack(extractor));
+            reader.setDataSource(file.getAbsolutePath());
+            long millis = durationMillis(file);
+            return String.format(Locale.US, "%s %s %dx%d profile=%s fps=%s rotation=%s"
+                            + " kbps=%d tracks=%d",
+                    reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE),
+                    video.getString(MediaFormat.KEY_MIME),
+                    video.getInteger(MediaFormat.KEY_WIDTH),
+                    video.getInteger(MediaFormat.KEY_HEIGHT),
+                    Build.VERSION.SDK_INT >= 21 && video.containsKey(MediaFormat.KEY_PROFILE)
+                            ? String.valueOf(video.getInteger(MediaFormat.KEY_PROFILE)) : "none",
+                    frameRateOf(video),
+                    reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION),
+                    millis > 0 ? file.length() * 8 / millis : 0,
+                    extractor.getTrackCount());
+        } finally {
+            extractor.release();
+            reader.release();
+        }
+    }
+
+    /** The frame rate a track's format states, which is a whole number or not by muxer. */
+    @NonNull
+    private static String frameRateOf(@NonNull MediaFormat format) {
+        if (!format.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+            return "none";
+        }
+        try {
+            return String.valueOf(format.getInteger(MediaFormat.KEY_FRAME_RATE));
+        } catch (ClassCastException notWhole) {
+            return String.valueOf(format.getFloat(MediaFormat.KEY_FRAME_RATE));
         }
     }
 

@@ -13,9 +13,9 @@ import static org.mockito.Mockito.verify;
 
 import android.content.Context;
 import android.graphics.ColorSpace;
-import android.graphics.SurfaceTexture;
 import android.graphics.ImageFormat;
 import android.graphics.Rect;
+import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraMetadata;
@@ -25,12 +25,14 @@ import android.hardware.camera2.params.SessionConfiguration;
 import android.media.FakeImage;
 import android.media.ImageReader;
 import android.media.MediaFormat;
+import android.media.MediaRecorder;
 import android.os.Build;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Range;
 import android.util.Rational;
 import android.util.Size;
+import android.view.Surface;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -528,29 +530,38 @@ public class CameraXHarnessTest {
         }
         assertFalse(module.isRecording());
 
-        // A time-lapse pauses its schedule, not the Recording, which would take the time paused
+        // A time-lapse pauses its schedule, not its encoder, which would take the time paused
         // off frames stamped on the compressed schedule and put them behind the ones before.
         module.setTimeLapseSpeed(10);
         assertTrue("the next recording is a time-lapse, which pauses",
                 module.isRecordingPauseSupported());
         module.setTimeLapseSpeed(1);
-        Recording timeLapse = mock(Recording.class);
+        MediaRecorder encoder = mock(MediaRecorder.class);
         TimeLapse schedule = new TimeLapse(10, 30);
-        ReflectionHelpers.setField(module, "mVideoRecording", timeLapse);
+        Object timeLapse = ReflectionHelpers.callConstructor(TimeLapseRecording.class,
+                ReflectionHelpers.ClassParameter.from(MediaRecorder.class, encoder),
+                ReflectionHelpers.ClassParameter.from(Surface.class, mock(Surface.class)),
+                ReflectionHelpers.ClassParameter.from(File.class, new File("a.mp4")),
+                ReflectionHelpers.ClassParameter.from(Size.class, new Size(1080, 1920)),
+                ReflectionHelpers.ClassParameter.from(TimeLapse.class, schedule),
+                ReflectionHelpers.ClassParameter.from(int.class, 10),
+                ReflectionHelpers.ClassParameter.from(TimeLapseRecording.Listener.class,
+                        mock(TimeLapseRecording.Listener.class)));
+        ReflectionHelpers.setField(module, "mOwnTimeLapse", timeLapse);
         ReflectionHelpers.setField(module, "mTimeLapse", schedule);
         try {
             assertTrue(module.isRecordingPauseSupported());
             module.pauseRecording();
-            verify(timeLapse, never()).pause();
+            verify(encoder, never()).pause();
             assertTrue(module.isRecordingPaused());
             assertTrue("the schedule is paused",
                     ReflectionHelpers.<Boolean>getField(schedule, "mPaused"));
             module.resumeRecording();
-            verify(timeLapse, never()).resume();
+            verify(encoder, never()).resume();
             assertFalse(module.isRecordingPaused());
             assertFalse(ReflectionHelpers.<Boolean>getField(schedule, "mPaused"));
         } finally {
-            ReflectionHelpers.setField(module, "mVideoRecording", null);
+            ReflectionHelpers.setField(module, "mOwnTimeLapse", null);
             ReflectionHelpers.setField(module, "mTimeLapse", null);
             ReflectionHelpers.callInstanceMethod(module, "publishSnapshot");
         }

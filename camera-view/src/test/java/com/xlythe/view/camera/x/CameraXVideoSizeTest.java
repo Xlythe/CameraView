@@ -157,15 +157,16 @@ public class CameraXVideoSizeTest {
     }
 
     /**
-     * Asks the view for a quality's size, then records a time-lapse at that quality and checks
-     * that CameraX binds it at the same resolution.
+     * Asks the view for a quality's size, then records at that quality and checks that CameraX
+     * binds the recording at the same resolution.
      *
      * @return the size the view gave
      */
     private Size recordedAt(CameraView.Quality quality) throws Exception {
         Size said = view.getVideoSize(quality);
         view.setQuality(quality);
-        view.setTimeLapseSpeed(8);
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(
+                Manifest.permission.RECORD_AUDIO);
         FakeCameraXHost.idle();
         view.startRecording(folder.newFile(quality + ".mp4"));
         assertTrue("the recording binds", FakeCameraXHost.await(() -> {
@@ -178,7 +179,6 @@ public class CameraXVideoSizeTest {
         Size bound = info.getResolution();
         view.stopRecording();
         FakeCameraXHost.await(() -> !view.isRecording());
-        view.setTimeLapseSpeed(1);
         FakeCameraXHost.idle();
         assertEquals("what " + quality + " was said to record at", bound, said);
         return said;
