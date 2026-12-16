@@ -43,6 +43,12 @@ internal interface PlaybackScene {
 
     /** The frame [player] shows now, or null on a platform whose frames can't be read back. */
     suspend fun shownFrame(player: VideoPlayer): ImageBitmap?
+
+    /**
+     * How many frames later than the one sought a paused seek close to a clip's end may show: 0,
+     * except where the platform's decoder is known to push frames out of order as it drains.
+     */
+    val drainSlackFrames: Int get() = 0
 }
 
 /**
@@ -174,7 +180,9 @@ abstract class PlaybackContract {
         waitFor("the seek lands") {
             onPlayerThread { player.player.position }.takeIf { abs(it.inWholeMilliseconds - 1_520) <= 60 }
         }
-        awaitFrame(player.player, 35, "the frame at 1.52 s")
+        // Frame 35 is a B-frame four frames from the end, decoded after frame 37, so the seek's
+        // preroll comes as the decoder drains.
+        awaitFrame(player.player, 35, "the frame at 1.52 s", slack = drainSlackFrames)
         onPlayerThread { player.player.play() }
         player.await<VideoEvent.Ended>(6.seconds)
         player.close()
@@ -335,7 +343,7 @@ abstract class PlaybackContract {
      * Waits for [player] to show frame [number], where the platform can read its frames back: a
      * seek lands before its frame is decoded.
      */
-    private suspend fun PlaybackScene.awaitFrame(player: VideoPlayer, number: Int, what: String) {
+    private suspend fun PlaybackScene.awaitFrame(player: VideoPlayer, number: Int, what: String, slack: Int = 0) {
         if (shownFrame(player) == null) return
         var last: Int? = null
         val start = TimeSource.Monotonic.markNow()
@@ -344,6 +352,7 @@ abstract class PlaybackContract {
             if (last == number) return
             idle(10)
         }
+        if (last != null && last in number..number + slack) return
         fail("$what: showing frame $last, not $number")
     }
 
