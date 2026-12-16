@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>Part of CameraView's recording inset; not for apps, which set one with
  * {@code CameraView.setRecordingInset}.</p>
  */
-@RestrictTo(RestrictTo.Scope.LIBRARY)
+@RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
 public final class RecordingInset implements FrameRenderer {
     /**
      * The longest side the other preview is read at, in pixels: an inset is a fraction of the
@@ -168,9 +168,21 @@ public final class RecordingInset implements FrameRenderer {
     @Override
     public boolean onDrawFrame(@NonNull GlFrame frame) {
         frame.drawCameraFrame();
+        drawOver(frame.getWidth(), frame.getHeight(), mBounds);
+        return true;
+    }
+
+    /**
+     * Draws the latest picture of the other preview over whatever a {@code width} x
+     * {@code height} frame holds already, into {@code bounds}, fractions of the upright frame
+     * from its top left, for a renderer of the library's own that draws the frame itself first.
+     * Draws nothing while the other preview isn't showing.
+     */
+    @WorkerThread
+    public void drawOver(int width, int height, @NonNull RectF bounds) {
         Texture2dProgram program = mProgram;
         if (!mVisible || program == null) {
-            return true;
+            return;
         }
         Bitmap next = mPending.getAndSet(null);
         if (next != null) {
@@ -186,12 +198,12 @@ public final class RecordingInset implements FrameRenderer {
             }
         }
         if (mWidth == 0) {
-            return true;
+            return;
         }
-        mViewport[0] = Math.round(mBounds.left * frame.getWidth());
-        mViewport[1] = Math.round((1 - mBounds.bottom) * frame.getHeight());
-        mViewport[2] = Math.max(1, Math.round(mBounds.width() * frame.getWidth()));
-        mViewport[3] = Math.max(1, Math.round(mBounds.height() * frame.getHeight()));
+        mViewport[0] = Math.round(bounds.left * width);
+        mViewport[1] = Math.round((1 - bounds.bottom) * height);
+        mViewport[2] = Math.max(1, Math.round(bounds.width() * width));
+        mViewport[3] = Math.max(1, Math.round(bounds.height() * height));
         // Fills the inset, cropping the picture's longer side about its centre. A bitmap's first
         // row is its top, where GL's first is its bottom, so the rows are flipped.
         float ratio = (float) mViewport[2] / mViewport[3] * mHeight / mWidth;
@@ -203,8 +215,7 @@ public final class RecordingInset implements FrameRenderer {
         mTransform[12] = (1f - sx) / 2f;
         mTransform[13] = (1f + sy) / 2f;
         program.draw(mTexture[0], mTransform, mViewport);
-        GLES20.glViewport(0, 0, frame.getWidth(), frame.getHeight());
-        return true;
+        GLES20.glViewport(0, 0, width, height);
     }
 
     @WorkerThread

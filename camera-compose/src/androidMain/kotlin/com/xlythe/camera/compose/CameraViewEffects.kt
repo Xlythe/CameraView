@@ -1,5 +1,7 @@
 package com.xlythe.camera.compose
 
+import android.graphics.RectF
+import com.xlythe.view.camera.gl.RecordingInset
 import android.graphics.Bitmap
 import android.opengl.GLES20
 import android.opengl.GLUtils
@@ -46,6 +48,13 @@ internal class CameraViewEffects(
     /** Whether any overlay is drawn now. Main thread only. */
     private var overlaid = false
 
+    /** Whether a second camera's inset is drawn now. Main thread only. */
+    private var insetting = false
+
+    /** What the second camera's preview is read into, for the renderer to draw. */
+    val insetPictures: RecordingInset
+        get() = renderer.insetPictures
+
     /** Whether [release] has run, after which nothing is put on the view. Main thread only. */
     private var released = false
 
@@ -81,6 +90,18 @@ internal class CameraViewEffects(
         }
     }
 
+    /**
+     * Draws the second camera's pictures, as [insetPictures] takes them, into [bounds], fractions
+     * of what the viewfinder shows, from the next frame on; or none for null.
+     */
+    @MainThread
+    fun setInset(bounds: Rect?) {
+        if (released) return
+        renderer.insetBounds = bounds
+        insetting = bounds != null
+        install()
+    }
+
     /** Takes the renderer off the view, for good. */
     @MainThread
     fun release() {
@@ -93,7 +114,7 @@ internal class CameraViewEffects(
     /** Puts the renderer on the view while it draws anything, and takes it off otherwise. */
     @MainThread
     private fun install() {
-        val wanted = if (grading || overlaid) renderer else null
+        val wanted = if (grading || overlaid || insetting) renderer else null
         if (view.frameRenderer !== wanted) view.setFrameRenderer(wanted)
         onChanged()
         // A device whose GL won't start says so only once the renderer has tried.
@@ -136,8 +157,9 @@ internal class DrawnOverlay(
 )
 
 /**
- * The look, and then each overlay over it, into every frame. Every method but [OverlayDrawer.set]
- * runs on camera-view's render thread with its context current.
+ * The look, then a second camera's inset, then each overlay, into every frame, as
+ * [RecordingInset][com.xlythe.camera.compose.RecordingInset] orders them. Every method but
+ * [OverlayDrawer.set] runs on camera-view's render thread with its context current.
  */
 internal class EffectsRenderer : FrameRenderer {
     /** Grades the frame while a look is set; draws nothing without one. */
@@ -146,9 +168,31 @@ internal class EffectsRenderer : FrameRenderer {
     /** Draws the overlays over the frame. */
     val overlays = OverlayDrawer()
 
+    /**
+     * The second camera's latest picture, which camera-view reads from its preview, drawn over
+     * the graded frame. Its own bounds go unused: it's drawn where [insetBounds] says.
+     */
+    val insetPictures = RecordingInset(RectF(0f, 0f, 1f, 1f))
+
+    /** Where the inset goes, as fractions of what the viewfinder shows, or null for nowhere. */
+    @Volatile
+    var insetBounds: Rect? = null
+
+    /** The inset's bounds in the frame, reused from frame to frame. */
+    private val insetInFrame = RectF()
+
     @WorkerThread
     override fun onDrawFrame(frame: GlFrame): Boolean {
         if (!filter.onDrawFrame(frame)) frame.drawCameraFrame()
+        insetBounds?.let { bounds ->
+            // Placed in what the viewfinder shows, as the overlays are, so the preview and the
+            // recording show it at the same place.
+            val shown = shownPart(frame.width, frame.height, overlays.shape)
+            insetInFrame.set(
+                shown.left + bounds.left * shown.width, shown.top + bounds.top * shown.height,
+                shown.left + bounds.right * shown.width, shown.top + bounds.bottom * shown.height)
+            insetPictures.drawOver(frame.width, frame.height, insetInFrame)
+        }
         overlays.draw(frame.width, frame.height)
         return true
     }
@@ -156,12 +200,14 @@ internal class EffectsRenderer : FrameRenderer {
     @WorkerThread
     override fun onRendererStarted() {
         filter.onRendererStarted()
+        insetPictures.onRendererStarted()
         overlays.start()
     }
 
     @WorkerThread
     override fun onRendererStopped() {
         filter.onRendererStopped()
+        insetPictures.onRendererStopped()
         overlays.stop()
     }
 }

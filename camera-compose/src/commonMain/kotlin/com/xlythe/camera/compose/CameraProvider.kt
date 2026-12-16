@@ -50,6 +50,16 @@ internal interface CameraProvider {
      * app last set; a platform that doesn't draw them yet ignores them.
      */
     fun setOverlays(overlays: List<CameraOverlay>) {}
+
+    /**
+     * Streams [inset]'s camera beside the open camera, and every camera opened after that lists
+     * it in [CameraCapabilities.recordingInset], and draws it into their frames from the next
+     * frame on, over the look and under the overlays: in the preview and the recordings alike, at
+     * the same place in each. Null takes it off and lets the second camera go. Called from the
+     * session's loop, with the inset the app last set; a platform that doesn't draw one yet
+     * ignores it.
+     */
+    fun setRecordingInset(inset: RecordingInset?) {}
 }
 
 /** An open that hasn't reported yet. */

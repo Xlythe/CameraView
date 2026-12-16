@@ -1223,10 +1223,16 @@ public class CameraView extends FrameLayout {
     private CameraError mOpenError;
     /**
      * Draws the other view's preview into this one's frames while a recording inset is set, in
-     * the frame renderer's place; null while none is.
+     * the frame renderer's place, or among a library renderer's effects where
+     * {@link #mInsetInRenderer} says; null while none is.
      */
     @Nullable
     private RecordingInset mInset;
+    /**
+     * Whether a library renderer draws {@link #mInset} among its own effects, so setting a
+     * renderer leaves the inset be.
+     */
+    private boolean mInsetInRenderer;
     /** The view whose preview {@link #mInset} draws, or null while no inset is set. */
     @Nullable
     private CameraView mInsetSource;
@@ -5961,7 +5967,7 @@ public class CameraView extends FrameLayout {
         if (postedToMainThread("setFrameRenderer", () -> setFrameRenderer(renderer))) {
             return;
         }
-        if (mInset != null && renderer != mInset) {
+        if (mInset != null && renderer != mInset && !mInsetInRenderer) {
             dropRecordingInset();
         }
         mCameraModule.setFrameRenderer(renderer);
@@ -6588,6 +6594,45 @@ public class CameraView extends FrameLayout {
         pauseRecordingInset();
         mInset = null;
         mInsetSource = null;
+        mInsetInRenderer = false;
+    }
+
+    /**
+     * Reads the other view's preview into {@code inset} as {@link #setRecordingInset} reads it,
+     * for a renderer of the library's own that draws the inset with
+     * {@link RecordingInset#drawOver} among its other effects, rather than in a renderer's place;
+     * or with nulls stops. The renderer stays as it is set.
+     *
+     * <p>For camera-compose, whose effects renderer draws a session's inset; not for apps.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    public void readRecordingInsetForLibrary(
+            @Nullable CameraView other, @Nullable RecordingInset inset) {
+        if (mInset != null && !mInsetInRenderer && mCameraModule.getFrameRenderer() == mInset) {
+            mCameraModule.setFrameRenderer(null);
+        }
+        dropRecordingInset();
+        if (other == null || inset == null) {
+            return;
+        }
+        mInsetSource = other;
+        mInset = inset;
+        mInsetInRenderer = true;
+        resumeRecordingInset();
+    }
+
+    /**
+     * Whether a camera on the {@code other} lens can stream its preview while this one records
+     * and draws its frames, as a library renderer drawing an inset needs. Asked as
+     * {@link #isRecordingInsetSupported} asks, less the renderer.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    public boolean canInsetForLibrary(@NonNull LensFacing other) {
+        return other != getLensFacing() && isFrameEffectSupported()
+                && getCameraTextureProvider() == null
+                && mCameraModule.canPreviewBesideRecording(other);
     }
 
     /** Stops reading the other preview, and hides the inset until it is read again. */
