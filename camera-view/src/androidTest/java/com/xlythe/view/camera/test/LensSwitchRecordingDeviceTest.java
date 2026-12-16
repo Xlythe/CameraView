@@ -355,7 +355,8 @@ public final class LensSwitchRecordingDeviceTest {
     /**
      * {@link #carry}, in the given shape, of the given kind of recording. Where the backend can
      * carry a plain recording, it has to carry a time-lapse and a drawn one too: what the file
-     * is drawn with is ours, not the device's, to decide.
+     * is drawn with is ours, not the device's, to decide. CameraX's time-lapse is the exception
+     * still, which it waits for; see {@code CameraXModule.isLensSwitchWhileRecordingSupported}.
      *
      * <p>A time-lapse's file runs {@link #TIME_LAPSE_SPEED} times as fast as the time it
      * recorded, so every time measured in it is compared at that pace, and it has no sound.</p>
@@ -390,8 +391,13 @@ public final class LensSwitchRecordingDeviceTest {
                 });
                 // A renderer binds the camera again.
                 SystemClock.sleep(SETTLE_MILLIS);
-                assertTrue(mBackend + " carries a plain recording but not a " + kind,
-                        onMain(session.camera::isLensSwitchWhileRecordingSupported));
+                boolean carries = onMain(session.camera::isLensSwitchWhileRecordingSupported);
+                if (kind == Kind.TIME_LAPSE && mBackend == CameraView.Backend.CAMERA_X) {
+                    // CameraX starts its encoder again at the switch and drops every frame
+                    // stamped before then, which a time-lapse's frames are.
+                    Assume.assumeTrue("CameraX waits for a time-lapse to switch", carries);
+                }
+                assertTrue(mBackend + " carries a plain recording but not a " + kind, carries);
             }
             Rect uncovered = ShownFrames.uncovered(session.camera);
 

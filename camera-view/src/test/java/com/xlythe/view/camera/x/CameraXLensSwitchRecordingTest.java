@@ -50,8 +50,8 @@ import java.util.List;
  * A lens switch asked of a CameraX view during a recording. Where both cameras record alike, the
  * recording is persistent and moves to the other camera; otherwise the switch waits for it.
  *
- * <p>The fake back and front cameras have the same sizes and record SDR, so a recording can move
- * between them: a plain one, a time-lapse, and one with frames drawn into it.</p>
+ * <p>The fake back and front cameras have the same sizes and record SDR, so a plain recording
+ * and one with frames drawn into it can move between them, and a time-lapse cannot.</p>
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37}, qualifiers = "w360dp-h800dp-xxxhdpi",
@@ -110,15 +110,16 @@ public class CameraXLensSwitchRecordingTest {
     }
 
     /**
-     * Two cameras that record alike can carry a recording, a time-lapse and one with frames drawn
-     * into it among them: each is drawn by an effect of ours that the next bind keeps.
+     * Two cameras that record alike can carry a recording, one with frames drawn into it among
+     * them, which an effect of ours draws that the next bind keeps. A time-lapse can't: CameraX
+     * starts the encoder again at that bind, and drops the frames a time-lapse stamps behind it.
      */
     @Test
     public void camerasThatRecordAlikeCanSwitch() {
         assertTrue(view.isLensSwitchWhileRecordingSupported());
 
         view.setTimeLapseSpeed(8);
-        assertTrue("a time-lapse", view.isLensSwitchWhileRecordingSupported());
+        assertFalse("a time-lapse", view.isLensSwitchWhileRecordingSupported());
 
         view.setTimeLapseSpeed(1);
         view.setFrameRenderer(new PlainRenderer());
@@ -288,31 +289,23 @@ public class CameraXLensSwitchRecordingTest {
         }));
     }
 
-    /**
-     * A time-lapse moves to the front camera as a plain recording does, drawn by the same render
-     * thread on the same schedule, so its clock carries on rather than starting again.
-     */
+    /** A switch during a time-lapse waits for it, and happens once it is reported. */
     @Test
-    public void aTimeLapseMovesToTheOtherCamera() throws Exception {
+    public void aTimeLapseSwitchWaitsForTheRecording() throws Exception {
         view.setTimeLapseSpeed(8);
-        startAndMarkStarted();
-        Object timeLapse = ReflectionHelpers.getField(module, "mTimeLapse");
-        assertNotNull("a time-lapse is drawn", timeLapse);
-        FrameEffect host = ReflectionHelpers.getField(module, "mTimeLapseHost");
-        assertNotNull("by a render thread of the recording's own", host);
-        Object processor = ReflectionHelpers.getField(host, "mRecordingProcessor");
+        view.startRecording(folder.newFile("a.mp4"));
+        assertTrue("the time-lapse starts", FakeCameraXHost.await(
+                () -> ReflectionHelpers.getField(module, "mVideoRecording") != null));
 
-        String state = switchToTheFront();
+        // The view keeps the switch for later within the call.
+        view.toggleCamera();
+        assertTrue("the time-lapse runs on", view.isRecording());
+        assertEquals(CameraView.LensFacing.BACK, view.getLensFacing());
 
-        assertSame("the same schedule: " + state, timeLapse,
-                ReflectionHelpers.getField(module, "mTimeLapse"));
-        assertSame("the same render thread: " + state, host,
-                ReflectionHelpers.getField(module, "mTimeLapseHost"));
-        Object next = ReflectionHelpers.getField(host, "mRecordingProcessor");
-        assertNotNull("a stream for the front camera: " + state, next);
-        assertNotSame("taken from the front camera: " + state, processor, next);
-        assertSame("drawn on the same schedule: " + state, timeLapse,
-                ReflectionHelpers.getField(next, "mTimeLapse"));
+        view.stopRecording();
+        assertTrue("the time-lapse is reported", FakeCameraXHost.await(() -> !view.isRecording()));
+        assertTrue("the front camera binds", FakeCameraXHost.await(
+                () -> view.getLensFacing() == CameraView.LensFacing.FRONT));
     }
 
     /**

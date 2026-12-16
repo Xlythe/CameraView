@@ -1906,16 +1906,20 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     /**
      * True where a persistent recording can move to the other built-in camera: both record SDR at
-     * the same size for the quality, and no lens, photo mode, slow motion or camera beside this
-     * one pins the bind. During a recording, only once it has started and until it is stopping,
-     * and for the quality and shape its Recorder was built for.
+     * the same size for the quality, it is no time-lapse, and no lens, photo mode, slow motion or
+     * camera beside this one pins the bind. During a recording, only once it has started and
+     * until it is stopping, and for the quality and shape its Recorder was built for.
      *
-     * <p>A time-lapse and a recording with frames drawn into it move too. Each is drawn from a
-     * stream of its own by an effect of ours, which the bind on the other camera keeps: the
-     * caller's {@link #mFrameEffect} or {@link #mTimeLapseHost}, with the same {@link #mTimeLapse},
-     * whose schedule counts on from the first camera's frames. CameraX gives that effect the
-     * other camera's stream and the same encoder's surface, as it gives {@link #mRecordingHost}
-     * them for a plain recording.</p>
+     * <p>A recording with frames drawn into it moves too. It is drawn from a stream of its own by
+     * the caller's {@link #mFrameEffect}, which the bind on the other camera keeps, and CameraX
+     * gives that effect the other camera's stream and the same encoder's surface, as it gives
+     * {@link #mRecordingHost} them for a plain recording.</p>
+     *
+     * <p>A time-lapse doesn't. CameraX starts the persistent recording's encoder again at the bind
+     * on the other camera, and from then on drops every frame stamped before that moment. A
+     * time-lapse stamps its frames further behind the moment they were taken the longer it runs,
+     * so the other camera's frames would be dropped until their stamps caught up: on a Galaxy
+     * S25 Ultra, at twice the speed, a switch 2.5 s in lost 1.5 s of the file.</p>
      */
     @Override
     @MainThread
@@ -1937,7 +1941,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private boolean isLensSwitchWhileRecordingSupported(@NonNull CameraView.Quality quality,
             @NonNull CameraView.AspectRatio aspectRatio) {
         if (mCameraProvider == null || mActiveCamera == null || mBesideOthers
-                || getSlowMotionFrameRate() > 0 || getLens() != null || isPhotoModeOn()
+                || getSlowMotionFrameRate() > 0 || getTimeLapseSpeed() > 1
+                || getLens() != null || isPhotoModeOn()
                 || mLensFacing == toCameraX(CameraView.LensFacing.EXTERNAL)
                 || (mVideoRecording != null && (!mPersistent || !mVideoStarted
                 || mState == State.STOPPING))) return false;
