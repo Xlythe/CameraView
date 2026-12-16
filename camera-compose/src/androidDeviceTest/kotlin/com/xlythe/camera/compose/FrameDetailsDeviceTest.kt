@@ -27,6 +27,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.Collections
+import kotlin.math.sqrt
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
@@ -173,6 +174,56 @@ class FrameDetailsDeviceTest {
             val median = settled.sorted()[settled.size / 2]
             assertTrue(median in 10.0..120.0, "a frame every $median ms")
             assertTrue(settled.all { it / median in 0.85..1.15 }, "intervals $intervalsMs")
+        }
+    }
+
+    /**
+     * Asked for the motion, each frame carries the gyroscope's and accelerometer's readings since
+     * the last frame, on the frames' clock and no later than the frame, with gravity's full
+     * weight in the camera's axes.
+     */
+    @Test
+    fun framesCarryTheMotionSinceTheLast() {
+        ActivityScenario.launch(ViewfinderActivity::class.java).use { scenario ->
+            val session = openBack(scenario)
+            val seen = Collections.synchronizedList(
+                mutableListOf<Pair<Long, List<MotionSample>>>())
+            val job = CoroutineScope(Dispatchers.Default).launch {
+                session.analyzeFrames(FrameOptions(maxDimension = 640, motion = true)) {
+                    seen += it.timestampNanos to it.motion
+                }
+            }
+            Thread.sleep(WINDOW_MILLIS)
+            runBlocking { job.cancelAndJoin() }
+            val frames = synchronized(seen) { seen.toList() }.drop(1)
+            val readings = frames.flatMap { it.second }
+            val gravity = readings.filter { it.type == MotionType.ACCELERATION }
+            val turns = readings.filter { it.type == MotionType.ROTATION_RATE }
+            val late = frames.zipWithNext().count { (last, frame) ->
+                frame.second.any {
+                    it.timestampNanos <= last.first || it.timestampNanos > frame.first
+                }
+            }
+            val weight = gravity.map { sqrt(it.x * it.x + it.y * it.y + it.z * it.z) }
+            val mean = gravity.takeIf { it.isNotEmpty() }?.let { all ->
+                listOf(all.map { it.x }.average(), all.map { it.y }.average(),
+                    all.map { it.z }.average()).map { "%.2f".format(it) }
+            }
+            val seconds = (frames.last().first - frames.first().first) / 1e9
+            val range = weight.takeIf { it.isNotEmpty() }?.let {
+                "%.2f..%.2f".format(it.min(), it.max())
+            }
+            report(
+                "motion", "frames" to frames.size,
+                "gyroPerSecond" to "%.0f".format(turns.size / seconds),
+                "accelPerSecond" to "%.0f".format(gravity.size / seconds),
+                "outsideTheirFrame" to late, "gravityInCameraAxes" to mean, "weight" to range)
+            assertTrue(frames.size >= 5, "${frames.size} frames")
+            assertTrue(frames.all { it.second.isNotEmpty() }, "a frame without motion")
+            assertEquals(0, late, "readings outside the time since the last frame")
+            assertTrue(turns.size / seconds >= 50 && gravity.size / seconds >= 25,
+                "${turns.size} and ${gravity.size} readings in $seconds s")
+            assertTrue(weight.average() in 8.8..10.8, "gravity weighs ${weight.average()}")
         }
     }
 
