@@ -498,6 +498,94 @@ public class CameraSession internal constructor(
     }
 
     /**
+     * Exposes at [iso], held to [CameraCapabilities.iso]'s range and steps, or with null lets the
+     * camera choose its ISO again, and returns the ISO the camera took. With an exposure time
+     * from [setExposureTime] too, both are the app's, as in a camera app's manual mode; with only
+     * one of them set, the camera works out the other to keep the exposure its metering last
+     * chose. A phone works it out once and holds it; a webcam with shutter priority keeps
+     * metering for it as the scene changes. Exposure compensation then no longer applies. It
+     * applies within a frame or two, during a recording too.
+     *
+     * @throws IllegalArgumentException where [iso] isn't a number above 0.
+     * @throws ControlException where the camera can't, as [CameraCapabilities.iso] says, or where
+     *  it closes or is interrupted first.
+     */
+    public suspend fun setIso(iso: Float?): Float? {
+        require(iso == null || (iso > 0f && iso.isFinite())) { "An ISO is a number above 0: $iso" }
+        return setting({ it.iso.controlFailure() }) { platform, capabilities, _ ->
+            val fitted = iso?.let { (capabilities.iso as Capability.Supported).value.fit(it) }
+            val applied = platform.setManualExposure(fitted, mutableControls.value.exposureTime)
+            Applied(applied.iso) { it.copy(iso = applied.iso, exposureTime = applied.exposureTime) }
+        }
+    }
+
+    /**
+     * Exposes each frame for [seconds], held to [CameraCapabilities.exposureTime]'s range, or with
+     * null lets the camera choose again, and returns the time the camera took, which may be the
+     * nearest it has. See [setIso] for how the two work together. Where a camera takes times
+     * longer than a frame lasts, such a time is a picture's: the preview and a recording expose
+     * as long as a frame allows meanwhile.
+     *
+     * @throws IllegalArgumentException where [seconds] isn't a number above 0.
+     * @throws ControlException where the camera can't, as [CameraCapabilities.exposureTime] says,
+     *  or where it closes or is interrupted first.
+     */
+    public suspend fun setExposureTime(seconds: Float?): Float? {
+        require(seconds == null || (seconds > 0f && seconds.isFinite())) {
+            "An exposure time is a number of seconds above 0: $seconds"
+        }
+        return setting({ it.exposureTime.controlFailure() }) { platform, capabilities, _ ->
+            val fitted =
+                seconds?.let { (capabilities.exposureTime as Capability.Supported).value.fit(it) }
+            val iso = mutableControls.value.iso
+            val applied = platform.setManualExposure(iso, fitted)
+            Applied(applied.exposureTime) {
+                it.copy(iso = applied.iso, exposureTime = applied.exposureTime)
+            }
+        }
+    }
+
+    /**
+     * Focuses the lens at [distance], on the scale [CameraCapabilities.focusDistance] gives and
+     * held to it, as a pro camera's manual focus does, or with null lets the camera focus itself
+     * again, and returns where it focused. Autofocus is off while a distance is set, so
+     * [focusAt] then only meters.
+     *
+     * @throws IllegalArgumentException where [distance] isn't a number.
+     * @throws ControlException where the camera can't, as [CameraCapabilities.focusDistance]
+     *  says, or where it closes or is interrupted first.
+     */
+    public suspend fun setFocusDistance(distance: Float?): Float? {
+        require(distance == null || distance.isFinite()) { "A focus distance is a number: $distance" }
+        return setting({ it.focusDistance.controlFailure() }) { platform, capabilities, _ ->
+            val distances = (capabilities.focusDistance as Capability.Supported).value.distances
+            val applied = platform.setFocusDistance(distance?.let(distances::fit))
+            Applied(applied) { it.copy(focusDistance = applied) }
+        }
+    }
+
+    /**
+     * Balances white for light of [kelvin], held to [CameraCapabilities.colorTemperature]'s range,
+     * as a pro camera's K setting does: about 2800 K for household bulbs, 5500 K for daylight and
+     * 7500 K for shade. A lower temperature makes the picture bluer, to make up for warm light.
+     * Null lets the camera balance white itself again. Returns the temperature the camera took.
+     *
+     * @throws IllegalArgumentException where [kelvin] isn't a number above 0.
+     * @throws ControlException where the camera can't, as [CameraCapabilities.colorTemperature]
+     *  says, or where it closes or is interrupted first.
+     */
+    public suspend fun setColorTemperature(kelvin: Float?): Float? {
+        require(kelvin == null || (kelvin > 0f && kelvin.isFinite())) {
+            "A colour temperature is a number of kelvin above 0: $kelvin"
+        }
+        return setting({ it.colorTemperature.controlFailure() }) { platform, capabilities, _ ->
+            val range = (capabilities.colorTemperature as Capability.Supported).value
+            val applied = platform.setColorTemperature(kelvin?.let(range::fit))
+            Applied(applied) { it.copy(colorTemperature = applied) }
+        }
+    }
+
+    /**
      * Holds the camera to [lens], one of its [CameraInfo.lenses], at that lens's zoom ratio, or
      * with null lets it switch lenses as it zooms again, from the ratio it's at. While a lens is
      * held, [CameraCapabilities.zoomRatio] is [Capability.Unavailable]. Holding a lens may
@@ -905,8 +993,8 @@ public class CameraSession internal constructor(
     }
 
     /**
-     * Keeps the controls within what the camera can do now, as the platform does: a zoom or an
-     * exposure compensation outside a new range is held to it.
+     * Keeps the controls within what the camera can do now, as the platform does: a zoom, an
+     * exposure compensation or a manual setting outside a new range is held to it.
      */
     private fun fitControls(capabilities: CameraCapabilities) {
         val now = mutableControls.value
@@ -916,8 +1004,18 @@ public class CameraSession internal constructor(
             zoomRatio = zoom?.range?.let { now.zoomRatio.coerceIn(it) } ?: now.zoomRatio,
             exposureCompensation = exposure?.fit(now.exposureCompensation)
                 ?: now.exposureCompensation,
+            iso = capabilities.iso.fitted(now.iso),
+            exposureTime = capabilities.exposureTime.fitted(now.exposureTime),
+            focusDistance = (capabilities.focusDistance as? Capability.Supported)?.value
+                ?.distances?.let { range -> now.focusDistance?.let(range::fit) }
+                ?: now.focusDistance,
+            colorTemperature = capabilities.colorTemperature.fitted(now.colorTemperature),
         )
     }
+
+    /** [value] held to this capability's range where it's supported, and as it is otherwise. */
+    private fun Capability<SupportedRange>.fitted(value: Float?): Float? =
+        (this as? Capability.Supported)?.value?.let { range -> value?.let(range::fit) } ?: value
 
     /** The look the platform was last asked to draw. The loop's alone. */
     private var drawnLook: Look? = null

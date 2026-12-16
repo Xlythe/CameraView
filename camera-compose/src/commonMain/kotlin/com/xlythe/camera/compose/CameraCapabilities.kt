@@ -60,6 +60,36 @@ public data class CameraCapabilities internal constructor(
      * [CameraSession.setOverlays] asks. Where it's anything but supported, neither shows them.
      */
     public val overlays: Capability<Unit> = Capability.NotImplemented,
+    /**
+     * The ISO sensitivities the camera exposes at, as [CameraSession.setIso] sets them. A UVC
+     * webcam has no ISO, only a gain on no scale, so it's [Capability.Unsupported] there.
+     */
+    public val iso: Capability<SupportedRange> = Capability.NotImplemented,
+    /**
+     * How long the camera can expose each frame for, in seconds, as
+     * [CameraSession.setExposureTime] sets it.
+     */
+    public val exposureTime: Capability<SupportedRange> = Capability.NotImplemented,
+    /** Where the lens can be told to focus, as [CameraSession.setFocusDistance] sets it. */
+    public val focusDistance: Capability<FocusDistances> = Capability.NotImplemented,
+    /**
+     * The colour temperatures of light, in kelvin, the camera can balance white for, as
+     * [CameraSession.setColorTemperature] sets them.
+     */
+    public val colorTemperature: Capability<SupportedRange> = Capability.NotImplemented,
+)
+
+/** The distances a lens can be told to focus at, from the farthest to the closest. */
+@ConsistentCopyVisibility
+public data class FocusDistances internal constructor(
+    /**
+     * The distances, from 0, the farthest, up to the closest. Where [calibrated], they're in
+     * diopters, one over the distance in metres, so 0 is infinity and 10 is 10 cm; otherwise
+     * they run from 0 to 1 in the lens's own positions, ordered but not in metres.
+     */
+    public val distances: SupportedRange,
+    /** Whether [distances] are in diopters. */
+    public val calibrated: Boolean,
 )
 
 /** Every photo mode, none of them implemented. */
@@ -167,6 +197,10 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         photoModes = photoModes.mapValues { it.value.unavailableFor(reason) },
         look = look.unavailableFor(reason),
         overlays = overlays.unavailableFor(reason),
+        iso = iso.unavailableFor(reason),
+        exposureTime = exposureTime.unavailableFor(reason),
+        focusDistance = focusDistance.unavailableFor(reason),
+        colorTemperature = colorTemperature.unavailableFor(reason),
     )
 
 /**

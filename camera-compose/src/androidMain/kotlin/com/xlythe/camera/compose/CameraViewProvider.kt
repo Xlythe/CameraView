@@ -19,6 +19,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraLens as CameraViewLens
 import com.xlythe.view.camera.CameraView
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -215,6 +216,10 @@ internal class CameraViewProvider(
         view.isTorchEnabled = false
         view.isFocusLocked = false
         view.isExposureLocked = false
+        view.iso = CameraView.ISO_AUTO
+        view.setExposureTime(CameraView.EXPOSURE_TIME_AUTO, TimeUnit.NANOSECONDS)
+        view.focusDistance = CameraView.FOCUS_DISTANCE_AUTO
+        view.colorTemperature = CameraView.COLOR_TEMPERATURE_AUTO
         view.setPhotoMode(CameraView.PhotoMode.NONE)
     }
 
@@ -343,6 +348,22 @@ internal class CameraViewProvider(
     }
 
     /**
+     * The exposure times the open camera takes, in seconds, where it exposes as told: a picture's
+     * up to the longest, as camera-view says.
+     */
+    @MainThread
+    private fun exposureTimes(): Capability<SupportedRange> {
+        val shortest = view.getMinExposureTime(TimeUnit.NANOSECONDS)
+        val longest = view.getMaxExposureTime(TimeUnit.NANOSECONDS)
+        return if (view.isManualExposureSupported && longest > shortest && shortest > 0) {
+            Capability.Supported(
+                SupportedRange(shortest / NANOS_PER_SECOND..longest / NANOS_PER_SECOND, 0f))
+        } else {
+            Capability.Unsupported
+        }
+    }
+
+    /**
      * What the open camera can do, as camera-view says. Every backend takes pictures, bursts and
      * recordings; a picture beside a recording, a pause, the flash and every control are the
      * camera's. A held lens rules out zooming, which camera-view says by not zooming while one is.
@@ -372,6 +393,30 @@ internal class CameraViewProvider(
                     SupportedRange(
                         view.minExposureCompensation * step..view.maxExposureCompensation * step,
                         step))
+            } else {
+                Capability.Unsupported
+            },
+            iso = if (view.isManualExposureSupported && view.maxIso > view.minIso) {
+                Capability.Supported(
+                    SupportedRange(view.minIso.toFloat()..view.maxIso.toFloat(), 1f))
+            } else {
+                Capability.Unsupported
+            },
+            exposureTime = exposureTimes(),
+            focusDistance = if (view.isManualFocusSupported && view.minimumFocusDistance > 0f) {
+                Capability.Supported(
+                    FocusDistances(
+                        SupportedRange(
+                            0f..if (view.isFocusDistanceCalibrated) view.minimumFocusDistance else 1f,
+                            0f),
+                        view.isFocusDistanceCalibrated))
+            } else {
+                Capability.Unsupported
+            },
+            colorTemperature = if (view.isColorTemperatureSupported) {
+                Capability.Supported(
+                    SupportedRange(
+                        view.minColorTemperature.toFloat()..view.maxColorTemperature.toFloat(), 1f))
             } else {
                 Capability.Unsupported
             },
@@ -617,6 +662,9 @@ internal class CameraViewProvider(
     )
 
     private companion object {
+        /** Nanoseconds in a second, camera-view's unit of exposure time against the shared one. */
+        const val NANOS_PER_SECOND = 1_000_000_000f
+
         /** The camera camera-view opens for [facing]. */
         fun idOf(facing: CameraView.LensFacing): CameraId = CameraId(facing.name)
 

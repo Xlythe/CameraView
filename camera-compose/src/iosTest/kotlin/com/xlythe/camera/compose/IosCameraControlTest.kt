@@ -151,6 +151,85 @@ class IosCameraControlTest {
         assertEquals(FOCUS_SETTLE_MILLIS, currentTime)
     }
 
+    @Test
+    fun theManualRangesAreWhatTheCameraSays() {
+        val capabilities = NONE.withControlsOf(FakeDeviceSettings())
+
+        assertEquals(Capability.Supported(SupportedRange(32f..3200f, 0f)), capabilities.iso)
+        assertEquals(
+            Capability.Supported(SupportedRange(0.0001f..0.5f, 0f)), capabilities.exposureTime)
+        assertEquals(
+            Capability.Supported(FocusDistances(SupportedRange(0f..1f, 0f), calibrated = false)),
+            capabilities.focusDistance)
+        assertEquals(
+            Capability.Supported(SupportedRange(3000f..8000f, 0f)), capabilities.colorTemperature)
+    }
+
+    @Test
+    fun aCameraWithoutCustomExposureLensPositionOrGainsSaysSo() {
+        val capabilities = NONE.withControlsOf(
+            FakeDeviceSettings(
+                isos = null, exposureDurations = null, lensPositionSupported = false,
+                whiteBalanceGainsSupported = false))
+
+        assertEquals(Capability.Unsupported, capabilities.iso)
+        assertEquals(Capability.Unsupported, capabilities.exposureTime)
+        assertEquals(Capability.Unsupported, capabilities.focusDistance)
+        assertEquals(Capability.Unsupported, capabilities.colorTemperature)
+    }
+
+    @Test
+    fun anIsoAloneKeepsTheMeteredExposureByItsDuration() = runTest {
+        // Metered at ISO 100 for 1/100 s.
+        val settings = FakeDeviceSettings()
+        val control = IosCameraControl(settings)
+
+        assertEquals(ManualExposure(400f, null), control.setManualExposure(400f, null))
+        assertEquals(ManualExposure(400f, 0.02f), control.setManualExposure(400f, 0.02f))
+        assertEquals(ManualExposure(null, null), control.setManualExposure(null, null))
+
+        assertEquals(
+            listOf(
+                "exposure iso 400.0 for 0.0025", "exposure iso 400.0 for 0.019999999552965164",
+                "exposure auto"),
+            settings.calls)
+    }
+
+    @Test
+    fun aDurationAloneKeepsTheMeteredExposureByItsIsoWithinTheRange() = runTest {
+        val settings = FakeDeviceSettings()
+
+        IosCameraControl(settings).setManualExposure(null, 0.0001f)
+
+        // ISO 10000 would keep it, but the camera goes no higher than 3200, and no shorter than
+        // its shortest duration, which the float a shade under it is held to.
+        assertEquals(listOf("exposure iso 3200.0 for ${0.0001}"), settings.calls)
+    }
+
+    @Test
+    fun aFocusDistanceIsTheLensPositionFromTheFarthest() = runTest {
+        val settings = FakeDeviceSettings()
+        val control = IosCameraControl(settings)
+
+        assertEquals(0.25f, control.setFocusDistance(0.25f))
+        assertEquals(null, control.setFocusDistance(null))
+        assertEquals(5000f, control.setColorTemperature(5000f))
+        assertEquals(null, control.setColorTemperature(null))
+        control.reset()
+
+        assertEquals(
+            listOf("lens 0.75", "lens null", "white 5000.0", "white null", "reset manual"),
+            settings.calls)
+    }
+
+    @Test
+    fun aCameraWithoutCustomExposureRefusesIt() = runTest {
+        val control = IosCameraControl(FakeDeviceSettings(isos = null, exposureDurations = null))
+
+        val failure = assertFailsWith<ControlException> { control.setManualExposure(100f, null) }
+        assertEquals(ControlFailure.Unsupported, failure.failure)
+    }
+
     private companion object {
         /** Capabilities with none of the controls, for [withControlsOf] to fill in. */
         val NONE = CameraCapabilities(

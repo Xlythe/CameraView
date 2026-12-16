@@ -58,6 +58,26 @@ internal class FakeCameraControl : CameraControl {
 
     override suspend fun setLens(lens: CameraLens?) = set("lens ${lens?.zoomRatio}")
 
+    /**
+     * What the camera makes of an ISO and exposure time, as iOS's derives the one left to it
+     * from what it metered.
+     */
+    var exposesAs: (ManualExposure) -> ManualExposure = { it }
+
+    override suspend fun setManualExposure(iso: Float?, exposureTime: Float?): ManualExposure {
+        set("manual exposure $iso $exposureTime")
+        return exposesAs(ManualExposure(iso, exposureTime))
+    }
+
+    override suspend fun setFocusDistance(distance: Float?): Float? {
+        set("focus distance $distance")
+        return distance
+    }
+
+    override suspend fun setColorTemperature(kelvin: Float?): Float? {
+        set("white balance $kelvin")
+        return kelvin
+    }
     override suspend fun setPhotoMode(mode: PhotoMode?) = set("photo mode $mode")
 
     /** Lets every held setter return. */
