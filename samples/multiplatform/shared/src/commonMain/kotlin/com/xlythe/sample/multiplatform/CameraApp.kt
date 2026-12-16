@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.navigationBars
@@ -75,6 +76,7 @@ fun CameraApp() {
     var grid by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var withSound by remember { mutableStateOf(true) }
+    var remote by remember { mutableStateOf(false) }
     var last by remember { mutableStateOf<Media?>(null) }
     var reviewing by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf<Recording?>(null) }
@@ -103,6 +105,12 @@ fun CameraApp() {
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Viewfinder(session, Modifier.fillMaxSize()) {
             if (grid) ThirdsGrid()
+        }
+        if (remote) {
+            RemotePreview(
+                session,
+                Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 16.dp),
+            )
         }
         StatusBarScrim()
         StateOverlay(
@@ -167,7 +175,11 @@ fun CameraApp() {
         ) {
             SettingsSheet(
                 capabilities = capabilities,
-                settings = settingsOf(session, capabilities, controls, withSound, run) { withSound = it },
+                // Any open camera streams its frames, as any open camera takes pictures.
+                settings = settingsOf(session, capabilities, controls, withSound, run) { withSound = it } +
+                    Setting("Remote preview", capabilities?.photo ?: Capability.NotImplemented, remote) {
+                        remote = it
+                    },
                 photoMode = controls.photoMode,
                 onPhotoMode = { mode -> run { session.setPhotoMode(mode) } },
                 onAsk = { needed -> scope.launch { session.requestPermission(needed.permission) } },
