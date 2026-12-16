@@ -313,8 +313,22 @@ What an app shows a camera with, in `commonMain` (#603):
   away leaves the camera open.
 - **Overlay.** Its `overlay` slot is a `ViewfinderScope`, a `BoxScope` that maps between the
   viewfinder's pixels and frame coordinates, from (0, 0) at the top left of the frame as the
-  sensor reads it to (1, 1) at its bottom right. A tap becomes a point to focus on (#618), and a
-  face or focus area the camera reports lands on the part of the scene it means.
+  sensor reads it to (1, 1) at its bottom right. A face or focus area the camera reports lands on
+  the part of the scene it means. A tap the overlay handles itself, as a button does, never
+  reaches the viewfinder.
+- **Gestures (#629).** The viewfinder focuses where a tap or a click lands, through
+  `CameraSession.focusAt`, and zooms by how far a pinch spreads, a notch of the wheel or the plus
+  and minus keys, through `setZoomRatio`, each on every platform and only where the camera can.
+  `tapToFocus = false` and `pinchToZoom = false` leave either to the app. While it has focus,
+  Enter or space focuses the middle.
+- **Accessibility.** For a screen reader the viewfinder is one node that adjusts the zoom
+  (Compose's progress semantics, over the camera's zoom range) and whose activate focuses the
+  middle. It says nothing itself: the app names it, with `Modifier.semantics` on the viewfinder,
+  in its own words and language.
+
+```kotlin
+Viewfinder(session, Modifier.fillMaxSize().semantics { contentDescription = "Viewfinder" })
+```
 
 Each platform's opened camera hands the viewfinder an internal `CameraPreview`: how its frames
 lie (their size, their turn to upright, whether they're mirrored, and the part of them to show)
@@ -329,8 +343,29 @@ the shared math to them.
 `rememberCameraSession()` opens the platform's own cameras: camera-view's on Android,
 AVFoundation's on iOS, and on the desktop the ones GStreamer's device monitor lists. A desktop
 without a camera, or without the [desktop runtime](#desktop-runtime), lists none, so opening one
-fails with `NotFound`; nothing stands in for a camera. Each session has a provider of its own,
-which follows the system's cameras while the call stays in the composition.
+fails with `NotFound`; nothing stands in for a camera unless the app asks for the
+[test cameras](#test-cameras). Each session has a provider of its own, which follows the system's
+cameras while the call stays in the composition.
+
+### Test cameras
+
+`TestCameras { ... }` opens test cameras in place of the platform's in every
+`rememberCameraSession()` inside it (#629): a back camera filming colour bars that scroll left and
+a front one filming dimmer bars that scroll right, live, with no permission to ask for. The
+viewfinder moves, analysis gets every frame, and pictures and recordings are real files that play
+back: on the desktop through the same GStreamer pipelines a webcam takes, on iOS through Skia's
+encoders and AVFoundation's writer, and on Android through `Bitmap.compress`, `MediaCodec` and
+`MediaMuxer`. They have no microphone and no lens controls such as zoom or focus. It's for an
+app's own tests, and for running an app where there's no camera, as on the iOS simulator or a
+build machine.
+
+```kotlin
+@Test
+fun takesAPicture() = runComposeUiTest {
+    setContent { TestCameras { MyCameraScreen() } }
+    // Tap the shutter; the session writes a 640x480 picture of the bars.
+}
+```
 
 ### On Android
 
@@ -414,8 +449,17 @@ screen, which `androidApp`, `desktopApp` and the Xcode project in `iosApp` each 
   The session's state shows as icons, with no text: a spinner while the camera opens, and for a
   camera that's paused, failed, refused or missing, an icon and what the user can do about it,
   such as asking again, opening the system's settings or trying again.
+- **Gestures.** Tap the viewfinder to focus and pinch it to zoom, where the camera can; the app
+  names the viewfinder for screen readers.
+- **Test cameras.** Each launcher runs the app on the [test cameras](#test-cameras) when asked:
+  the Android app with the intent extra `testCameras` set to true, the desktop app with
+  `--test-cameras`, and the iOS app launched with `-testCameras`, as on the simulator.
+  `gradle :samples:multiplatform:shared:desktopTest` and `:iosSimulatorArm64Test` run it on them,
+  through a live viewfinder, a picture, a recording and, on the desktop, its playback;
+  `-Psample.screenshots=<folder>` saves what they see.
 - **Android.** `gradle :samples:multiplatform:androidApp:installDebug`.
-- **Desktop.** `gradle :samples:multiplatform:desktopApp:run`, on a machine with the
+- **Desktop.** `gradle :samples:multiplatform:desktopApp:run` (`--args=--test-cameras` for the
+  test cameras), on a machine with the
   [desktop runtime](#desktop-runtime). `-Pcom.xlythe.camera.gstreamer.root=<folder>` names a
   GStreamer unpacked outside the places an app looks. `gradle :samples:multiplatform:desktopApp:test`
   runs it offscreen on the machine's own cameras, and with `-Psample.window=true` in a window too.
