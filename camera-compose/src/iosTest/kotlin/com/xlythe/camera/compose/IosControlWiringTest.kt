@@ -85,16 +85,22 @@ class IosControlWiringTest {
         session.setFocusLocked(true)
         assertTrue(session.focusAt(Offset(0.25f, 0.5f)))
         session.setExposureLocked(true)
+        assertEquals(400f, session.setIso(400f))
+        assertEquals(0.5f, session.setFocusDistance(0.5f))
+        assertEquals(5000f, session.setColorTemperature(5000f))
 
+        // The camera opens with its manual settings automatic, whatever the last app left.
         assertEquals(
             listOf(
-                "zoom 4.0", "bias -1.5", "torch true", "focusLock true",
-                "focus 0.25,0.5 focus meter holdFocus", "exposureLock true"),
+                "reset manual", "zoom 4.0", "bias -1.5", "torch true", "focusLock true",
+                "focus 0.25,0.5 focus meter holdFocus", "exposureLock true",
+                "exposure iso 400.0 for 0.0025", "lens 0.5", "white 5000.0"),
             settings.calls)
         assertEquals(
             CameraControls(
                 zoomRatio = 2f, exposureCompensation = -1.5f, torchEnabled = true,
-                focusLocked = true, exposureLocked = true),
+                focusLocked = true, exposureLocked = true, iso = 400f, focusDistance = 0.5f,
+                colorTemperature = 5000f),
             session.controls.value)
     }
 
