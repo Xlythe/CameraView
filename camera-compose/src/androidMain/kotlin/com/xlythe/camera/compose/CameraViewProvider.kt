@@ -372,8 +372,8 @@ internal class CameraViewProvider(
     }
 
     /**
-     * What the open camera can do, as camera-view says. Every backend takes pictures, bursts and
-     * recordings; a picture beside a recording, a pause, the flash and every control are the
+     * What the open camera can do, as camera-view says. Every backend takes pictures, bursts,
+     * panoramas and recordings; a picture beside a recording, a pause, the flash and every control are the
      * camera's. A held lens rules out zooming, which camera-view says by not zooming while one is.
      */
     @MainThread
@@ -397,6 +397,8 @@ internal class CameraViewProvider(
             snapshot = supportedIf(view.isSnapshotWhileRecordingSupported),
             pause = supportedIf(view.isRecordingPauseSupported),
             burst = Capability.Supported(Unit),
+            // Stitched from the analysis frames, which every backend streams.
+            panorama = Capability.Supported(Unit),
             flash = supportedIf(view.hasFlash()),
             zoomRatio = when {
                 view.lens != null -> Capability.Unavailable(UnavailableReason.Combination)

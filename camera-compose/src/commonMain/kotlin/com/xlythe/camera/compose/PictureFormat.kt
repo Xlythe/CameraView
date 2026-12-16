@@ -60,8 +60,8 @@ internal val PictureFormat.isCamerasOwn: Boolean
 
 /**
  * These capabilities with what [format] and drawing rule out: while a look or overlays are
- * [drawn], the formats the camera writes itself; and while [format] is one of those, bursts and
- * pictures beside a recording.
+ * [drawn], the formats the camera writes itself and panoramas, which nothing is drawn on; and
+ * while [format] is one of those formats, bursts and pictures beside a recording.
  */
 internal fun CameraCapabilities.withPictureFormat(
     format: PictureFormat,
@@ -74,6 +74,7 @@ internal fun CameraCapabilities.withPictureFormat(
             pictureFormats = now.pictureFormats.mapValues { (it, capability) ->
                 if (it.isCamerasOwn) capability.unavailableFor(UnavailableReason.Combination) else capability
             },
+            panorama = now.panorama.unavailableFor(UnavailableReason.Combination),
             motionPhoto = now.motionPhoto.unavailableFor(UnavailableReason.Combination))
     }
     // A motion photo is a JPEG with its clip after it, taken one picture at a time.

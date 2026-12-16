@@ -235,7 +235,12 @@ internal class FakeFrameSource : FrameSource {
 
         /** Hands the sink a frame taken at [timestampNanos], unless closed. */
         fun offer(timestampNanos: Long) {
-            if (!closed) sink.onFrame(fakeFrame(timestampNanos))
+            offer(fakeFrame(timestampNanos))
+        }
+
+        /** Hands the sink [frame], unless closed. */
+        fun offer(frame: CameraFrame) {
+            if (!closed) sink.onFrame(frame)
         }
 
         override fun close() {

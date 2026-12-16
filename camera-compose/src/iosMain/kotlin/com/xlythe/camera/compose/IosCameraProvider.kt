@@ -44,6 +44,7 @@ internal class IosCameraProvider(
                 view,
                 control.hasMicrophone,
                 deviceLocation = CoreLocationSource(main),
+                fieldOfView = control::fieldOfView,
             )
         },
     /**

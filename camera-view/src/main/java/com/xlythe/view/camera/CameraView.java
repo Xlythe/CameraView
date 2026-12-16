@@ -2862,6 +2862,19 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * Where a capture is tagged as taken, as {@link #getCaptureLocation} says.
+     *
+     * <p>For camera-compose's Android bridge, which writes its panoramas itself and tags them as
+     * the camera tags its own captures.</p>
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    @Nullable
+    protected final Location getCaptureLocationForLibrary() {
+        return getCaptureLocation();
+    }
+
+    /**
      * Tags pictures and recordings with where they were taken, which the camera does only while
      * the app holds a location permission. On by default. Off, the camera neither follows the
      * location nor tags any capture with it, for an app that holds the permission for something

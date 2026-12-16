@@ -11,10 +11,12 @@ import android.os.Handler
 import android.os.Looper
 import androidx.annotation.MainThread
 import androidx.core.content.ContextCompat
+import com.xlythe.camera.compose.photo.ArgbPicture
 import com.xlythe.view.camera.Bracket
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.CaptureResult
+import com.xlythe.view.camera.Exif
 import com.xlythe.view.camera.MediaTags
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -228,6 +230,51 @@ internal class CameraViewCapture(
         }
             .flowOn(Dispatchers.Main.immediate)
             .map { file -> BurstPicture(file.path, orientationOf(null, file)) }
+
+    /**
+     * A JPEG through Android's encoder, tagged through camera-view's EXIF writer as its own
+     * pictures are: taken now, on this device, and where its location tagging says, or the place
+     * [location] gives.
+     */
+    override suspend fun writePanorama(picture: ArgbPicture, path: String, location: CaptureLocation) {
+        val place = withContext(Dispatchers.Main.immediate) {
+            tagWith(location)
+            if (location == CaptureLocation.None) null else view.captureLocation()
+        }
+        withContext(Dispatchers.IO) {
+            try {
+                val bitmap = Bitmap.createBitmap(
+                    picture.pixels, picture.width, picture.height, Bitmap.Config.ARGB_8888)
+                try {
+                    File(path).outputStream().use {
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, PANORAMA_QUALITY, it)
+                    }
+                } finally {
+                    bitmap.recycle()
+                }
+                val exif = Exif(File(path))
+                exif.attachTimestamp()
+                exif.attachCaptureDevice(view.context)
+                if (place != null) exif.attachLocation(place)
+                exif.save()
+                // camera-view's writer leaves the orientation out where nothing turned the pixels.
+                val file = File(path)
+                val bytes = file.readBytes()
+                ExifBlock.fromPicture(bytes)?.let { block ->
+                    file.writeBytes(ExifBlock.withExif(bytes, block.reoriented(MediaOrientation.NORMAL)))
+                }
+            } catch (e: IOException) {
+                throw CaptureException(CaptureFailure.WriteFailed(MediaFailure.IoError), e)
+            } catch (e: OutOfMemoryError) {
+                throw CaptureException(CaptureFailure.WriteFailed(MediaFailure.IoError), e)
+            }
+        }
+    }
+
+    /** The wider of camera-view's angles of view at the zoom set, the frames' longer side's. */
+    override suspend fun frameFieldOfView(): Float? = withContext(Dispatchers.Main.immediate) {
+        maxOf(view.horizontalFieldOfView, view.verticalFieldOfView).takeIf { it > 0f }
+    }
 
     override suspend fun startRecording(path: String, options: RecordingOptions): PlatformRecording {
         val recording = withContext(Dispatchers.Main.immediate) {
@@ -462,6 +509,9 @@ internal class CameraViewCapture(
     internal companion object {
         /** The highest quality camera-view writes a JPEG at, which a PNG is written from. */
         private const val MAX_JPEG_QUALITY = 100
+
+        /** The quality a panorama is encoded at, as camera-view encodes a picture at high quality. */
+        private const val PANORAMA_QUALITY = 95
 
         /** As camera-view says it: a PNG is written from the camera's JPEG. */
         fun PictureFormat.toCameraView(): CameraView.PictureFormat = when (this) {

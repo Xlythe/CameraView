@@ -42,6 +42,7 @@ import platform.ImageIO.CGImageSourceCreateWithData
 import platform.ImageIO.CGImageSourceGetType
 import platform.ImageIO.CGImageSourceRef
 import platform.ImageIO.kCGImageDestinationLossyCompressionQuality
+import platform.ImageIO.kCGImagePropertyExifDateTimeOriginal
 import platform.ImageIO.kCGImagePropertyExifDictionary
 import platform.ImageIO.kCGImagePropertyExifPixelXDimension
 import platform.ImageIO.kCGImagePropertyExifPixelYDimension
@@ -341,6 +342,9 @@ internal object PhotoKeys {
 
     /** The EXIF dictionary. */
     val exif = key(kCGImagePropertyExifDictionary)
+
+    /** When the picture was taken, local time, as EXIF writes it. */
+    val dateTimeOriginal = key(kCGImagePropertyExifDateTimeOriginal)
 
     /** EXIF's record of the picture's width. */
     val exifWidth = key(kCGImagePropertyExifPixelXDimension)

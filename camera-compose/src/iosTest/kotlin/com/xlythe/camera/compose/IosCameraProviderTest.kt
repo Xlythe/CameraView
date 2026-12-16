@@ -23,6 +23,7 @@ import platform.AVFoundation.AVErrorDeviceWasDisconnected
 import platform.AVFoundation.AVErrorMediaServicesWereReset
 import platform.AVFoundation.AVErrorSessionHardwareCostOverage
 import platform.AVFoundation.AVErrorUnsupportedDeviceActiveFormat
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -59,6 +60,23 @@ class IosCameraProviderTest {
         provider.open(camera(id), format, callback)
         queue.runAll()
         return callback
+    }
+
+    /**
+     * A panorama's stitcher is told the camera's real angle of view, narrowed as it zooms, and
+     * nothing where the camera doesn't say.
+     */
+    @Test
+    fun theCaptureKnowsTheCamerasAngleOfView() = runBlocking {
+        val unsaid = assertNotNull(openNow().opened)
+        assertNull(unsaid.capture?.frameFieldOfView())
+        unsaid.close()
+        system.angleOfView = 70f
+        val capture = assertNotNull(openNow("f").opened?.capture)
+        assertEquals(70f, assertNotNull(capture.frameFieldOfView()), 0.001f)
+        system.sessions.last().zoomFactor = 2.0
+        // tan(35°) / 2 is tan(19.29°).
+        assertEquals(38.58f, assertNotNull(capture.frameFieldOfView()), 0.05f)
     }
 
     @Test

@@ -64,6 +64,7 @@ public final class com/xlythe/camera/compose/CameraCapabilities {
 	public final fun component23 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component24 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component25 ()Lcom/xlythe/camera/compose/Capability;
+	public final fun component26 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component3 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component4 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component5 ()Lcom/xlythe/camera/compose/Capability;
@@ -89,6 +90,7 @@ public final class com/xlythe/camera/compose/CameraCapabilities {
 	public final fun getMeteringPoint ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getMotionPhoto ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getOverlays ()Lcom/xlythe/camera/compose/Capability;
+	public final fun getPanorama ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getPause ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getPhoto ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getPhotoModes ()Ljava/util/Map;
@@ -299,6 +301,8 @@ public final class com/xlythe/camera/compose/CameraSession {
 	public final fun setPictureFormat (Lcom/xlythe/camera/compose/PictureFormat;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setTorchEnabled (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setZoomRatio (FLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun startPanorama (Lcom/xlythe/camera/compose/MediaDestination;Lcom/xlythe/camera/compose/PictureOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun startPanorama$default (Lcom/xlythe/camera/compose/CameraSession;Lcom/xlythe/camera/compose/MediaDestination;Lcom/xlythe/camera/compose/PictureOptions;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun startRecording (Lcom/xlythe/camera/compose/MediaDestination;Lcom/xlythe/camera/compose/RecordingOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun startRecording$default (Lcom/xlythe/camera/compose/CameraSession;Lcom/xlythe/camera/compose/MediaDestination;Lcom/xlythe/camera/compose/RecordingOptions;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun takeBurst (ILkotlin/jvm/functions/Function1;Lcom/xlythe/camera/compose/PictureOptions;)Lkotlinx/coroutines/flow/Flow;
@@ -1007,6 +1011,27 @@ public final class com/xlythe/camera/compose/MimeType$Companion {
 	public final fun getMP4-LXoleAw ()Ljava/lang/String;
 	public final fun getPNG-LXoleAw ()Ljava/lang/String;
 	public final fun getQUICKTIME-LXoleAw ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/Panorama {
+	public static final field $stable I
+	public final fun await (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun cancel ()V
+	public final fun finish (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun getProgress ()Lkotlinx/coroutines/flow/StateFlow;
+}
+
+public final class com/xlythe/camera/compose/PanoramaProgress {
+	public static final field $stable I
+	public final fun component1 ()F
+	public final fun component2 ()Z
+	public final fun component3 ()Z
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getOffLine ()Z
+	public final fun getSweep ()F
+	public final fun getTooFast ()Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class com/xlythe/camera/compose/Permission : java/lang/Enum {

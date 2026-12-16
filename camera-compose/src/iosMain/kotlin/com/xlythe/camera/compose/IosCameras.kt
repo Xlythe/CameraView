@@ -188,9 +188,9 @@ internal fun capabilitiesOf(
 
 /**
  * [capabilities] with what [capture] takes: pictures, bursts, exposure brackets and a picture
- * beside a recording where it has a photo pipeline, the flash where the camera has one, and recordings, paused as
- * the recorder pauses them, with sound where there's a microphone. Its permission is the
- * session's to weigh.
+ * beside a recording where it has a photo pipeline, panoramas, the flash where the camera has one,
+ * and recordings, paused as the recorder pauses them, with sound where there's a microphone. Its
+ * permission is the session's to weigh.
  */
 internal fun withCapture(
     capabilities: CameraCapabilities,
@@ -211,6 +211,8 @@ internal fun withCapture(
             capture.exposure == null -> Capability.NotImplemented
             else -> capabilities.exposureCompensation
         },
+        // Stitched from the frames for analysis, which every camera streams.
+        panorama = Capability.Supported(Unit),
         flash = supportedIf(capture.canFlash),
         pictureFormats = mapOf(
             PictureFormat.JPEG to pictures,

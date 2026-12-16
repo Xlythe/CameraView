@@ -2,6 +2,8 @@ package com.xlythe.camera.compose
 
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.geometry.Offset
+import com.xlythe.camera.compose.photo.ArgbPicture
+import com.xlythe.camera.compose.photo.PanoramaStitcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -24,6 +26,7 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -116,6 +119,13 @@ public class CameraSession internal constructor(
     /** Whether [analyzeFrames] runs, which only one call may at a time. */
     @OptIn(ExperimentalAtomicApi::class)
     internal val analyzing = AtomicBoolean(false)
+
+    /**
+     * Held by whatever takes the camera's frames, [analyzeFrames] or a panorama, from starting
+     * them until it has closed them, since a camera streams them to one taker and a late close
+     * from one would stop the next's.
+     */
+    internal val frameUse = Mutex()
 
     /**
      * The open the session is on, whose callbacks it takes, or null when it's on none. Every
@@ -364,6 +374,102 @@ public class CameraSession internal constructor(
                 deliver(Event.CaptureDone(request))
             }
         }.buffer(0)
+    }
+
+    /**
+     * Starts a panorama with the open camera, as [options] say, and returns it once it's taking
+     * the camera's frames. The user then turns the camera on the spot, left or right, or up or
+     * down; the first sizeable turn sets which way it runs, and [Panorama.progress] says how far
+     * it has come and whether the turn is too fast or drifts off its line, for the app's guide.
+     * [Panorama.finish] stitches what it covered into a JPEG at [destination], upright as the
+     * viewfinder showed it and mirrored as its preview is; it's tagged where it was taken as
+     * [PictureOptions.location] says, and its height across the turn is [PictureOptions.quality]'s
+     * lines at most. The flash never fires, so [FlashMode.ON] fails as
+     * [CaptureFailure.Unsupported]; the picture format set doesn't apply.
+     *
+     * While it runs, the camera's frames go to it alone: [analyzeFrames] is handed none until it
+     * has ended. Nothing else is captured beside it. Cancelling the caller before it returns
+     * gives the panorama up.
+     *
+     * @throws CaptureException where the camera can't take a panorama, as
+     *  [CameraCapabilities.panorama] says; where a recording, a burst or another panorama is under
+     *  way; or where the camera closes, is interrupted or fails before it starts.
+     */
+    public suspend fun startPanorama(
+        destination: MediaDestination,
+        options: PictureOptions = PictureOptions(),
+    ): Panorama {
+        val request = CaptureRequest(CaptureKind.PANORAMA, options.flash, audio = false)
+        val capture = acquire(request)
+        val control = PanoramaControl()
+        val job = recordings.launch {
+            val outcome = try {
+                // Only the turn needs the camera: once it ends, what it covered is kept, whatever
+                // the camera does next.
+                val picture = guarded(request) { pan(request, capture, options.quality, control) }
+                val media = writing {
+                    io.writeFile(destination, MimeType.JPEG) { path ->
+                        capture.writePanorama(picture, path, options.location)
+                        MediaOrientation.NORMAL
+                    }
+                }
+                Result.success(media)
+            } catch (e: CaptureException) {
+                Result.failure(e)
+            } catch (e: CancellationException) {
+                Result.failure(CaptureException(CaptureFailure.Cancelled, e))
+            } finally {
+                deliver(Event.CaptureDone(request))
+            }
+            control.finishWith(outcome)
+        }
+        control.job = job
+        try {
+            control.awaitStarted()
+        } catch (e: CancellationException) {
+            job.cancel()
+            throw e
+        }
+        return Panorama(control)
+    }
+
+    /**
+     * Hands the camera's frames to a stitcher, in the size [quality] asks for, until [control]
+     * says the turn has ended, and returns what it stitched.
+     *
+     * @throws CaptureException where the camera hands over no frames, or none came.
+     */
+    private suspend fun pan(
+        request: CaptureRequest,
+        capture: CameraCapture,
+        quality: CaptureQuality,
+        control: PanoramaControl,
+    ): ArgbPicture {
+        val source = request.camera?.frames ?: throw CaptureException(CaptureFailure.NotImplemented)
+        val stitcher = PanoramaStitcher(capture.frameFieldOfView(), quality.panoramaLines)
+        frameUse.withLock {
+            val failure = CompletableDeferred<Throwable>()
+            val gate = FrameGate({ frame ->
+                control.report(stitcher.add(frame))
+                if (stitcher.complete) control.end()
+            }, failure)
+            val started = source.start(
+                FrameOptions(FrameFormat.YUV_420, quality.panoramaFrameSide), gate)
+            try {
+                control.started()
+                select {
+                    control.ending.onAwait {}
+                    failure.onAwait { throw CaptureException(CaptureFailure.SystemError(0), it) }
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    started.close()
+                    gate.close()
+                }
+            }
+        }
+        return withContext(processor) { stitcher.stitch() }
+            ?: throw CaptureException(CaptureFailure.SystemError(0))
     }
 
     /**
@@ -1073,6 +1179,8 @@ public class CameraSession internal constructor(
                 if (request === still) still = null
                 if (request === recording) recording = null
                 next()
+                // A panorama gives the frames back as it ends.
+                if (request.kind == CaptureKind.PANORAMA) publishFrames()
             }
             is Event.Control -> grant(event.request)
             is Event.ControlDone -> {
@@ -1199,21 +1307,35 @@ public class CameraSession internal constructor(
     private fun photoModeChanged() {
         drawEffects()
         val attempt = current ?: return
-        val opened = attempt.opened ?: return
+        if (attempt.opened == null) return
         publish(attempt)
-        mutableFrameSource.value = if (mutableControls.value.photoMode == null) opened.frames else null
+        publishFrames()
+    }
+
+    /**
+     * Hands the open camera's frames out for analysis, unless a photo mode is on or a panorama
+     * takes them. The loop's alone.
+     */
+    private fun publishFrames() {
+        val opened = current?.opened
+        val free = mutableControls.value.photoMode == null && still?.kind != CaptureKind.PANORAMA
+        mutableFrameSource.value = if (opened != null && free) opened.frames else null
     }
 
     /**
      * Takes [request] in turn, or refuses it at once where something under way rules it out:
-     * one recording at a time, and nothing beside a burst or a bracket but a recording's own end.
+     * one recording at a time, and nothing beside a burst, a bracket or a panorama but a
+     * recording's own end.
      */
     private fun enqueue(request: CaptureRequest) {
         val queued = listOfNotNull(still, recording) + waiting
         val busy = when (request.kind) {
             CaptureKind.PICTURE ->
-                queued.any { it.kind == CaptureKind.BURST || it.kind == CaptureKind.BRACKET }
-            CaptureKind.BURST, CaptureKind.BRACKET, CaptureKind.RECORDING ->
+                queued.any {
+                    it.kind == CaptureKind.BURST || it.kind == CaptureKind.BRACKET ||
+                        it.kind == CaptureKind.PANORAMA
+                }
+            CaptureKind.BURST, CaptureKind.BRACKET, CaptureKind.PANORAMA, CaptureKind.RECORDING ->
                 queued.any { it.kind != CaptureKind.PICTURE }
         }
         if (busy) {
@@ -1236,6 +1358,8 @@ public class CameraSession internal constructor(
             val camera = checkNotNull(current?.opened)
             still = request
             request.camera = camera
+            // A panorama takes the frames from analysis before it starts them itself.
+            if (request.kind == CaptureKind.PANORAMA) publishFrames()
             request.answer.complete(checkNotNull(camera.capture))
         }
     }
@@ -1275,6 +1399,12 @@ public class CameraSession internal constructor(
                     if (request.flash == FlashMode.ON) add(Capability.Unsupported)
                     request.format = PictureFormat.JPEG
                     request.capabilities = capabilities
+                }
+                CaptureKind.PANORAMA -> {
+                    add(capabilities.photo)
+                    add(capabilities.panorama)
+                    // The flash would light only the frame it fired for.
+                    if (request.flash == FlashMode.ON) add(Capability.Unsupported)
                 }
                 CaptureKind.RECORDING -> {
                     add(capabilities.video)
@@ -1362,7 +1492,7 @@ public class CameraSession internal constructor(
         attempt.camera = provider.cameras.value.firstOrNull { it.id == attempt.cameraId }
             ?: attempt.camera
         mutablePreview.value = event.camera.preview
-        mutableFrameSource.value = event.camera.frames
+        publishFrames()
         publish(attempt)
         attempt.result.complete(mutableState.value)
     }
@@ -1672,6 +1802,9 @@ public class CameraSession internal constructor(
 
         /** A picture for each exposure step, from [takeExposureBracket]. */
         BRACKET,
+
+        /** A panorama, from [startPanorama], which takes the camera's frames while it runs. */
+        PANORAMA,
 
         /** A video, from [startRecording]. */
         RECORDING,

@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose
 
+import com.xlythe.camera.compose.photo.ArgbPicture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
@@ -29,6 +30,9 @@ internal class FakeCapture(
 
     /** Every exposure bracket asked for, in order. */
     val brackets = mutableListOf<FakeBracket>()
+
+    /** Every panorama written, by its path, with how wide and tall it was and where it was taken. */
+    val panoramas = mutableListOf<Triple<String, Pair<Int, Int>, CaptureLocation>>()
 
     override suspend fun takePicture(
         path: String,
@@ -76,6 +80,11 @@ internal class FakeCapture(
                 throw e
             }
         }
+
+    override suspend fun writePanorama(picture: ArgbPicture, path: String, location: CaptureLocation) {
+        panoramas += Triple(path, picture.width to picture.height, location)
+        FileSystem.SYSTEM.write(path.toPath()) { write(byteArrayOf(-1, -40, -1, -39)) }
+    }
 
     override suspend fun startRecording(path: String, options: RecordingOptions): PlatformRecording {
         val recording = FakeRecording(path, options).also { recordings += it }
