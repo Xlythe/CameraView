@@ -983,6 +983,9 @@ public final class FrameRenderThread {
         if (renderer instanceof FaceMask) {
             return !((FaceMask) renderer).hasFacesFor(timestampNanos);
         }
+        if (renderer instanceof StillAwaiting) {
+            return ((StillAwaiting) renderer).awaitsAnalysisFor(timestampNanos);
+        }
         return false;
     }
 

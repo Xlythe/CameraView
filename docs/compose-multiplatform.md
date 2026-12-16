@@ -952,6 +952,44 @@ yellow picture over a grey look and a white one at half strength, and finds each
 a picture and a recording, where it was set and the same way round.
 
 
+Backgrounds
+-----------
+`CameraSession.setBackground(background)` draws something else behind the people in the camera's
+frames, in `commonMain` (#624), for a video call's backdrop that every capture keeps:
+
+- **What a background is.** A `CameraBackground`: `color(color)`, drawn opaque; `image(image)`, a
+  Compose `ImageBitmap` that covers the picture the viewfinder shows, its middle in the middle,
+  the right way round even where the preview is mirrored, drawn opaque over black; or
+  `look(look)`, the camera's own frame through a `Look`, such as one that blurs or greys it.
+- **One meaning.** Every platform draws the same three steps, the order `CameraProvider`
+  documents: the background behind the person by the segmenter's matte, read between its cells as
+  a texture is, then the session's look over the whole picture, then the overlays over that. A
+  frame the segmenter hasn't seen past yet is drawn as the camera saw it, so a person is never
+  lost behind the background.
+- **Where it shows.** The preview, every picture and every recording, from the segmenter's next
+  matte on, behind the same half on each; the matte trails a quick movement by a frame or two.
+  A picture's people are found in the picture itself on iOS, and with the matte nearest it
+  elsewhere. Analysis reads the camera's own frames.
+- **How long it lasts.** It stays as the session opens other cameras; `CameraSession.background`
+  says which it is, and null takes it off. A photo mode suppresses it as it does a look.
+- **Capability.** `CameraCapabilities.background`: `Unavailable(ModelMissing)` where the
+  segmenter's model isn't there, `Unavailable(Combination)` in a photo mode and, on Android,
+  while frame analysis runs, since camera-view's segmenter reads the same frames.
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Segmented by | camera-view's ML Kit selfie segmenter, from its analysis frames | Vision's person segmentation, on the preview's frames turned upright | PP-HumanSeg through ONNX Runtime, on the frames as they come |
+| Drawn by | camera-view's `BackgroundReplacer` in the one renderer, graded through the look's table in an offscreen canvas | Core Image's `CIBlendWithMask`, before the look's `CIColorCube` | The CPU, across every core, before the look grades the frame |
+| `Unsupported` | Where the device's GL won't start | Where Core Image has no GPU, or Vision can't segment, as in the simulator | Never |
+
+On Android the canvases are kept by size, so a preview, a recording and a picture that take
+turns each keep theirs, and let go of once a size stops being drawn; a new GL context forgets
+them. `LookContract` stands in a segmenter that finds a person in the left half of every frame,
+and holds each platform to filling the other half with a colour, a grey look's grey and a
+striped picture's stripes, at the same place in the preview, a picture and a recording, and to
+drawing only the last of many changes made faster than the frames come.
+
+
 Capability matrix
 -----------------
 What each platform is to do with each capability of the Compose API. Only the Android column

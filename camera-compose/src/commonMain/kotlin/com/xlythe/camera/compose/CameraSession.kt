@@ -180,6 +180,16 @@ public class CameraSession internal constructor(
      */
     public val overlays: StateFlow<List<CameraOverlay>> = mutableOverlays.asStateFlow()
 
+    /** Written by [setBackground] only. */
+    private val mutableBackground = MutableStateFlow<CameraBackground?>(null)
+
+    /**
+     * The background the session draws behind the people in the preview, the pictures and the
+     * recordings, as [setBackground] last set it, or null for the camera's own. It stays as the
+     * session opens other cameras.
+     */
+    public val background: StateFlow<CameraBackground?> = mutableBackground.asStateFlow()
+
     /**
      * Takes the setters one at a time, in the order they're called, so the camera ends on the
      * last value asked for and [controls] says the same. [focusAt] isn't one: a new point
@@ -825,14 +835,16 @@ public class CameraSession internal constructor(
      * While a mode is on, the camera shows its preview and takes pictures, and nothing else:
      * [CameraCapabilities.video], [CameraCapabilities.snapshot], [CameraCapabilities.pause],
      * [CameraCapabilities.burst], [CameraCapabilities.flash], [CameraCapabilities.torch],
-     * [CameraCapabilities.look], [CameraCapabilities.overlays], [CameraCapabilities.iso],
+     * [CameraCapabilities.look], [CameraCapabilities.overlays],
+     * [CameraCapabilities.background], [CameraCapabilities.iso],
      * [CameraCapabilities.exposureTime], [CameraCapabilities.focusDistance],
      * [CameraCapabilities.colorTemperature] and [CameraCapabilities.exposureCompensation] are
      * [Capability.Unavailable] for [UnavailableReason.Combination], so a picture asking for
      * [FlashMode.AUTO] is taken without the flash; a lit torch is put out, and a manual exposure,
      * focus or white balance and an exposure compensation are given back to the camera, as the
      * mode comes on, since the phone maker's modes choose their own; neither the preview nor the
-     * pictures show the look or the overlays, which stay set and show again once the mode is off;
+     * pictures show the look, the overlays or the background, which stay set and show again once
+     * the mode is off;
      * pictures are JPEGs, every other of [CameraCapabilities.pictureFormats] being unavailable,
      * and the format set is written again once the mode is off; and [analyzeFrames] is handed no
      * frames until the mode is off again. A picture can take a second or more in a mode that
@@ -924,6 +936,25 @@ public class CameraSession internal constructor(
     public fun setOverlays(overlays: List<CameraOverlay>) {
         mutableOverlays.value = overlays.toList()
         events.trySend(Event.OverlaysChanged)
+    }
+
+    /**
+     * Draws [background] behind the people the camera sees, from the next frame on, in the
+     * preview and in every picture and recording alike, so a capture shows the background the
+     * viewfinder did; null shows the camera's own again. The look grades it with the rest of the
+     * picture, and the overlays go over it. It stays set as the session opens other cameras, and
+     * [background] says which it is. Where the open camera can't draw it, as
+     * [CameraCapabilities.background] says, neither its preview nor its captures show it.
+     *
+     * The platform's person segmenter finds the people in each frame as it comes, so a quick
+     * movement's edge trails it by a frame or two, as a video call's does. Analysis reads the
+     * camera's own frames, without the background. A background set during a recording is drawn
+     * into the rest of it. While a photo mode is on, none is drawn until it's off, as
+     * [setPhotoMode] says.
+     */
+    public fun setBackground(background: CameraBackground?) {
+        mutableBackground.value = background
+        events.trySend(Event.BackgroundChanged)
     }
 
     /**
@@ -1101,9 +1132,9 @@ public class CameraSession internal constructor(
     private fun handle(event: Event) {
         when (event) {
             is Event.Open -> start(event.attempt)
-            Event.LookChanged, Event.OverlaysChanged -> {
+            Event.LookChanged, Event.OverlaysChanged, Event.BackgroundChanged -> {
                 drawEffects()
-                // What the look and the overlays rule out is published with them.
+                // What the look, the overlays and the background rule out is published with them.
                 current?.let(::publish)
             }
             is Event.GiveUp -> if (event.attempt === current) {
@@ -1280,9 +1311,12 @@ public class CameraSession internal constructor(
     /** The overlays the platform was last asked to draw. The loop's alone. */
     private var drawnOverlays: List<CameraOverlay> = emptyList()
 
+    /** The background the platform was last asked to draw. The loop's alone. */
+    private var drawnBackground: CameraBackground? = null
+
     /**
-     * Asks the platform to draw the look and the overlays set, or neither while a photo mode is
-     * on: Android's photo modes draw nothing into their preview or their pictures, so no
+     * Asks the platform to draw the look, the overlays and the background set, or none of them
+     * while a photo mode is on: Android's photo modes draw nothing into their preview or their pictures, so no
      * platform does. Only what changed is asked for, as a new look can rebuild the camera's
      * session.
      */
@@ -1297,6 +1331,11 @@ public class CameraSession internal constructor(
         if (overlays != drawnOverlays) {
             drawnOverlays = overlays
             provider.setOverlays(overlays)
+        }
+        val background = if (inMode) null else mutableBackground.value
+        if (background != drawnBackground) {
+            drawnBackground = background
+            provider.setBackground(background)
         }
     }
 
@@ -1514,7 +1553,8 @@ public class CameraSession internal constructor(
         val format = attempt.format ?: return
         val capabilities = attempt.capabilities ?: return
         val microphone = provider.permissionStatus(Permission.MICROPHONE).value
-        val drawn = mutableLook.value != null || mutableOverlays.value.isNotEmpty()
+        val drawn = mutableLook.value != null || mutableOverlays.value.isNotEmpty() ||
+            mutableBackground.value != null
         val chosen = mutableControls.value
         var now = capabilities.withPictureFormat(chosen.pictureFormat, drawn, chosen.motionPhoto)
         if (chosen.photoMode != null) now = now.inPhotoMode()
@@ -1674,6 +1714,9 @@ public class CameraSession internal constructor(
 
         /** The app set new overlays, which [overlays] holds. */
         data object OverlaysChanged : Event
+
+        /** The app set another background, which [background] holds. */
+        data object BackgroundChanged : Event
 
         /** Where [permission] stands changed. */
         class PermissionChanged(val permission: Permission) : Event

@@ -20,6 +20,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.gl.SegmentationMask
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -29,6 +30,8 @@ import org.junit.Rule
 import org.junit.rules.TestName
 import org.junit.runner.RunWith
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.assertEquals
@@ -122,6 +125,11 @@ class LookContractDeviceTest : LookContract() {
                 override suspend fun stream(millis: Long) = delay(millis)
 
                 override suspend fun previewPixels(): Pixels = shown(scenario, view)
+
+                override fun findPersonOnTheLeft() {
+                    val provider = assertIs<CameraViewProvider>(cameraSession.provider)
+                    instrumentation.runOnMainSync { provider.useTestMasks(::personOnTheLeft) }
+                }
 
                 override fun picturePixels(path: String): Pixels {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -250,5 +258,19 @@ class LookContractDeviceTest : LookContract() {
 
         /** The longest side pixels are compared at: enough for a mean, small enough to be quick. */
         const val DECODE_SIDE = 640
+
+        /** The test masks' columns, enough for a sharp edge down the middle. */
+        const val MASK_COLUMNS = 64
+
+        /**
+         * A mask of a person filling the left half of the frame as it's drawn, as
+         * [PersonOnTheLeft] finds one on the other platforms.
+         */
+        fun personOnTheLeft(): SegmentationMask {
+            val confidence = ByteBuffer.allocateDirect(MASK_COLUMNS * Float.SIZE_BYTES).order(ByteOrder.nativeOrder())
+            for (column in 0 until MASK_COLUMNS) confidence.putFloat(if (column < MASK_COLUMNS / 2) 1f else 0f)
+            confidence.rewind()
+            return SegmentationMask(confidence, MASK_COLUMNS, 1, false)
+        }
     }
 }

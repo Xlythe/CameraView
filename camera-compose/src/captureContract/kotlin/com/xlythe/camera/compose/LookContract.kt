@@ -9,7 +9,9 @@ import androidx.compose.ui.graphics.Paint
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -28,6 +30,30 @@ internal interface LookScene : CaptureScene {
 
     /** Says what a test measured, as numbers, for the run's log. */
     fun report(test: String, vararg fields: Pair<String, Any?>)
+
+    /**
+     * Has the platform's segmenter find a person filling the left half of each frame from now
+     * on, as the frame comes from the camera, before any mirroring: no test can count on a person
+     * in front of the camera.
+     */
+    fun findPersonOnTheLeft()
+}
+
+/**
+ * A segmenter that finds a person filling the left half of every picture it reads, and no one
+ * in the right half, for [LookScene.findPersonOnTheLeft]: many columns, so the matte's edge is
+ * sharp, as a real one is around a person.
+ */
+internal class PersonOnTheLeft : MatteEngine {
+    override fun segment(image: UprightImage): FoundMatte =
+        FoundMatte(COLUMNS, 1, FloatArray(COLUMNS) { if (it < COLUMNS / 2) 1f else 0f })
+
+    override fun close() {}
+
+    private companion object {
+        /** The matte's columns. */
+        const val COLUMNS = 64
+    }
 }
 
 /**
@@ -38,7 +64,9 @@ internal interface LookScene : CaptureScene {
  * all colour out, and one swaps red and blue over set levels, which the captures have to agree
  * with the preview on.
  * Overlays land at the same place, the same way round and as opaque, in the preview and every
- * capture.
+ * capture. A background goes behind the same half of the picture in the preview and every
+ * capture, graded by the look, and a picture as a background fills the picture shown the same
+ * way round in each.
  * Each checks the preview, then a picture, then a recording, so a platform that can't record
  * still has the first two checked.
  */
@@ -183,6 +211,150 @@ abstract class LookContract {
         }
     }
 
+    /**
+     * A colour as a background fills the half of the preview where the segmenter finds no one,
+     * and the same half of every capture, leaving the other half the camera's.
+     */
+    @Test
+    fun aBackgroundFillsTheSameHalfOfThePreviewAndEveryCapture() = withLookCamera {
+        assertIs<Capability.Supported<Unit>>(capabilities.background)
+        findPersonOnTheLeft()
+        session.setBackground(CameraBackground.color(BACKDROP_COLOR))
+        stream(SETTLE_MILLIS)
+
+        var shown: Rect? = null
+        for (what in CAPTURES) {
+            val pixels = captureWhole(what, "background")
+            val tolerance = if (what == "recording") SATURATED_RECORDING_LEVELS else PICTURE_LEVELS
+            val half = pixels.backgroundHalf(tolerance, BACKDROP)
+            report(
+                "background", "of" to what, "size" to "${pixels.width}x${pixels.height}",
+                "left" to pixels.within(inset(LEFT_OF_FRAME)).mean().levels(),
+                "right" to pixels.within(inset(RIGHT_OF_FRAME)).mean().levels(),
+                "leftOff" to pixels.within(inset(LEFT_OF_FRAME)).offFrom(BACKDROP),
+                "rightOff" to pixels.within(inset(RIGHT_OF_FRAME)).offFrom(BACKDROP),
+                "half" to half?.fractions())
+            if (what == "preview") shown = half
+            assertTrue(half != null, "$what: one half is the background")
+            assertEquals(shown, half, "$what: the background is behind the half the preview has it")
+        }
+
+        session.setBackground(null)
+        stream(SETTLE_MILLIS)
+        val cleared = previewPixels()
+        val left = cleared.within(inset(LEFT_OF_FRAME)).share { near(it, BACKDROP, PICTURE_LEVELS) }
+        val right = cleared.within(inset(RIGHT_OF_FRAME)).share { near(it, BACKDROP, PICTURE_LEVELS) }
+        report("background", "of" to "preview without it", "leftShare" to left, "rightShare" to right)
+        assertTrue(left < HALF && right < HALF, "the background comes off the preview")
+    }
+
+    /**
+     * A look grades the background with the rest of the picture: a grey look makes a coloured
+     * background its grey, in the preview and every capture.
+     */
+    @Test
+    fun aLookGradesTheBackgroundToo() = withLookCamera {
+        assertIs<Capability.Supported<Unit>>(capabilities.background)
+        findPersonOnTheLeft()
+        session.setBackground(CameraBackground.color(BACKDROP_COLOR))
+        stream(SETTLE_MILLIS)
+        val half = assertNotNull(previewPixels().backgroundHalf(PICTURE_LEVELS, BACKDROP), "a background half")
+        session.setLook(Look(GREY))
+        stream(SETTLE_MILLIS)
+
+        for (what in CAPTURES) {
+            val pixels = captureWhole(what, "graded-background").within(inset(half))
+            val tolerance = if (what == "recording") RECORDING_LEVELS else PICTURE_LEVELS
+            val share = pixels.share { near(it, BACKDROP_GREY, tolerance) }
+            report(
+                "graded-background", "of" to what, "mean" to pixels.mean().levels(),
+                "target" to BACKDROP_GREY.levels(), "share" to share)
+            assertTrue(share >= MOST, "$what: the background is ${BACKDROP_GREY.levels()}, not ${pixels.mean().levels()}")
+        }
+    }
+
+    /**
+     * A picture as a background fills the picture shown, centred and cropped to its shape, and
+     * the same way round whether or not the preview is mirrored: its stripes, magenta then
+     * yellow, land where the picture's shape puts them in the preview and in every capture.
+     */
+    @Test
+    fun aPictureBackgroundFillsWhatsShownTheSameWayRound() = withLookCamera {
+        assertIs<Capability.Supported<Unit>>(capabilities.background)
+        findPersonOnTheLeft()
+        session.setBackground(CameraBackground.image(stripes()))
+        stream(SETTLE_MILLIS)
+
+        var shown: Rect? = null
+        for (what in CAPTURES) {
+            val pixels = captureWhole(what, "picture-background")
+            val left = pixels.within(AWAY_FROM_LEFT).share { isMagenta(it) || isYellow(it) }
+            val right = pixels.within(AWAY_FROM_RIGHT).share { isMagenta(it) || isYellow(it) }
+            val half = when {
+                left >= MOST && right < HALF -> LEFT_OF_FRAME
+                right >= MOST && left < HALF -> RIGHT_OF_FRAME
+                else -> null
+            }
+            if (what == "preview") shown = half
+            // Where the picture's stripes meet in that half: a square picture fills a frame
+            // taller than it is wide by its height, so its quarters land further out.
+            val spread = 0.25f * maxOf(1f, pixels.height / pixels.width.toFloat())
+            val searched = if (half == LEFT_OF_FRAME) AWAY_FROM_LEFT else AWAY_FROM_RIGHT
+            val area = pixels.within(searched)
+            val magenta = area.boundsOf(::isMagenta)?.let { searched.left + it.right * searched.width }
+            val yellow = area.boundsOf(::isYellow)?.let { searched.left + it.left * searched.width }
+            val expected = if (half == LEFT_OF_FRAME) 0.5f - spread else 0.5f + spread
+            report(
+                "picture-background", "of" to what, "size" to "${pixels.width}x${pixels.height}",
+                "leftShare" to left, "rightShare" to right, "magentaEnds" to magenta, "yellowStarts" to yellow,
+                "expected" to expected)
+            assertTrue(half != null, "$what: one half is the picture")
+            assertEquals(shown, half, "$what: the picture is behind the half the preview has it")
+            if (expected > searched.left + EDGE && expected < searched.right - EDGE) {
+                assertTrue(magenta != null && abs(magenta - expected) <= EDGE, "$what: magenta ends at $expected, not $magenta")
+                assertTrue(yellow != null && abs(yellow - expected) <= EDGE, "$what: yellow starts at $expected, not $yellow")
+            } else {
+                // A frame so tall its quarters land past the half: only the middle stripes show.
+                val share = if (half == LEFT_OF_FRAME) area.share(::isYellow) else area.share(::isMagenta)
+                assertTrue(share >= MOST, "$what: only the stripe by the middle shows, not $share of it")
+            }
+        }
+    }
+
+    /**
+     * A background, a look and overlays changed over and over, faster than the frames come,
+     * leave the effects last set drawn, with nothing left behind once they're all taken off.
+     */
+    @Test
+    fun effectsChangedOverAndOverLeaveTheLastDrawn() = withLookCamera {
+        assertIs<Capability.Supported<Unit>>(capabilities.background)
+        findPersonOnTheLeft()
+        val overlay = listOf(CameraOverlay(halves(), HALVES))
+        repeat(CHANGES) { i ->
+            session.setBackground(if (i % 2 == 0) CameraBackground.color(BACKDROP_COLOR) else CameraBackground.image(stripes()))
+            session.setLook(if (i % 3 == 0) Look(GREY) else null)
+            session.setOverlays(if (i % 2 == 1) overlay else emptyList())
+            stream(if (i % 4 == 0) CHANGE_MILLIS else 0L)
+        }
+        session.setLook(null)
+        session.setOverlays(emptyList())
+        session.setBackground(CameraBackground.color(BACKDROP_COLOR))
+        stream(SETTLE_MILLIS)
+        val half = previewPixels().backgroundHalf(PICTURE_LEVELS, BACKDROP)
+        val pictured = picturePixels(takePicture("changed.jpg")).backgroundHalf(PICTURE_LEVELS, BACKDROP)
+        report("changes", "preview" to half?.fractions(), "picture" to pictured?.fractions())
+        assertTrue(half != null, "the last background is drawn")
+        assertEquals(half, pictured, "and taken")
+
+        session.setBackground(null)
+        stream(SETTLE_MILLIS)
+        val cleared = picturePixels(takePicture("cleared.jpg"))
+        val left = cleared.within(inset(LEFT_OF_FRAME)).share { near(it, BACKDROP, PICTURE_LEVELS) }
+        val right = cleared.within(inset(RIGHT_OF_FRAME)).share { near(it, BACKDROP, PICTURE_LEVELS) }
+        assertTrue(left < HALF && right < HALF, "no background is taken once it's off")
+        assertTrue(cleared.boundsOf(::isMagenta) == null, "nor any overlay")
+    }
+
     /** The middle of the preview, or of a picture or recording made now, named after [test]. */
     private suspend fun LookScene.capture(what: String, test: String): Pixels = captureWhole(what, test).centre()
 
@@ -227,6 +399,12 @@ abstract class LookContract {
          * codec, both ways, whose matrices and ranges move a colour further than a picture's.
          */
         const val RECORDING_LEVELS = 12
+
+        /**
+         * How far a recording's pixel of a saturated colour may be: a platform's YUV matrices
+         * move one further than [RECORDING_LEVELS], though still far short of any scene's.
+         */
+        const val SATURATED_RECORDING_LEVELS = 32
 
         /** How far a capture's mean colour may be from the preview's, in levels. */
         const val MEAN_LEVELS = 12f
@@ -275,6 +453,73 @@ abstract class LookContract {
 
         /** Where the half-strength white goes. */
         val TRANSLUCENT = Rect(0.6f, 0.55f, 0.9f, 0.85f)
+
+        /** A green no test scene has, which the background tests fill the background with. */
+        val BACKDROP = floatArrayOf(0.15f, 0.75f, 0.3f)
+
+        /** [BACKDROP] as a colour. */
+        val BACKDROP_COLOR = Color(BACKDROP[0], BACKDROP[1], BACKDROP[2])
+
+        /** [BACKDROP] through [GREY], by its weights for red, green and blue. */
+        val BACKDROP_GREY = (0.213f * BACKDROP[0] + 0.715f * BACKDROP[1] + 0.072f * BACKDROP[2]).let {
+            floatArrayOf(it, it, it)
+        }
+
+        /** The left half of the picture. */
+        val LEFT_OF_FRAME = Rect(0f, 0f, 0.5f, 1f)
+
+        /** The right half of the picture. */
+        val RIGHT_OF_FRAME = Rect(0.5f, 0f, 1f, 1f)
+
+        /** The left half, short of the middle, where the matte's edge blurs, and the edges. */
+        val AWAY_FROM_LEFT = Rect(0.02f, 0.2f, 0.44f, 0.8f)
+
+        /** The right half, short of the middle and the edges. */
+        val AWAY_FROM_RIGHT = Rect(0.56f, 0.2f, 0.98f, 0.8f)
+
+        /** The share of a half a background fills, at least, or that a person's half has at most. */
+        const val MOST = 0.95f
+
+        /** Less than this share of a half is no background. */
+        const val HALF = 0.5f
+
+        /** How many times the effects change in a row. */
+        const val CHANGES = 24
+
+        /** How long the camera streams between some of the changes, so some reach the frames. */
+        const val CHANGE_MILLIS = 40L
+
+        /**
+         * A square picture of four upright stripes, magenta, yellow, magenta and yellow, so
+         * where a quarter lands shows how it fills the frame, and a mirror shows.
+         */
+        fun stripes(): ImageBitmap = ImageBitmap(64, 64).also { image ->
+            val canvas = Canvas(image)
+            for (i in 0 until 4) {
+                val color = if (i % 2 == 0) Color.Magenta else Color.Yellow
+                canvas.drawRect(i * 16f, 0f, (i + 1) * 16f, 64f, Paint().apply { this.color = color })
+            }
+        }
+
+        /** Whether a pixel is within [levels] of [rgb] in every channel. */
+        fun near(pixel: Int, rgb: FloatArray, levels: Int): Boolean {
+            val c = channels(pixel)
+            return (0 until 3).all { abs(c[it] - rgb[it]) * 255 <= levels }
+        }
+
+        /**
+         * The half of the picture [rgb] fills, all but the odd pixel, while the other half is
+         * mostly something else; null where neither or both are.
+         */
+        fun Pixels.backgroundHalf(levels: Int, rgb: FloatArray): Rect? {
+            val left = within(inset(LEFT_OF_FRAME)).share { near(it, rgb, levels) }
+            val right = within(inset(RIGHT_OF_FRAME)).share { near(it, rgb, levels) }
+            return when {
+                left >= MOST && right < HALF -> LEFT_OF_FRAME
+                right >= MOST && left < HALF -> RIGHT_OF_FRAME
+                else -> null
+            }
+        }
 
         /**
          * How far an overlay's edge may land from where it's set, as a fraction of the picture
