@@ -63,6 +63,17 @@ class ExtensionSession extends SessionImpl {
 
         @MainThread
         void onConfigureFailed();
+
+        /**
+         * The camera closed the configured session on its own, as the phone maker's extension
+         * service can while it sets up the next session after a mode switch. Nothing goes through
+         * this one any more.
+         *
+         * @param retake where the picture being taken in it was to go, for it to be taken again
+         *     once, or null where none was, or it has been taken again already
+         */
+        @MainThread
+        void onClosedByCamera(@Nullable File retake);
     }
 
     /** The module, for the results each preview frame reports. */
@@ -110,6 +121,16 @@ class ExtensionSession extends SessionImpl {
 
     /** Whether the preview and still outputs have been let go. */
     private boolean mOutputsReleased;
+
+    /**
+     * Whether the picture being taken may still be taken again, once, where the mode aborts it
+     * or the camera closes the session under it. Main thread.
+     */
+    private boolean mMayRetake;
+
+    /** The request the picture being taken was sent with, to send again. Main thread. */
+    @Nullable
+    private CaptureRequest mStillRequest;
 
     /** Hears each preview frame's result, for the faces and focus it reports, from API 33. */
     private final CameraExtensionSession.ExtensionCaptureCallback mPreviewCallback =
@@ -246,7 +267,18 @@ class ExtensionSession extends SessionImpl {
 
                     @Override
                     public void onClosed(@NonNull CameraExtensionSession session) {
+                        if (mClosed || mSession != session) {
+                            releaseOutputs();
+                            return;
+                        }
+                        // Closed by the camera rather than by us: the picture under way is
+                        // taken again in the session built in this one's place.
+                        Log.w(TAG, "The camera closed the photo mode's session on its own");
+                        mSession = null;
+                        File retake = mMayRetake ? mStill.takeBack() : null;
+                        mMayRetake = false;
                         releaseOutputs();
+                        callback.onClosedByCamera(retake);
                     }
                 }));
     }
@@ -290,9 +322,17 @@ class ExtensionSession extends SessionImpl {
     /**
      * Takes a picture through the mode. Refused for RAW, which a mode never writes; Ultra HDR
      * falls back to the mode's own JPEG, as it does for a drawn picture.
+     *
+     * <p>A capture the mode aborts is sent again once, and a picture whose session the camera
+     * closes under it is handed back to be taken again in the next one, so that a picture asked
+     * for while the phone maker's extension service sets up a session after a mode switch is
+     * taken rather than failed as though the camera had closed (#793).</p>
+     *
+     * @param mayRetake whether the picture may be taken again, which one already taken again
+     *     may not
      */
     @MainThread
-    void takePicture(@NonNull File file, @NonNull CameraDevice device) {
+    void takePicture(@NonNull File file, @NonNull CameraDevice device, boolean mayRetake) {
         CameraExtensionSession session = mSession;
         if (PictureSession.writesRaw(getPictureFormat())) {
             Log.w(TAG, "A photo mode cannot capture " + getPictureFormat());
@@ -308,16 +348,43 @@ class ExtensionSession extends SessionImpl {
             return;
         }
         mStill.initializePicture(file, exifCaptureParameters());
+        mMayRetake = mayRetake;
         try {
             CaptureRequest.Builder builder =
                     device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
             builder.addTarget(mStill.getSurface());
             builder.set(CaptureRequest.JPEG_QUALITY, (byte) getPictureQuality());
             applyFocusAndZoom(builder);
-            session.capture(builder.build(), getHandler()::post, new StillCallback(mStill));
+            mStillRequest = builder.build();
+            capture(session, mStillRequest);
         } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
             Log.e(TAG, "Failed to take a picture through the photo mode", e);
             mStill.fail(CameraErrors.fromThrowable("Could not request the picture", e));
+        }
+    }
+
+    /** Sends the still's request. */
+    @MainThread
+    private void capture(@NonNull CameraExtensionSession session,
+            @NonNull CaptureRequest request) throws CameraAccessException {
+        session.capture(request, getHandler()::post, new StillCallback(mStill));
+    }
+
+    /**
+     * Sends the picture's request again after the mode aborted it, unless by now the session has
+     * closed, which has failed the picture or handed it on to the next session.
+     */
+    @MainThread
+    private void retake(@NonNull CameraExtensionSession session) {
+        CaptureRequest request = mStillRequest;
+        if (mSession != session || !mStill.isBusy() || request == null) {
+            return;
+        }
+        try {
+            capture(session, request);
+        } catch (CameraAccessException | IllegalStateException | IllegalArgumentException e) {
+            Log.e(TAG, "Failed to take the picture again through the photo mode", e);
+            mStill.fail(CameraErrors.fromThrowable("Could not request the picture again", e));
         }
     }
 
@@ -436,6 +503,14 @@ class ExtensionSession extends SessionImpl {
         @Override
         public void onCaptureSequenceAborted(@NonNull CameraExtensionSession session,
                 int sequenceId) {
+            if (mMayRetake && mOutput == mStill && mStill.isBusy()) {
+                Log.w(TAG, "The photo mode aborted the picture; taking it again");
+                mMayRetake = false;
+                // Posted behind whatever the camera queued after the abort, such as the
+                // session's close, which hands the picture on to the next session instead.
+                getHandler().post(() -> retake(session));
+                return;
+            }
             mOutput.fail(new CameraError.Cancelled("The photo mode's capture was aborted"));
         }
     }
@@ -568,6 +643,19 @@ class ExtensionSession extends SessionImpl {
             if (file.exists() && !file.delete()) {
                 Log.w(TAG, "Failed to delete an existing file before a picture");
             }
+        }
+
+        /**
+         * Lets go of the picture being taken without reporting it, to be taken again elsewhere.
+         *
+         * @return where it was to go, or null where none was being taken
+         */
+        @MainThread
+        @Nullable
+        File takeBack() {
+            File file = mFile;
+            mFile = null;
+            return file;
         }
 
         /** Reports the picture being taken as failed, once, and why. */

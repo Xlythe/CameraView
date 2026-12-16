@@ -9,6 +9,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import android.content.Context;
@@ -298,6 +299,120 @@ public class Camera2PhotoModeTest {
         FakeCamera2.idleMainLooper();
 
         assertEquals(1, failures.get());
+    }
+
+    /**
+     * A capture the mode aborts while its session goes on, as a phone maker's extension service
+     * can while it sets up a session after a mode switch, is sent again once, and the picture
+     * written (#793).
+     */
+    @Test
+    public void anAbortedPictureIsTakenAgain() throws Exception {
+        module.setPhotoMode(CameraView.PhotoMode.BACKGROUND_BLUR);
+        open();
+
+        module.takePicture(output);
+        FakeCamera2.idleMainLooper();
+        ArgumentCaptor<CaptureRequest> request = ArgumentCaptor.forClass(CaptureRequest.class);
+        ArgumentCaptor<CameraExtensionSession.ExtensionCaptureCallback> callback =
+                ArgumentCaptor.forClass(CameraExtensionSession.ExtensionCaptureCallback.class);
+        verify(session()).capture(request.capture(), any(Executor.class), callback.capture());
+        callback.getValue().onCaptureSequenceAborted(session(), 1);
+        FakeCamera2.idleMainLooper();
+
+        assertEquals("not failed", 0, failures.get());
+        verify(session(), times(2)).capture(request.capture(), any(Executor.class),
+                callback.capture());
+        assertEquals("the same request", request.getAllValues().get(0),
+                request.getAllValues().get(2));
+        deliverStill(FakeImage.jpeg(4000, 2250, EMPTY_JPEG));
+        assertEquals(output, captured.get());
+        assertEquals(0, failures.get());
+    }
+
+    /** A picture aborted again once taken again fails: it is not sent a third time. */
+    @Test
+    public void aPictureAbortedTwiceFails() throws Exception {
+        module.setPhotoMode(CameraView.PhotoMode.BACKGROUND_BLUR);
+        open();
+
+        module.takePicture(output);
+        FakeCamera2.idleMainLooper();
+        ArgumentCaptor<CameraExtensionSession.ExtensionCaptureCallback> callback =
+                ArgumentCaptor.forClass(CameraExtensionSession.ExtensionCaptureCallback.class);
+        verify(session()).capture(any(CaptureRequest.class), any(Executor.class),
+                callback.capture());
+        callback.getValue().onCaptureSequenceAborted(session(), 1);
+        FakeCamera2.idleMainLooper();
+        verify(session(), times(2)).capture(any(CaptureRequest.class), any(Executor.class),
+                callback.capture());
+        callback.getValue().onCaptureSequenceAborted(session(), 2);
+        FakeCamera2.idleMainLooper();
+
+        assertEquals(1, failures.get());
+        assertNull(captured.get());
+        verify(session(), times(2)).capture(any(CaptureRequest.class), any(Executor.class),
+                any(CameraExtensionSession.ExtensionCaptureCallback.class));
+    }
+
+    /**
+     * A session the camera closes on its own while a picture is taken is not kept as though it
+     * ran on: the mode is built again in a new session, which takes the picture, and later ones
+     * too (#793).
+     */
+    @Test
+    public void aSessionTheCameraClosesIsBuiltAgainForThePicture() throws Exception {
+        module.setPhotoMode(CameraView.PhotoMode.BACKGROUND_BLUR);
+        open();
+        CameraExtensionSession first = session();
+        ExtensionSessionConfiguration configuration = lastConfiguration();
+        module.takePicture(output);
+        FakeCamera2.idleMainLooper();
+        verify(first).capture(any(CaptureRequest.class), any(Executor.class),
+                any(CameraExtensionSession.ExtensionCaptureCallback.class));
+
+        configuration.getStateCallback().onClosed(first);
+        FakeCamera2.idleMainLooper();
+
+        assertEquals("not failed", 0, failures.get());
+        assertEquals("the mode is asked for again",
+                2, ShadowExtensionCameraDevice.getConfigurations().size());
+        CameraExtensionSession second = session();
+        assertTrue(second != first);
+        assertTrue(activeSession() instanceof ExtensionSession);
+        assertTrue(((ExtensionSession) activeSession()).isConfigured());
+        verify(second).capture(any(CaptureRequest.class), any(Executor.class),
+                any(CameraExtensionSession.ExtensionCaptureCallback.class));
+        deliverStill(FakeImage.jpeg(4000, 2250, EMPTY_JPEG));
+        assertEquals(output, captured.get());
+        assertEquals(0, failures.get());
+
+        File next = new File(context.getCacheDir(), "next.jpg");
+        module.takePicture(next);
+        FakeCamera2.idleMainLooper();
+        verify(second, times(2)).capture(any(CaptureRequest.class), any(Executor.class),
+                any(CameraExtensionSession.ExtensionCaptureCallback.class));
+        assertTrue(next.delete() || !next.exists());
+    }
+
+    /** One the camera closes under the picture taken again fails, rather than going round. */
+    @Test
+    public void aPictureWhoseSessionClosesTwiceFails() throws Exception {
+        module.setPhotoMode(CameraView.PhotoMode.BACKGROUND_BLUR);
+        open();
+        module.takePicture(output);
+        FakeCamera2.idleMainLooper();
+        lastConfiguration().getStateCallback().onClosed(session());
+        FakeCamera2.idleMainLooper();
+        assertEquals(0, failures.get());
+
+        lastConfiguration().getStateCallback().onClosed(session());
+        FakeCamera2.idleMainLooper();
+
+        assertEquals(1, failures.get());
+        assertNull(captured.get());
+        assertEquals("the mode is built again for later pictures",
+                3, ShadowExtensionCameraDevice.getConfigurations().size());
     }
 
     /** A mode writes a JPEG, so a picture asked for as RAW is refused rather than mislabelled. */
