@@ -43,6 +43,8 @@ internal val PhotoCodec.typeIdentifier: String
     get() = when (this) {
         PhotoCodec.JPEG -> "public.jpeg"
         PhotoCodec.HEIF -> "public.heic"
+        // ImageIO writes no DNG: a TIFF stands in, which is what a DNG is built on.
+        PhotoCodec.RAW -> "public.tiff"
     }
 
 /** [image] encoded as [codec] with [properties], as AVFoundation's pipeline writes a picture. */

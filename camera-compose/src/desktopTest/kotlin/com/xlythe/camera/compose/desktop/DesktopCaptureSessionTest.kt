@@ -9,10 +9,16 @@ import com.xlythe.camera.compose.CameraFacing
 import com.xlythe.camera.compose.CameraSession
 import com.xlythe.camera.compose.CameraSessionState
 import com.xlythe.camera.compose.Capability
+import com.xlythe.camera.compose.CaptureLocation
 import com.xlythe.camera.compose.CaptureQuality
+import com.xlythe.camera.compose.ControlException
+import com.xlythe.camera.compose.ControlFailure
+import com.xlythe.camera.compose.ExifBlock
+import com.xlythe.camera.compose.GeoLocation
 import com.xlythe.camera.compose.MediaDestination
 import com.xlythe.camera.compose.MediaIo
 import com.xlythe.camera.compose.MediaOrientation
+import com.xlythe.camera.compose.PictureFormat
 import com.xlythe.camera.compose.PictureOptions
 import com.xlythe.camera.compose.RecordingOptions
 import com.xlythe.camera.compose.Viewfinder
@@ -34,7 +40,9 @@ import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
@@ -108,6 +116,39 @@ class DesktopCaptureSessionTest {
                 val mirrored = facing == CameraFacing.FRONT
                 assertTrue(if (mirrored) isBlue(left) else isWhite(left), "$facing left ${argb(left)}")
                 assertTrue(if (mirrored) isWhite(right) else isBlue(right), "$facing right ${argb(right)}")
+            }
+        }
+    }
+
+    /**
+     * The desktop writes JPEG and PNG from the camera's frame, each with its place, and says why
+     * it writes no other: HEIF has no encoder here yet, and a webcam has no RAW or Ultra HDR.
+     */
+    @Test
+    fun eachPictureFormatIsWrittenOrSaysWhyNot() = runBlocking {
+        withCamera(CameraFacing.EXTERNAL, null) { session, open, folder ->
+            val formats = open.capabilities.pictureFormats
+            assertEquals(Capability.Supported(Unit), formats[PictureFormat.JPEG])
+            assertEquals(Capability.Supported(Unit), formats[PictureFormat.PNG])
+            assertEquals(Capability.NotImplemented, formats[PictureFormat.HEIF])
+            assertEquals(Capability.Unsupported, formats[PictureFormat.RAW])
+            assertEquals(Capability.Unsupported, formats[PictureFormat.ULTRA_HDR])
+            assertEquals(
+                ControlFailure.Unsupported,
+                assertFailsWith<ControlException> { session.setPictureFormat(PictureFormat.RAW) }.failure)
+            val place = CaptureLocation.Given(GeoLocation(35.6586, 139.7454))
+
+            for (format in listOf(PictureFormat.PNG, PictureFormat.JPEG)) {
+                session.setPictureFormat(format)
+                val path = folder.resolve("picture.${format.name.lowercase()}").toString()
+                val media = session.takePicture(MediaDestination.File(path), PictureOptions(location = place))
+                assertEquals(format.mimeType, media.mimeType)
+                val bytes = File(path).readBytes()
+                val image = ImageIO.read(File(path))
+                assertEquals(480 to 480, image.width to image.height, "$format: the middle square")
+                val exif = assertNotNull(ExifBlock.fromPicture(bytes), "$format's EXIF")
+                assertEquals(1L, exif.number(exif.primary, ExifBlock.TAG_ORIENTATION))
+                assertTrue(exif.gps.isNotEmpty(), "$format: the place it was taken")
             }
         }
     }

@@ -256,8 +256,8 @@ public class CameraSession internal constructor(
                             PhotoModePictures(capture, processing, io, processor).take(path, options, mode)
                         }
                     } else {
-                        io.writeFile(destination, capture.pictureType) { path ->
-                            capture.takePicture(path, options)
+                        io.writeFile(destination, request.format.mimeType) { path ->
+                            capture.takePicture(path, options, request.format)
                         }
                     }
                 }
@@ -294,11 +294,11 @@ public class CameraSession internal constructor(
                 guarded(request) {
                     val files = writing { io.temporaryFolder() }.also { folder = it }
                     var index = 0
-                    capture.takeBurst(files, count, options).collect { picture ->
+                    capture.takeBurst(files, count, options, request.format).collect { picture ->
                         val media = writing {
                             io.copy(
                                 MediaSource.File(picture.path), destination(index),
-                                capture.pictureType, picture.orientation)
+                                request.format.mimeType, picture.orientation)
                         }
                         io.deleteFile(picture.path)
                         index++
@@ -606,6 +606,32 @@ public class CameraSession internal constructor(
     }
 
     /**
+     * Writes pictures in [format] from the next one on, as [CameraCapabilities.pictureFormats]
+     * allows; a picture or burst already asked for keeps the format it was asked in. Every camera
+     * opens writing [PictureFormat.JPEG].
+     *
+     * A camera may need to reconfigure for [PictureFormat.RAW] or [PictureFormat.ULTRA_HDR], which
+     * it does as the next picture is taken, so that picture can take a moment longer and the
+     * preview can pause. While the format is one of those, [CameraCapabilities.burst] and
+     * [CameraCapabilities.snapshot] are [Capability.Unavailable] for
+     * [UnavailableReason.Combination]; and a look or overlays set afterwards make the format
+     * itself unavailable, so a picture taken then fails until they're gone or another format is
+     * set. While a photo mode is on, pictures are JPEGs and every other format is unavailable, as
+     * [setPhotoMode] says; the format set here is written again once the mode is off.
+     *
+     * @throws ControlException where the camera can't write [format], as
+     *  [CameraCapabilities.pictureFormats] says, or where it closes or is interrupted first.
+     */
+    public suspend fun setPictureFormat(format: PictureFormat) {
+        val needs = { capabilities: CameraCapabilities ->
+            (capabilities.pictureFormats[format] ?: Capability.NotImplemented).controlFailure()
+        }
+        setting(needs, sessionsOwn = { true }) { _, _, _ ->
+            Applied(Unit) { it.copy(pictureFormat = format) }
+        }
+    }
+
+    /**
      * Takes pictures in [mode] from now on, or with null takes the camera's ordinary pictures
      * again, as [CameraCapabilities.photoModes] allows. Changing the mode may reconfigure the
      * camera, so its preview can pause for a moment.
@@ -616,8 +642,10 @@ public class CameraSession internal constructor(
      * [CameraCapabilities.look] and [CameraCapabilities.overlays] are [Capability.Unavailable] for
      * [UnavailableReason.Combination], so a picture asking for [FlashMode.AUTO] is taken without
      * the flash; a lit torch is put out as the mode comes on; neither the preview nor the pictures
-     * show the look or the overlays, which stay set and show again once the mode is off; and
-     * [analyzeFrames] is handed no frames until the mode is off again. A picture can take a
+     * show the look or the overlays, which stay set and show again once the mode is off;
+     * pictures are JPEGs, every other of [CameraCapabilities.pictureFormats] being unavailable,
+     * and the format set is written again once the mode is off; and [analyzeFrames] is handed no
+     * frames until the mode is off again. A picture can take a
      * second or more in a mode that combines frames.
      *
      * Every camera opens with no mode on.
@@ -640,7 +668,7 @@ public class CameraSession internal constructor(
                     }
             }
         }
-        setting(needs, sessionsOwn = true) { platform, _, _ ->
+        setting(needs, sessionsOwn = { it.pictureProcessing != null }) { platform, _, _ ->
             val putOut = mode != null && controls.value.torchEnabled
             if (putOut) platform.setTorchEnabled(false)
             platform.setPhotoMode(mode)
@@ -698,7 +726,7 @@ public class CameraSession internal constructor(
      */
     private suspend fun <T> setting(
         needs: (CameraCapabilities) -> ControlFailure?,
-        sessionsOwn: Boolean = false,
+        sessionsOwn: (OpenedCamera) -> Boolean = { false },
         block: suspend (CameraControl, CameraCapabilities, CameraInfo) -> Applied<T>,
     ): T = settings.withLock { control(needs, cancellable = false, sessionsOwn, block) }
 
@@ -706,7 +734,9 @@ public class CameraSession internal constructor(
      * Sets a control on the open camera, once the loop finds [needs] met: [block] runs with the
      * camera's controls, what it can do and the camera itself, and what it returns is written to
      * [controls] before this returns. Where [cancellable], [block] is stopped as the camera
-     * closes or is interrupted, and cancelled with its caller.
+     * closes or is interrupted, and cancelled with its caller. A setting the session keeps or sees
+     * to itself on a camera, as [sessionsOwn] says, goes ahead there though its platform sets no
+     * controls.
      *
      * @throws ControlException where the control may not be set, where it's stopped, or where
      *  the camera closed before what it set could be written.
@@ -714,7 +744,7 @@ public class CameraSession internal constructor(
     private suspend fun <T> control(
         needs: (CameraCapabilities) -> ControlFailure?,
         cancellable: Boolean,
-        sessionsOwn: Boolean = false,
+        sessionsOwn: (OpenedCamera) -> Boolean = { false },
         block: suspend (CameraControl, CameraCapabilities, CameraInfo) -> Applied<T>,
     ): T {
         val request = ControlRequest(needs, sessionsOwn)
@@ -864,7 +894,11 @@ public class CameraSession internal constructor(
     private fun handle(event: Event) {
         when (event) {
             is Event.Open -> start(event.attempt)
-            Event.LookChanged, Event.OverlaysChanged -> drawEffects()
+            Event.LookChanged, Event.OverlaysChanged -> {
+                drawEffects()
+                // What the look and the overlays rule out is published with them.
+                current?.let(::publish)
+            }
             is Event.GiveUp -> if (event.attempt === current) {
                 end()
                 mutableState.value = CameraSessionState.Closed
@@ -940,9 +974,14 @@ public class CameraSession internal constructor(
                 if (update == null) {
                     request.written.complete(Unit)
                 } else if (request.camera === current?.opened) {
-                    val before = mutableControls.value.photoMode
+                    val before = mutableControls.value
                     mutableControls.value = update(mutableControls.value)
-                    if (mutableControls.value.photoMode != before) photoModeChanged()
+                    if (mutableControls.value.photoMode != before.photoMode) {
+                        photoModeChanged()
+                    } else if (mutableControls.value.pictureFormat != before.pictureFormat) {
+                        // What the format rules out is published with it.
+                        current?.let(::publish)
+                    }
                     request.written.complete(Unit)
                 } else {
                     // A camera closed meanwhile took what it was set to with it.
@@ -976,7 +1015,7 @@ public class CameraSession internal constructor(
         }
         val opened = attempt?.opened
         val control = opened?.cameraControl
-            ?: if (request.sessionsOwn && opened?.pictureProcessing != null) NoControls else null
+            ?: if (opened != null && request.sessionsOwn(opened)) NoControls else null
         if (camera == null || control == null) {
             request.refuse(ControlFailure.NotImplemented)
             return
@@ -1104,6 +1143,7 @@ public class CameraSession internal constructor(
             when (request.kind) {
                 CaptureKind.PICTURE -> {
                     add(capabilities.photo)
+                    add(formatOf(request, capabilities))
                     // A recording a camera closed before this one still finishing isn't beside it.
                     val beside = recording
                     if (beside != null && beside.camera === current?.opened) {
@@ -1112,6 +1152,7 @@ public class CameraSession internal constructor(
                 }
                 CaptureKind.BURST -> {
                     add(capabilities.photo)
+                    add(formatOf(request, capabilities))
                     add(capabilities.burst)
                 }
                 CaptureKind.RECORDING -> {
@@ -1123,6 +1164,18 @@ public class CameraSession internal constructor(
             if (request.flash == FlashMode.ON) add(capabilities.flash)
         }
         return needed.firstNotNullOfOrNull { it.failure() }
+    }
+
+    /**
+     * Takes the format pictures are written in now as [request]'s, and returns whether the camera
+     * writes it now.
+     */
+    private fun formatOf(request: CaptureRequest, capabilities: CameraCapabilities): Capability<Unit> {
+        val controls = mutableControls.value
+        // A photo mode writes JPEGs, whatever the format set, which applies again once it's off.
+        val format = if (controls.photoMode != null) PictureFormat.JPEG else controls.pictureFormat
+        request.format = format
+        return capabilities.pictureFormats[format] ?: Capability.NotImplemented
     }
 
     /**
@@ -1210,7 +1263,8 @@ public class CameraSession internal constructor(
         val format = attempt.format ?: return
         val capabilities = attempt.capabilities ?: return
         val microphone = provider.permissionStatus(Permission.MICROPHONE).value
-        var now = capabilities
+        val drawn = mutableLook.value != null || mutableOverlays.value.isNotEmpty()
+        var now = capabilities.withPictureFormat(mutableControls.value.pictureFormat, drawn)
         if (mutableControls.value.photoMode != null) now = now.inPhotoMode()
         if (microphone != PermissionStatus.GRANTED) {
             now = now.copy(
@@ -1397,10 +1451,10 @@ public class CameraSession internal constructor(
         /** Why the camera can't take it, as its capabilities stand, or null where it can. */
         val needs: (CameraCapabilities) -> ControlFailure?,
         /**
-         * Whether the session can see to it itself where the platform has no controls, as it
-         * processes a photo mode's pictures itself there.
+         * Whether it's a setting the session keeps or sees to itself on a camera, which needs no
+         * platform controls there: the picture format, or a photo mode it processes itself.
          */
-        val sessionsOwn: Boolean = false,
+        val sessionsOwn: (OpenedCamera) -> Boolean = { false },
     ) {
         /** The camera's controls once it may go ahead, or why it may not. */
         val answer = CompletableDeferred<Granted>()
@@ -1461,6 +1515,12 @@ public class CameraSession internal constructor(
 
         /** The platform's recording, once a recording has started. The loop's alone. */
         var platform: PlatformRecording? = null
+
+        /**
+         * What a picture or burst is written as, set by the loop as it lets it run, and read by
+         * the caller once it may.
+         */
+        var format: PictureFormat = PictureFormat.JPEG
 
         /** Answers that it may not run, for [failure]. */
         fun refuse(failure: CaptureFailure) {

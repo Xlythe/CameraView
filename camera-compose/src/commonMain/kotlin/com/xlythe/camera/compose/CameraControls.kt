@@ -26,6 +26,8 @@ public data class CameraControls internal constructor(
      * between them as it zooms.
      */
     public val lens: CameraLens? = null,
+    /** What pictures are written as. */
+    public val pictureFormat: PictureFormat = PictureFormat.JPEG,
     /** The ISO the camera exposes at, or null where it chooses its own. */
     public val iso: Float? = null,
     /** How long the camera exposes each frame for, in seconds, or null where it chooses. */
@@ -165,8 +167,9 @@ internal interface CameraControl {
 }
 
 /**
- * The controls of a camera whose platform sets none, for what the session sees to itself there:
- * a photo mode its own processing runs. Every control the camera would set is not implemented.
+ * The controls of a camera whose platform sets none, for the settings the session keeps or sees
+ * to itself there: the picture format, and a photo mode its own processing runs. Every control
+ * the camera would set is not implemented.
  */
 internal object NoControls : CameraControl {
     override suspend fun setZoomRatio(ratio: Float): Float = notImplemented()

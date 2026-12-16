@@ -25,14 +25,16 @@ internal class StillRequest(
      * the camera's own size. A smaller picture stays as it is; shrinking one encodes it again.
      */
     val lines: Int? = null,
+    /** Whether the picture, taken as a JPEG, is written again as a PNG with the JPEG's EXIF. */
+    val png: Boolean = false,
 )
 
 /** A picture taken: its file's bytes, and how to turn it upright. */
 internal class TakenPicture(
     /** The file's bytes, metadata included. */
     val bytes: ByteArray,
-    /** What it's encoded as. */
-    val codec: PhotoCodec,
+    /** What it's written as. */
+    val mimeType: MimeType,
     /** How to turn it upright, as its EXIF orientation says. */
     val orientation: MediaOrientation,
 )
@@ -89,6 +91,10 @@ internal class IosStillCapture(
     /** The look and overlays the preview draws now, which each picture is drawn on by, or null for none. */
     private val effects: () -> CoreImageEffects? = { null },
 ) {
+    /** What the camera's photo pipeline encodes pictures in now. */
+    val codecs: Set<PhotoCodec>
+        get() = output.codecs
+
     /** Whether the camera has a flash, which it then fires as a picture asks. */
     val canFlash: Boolean
         get() = PhotoFlash.ON in output.flashModes
@@ -121,14 +127,25 @@ internal class IosStillCapture(
                 // The picture as it's stored, before its orientation turns it, lies as the
                 // sensor's frame does, which the crop is in.
                 val orientation = orientationOf(result.metadata)
-                val bytes = if (request.crop == null && request.lines == null && drawn == null) {
+                // A DNG is the sensor's whole frame, which nothing is cut from or drawn on.
+                val bytes = if (request.codec == PhotoCodec.RAW ||
+                    request.crop == null && request.lines == null && drawn == null
+                ) {
                     result.bytes
                 } else {
                     reshapedPicture(result.bytes.toNSData(), request.crop, request.lines, drawn, orientation)
                         ?.toByteArray()
                         ?: throw IosCaptureException(IosCaptureFailure.EncodeFailed)
                 }
-                TakenPicture(bytes, request.codec, orientation)
+                if (request.png) {
+                    val png = uprightPngOf(bytes.toNSData())
+                        ?: throw IosCaptureException(IosCaptureFailure.EncodeFailed)
+                    TakenPicture(
+                        uprightPngWithExifOf(bytes, png.bytes.toByteArray(), png.width, png.height),
+                        MimeType.PNG, MediaOrientation.NORMAL)
+                } else {
+                    TakenPicture(bytes, request.codec.mimeType, orientation)
+                }
             }
             is PhotoResult.Failed ->
                 throw IosCaptureException(IosCaptureFailure.CameraFailed(result.code))
@@ -146,7 +163,7 @@ internal class IosStillCapture(
     ): Media {
         val picture = take(request)
         return io.write(
-            destination, picture.codec.mimeType, picture.orientation,
+            destination, picture.mimeType, picture.orientation,
             picture.bytes.size.toLong(), onProgress,
         ) { it.write(picture.bytes, 0, picture.bytes.size) }
     }
@@ -163,7 +180,7 @@ internal class IosStillCapture(
      * emits each once it's written, as #675's CameraCapture.takeBurst does.
      */
     fun burst(directory: String, count: Int, request: StillRequest): Flow<BurstShot> = flow {
-        val extension = request.codec.mimeType.extension
+        val extension = (if (request.png) MimeType.PNG else request.codec.mimeType).extension
         for (index in 0 until count) {
             val path = "${directory.trimEnd('/')}/burst-$index.$extension"
             emit(BurstShot(path, takePicture(path, request)))

@@ -56,11 +56,12 @@ public final class com/xlythe/camera/compose/CameraCapabilities {
 	public final fun component16 ()Ljava/util/Map;
 	public final fun component17 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component18 ()Lcom/xlythe/camera/compose/Capability;
-	public final fun component19 ()Lcom/xlythe/camera/compose/Capability;
+	public final fun component19 ()Ljava/util/Map;
 	public final fun component2 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component20 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component21 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component22 ()Lcom/xlythe/camera/compose/Capability;
+	public final fun component23 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component3 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component4 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component5 ()Lcom/xlythe/camera/compose/Capability;
@@ -87,6 +88,7 @@ public final class com/xlythe/camera/compose/CameraCapabilities {
 	public final fun getPause ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getPhoto ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getPhotoModes ()Ljava/util/Map;
+	public final fun getPictureFormats ()Ljava/util/Map;
 	public final fun getSnapshot ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getTorch ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getVideo ()Lcom/xlythe/camera/compose/Capability;
@@ -100,13 +102,14 @@ public final class com/xlythe/camera/compose/CameraControls {
 	public fun <init> ()V
 	public final fun component1 ()F
 	public final fun component10 ()Ljava/lang/Float;
-	public final fun component11 ()Lcom/xlythe/camera/compose/PhotoMode;
+	public final fun component11 ()Ljava/lang/Float;
+	public final fun component12 ()Lcom/xlythe/camera/compose/PhotoMode;
 	public final fun component2 ()F
 	public final fun component3 ()Z
 	public final fun component4 ()Z
 	public final fun component5 ()Z
 	public final fun component6 ()Lcom/xlythe/camera/compose/CameraLens;
-	public final fun component7 ()Ljava/lang/Float;
+	public final fun component7 ()Lcom/xlythe/camera/compose/PictureFormat;
 	public final fun component8 ()Ljava/lang/Float;
 	public final fun component9 ()Ljava/lang/Float;
 	public fun equals (Ljava/lang/Object;)Z
@@ -119,6 +122,7 @@ public final class com/xlythe/camera/compose/CameraControls {
 	public final fun getIso ()Ljava/lang/Float;
 	public final fun getLens ()Lcom/xlythe/camera/compose/CameraLens;
 	public final fun getPhotoMode ()Lcom/xlythe/camera/compose/PhotoMode;
+	public final fun getPictureFormat ()Lcom/xlythe/camera/compose/PictureFormat;
 	public final fun getTorchEnabled ()Z
 	public final fun getZoomRatio ()F
 	public fun hashCode ()I
@@ -285,6 +289,7 @@ public final class com/xlythe/camera/compose/CameraSession {
 	public final fun setLook (Lcom/xlythe/camera/compose/Look;)V
 	public final fun setOverlays (Ljava/util/List;)V
 	public final fun setPhotoMode (Lcom/xlythe/camera/compose/PhotoMode;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun setPictureFormat (Lcom/xlythe/camera/compose/PictureFormat;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setTorchEnabled (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setZoomRatio (FLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun startRecording (Lcom/xlythe/camera/compose/MediaDestination;Lcom/xlythe/camera/compose/RecordingOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -1088,6 +1093,18 @@ public final class com/xlythe/camera/compose/PictureExporter {
 	public final fun export-0JfaauE (Lcom/xlythe/camera/compose/Media;Lcom/xlythe/camera/compose/PictureEdits;Lcom/xlythe/camera/compose/MediaDestination;Ljava/lang/String;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun export-0JfaauE$default (Lcom/xlythe/camera/compose/PictureExporter;Lcom/xlythe/camera/compose/Media;Lcom/xlythe/camera/compose/PictureEdits;Lcom/xlythe/camera/compose/MediaDestination;Ljava/lang/String;ILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun formats (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/xlythe/camera/compose/PictureFormat : java/lang/Enum {
+	public static final field HEIF Lcom/xlythe/camera/compose/PictureFormat;
+	public static final field JPEG Lcom/xlythe/camera/compose/PictureFormat;
+	public static final field PNG Lcom/xlythe/camera/compose/PictureFormat;
+	public static final field RAW Lcom/xlythe/camera/compose/PictureFormat;
+	public static final field ULTRA_HDR Lcom/xlythe/camera/compose/PictureFormat;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getMimeType-LXoleAw ()Ljava/lang/String;
+	public static fun valueOf (Ljava/lang/String;)Lcom/xlythe/camera/compose/PictureFormat;
+	public static fun values ()[Lcom/xlythe/camera/compose/PictureFormat;
 }
 
 public final class com/xlythe/camera/compose/PictureOptions {

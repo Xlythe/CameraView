@@ -20,6 +20,7 @@ import com.xlythe.camera.compose.LocalCameraProvider
 import com.xlythe.camera.compose.OpenedCamera
 import com.xlythe.camera.compose.Permission
 import com.xlythe.camera.compose.PermissionStatus
+import com.xlythe.camera.compose.PictureFormat
 import com.xlythe.camera.compose.Resolution
 import com.xlythe.camera.compose.media.DesktopOs
 import com.xlythe.camera.compose.rememberCameraSession
@@ -130,6 +131,8 @@ class DesktopCameraProviderTest {
                 exposureCompensation = Capability.NotImplemented,
                 look = Capability.Supported(Unit),
                 overlays = Capability.Supported(Unit),
+                // Without a capture, no picture in any format.
+                pictureFormats = PictureFormat.entries.associateWith { Capability.NotImplemented },
             ),
             opened.capabilities)
         val start = streams.started.single()
