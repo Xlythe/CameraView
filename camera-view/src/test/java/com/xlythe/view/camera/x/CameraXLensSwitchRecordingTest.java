@@ -282,17 +282,24 @@ public class CameraXLensSwitchRecordingTest {
     /**
      * A 4:3 recording is bound at each camera's own 4:3 size, so the switch is judged at those:
      * the back camera lists 1440x1080 and the front only 640x480, though both record 1920x1080
-     * at 16:9.
+     * at 16:9. CameraX's Recorder can't carry the 4:3 one on, so it is recorded by us, and the
+     * switch is offered for it too (see CameraXOwnRecordingTest).
      */
     @Test
-    public void camerasThatRecordAlikeOnlyAt16By9CannotSwitchA4By3Recording() throws Exception {
+    public void a4By3RecordingTheCamerasRecordAtDifferentSizesIsOurs() throws Exception {
         reopenWithA4By3SizeOnTheBackOnly();
         assertTrue("16:9 records alike", view.isLensSwitchWhileRecordingSupported());
 
         view.setAspectRatio(CameraView.AspectRatio.RATIO_4_3);
         FakeCameraXHost.idle();
+        assertTrue("4:3 too", view.isLensSwitchWhileRecordingSupported());
 
-        assertFalse("4:3 does not", view.isLensSwitchWhileRecordingSupported());
+        view.startRecording(folder.newFile("a.mp4"));
+        assertTrue("recorded by us", FakeCameraXHost.await(
+                () -> ReflectionHelpers.getField(module, "mOwnRecording") != null));
+        assertNull(ReflectionHelpers.getField(module, "mVideoRecording"));
+        view.stopRecording();
+        assertTrue(FakeCameraXHost.await(() -> !view.isRecording()));
     }
 
     /**

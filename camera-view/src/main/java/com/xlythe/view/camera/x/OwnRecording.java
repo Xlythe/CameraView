@@ -3,6 +3,7 @@ package com.xlythe.view.camera.x;
 import android.location.Location;
 import android.media.CamcorderProfile;
 import android.media.MediaRecorder;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -14,6 +15,7 @@ import androidx.annotation.IntRange;
 import androidx.annotation.MainThread;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.annotation.WorkerThread;
 
 import com.xlythe.view.camera.ICameraModule;
@@ -26,8 +28,14 @@ import java.io.File;
 import java.io.IOException;
 
 /**
- * A CameraX time-lapse, recorded into a MediaRecorder of the library's own that a render thread
- * draws the kept frames into, as Camera2 records one, in place of CameraX's Recorder.
+ * A CameraX recording made into a MediaRecorder of the library's own that a render thread draws
+ * the frames into, as Camera2 records one, in place of CameraX's Recorder: a time-lapse, or a
+ * recording at the camera's own pace whose size the other camera can't record.
+ *
+ * <p>The Recorder carries a recording through a lens switch by starting its encoder again at the
+ * size the next camera records, which the file's one video track can't take, so a recording
+ * whose size the other camera lacks is drawn here instead, and the other camera's frames are
+ * scaled into the same encoder, as Camera2 scales them.</p>
  *
  * <p>A time-lapse has no sound, so it needs nothing of the Recorder but an encoder, and the
  * Recorder's encoder can't carry one through a lens switch. Binding the other camera starts that
@@ -69,8 +77,11 @@ final class OwnRecording {
     /** The size the recorder writes, upright. */
     @NonNull private final Size mSize;
 
-    /** Which frames the recording keeps, and when each one plays. */
-    @NonNull private final TimeLapse mTimeLapse;
+    /**
+     * Which frames a time-lapse keeps, and when each one plays; null for a recording at the
+     * camera's own pace, which keeps every frame.
+     */
+    @Nullable private final TimeLapse mTimeLapse;
 
     /** How many times faster than it happened the file plays. */
     private final int mSpeed;
@@ -103,7 +114,7 @@ final class OwnRecording {
     private long mRunningSince = -1;
 
     private OwnRecording(@NonNull MediaRecorder recorder, @NonNull Surface surface,
-            @NonNull File file, @NonNull Size size, @NonNull TimeLapse timeLapse, int speed,
+            @NonNull File file, @NonNull Size size, @Nullable TimeLapse timeLapse, int speed,
             @NonNull Listener listener) {
         mRecorder = recorder;
         mSurface = surface;
@@ -141,35 +152,87 @@ final class OwnRecording {
             // The render thread keeps the time-lapse's frames, so the recorder plays what it is
             // given as it is stamped.
             TimeLapse.setUpRecorder(recorder, profile, 1, videoEncoder);
-            recorder.setVideoSize(size.getWidth(), size.getHeight());
-            recorder.setVideoEncodingBitRate(bitRate);
-            if (location != null) {
-                recorder.setLocation((float) location.getLatitude(),
-                        (float) location.getLongitude());
-            }
-            recorder.setOutputFile(file.getAbsolutePath());
-            if (maxFileSize > 0) {
-                recorder.setMaxFileSize(maxFileSize);
-            }
-            recorder.prepare();
-            Surface surface = recorder.getSurface();
-            if (surface == null) {
-                throw new IOException("The recorder gave no surface to draw into");
-            }
-            OwnRecording recording = new OwnRecording(recorder, surface, file, size,
-                    timeLapse, speed, listener);
-            recorder.setOnInfoListener((mr, what, extra) -> {
-                if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED) {
-                    Log.w(TAG, "Max filesize for the time-lapse reached");
-                    recording.mMainHandler.post(() -> listener.onLimitReached(recording));
-                }
-            });
-            return recording;
+            return finish(recorder, file, size, bitRate, maxFileSize, location, timeLapse,
+                    speed, listener);
         } catch (IOException | RuntimeException error) {
             recorder.release();
             throw error instanceof IOException ? (IOException) error
                     : new IOException("The recorder could not be set up", error);
         }
+    }
+
+    /**
+     * Sets a recorder up for a recording at the camera's own pace and prepares it, as Camera2
+     * sets one up for a recording its renderer draws: from the profile, with the size, bit rate
+     * and encoder the recording asks for in the profile's place, and the profile's sound from
+     * the camcorder microphone where it records sound.
+     *
+     * @param sound whether the recorder records the sound, which a recording whose sound is
+     *     recorded apart, or has none, leaves out
+     * @see #prepare
+     */
+    @RequiresApi(24)
+    @MainThread
+    @NonNull
+    static OwnRecording prepareRealTime(@NonNull File file, @NonNull CamcorderProfile profile,
+            @NonNull Size size, int videoEncoder, int bitRate, long maxFileSize,
+            @Nullable Location location, boolean sound, @NonNull Listener listener)
+            throws IOException {
+        MediaRecorder recorder = new MediaRecorder();
+        try {
+            if (sound) {
+                // CAMCORDER, as Camera2's recorder uses: the microphone facing the camera's
+                // way, tuned for a camera rather than a call.
+                recorder.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
+            }
+            recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+            TimeLapse.setUpRecorder(recorder, profile, 1, videoEncoder);
+            if (sound) {
+                recorder.setAudioEncodingBitRate(profile.audioBitRate);
+                recorder.setAudioChannels(profile.audioChannels);
+                recorder.setAudioSamplingRate(profile.audioSampleRate);
+                recorder.setAudioEncoder(profile.audioCodec);
+            }
+            return finish(recorder, file, size, bitRate, maxFileSize, location, null, 1,
+                    listener);
+        } catch (IOException | RuntimeException error) {
+            recorder.release();
+            throw error instanceof IOException ? (IOException) error
+                    : new IOException("The recorder could not be set up", error);
+        }
+    }
+
+    /** Sets the rest of a recorder up, prepares it, and wraps it. */
+    @MainThread
+    @NonNull
+    private static OwnRecording finish(@NonNull MediaRecorder recorder, @NonNull File file,
+            @NonNull Size size, int bitRate, long maxFileSize, @Nullable Location location,
+            @Nullable TimeLapse timeLapse, int speed, @NonNull Listener listener)
+            throws IOException {
+        recorder.setVideoSize(size.getWidth(), size.getHeight());
+        recorder.setVideoEncodingBitRate(bitRate);
+        if (location != null) {
+            recorder.setLocation((float) location.getLatitude(),
+                    (float) location.getLongitude());
+        }
+        recorder.setOutputFile(file.getAbsolutePath());
+        if (maxFileSize > 0) {
+            recorder.setMaxFileSize(maxFileSize);
+        }
+        recorder.prepare();
+        Surface surface = recorder.getSurface();
+        if (surface == null) {
+            throw new IOException("The recorder gave no surface to draw into");
+        }
+        OwnRecording recording = new OwnRecording(recorder, surface, file, size,
+                timeLapse, speed, listener);
+        recorder.setOnInfoListener((mr, what, extra) -> {
+            if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED) {
+                Log.w(TAG, "Max filesize for the recording reached");
+                recording.mMainHandler.post(() -> listener.onLimitReached(recording));
+            }
+        });
+        return recording;
     }
 
     /** The file the recorder writes. */
@@ -185,7 +248,7 @@ final class OwnRecording {
     }
 
     /**
-     * Has a render thread draw the frames the time-lapse keeps into the recorder: from now on,
+     * Has a render thread draw the frames the recording keeps into the recorder: from now on,
      * or, on the thread already drawing it, from the camera it is now given frames by, as
      * {@link FrameRenderThread#carryEncoderOutput} carries an output on.
      *
@@ -218,27 +281,37 @@ final class OwnRecording {
         mRecorder.start();
         mStarted = true;
         mRunningSince = SystemClock.uptimeMillis();
-        // Only now, because the encoder drops every frame stamped before it started.
-        mTimeLapse.start();
+        if (mTimeLapse != null) {
+            // Only now, because the encoder drops every frame stamped before it started.
+            mTimeLapse.start();
+        }
     }
 
     /**
-     * Pauses the time-lapse's schedule, so it keeps no frame until {@link #resume}. The recorder
-     * runs on: see {@link TimeLapse}.
+     * Pauses the time-lapse's schedule, so it keeps no frame until {@link #resume}, as the
+     * recorder runs on: see {@link TimeLapse}. A recording at its own pace pauses the recorder.
      */
     @MainThread
     void pause() {
-        mTimeLapse.pause();
+        if (mTimeLapse != null) {
+            mTimeLapse.pause();
+        } else if (mStarted && Build.VERSION.SDK_INT >= 24) {
+            mRecorder.pause();
+        }
         if (mRunningSince >= 0) {
             mRecordedMillis += SystemClock.uptimeMillis() - mRunningSince;
             mRunningSince = -1;
         }
     }
 
-    /** Carries the time-lapse's schedule on, as though the pause had not happened. */
+    /** Carries the recording on, as though the pause had not happened. */
     @MainThread
     void resume() {
-        mTimeLapse.resume();
+        if (mTimeLapse != null) {
+            mTimeLapse.resume();
+        } else if (mStarted && Build.VERSION.SDK_INT >= 24) {
+            mRecorder.resume();
+        }
         if (mStarted && mRunningSince < 0) {
             mRunningSince = SystemClock.uptimeMillis();
         }
@@ -277,9 +350,9 @@ final class OwnRecording {
         if (!mStarted) {
             letGo();
             if (!mFile.delete() && mFile.exists()) {
-                Log.w(TAG, "Unable to delete the unstarted time-lapse's file");
+                Log.w(TAG, "Unable to delete the unstarted recording's file");
             }
-            mListener.onStopped(this, new IllegalStateException("The time-lapse never started"));
+            mListener.onStopped(this, new IllegalStateException("The recording never started"));
             return;
         }
         new Thread(() -> {
@@ -288,7 +361,7 @@ final class OwnRecording {
                 letGo();
                 mListener.onStopped(this, error);
             });
-        }, "CameraView-TimeLapseStop").start();
+        }, "CameraView-OwnRecordingStop").start();
     }
 
     /** Stops the recorder, returning why the file could not be finished, or null. */
@@ -300,7 +373,7 @@ final class OwnRecording {
             return null;
         } catch (RuntimeException error) {
             // MediaRecorder throws when it has no frame to write.
-            Log.e(TAG, "Unable to finish the time-lapse", error);
+            Log.e(TAG, "Unable to finish the recording", error);
             return error;
         }
     }

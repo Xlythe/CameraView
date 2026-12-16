@@ -599,6 +599,26 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable private TimeLapse mTimeLapse;
 
     /**
+     * The size a recording of ours at the camera's own pace is recorded at on the camera it
+     * started on, which the preview streams at while it runs so that its frames go into the file
+     * unscaled; null otherwise. Set before the recording's bind: see {@link OwnRecording}.
+     */
+    @Nullable private Size mOwnRecordingSize;
+
+    /**
+     * The frames a second a recording of ours at the camera's own pace is written at, which the
+     * preview it is drawn from is held to, as CameraX holds a Recorder's stream; 0 otherwise.
+     */
+    private int mOwnRecordingFrameRate;
+
+    /**
+     * Whether every recording that could be drawn into an encoder of ours is, rather than only
+     * one whose size the other camera lacks: for tests on phones whose cameras record alike.
+     */
+    @VisibleForTesting
+    static boolean sOwnRecordingForced;
+
+    /**
      * The time-lapse being recorded, into an encoder of ours rather than CameraX's Recorder; null
      * otherwise. The render thread of the effect on the preview draws the frames it keeps from
      * the preview's stream, as Camera2's renderer draws them, and draws the other camera's into
@@ -1935,6 +1955,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * see {@link #mOwnRecording}. The render thread drawing it draws the other camera's frames
      * into the same encoder, on the same schedule. It needs GL, without which it isn't
      * recorded at all.</p>
+     *
+     * <p>Where the other camera records the quality at another size, which CameraX's Recorder
+     * can't carry a recording on to, the recording is ours too, from API 24 and with GL: see
+     * {@link #recordsOwnFor}. The other camera's frames are scaled into it.</p>
      */
     @Override
     @MainThread
@@ -1961,19 +1985,79 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 || mLensFacing == toCameraX(CameraView.LensFacing.EXTERNAL)
                 || (isRecordingUnderWay() && (!mPersistent || !mVideoStarted
                 || mState == State.STOPPING))) return false;
+        if (mOwnRecording != null) {
+            // Drawn by us, which scales any camera's frames into the file.
+            return true;
+        }
+        Size[] sizes = videoSizesOnBoth(quality, aspectRatio);
+        if (sizes == null) return false;
+        return sizes[0].equals(sizes[1]) || (!isRecordingUnderWay() && canRecordOwn());
+    }
+
+    /**
+     * The sizes a recording of this quality and shape is made at on the camera bound now and on
+     * the other built-in one, in that order; null where either can't say, or records it in HDR,
+     * which neither CameraX's Recorder nor ours carries on to the other camera.
+     */
+    @MainThread
+    @Nullable
+    private Size[] videoSizesOnBoth(@NonNull CameraView.Quality quality,
+            @NonNull CameraView.AspectRatio aspectRatio) {
+        Camera camera = mActiveCamera;
+        if (mCameraProvider == null || camera == null) return null;
         int opposite = mLensFacing == CameraSelector.LENS_FACING_BACK
                 ? CameraSelector.LENS_FACING_FRONT : CameraSelector.LENS_FACING_BACK;
         try {
-            CameraInfo here = mActiveCamera.getCameraInfo();
+            CameraInfo here = camera.getCameraInfo();
             CameraInfo there = mCameraProvider.getCameraInfo(selectorFor(opposite));
             if (!DynamicRange.SDR.equals(recordingRange(here))
-                    || !DynamicRange.SDR.equals(recordingRange(there))) return false;
+                    || !DynamicRange.SDR.equals(recordingRange(there))) return null;
             int ratio = recorderAspectRatio(aspectRatio);
             Size size = videoSizeOn(here, quality, ratio);
-            return size != null && size.equals(videoSizeOn(there, quality, ratio));
+            Size other = videoSizeOn(there, quality, ratio);
+            return size == null || other == null ? null : new Size[] {size, other};
         } catch (RuntimeException unavailable) {
-            return false;
+            return null;
         }
+    }
+
+    /**
+     * The range a stream is held to for a recording at this rate: the rate fixed, where the
+     * camera holds it; else the steadiest range that reaches it, the one whose floor is highest;
+     * else null, leaving the camera its own.
+     */
+    @VisibleForTesting
+    @Nullable
+    static Range<Integer> heldFrameRate(@NonNull Set<Range<Integer>> ranges, int frameRate) {
+        if (frameRate <= 0) return null;
+        Range<Integer> best = null;
+        for (Range<Integer> range : ranges) {
+            if (range.getUpper() != frameRate) continue;
+            if (best == null || range.getLower() > best.getLower()) best = range;
+        }
+        return best;
+    }
+
+    /** Whether a recording at the camera's own pace can be drawn into an encoder of ours. */
+    private boolean canRecordOwn() {
+        return Build.VERSION.SDK_INT >= 24 && !mGlUnavailable;
+    }
+
+    /**
+     * Whether a recording of this quality and shape, started now at the camera's own pace, is
+     * drawn into an encoder of ours from the preview's stream rather than recorded by CameraX's
+     * Recorder: only where the other built-in camera records it at another size, which the
+     * Recorder can't carry it on to (see {@link OwnRecording}), so that every other recording is
+     * the Recorder's as it always was. The preview streams at the recording's size meanwhile:
+     * see {@link #mOwnRecordingSize}.
+     */
+    @MainThread
+    private boolean recordsOwnFor(@NonNull CameraView.Quality quality,
+            @NonNull CameraView.AspectRatio aspectRatio) {
+        if (!canRecordOwn() || getTimeLapseSpeed() > 1
+                || !isLensSwitchWhileRecordingSupported(quality, aspectRatio)) return false;
+        Size[] sizes = videoSizesOnBoth(quality, aspectRatio);
+        return sizes != null && (sOwnRecordingForced || !sizes[0].equals(sizes[1]));
     }
 
     /**
@@ -4795,6 +4879,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             startOwnRecording(file, timeLapseSpeed);
             return;
         }
+        if (slowMotion == null && recordsOwnFor(getQuality(), getAspectRatio())) {
+            startOwnRecording(file, 1);
+            return;
+        }
         // Before the recorder is built, which leaves out sound recorded apart.
         boolean ownSound = slowMotion == null && prepareRecordingSound(file);
         long operationId = ++mVideoOperationId;
@@ -4967,6 +5055,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mVideoRecording = null;
         mVideoCapture = null;
         mTimeLapse = null;
+        mOwnRecordingSize = null;
+        mOwnRecordingFrameRate = 0;
         mSlowMotion = null;
         mVideoFile = null;
         endStreamsAttachedDuringRecording();
@@ -5022,8 +5112,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         Size videoSize = quality == null ? null : videoSizeOf(info, quality, aspectRatio);
         CamcorderProfile profile = quality == null ? null : profileFor(info, quality);
         if (videoSize == null || profile == null || mGlUnavailable) {
-            Log.w(TAG, mGlUnavailable ? "CameraX cannot record a time-lapse without GL"
-                    : "CameraX has no profile to record this time-lapse with");
+            Log.w(TAG, mGlUnavailable ? "CameraX cannot draw a recording of ours without GL"
+                    : "CameraX has no profile to record this recording of ours with");
             onVideoFailed(new CameraError.UnsupportedFeature(
                     "This camera cannot record with its current settings"));
             return;
@@ -5034,18 +5124,28 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         CameraView.VideoCodec codec = videoCodec();
         long maxDuration = getMaxVideoDuration();
         long maxSize = getMaxVideoSize();
-        TimeLapse timeLapse = new TimeLapse(speed, TIME_LAPSE_FRAME_RATE,
-                Math.max(0, maxDuration));
+        TimeLapse timeLapse = speed > 1 ? new TimeLapse(speed, TIME_LAPSE_FRAME_RATE,
+                Math.max(0, maxDuration)) : null;
+        int encoder = codec == CameraView.VideoCodec.AUTO ? profile.videoCodec
+                : VideoFormats.mediaRecorderEncoder(codec);
+        long fileLimit = maxSize == CameraView.INDEFINITE_VIDEO_SIZE ? 0 : maxSize;
+        // Before the recorder is built, which then leaves out sound recorded apart.
+        boolean ownSound = timeLapse == null && prepareRecordingSound(file);
         OwnRecording recording;
         try {
-            recording = OwnRecording.prepare(file, profile, size,
-                    codec == CameraView.VideoCodec.AUTO ? profile.videoCodec
-                            : VideoFormats.mediaRecorderEncoder(codec),
-                    timeLapseBitRate(profile, size, codec, getVideoBitRate()),
-                    maxSize == CameraView.INDEFINITE_VIDEO_SIZE ? 0 : maxSize, getLocation(),
-                    timeLapse, speed, mOwnRecordingListener);
+            if (timeLapse != null) {
+                recording = OwnRecording.prepare(file, profile, size, encoder,
+                        timeLapseBitRate(profile, size, codec, getVideoBitRate()), fileLimit,
+                        getLocation(), timeLapse, speed, mOwnRecordingListener);
+            } else if (Build.VERSION.SDK_INT >= 24) {
+                recording = OwnRecording.prepareRealTime(file, profile, size, encoder,
+                        realTimeBitRate(profile, size, codec, getVideoBitRate()), fileLimit,
+                        getLocation(), recordsSound() && !ownSound, mOwnRecordingListener);
+            } else {
+                throw new IOException("A recording of ours at its own pace needs API 24");
+            }
         } catch (IOException error) {
-            Log.e(TAG, "Unable to set up the time-lapse's recorder", error);
+            Log.e(TAG, "Unable to set up the recording's recorder", error);
             onVideoFailed(CameraErrors.writeFailed("Unable to start CameraX recording", file,
                     error));
             return;
@@ -5054,6 +5154,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mRecordedVideoDurationMillis = 0;
         mRecordingPaused = false;
         mTimeLapse = timeLapse;
+        // The preview streams at the recording's size and rate, which its frames are drawn into.
+        mOwnRecordingSize = timeLapse == null ? videoSize : null;
+        int asked = steadyFrameRate();
+        mOwnRecordingFrameRate = timeLapse != null ? 0
+                : asked > 0 ? asked : profile.videoFrameRate;
         mRecordingQuality = getQuality();
         mRecordingAspectRatio = getAspectRatio();
         // Binds an effect on the preview, whose render thread draws the time-lapse.
@@ -5063,6 +5168,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (!bound || !drawOwnRecording()) {
             mOwnRecording = null;
             mTimeLapse = null;
+            mOwnRecordingSize = null;
+            mOwnRecordingFrameRate = 0;
             recording.stop();
             reconcileUseCases(false);
             Log.w(TAG, "CameraX could not bind an effect to draw the time-lapse");
@@ -5084,6 +5191,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             Log.e(TAG, "Unable to start the time-lapse's recorder", error);
             mOwnRecording = null;
             mTimeLapse = null;
+            mOwnRecordingSize = null;
+            mOwnRecordingFrameRate = 0;
             mVideoFile = null;
             recording.stop();
             mState = State.OPEN;
@@ -5099,6 +5208,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         scheduleDurationStop(operationId);
         publishSnapshot();
         copyStreamsUnderRecording();
+    }
+
+    /**
+     * Whether the recording being set up or made is drawn into an encoder of ours from the
+     * preview's stream: a time-lapse, or one at the camera's own pace. Each is drawn by an effect
+     * on the preview, and binds no VideoCapture.
+     */
+    @MainThread
+    private boolean drawsOwnRecording() {
+        return mTimeLapse != null || mOwnRecordingSize != null;
     }
 
     /**
@@ -5149,13 +5268,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     mOwnRecording = null;
                     File file = recording.getFile();
                     onRecordingFinalized(file, error == null ? null
-                            : CameraErrors.writeFailed("Unable to finish the time-lapse", file,
+                            : CameraErrors.writeFailed("Unable to finish the recording", file,
                                     error));
                 }
             };
 
     /**
-     * The size a time-lapse of ours is written at: the size the quality records at, turned
+     * The size a recording of ours is written at: the size the quality records at, turned
      * upright for the display, and cut about its middle to the view's shape where a view port
      * cuts the preview, as CameraX's Recorder wrote one drawn through an effect.
      *
@@ -5195,6 +5314,22 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         double scale = (double) size.getWidth() * size.getHeight()
                 / ((double) profile.videoFrameWidth * profile.videoFrameHeight)
                 * TIME_LAPSE_FRAME_RATE / Math.max(1, profile.videoFrameRate);
+        return (int) Math.max(1, Math.round(profile.videoBitRate * scale));
+    }
+
+    /**
+     * The bit rate a recording of ours at the camera's own pace is encoded at: the one asked
+     * for, held to what the encoder takes, or else the profile's, scaled to the size recorded,
+     * as Camera2's recorder takes the profile's.
+     *
+     * @param asked the bit rate asked for, or 0 for the profile's
+     */
+    @VisibleForTesting
+    static int realTimeBitRate(@NonNull CamcorderProfile profile, @NonNull Size size,
+            @NonNull CameraView.VideoCodec codec, int asked) {
+        if (asked > 0) return VideoFormats.clampBitRate(codec, asked);
+        double scale = (double) size.getWidth() * size.getHeight()
+                / ((double) profile.videoFrameWidth * profile.videoFrameHeight);
         return (int) Math.max(1, Math.round(profile.videoBitRate * scale));
     }
 
@@ -5264,6 +5399,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             mVideoRecording = null;
             mVideoCapture = null;
             mTimeLapse = null;
+            mOwnRecordingSize = null;
+            mOwnRecordingFrameRate = 0;
             mSlowMotion = null;
             mVideoFile = null;
             endStreamsAttachedDuringRecording();
@@ -5421,6 +5558,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mVideoRecording = null;
         mVideoCapture = null;
         mTimeLapse = null;
+        mOwnRecordingSize = null;
+        mOwnRecordingFrameRate = 0;
         mSlowMotion = null;
         mVideoFile = null;
         endStreamsAttachedDuringRecording();
@@ -5782,7 +5921,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // A third stream only beside a still and nothing else: a custom stream already holds
             // the slot, and a drawn frame or a recording has its own pipeline.
             Preview motionPreview = imageCapture != null && mVideoCapture == null && !drawing
-                    && mTimeLapse == null && streamPreviews.isEmpty()
+                    && !drawsOwnRecording() && streamPreviews.isEmpty()
                     ? createMotionPreview(generation) : null;
             if (motionPreview != null) requested.add(motionPreview);
             if (mBesideOthers) {
@@ -6389,7 +6528,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @NonNull private List<CameraEffect> reconcileEffects(boolean drawing) {
         CameraEffect pipeline = reconcileFrameEffect(drawing);
-        if (mTimeLapse == null) {
+        if (!drawsOwnRecording()) {
             releaseTimeLapseHost();
             FrameEffect pipelineEffect = pipeline != null ? mFrameEffect : null;
             if (pipelineEffect != null) {
@@ -6712,7 +6851,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         // A time-lapse is drawn in eight bits a channel, beside a preview that shares its input.
         // An effect made for the other HDR setting is replaced at the next bind, so what it could
         // draw decides nothing: a recording built before that bind would take its range.
-        return effect != null && mTimeLapse == null
+        return effect != null && !drawsOwnRecording()
                 && effect.isHdrInputAllowed() == effectCouldDrawHdr()
                 && drawnRange(getDynamicRange() == CameraView.DynamicRange.HDR,
                         effect.drawsHlg(), streamsHlg(cameraInfo)) == DynamicRange.HLG_10_BIT;
@@ -6973,8 +7112,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @MainThread
     @Nullable private DynamicRange hdrPreviewRange(@NonNull CameraInfo cameraInfo) {
-        if (mTimeLapse != null) {
-            // A time-lapse is drawn from the preview's stream in eight bits a channel.
+        if (drawsOwnRecording()) {
+            // A recording of ours is drawn from the preview's stream in eight bits a channel.
             return null;
         }
         if (getFrameRenderer() != null || getCameraTextureProvider() != null) {
@@ -7045,9 +7184,17 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (hdrRange != null) {
             builder.setDynamicRange(hdrRange);
         }
-        if (allowStabilization && !isPhotoModeOn() && wantsPreviewStabilization(cameraInfo)
+        boolean steadied = wantsPreviewStabilization(cameraInfo)
+                || (mOwnRecordingSize != null && wantsVideoStabilization(cameraInfo));
+        if (allowStabilization && !isPhotoModeOn() && steadied
                 && CameraInfoAnswers.previewCapabilities(cameraInfo).isStabilizationSupported()) {
             builder.setPreviewStabilizationEnabled(true);
+        }
+        Range<Integer> ownRate = mOwnRecordingSize == null ? null
+                : heldFrameRate(cameraInfo.getSupportedFrameRateRanges(), mOwnRecordingFrameRate);
+        if (ownRate != null) {
+            // Held steady, rather than slowed in the dark, as a Recorder's stream is.
+            builder.setTargetFrameRate(ownRate);
         }
         applyCaptureOptions(builder, cameraInfo);
         applyPreviewResults(builder, cameraInfo, generation);
@@ -8142,6 +8289,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         // GL context does not survive the camera being let go: a renderer kept running against no
         // camera holds a thread and a context for as long as the view exists.
         mTimeLapse = null;
+        mOwnRecordingSize = null;
+        mOwnRecordingFrameRate = 0;
         releaseRecordingStreams();
         releaseRecordingHost();
         releaseCopyHost();
@@ -8154,6 +8303,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     @NonNull private ResolutionSelector createResolutionSelector() {
         ResolutionSelector.Builder builder = new ResolutionSelector.Builder().setAspectRatioStrategy(getAspectRatioStrategy());
+        Size recording = mOwnRecordingSize;
+        if (recording != null) {
+            // A recording of ours is drawn from the preview's frames, at its own size.
+            return builder.setResolutionStrategy(new ResolutionStrategy(recording,
+                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)).build();
+        }
         int width = getWidth();
         int height = getHeight();
         if (width > 0 && height > 0) {
