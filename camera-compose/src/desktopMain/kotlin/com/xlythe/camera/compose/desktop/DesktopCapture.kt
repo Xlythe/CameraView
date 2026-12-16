@@ -13,6 +13,7 @@ import com.xlythe.camera.compose.MediaIo
 import com.xlythe.camera.compose.MediaOrientation
 import com.xlythe.camera.compose.MimeType
 import com.xlythe.camera.compose.extension
+import com.xlythe.camera.compose.photo.ArgbPicture
 import com.xlythe.camera.compose.PictureFormat
 import com.xlythe.camera.compose.PictureOptions
 import com.xlythe.camera.compose.PlatformRecording
@@ -24,6 +25,7 @@ import com.xlythe.camera.compose.media.CropRect
 import com.xlythe.camera.compose.media.EncoderCatalog
 import com.xlythe.camera.compose.media.EncoderSupport
 import com.xlythe.camera.compose.media.ExifMetadata
+import com.xlythe.camera.compose.media.ExifWriter
 import com.xlythe.camera.compose.media.FrameHub
 import com.xlythe.camera.compose.media.MediaRuntime
 import com.xlythe.camera.compose.media.Recording
@@ -38,10 +40,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import java.io.File
+import java.time.Instant
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -167,6 +171,26 @@ internal class DesktopCameraCapture(
         }
         synchronized(this) { active = recording }
         return Started(recording)
+    }
+
+    /** A JPEG with the EXIF a picture's own has: when, its size, upright, and where. */
+    override suspend fun writePanorama(picture: ArgbPicture, path: String, location: CaptureLocation) {
+        val taken = Instant.now()
+        captureFailures {
+            val bytes = withContext(Dispatchers.Default) {
+                val jpeg = DesktopPictureProcessing.jpegOf(picture, StillEncoder.DEFAULT_QUALITY)
+                val exif = ExifMetadata(
+                    orientation = MediaOrientation.NORMAL,
+                    width = picture.width,
+                    height = picture.height,
+                    capturedAt = taken,
+                    compressedYCbCr = true,
+                    location = placeOf(location),
+                )
+                ExifWriter.intoJpeg(jpeg, ExifWriter.tiff(exif))
+            }
+            writeNew(path, bytes)
+        }
     }
 
     /** Stops the recording under way, keeping what it recorded, and lets the frames go. */

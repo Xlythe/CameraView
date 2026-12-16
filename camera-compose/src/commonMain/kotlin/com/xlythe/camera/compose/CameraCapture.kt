@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose
 
+import com.xlythe.camera.compose.photo.ArgbPicture
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -57,6 +58,23 @@ internal interface CameraCapture {
      * @throws CaptureException where the camera can't start it.
      */
     suspend fun startRecording(path: String, options: RecordingOptions): PlatformRecording
+
+    /**
+     * Writes [picture], a panorama the session stitched from this camera's frames, stored
+     * upright, as a JPEG into a new file at [path], tagged as this camera's pictures are: taken
+     * now, by this camera, at the place [location] says.
+     *
+     * @throws CaptureException where it can't be written, or [CaptureFailure.NotImplemented] on a
+     *  platform that writes none.
+     */
+    suspend fun writePanorama(picture: ArgbPicture, path: String, location: CaptureLocation): Unit =
+        throw CaptureException(CaptureFailure.NotImplemented)
+
+    /**
+     * The angle of view across the longer side of the frames the camera hands over for analysis,
+     * in degrees, as its zoom stands now; or null where the platform doesn't know it.
+     */
+    suspend fun frameFieldOfView(): Float? = null
 }
 
 /** A picture of a burst, written into its file. */

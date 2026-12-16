@@ -3,6 +3,7 @@
 package com.xlythe.camera.compose
 
 import androidx.compose.ui.geometry.Rect
+import com.xlythe.camera.compose.photo.ArgbPicture
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -11,12 +12,17 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import platform.AVFoundation.AVErrorDeviceAlreadyUsedByAnotherSession
 import platform.AVFoundation.AVErrorDeviceInUseByAnotherApplication
 import platform.AVFoundation.AVErrorDeviceNotConnected
 import platform.AVFoundation.AVErrorDeviceWasDisconnected
 import platform.AVFoundation.AVErrorSessionNotRunning
+import platform.Foundation.NSDate
+import platform.Foundation.NSDateFormatter
+import platform.Foundation.NSLocale
 import platform.Foundation.NSLock
+import platform.Foundation.NSNumber
 import kotlin.concurrent.Volatile
 
 /**
@@ -182,6 +188,31 @@ internal class IosCameraCapture(
         }
     }
 
+    /**
+     * A JPEG through ImageIO, as a processed picture is written: upright, taken now, its size,
+     * and where [location] says.
+     */
+    override suspend fun writePanorama(picture: ArgbPicture, path: String, location: CaptureLocation) {
+        val place = placeOf(location)
+        withContext(Dispatchers.Default) {
+            val formatter = NSDateFormatter().apply {
+                dateFormat = EXIF_DATE
+                locale = NSLocale(localeIdentifier = "en_US_POSIX")
+            }
+            val properties = mutableMapOf<Any?, Any?>(
+                PhotoKeys.orientation to NSNumber(int = MediaOrientation.NORMAL.exifValue),
+                PhotoKeys.quality to NSNumber(double = IosPictureProcessing.QUALITY),
+                PhotoKeys.exif to mapOf<Any?, Any?>(
+                    PhotoKeys.exifWidth to NSNumber(int = picture.width),
+                    PhotoKeys.exifHeight to NSNumber(int = picture.height),
+                    PhotoKeys.dateTimeOriginal to formatter.stringFromDate(NSDate()),
+                ),
+            )
+            place?.let { properties[PhotoKeys.gps] = gpsProperties(it) }
+            IosPictureProcessing.writeJpeg(picture, path, properties)
+        }
+    }
+
     /** Stops the recording under way, keeping what it recorded, as the camera closes. */
     override fun close() {
         lock.lock()
@@ -296,6 +327,9 @@ internal class IosCameraCapture(
     }
 
     private companion object {
+        /** EXIF's date and time, local, as a date formatter writes it. */
+        const val EXIF_DATE = "yyyy:MM:dd HH:mm:ss"
+
         /** Runs [block], telling its failures as the shared session does. */
         inline fun <T> captureFailures(block: () -> T): T = try {
             block()

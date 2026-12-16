@@ -11,6 +11,7 @@ import com.xlythe.camera.compose.CameraSessionState
 import com.xlythe.camera.compose.Capability
 import com.xlythe.camera.compose.CaptureLocation
 import com.xlythe.camera.compose.CaptureQuality
+import com.xlythe.camera.compose.CaptureException
 import com.xlythe.camera.compose.ControlException
 import com.xlythe.camera.compose.ControlFailure
 import com.xlythe.camera.compose.ExifBlock
@@ -30,6 +31,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import okio.Path.Companion.toOkioPath
 import org.jetbrains.skia.Image
@@ -72,6 +75,43 @@ class DesktopCaptureSessionTest {
                     assertEquals(Capability.Unsupported, flash)
                 }
             }
+        }
+    }
+
+    /**
+     * A panorama of a test pattern that scrolls as a turning camera's view does: it reports its
+     * progress, takes in more than one frame's width, and writes an upright JPEG with its place;
+     * a cancelled one writes nothing.
+     */
+    @Test
+    fun aPanoramaFollowsAScrollingPattern() = runBlocking {
+        // Scrolls four pixels a frame to the left, as the view does while a camera turns right.
+        val scrolling = "videotestsrc is-live=true pattern=pinwheel horizontal-speed=4"
+        withCamera(CameraFacing.EXTERNAL, null, source = scrolling) { session, open, folder ->
+            assertEquals(Capability.Supported(Unit), open.capabilities.panorama)
+            val gone = folder.resolve("gone.jpg").toString()
+            val cancelled = session.startPanorama(MediaDestination.File(gone))
+            cancelled.cancel()
+            assertFailsWith<CaptureException> { cancelled.await() }
+            assertTrue(!File(gone).exists())
+
+            val path = folder.resolve("panorama.jpg").toString()
+            val place = CaptureLocation.Given(GeoLocation(48.8584, 2.2945))
+            val panorama = session.startPanorama(MediaDestination.File(path), PictureOptions(location = place))
+            val started = System.nanoTime()
+            val swept = withTimeout(30_000) { panorama.progress.first { it.sweep >= 0.1f } }
+            val media = panorama.finish()
+            println("desktop panorama: ${(System.nanoTime() - started) / 1_000_000} ms to $swept")
+
+            assertEquals(MediaOrientation.NORMAL, media.orientation)
+            val image = ImageIO.read(File(path))
+            println("desktop panorama: ${image.width}x${image.height}")
+            // A tenth of a whole turn past the first frame, which is 580 pixels on the cylinder.
+            assertTrue(image.width > 640 * 1.2, "${image.width}x${image.height}")
+            assertTrue(image.height > 480 * 0.85, "${image.width}x${image.height}")
+            val exif = assertNotNull(ExifBlock.fromPicture(File(path).readBytes()))
+            assertEquals(1L, exif.number(exif.primary, ExifBlock.TAG_ORIENTATION))
+            assertTrue(exif.gps.isNotEmpty(), "the place it was taken")
         }
     }
 
@@ -200,13 +240,15 @@ class DesktopCaptureSessionTest {
     }
 
     /**
-     * Opens a SMPTE-bar camera facing [facing], [size] in pixels, on a session in a square
-     * viewfinder, with [microphone] for sound, and runs [test] once the viewfinder shows it.
+     * Opens a camera facing [facing], [size] in pixels, showing [source], SMPTE bars unless it
+     * says otherwise, on a session in a square viewfinder, with [microphone] for sound, and runs
+     * [test] once the viewfinder shows it.
      */
     private suspend fun withCamera(
         facing: CameraFacing,
         microphone: AudioInput?,
         size: Pair<Int, Int> = 640 to 480,
+        source: String = "videotestsrc is-live=true pattern=smpte",
         test: suspend (CameraSession, CameraSessionState.Open, Path) -> Unit,
     ) {
         val folder = Files.createTempDirectory("capture")
@@ -214,8 +256,7 @@ class DesktopCaptureSessionTest {
         val record = TestPatternDevices.record(
             os, 1, TestPatternDevices.rawCaps(size, format = "BGRA"), facing = facing)
         // SMPTE bars: white at the left of the frame, blue at the right.
-        val devices =
-            TestPatternDevices(runtime, mapOf(record to "videotestsrc is-live=true pattern=smpte"))
+        val devices = TestPatternDevices(runtime, mapOf(record to source))
         val io = MediaIo(temporaryDirectory = folder.toOkioPath())
         val provider = DesktopCameraProvider(
             GrantedSystem(os), devices, GstStreamFactory(runtime, devices),

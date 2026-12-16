@@ -78,6 +78,22 @@ internal class IosPictureProcessing : PictureProcessing {
         withContext(Dispatchers.IO) {
             val taken = NSData.dataWithContentsOfFile(source) ?: throw failed()
             val properties = withSource(taken) { processedProperties(it, picture, look) }
+            writeJpeg(picture, path, properties)
+        }
+
+    internal companion object {
+        /** JPEG's uniform type identifier. */
+        const val JPEG_TYPE = "public.jpeg"
+
+        /** The quality a processed picture is encoded at, near what the camera writes. */
+        const val QUALITY = 0.95
+
+        /**
+         * Writes [picture] as a JPEG into a new file at [path], with [properties], ImageIO's.
+         *
+         * @throws CaptureException where it can't be encoded or written.
+         */
+        fun writeJpeg(picture: ArgbPicture, path: String, properties: Map<Any?, Any?>) {
             val image = imageOf(picture)
             val out = NSMutableData()
             val outRef = CFBridgingRetain(out)
@@ -101,13 +117,6 @@ internal class IosPictureProcessing : PictureProcessing {
             }
             if (!out.writeToFile(path, atomically = true)) throw failed()
         }
-
-    private companion object {
-        /** JPEG's uniform type identifier. */
-        const val JPEG_TYPE = "public.jpeg"
-
-        /** The quality a processed picture is encoded at, near what the camera writes. */
-        const val QUALITY = 0.95
 
         /** EXIF's custom rendered value for a picture processed after it was taken. */
         const val CUSTOM_PROCESS = 1

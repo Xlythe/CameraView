@@ -6,6 +6,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -59,14 +60,17 @@ private suspend fun CameraSession.analyzeEachCamera(
         launch { throw failure.await() }
         frameSource.collectLatest { source ->
             if (source == null) return@collectLatest
-            val gate = FrameGate(analyzer, failure)
-            val started = source.start(options, gate)
-            try {
-                awaitCancellation()
-            } finally {
-                withContext(NonCancellable) {
-                    started.close()
-                    gate.close()
+            // Once a panorama that took the frames has closed them, so its close can't stop these.
+            frameUse.withLock {
+                val gate = FrameGate(analyzer, failure)
+                val started = source.start(options, gate)
+                try {
+                    awaitCancellation()
+                } finally {
+                    withContext(NonCancellable) {
+                        started.close()
+                        gate.close()
+                    }
                 }
             }
         }

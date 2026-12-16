@@ -778,6 +778,8 @@ final class com.xlythe.camera.compose/CameraCapabilities { // com.xlythe.camera.
         final fun <get-meteringPoint>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.meteringPoint.<get-meteringPoint>|<get-meteringPoint>(){}[0]
     final val overlays // com.xlythe.camera.compose/CameraCapabilities.overlays|{}overlays[0]
         final fun <get-overlays>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.overlays.<get-overlays>|<get-overlays>(){}[0]
+    final val panorama // com.xlythe.camera.compose/CameraCapabilities.panorama|{}panorama[0]
+        final fun <get-panorama>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.panorama.<get-panorama>|<get-panorama>(){}[0]
     final val pause // com.xlythe.camera.compose/CameraCapabilities.pause|{}pause[0]
         final fun <get-pause>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.pause.<get-pause>|<get-pause>(){}[0]
     final val photo // com.xlythe.camera.compose/CameraCapabilities.photo|{}photo[0]
@@ -811,6 +813,7 @@ final class com.xlythe.camera.compose/CameraCapabilities { // com.xlythe.camera.
     final fun component21(): com.xlythe.camera.compose/Capability<com.xlythe.camera.compose/SupportedRange> // com.xlythe.camera.compose/CameraCapabilities.component21|component21(){}[0]
     final fun component22(): com.xlythe.camera.compose/Capability<com.xlythe.camera.compose/FocusDistances> // com.xlythe.camera.compose/CameraCapabilities.component22|component22(){}[0]
     final fun component23(): com.xlythe.camera.compose/Capability<com.xlythe.camera.compose/SupportedRange> // com.xlythe.camera.compose/CameraCapabilities.component23|component23(){}[0]
+    final fun component24(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.component24|component24(){}[0]
     final fun component3(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.component3|component3(){}[0]
     final fun component4(): com.xlythe.camera.compose/Capability<com.xlythe.camera.compose/SupportedRange> // com.xlythe.camera.compose/CameraCapabilities.component4|component4(){}[0]
     final fun component5(): com.xlythe.camera.compose/Capability<com.xlythe.camera.compose/SupportedRange> // com.xlythe.camera.compose/CameraCapabilities.component5|component5(){}[0]
@@ -976,6 +979,7 @@ final class com.xlythe.camera.compose/CameraSession { // com.xlythe.camera.compo
     final suspend fun setPictureFormat(com.xlythe.camera.compose/PictureFormat) // com.xlythe.camera.compose/CameraSession.setPictureFormat|setPictureFormat(com.xlythe.camera.compose.PictureFormat){}[0]
     final suspend fun setTorchEnabled(kotlin/Boolean) // com.xlythe.camera.compose/CameraSession.setTorchEnabled|setTorchEnabled(kotlin.Boolean){}[0]
     final suspend fun setZoomRatio(kotlin/Float): kotlin/Float // com.xlythe.camera.compose/CameraSession.setZoomRatio|setZoomRatio(kotlin.Float){}[0]
+    final suspend fun startPanorama(com.xlythe.camera.compose/MediaDestination, com.xlythe.camera.compose/PictureOptions = ...): com.xlythe.camera.compose/Panorama // com.xlythe.camera.compose/CameraSession.startPanorama|startPanorama(com.xlythe.camera.compose.MediaDestination;com.xlythe.camera.compose.PictureOptions){}[0]
     final suspend fun startRecording(com.xlythe.camera.compose/MediaDestination, com.xlythe.camera.compose/RecordingOptions = ...): com.xlythe.camera.compose/Recording // com.xlythe.camera.compose/CameraSession.startRecording|startRecording(com.xlythe.camera.compose.MediaDestination;com.xlythe.camera.compose.RecordingOptions){}[0]
     final suspend fun takePicture(com.xlythe.camera.compose/MediaDestination, com.xlythe.camera.compose/PictureOptions = ...): com.xlythe.camera.compose/Media // com.xlythe.camera.compose/CameraSession.takePicture|takePicture(com.xlythe.camera.compose.MediaDestination;com.xlythe.camera.compose.PictureOptions){}[0]
 }
@@ -1196,6 +1200,31 @@ final class com.xlythe.camera.compose/MediaProgress { // com.xlythe.camera.compo
     final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/MediaProgress.equals|equals(kotlin.Any?){}[0]
     final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/MediaProgress.hashCode|hashCode(){}[0]
     final fun toString(): kotlin/String // com.xlythe.camera.compose/MediaProgress.toString|toString(){}[0]
+}
+
+final class com.xlythe.camera.compose/Panorama { // com.xlythe.camera.compose/Panorama|null[0]
+    final val progress // com.xlythe.camera.compose/Panorama.progress|{}progress[0]
+        final fun <get-progress>(): kotlinx.coroutines.flow/StateFlow<com.xlythe.camera.compose/PanoramaProgress> // com.xlythe.camera.compose/Panorama.progress.<get-progress>|<get-progress>(){}[0]
+
+    final fun cancel() // com.xlythe.camera.compose/Panorama.cancel|cancel(){}[0]
+    final suspend fun await(): com.xlythe.camera.compose/Media // com.xlythe.camera.compose/Panorama.await|await(){}[0]
+    final suspend fun finish(): com.xlythe.camera.compose/Media // com.xlythe.camera.compose/Panorama.finish|finish(){}[0]
+}
+
+final class com.xlythe.camera.compose/PanoramaProgress { // com.xlythe.camera.compose/PanoramaProgress|null[0]
+    final val offLine // com.xlythe.camera.compose/PanoramaProgress.offLine|{}offLine[0]
+        final fun <get-offLine>(): kotlin/Boolean // com.xlythe.camera.compose/PanoramaProgress.offLine.<get-offLine>|<get-offLine>(){}[0]
+    final val sweep // com.xlythe.camera.compose/PanoramaProgress.sweep|{}sweep[0]
+        final fun <get-sweep>(): kotlin/Float // com.xlythe.camera.compose/PanoramaProgress.sweep.<get-sweep>|<get-sweep>(){}[0]
+    final val tooFast // com.xlythe.camera.compose/PanoramaProgress.tooFast|{}tooFast[0]
+        final fun <get-tooFast>(): kotlin/Boolean // com.xlythe.camera.compose/PanoramaProgress.tooFast.<get-tooFast>|<get-tooFast>(){}[0]
+
+    final fun component1(): kotlin/Float // com.xlythe.camera.compose/PanoramaProgress.component1|component1(){}[0]
+    final fun component2(): kotlin/Boolean // com.xlythe.camera.compose/PanoramaProgress.component2|component2(){}[0]
+    final fun component3(): kotlin/Boolean // com.xlythe.camera.compose/PanoramaProgress.component3|component3(){}[0]
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/PanoramaProgress.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/PanoramaProgress.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/PanoramaProgress.toString|toString(){}[0]
 }
 
 final class com.xlythe.camera.compose/PersonMatte { // com.xlythe.camera.compose/PersonMatte|null[0]

@@ -273,8 +273,8 @@ internal class DesktopCameraProvider(
     }
 
     /**
-     * What a desktop camera can do: what [capture] takes, where there's one. A desktop camera has
-     * no flash. Controls are a V4L2 camera's own, added where it has them, and not implemented on
+     * What a desktop camera can do: what [capture] takes, where there's one, panoramas included.
+     * A desktop camera has no flash. Controls are a V4L2 camera's own, added where it has them, and not implemented on
      * other OSes.
      */
     private fun capabilities(capture: DesktopCameraCapture?): CameraCapabilities {
@@ -300,6 +300,8 @@ internal class DesktopCameraProvider(
             overlays = Capability.Supported(Unit),
             pictureFormats = capture?.pictureFormats()
                 ?: PictureFormat.entries.associateWith { Capability.NotImplemented },
+            // Stitched from the stream's frames, which a webcam turned on its stand pans.
+            panorama = captures,
         )
     }
 

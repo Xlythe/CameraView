@@ -46,8 +46,8 @@ public data class CameraCapabilities internal constructor(
     /**
      * Taking pictures in each [PhotoMode], as [CameraSession.setPhotoMode] turns one on. Every
      * mode is listed. While a mode is on, the camera takes pictures and nothing else, so
-     * [video], [snapshot], [pause], [burst], [flash], [torch], [look], [overlays], [iso],
-     * [exposureTime], [focusDistance], [colorTemperature] and [exposureCompensation] are
+     * [video], [snapshot], [pause], [burst], [panorama], [flash], [torch], [look], [overlays],
+     * [iso], [exposureTime], [focusDistance], [colorTemperature] and [exposureCompensation] are
      * [Capability.Unavailable] for [UnavailableReason.Combination].
      */
     public val photoModes: Map<PhotoMode, Capability<Unit>> = NO_PHOTO_MODES,
@@ -86,6 +86,13 @@ public data class CameraCapabilities internal constructor(
      * [CameraSession.setColorTemperature] sets them.
      */
     public val colorTemperature: Capability<SupportedRange> = Capability.NotImplemented,
+    /**
+     * Taking a panorama, as [CameraSession.startPanorama] does, from the frames the camera
+     * streams. It's [Capability.Unavailable] for [UnavailableReason.Combination] while a photo
+     * mode is on, and while a look or overlays are set, which a panorama of the camera's own
+     * frames wouldn't show.
+     */
+    public val panorama: Capability<Unit> = Capability.NotImplemented,
 )
 
 /** The distances a lens can be told to focus at, from the farthest to the closest. */
@@ -211,16 +218,18 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         exposureTime = exposureTime.unavailableFor(reason),
         focusDistance = focusDistance.unavailableFor(reason),
         colorTemperature = colorTemperature.unavailableFor(reason),
+        panorama = panorama.unavailableFor(reason),
     )
 
 /**
  * These capabilities while a photo mode is on, which takes JPEGs and nothing else: video,
- * snapshot, pause, burst, flash, torch, the look, the overlays, every picture format but JPEG,
- * and the exposure, focus and white balance the app would set become unavailable for
+ * snapshot, pause, burst, panoramas, flash, torch, the look, the overlays, every picture format
+ * but JPEG, and the exposure, focus and white balance the app would set become unavailable for
  * [UnavailableReason.Combination].
  */
 internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     video = video.unavailableFor(UnavailableReason.Combination),
+    panorama = panorama.unavailableFor(UnavailableReason.Combination),
     snapshot = snapshot.unavailableFor(UnavailableReason.Combination),
     pause = pause.unavailableFor(UnavailableReason.Combination),
     burst = burst.unavailableFor(UnavailableReason.Combination),
