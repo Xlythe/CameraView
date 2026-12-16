@@ -234,6 +234,9 @@ internal class IosCameraProvider(
         /** Whether the camera faces the user, once [start] has found it. */
         private var front = false
 
+        /** The camera's device, once [start] has found it. On the queue. */
+        private var device: CaptureDevice? = null
+
         /** Its frames for analysis, through its session. */
         private val frameSource =
             IosFrames(queue, { control?.frameOutput }, { front }, interfaceOrientation)
@@ -264,6 +267,7 @@ internal class IosCameraProvider(
                 return
             }
             front = camera.device.position == DevicePosition.FRONT
+            device = camera.device
             val deviceFormat = if (requested == null) {
                 null
             } else {
@@ -320,7 +324,11 @@ internal class IosCameraProvider(
          * Makes the camera's pictures motion photos, or stills alone, on the queue, where its
          * photo output reconfigures the session.
          *
-         * @throws ControlException where the camera has closed, or takes no Live Photos.
+         * Where taking them moves the session to the photo preset, the format the camera streams
+         * changes, which the preview follows and the session is told of.
+         *
+         * @throws ControlException where the camera has closed, takes no Live Photos, or can't in
+         *   its format or while a recording runs.
          */
         private suspend fun setMotionPhoto(enabled: Boolean) =
             suspendCancellableCoroutine { continuation ->
@@ -331,9 +339,20 @@ internal class IosCameraProvider(
                             throw ControlException(ControlFailure.CameraClosed)
                         }
                         capture.setMotionPhoto(enabled)
+                        formatMoved()
                     })
                 }
             }
+
+        /** Reports the format the camera streams in, where the session's preset has changed it. */
+        private fun formatMoved() {
+            val device = device ?: return
+            val now = control?.activeFormat?.let { cameraFormatOf(device, it) } ?: return
+            if (now == format) return
+            format = now
+            viewfinderFrames?.resize(now.resolution)
+            callback.onFormatChanged(now)
+        }
 
         /** Reports the camera open. */
         private fun report() {

@@ -12,8 +12,8 @@ import platform.Foundation.NSNumber
  * back camera at the connection's orientation and mirroring, has [capture]'s metadata function
  * make the file's metadata, and encodes it for real with ImageIO. It never fires a flash: it
  * only records what was asked. A Live Photo's movie is a real QuickTime file AVFoundation's
- * writer makes, as a camera's is: [MOVIE_FRAMES] grey frames at 30 a second with sound, the
- * still white at [MOVIE_STILL_US].
+ * writer makes, as a camera's is: [MOVIE_FRAMES] frames of the quadrant image as the sensor sees
+ * it, at 30 a second with sound, the still at [MOVIE_STILL_US].
  */
 internal class FakePhotoOutput(
     /** Codecs it offers. */
@@ -24,16 +24,26 @@ internal class FakePhotoOutput(
     private val width: Int = 64,
     /** The sensor image's height. */
     private val height: Int = 48,
-    /** Whether it takes Live Photos, as a camera does in the photo preset. */
-    override val livePhotoSupported: Boolean = true,
+    /** Where it takes Live Photos. */
+    override val livePhotos: LivePhotoSupport = LivePhotoSupport.NOW,
+    /**
+     * Called with whether the session is in the photo preset, as turning Live Photos on and off
+     * moves it where they're taken only there.
+     */
+    private val onPhotoPreset: (Boolean) -> Unit = {},
 ) : PhotoOutput {
     /** Whether Live Photos are on. */
-    var livePhotos = false
+    var livePhotosOn = false
         private set
 
-    override fun setLivePhotos(enabled: Boolean): Boolean {
-        if (enabled && !livePhotoSupported) return false
-        livePhotos = enabled
+    override fun setLivePhotos(enabled: Boolean, keepPreset: Boolean): Boolean {
+        if (enabled == livePhotosOn) return true
+        when (livePhotos) {
+            LivePhotoSupport.NOW -> Unit
+            LivePhotoSupport.PHOTO_PRESET -> if (enabled || !keepPreset) onPhotoPreset(enabled)
+            LivePhotoSupport.NOT_IN_FORMAT, LivePhotoSupport.NEVER -> return !enabled
+        }
+        livePhotosOn = enabled
         return true
     }
 
@@ -72,7 +82,7 @@ internal class FakePhotoOutput(
             CGImageRelease(image)
             PhotoResult.Taken(bytes, written)
         }
-        val movie = settings.movie?.takeIf { livePhotos && result is PhotoResult.Taken }
+        val movie = settings.movie?.takeIf { livePhotosOn && result is PhotoResult.Taken }
         if (movie == null) {
             if (hold) held += { done(result) } else done(result)
             return
@@ -98,9 +108,11 @@ internal class FakePhotoOutput(
         }
         for (index in 0 until MOVIE_FRAMES) {
             val at = index * FRAME_NANOS
-            val colour = if (index == MOVIE_FRAMES / 2) 0xFFFFFF else 0x404040
-            SampleBuffer.adopt(syntheticVideoBuffer(MOVIE_WIDTH, MOVIE_HEIGHT, colour, at, FRAME_NANOS))
-                .use { writer.appendVideo(it) }
+            SampleBuffer.adopt(
+                syntheticVideoBuffer(MOVIE_WIDTH, MOVIE_HEIGHT, at, FRAME_NANOS) { x, y ->
+                    quadrantColour(x, y, MOVIE_WIDTH, MOVIE_HEIGHT)
+                },
+            ).use { writer.appendVideo(it) }
             SampleBuffer.adopt(syntheticAudioBuffer(ShortArray(SOUND_RATE / 30), SOUND_RATE, 1, at))
                 .use { writer.appendAudio(it) }
         }

@@ -32,8 +32,8 @@ import kotlin.concurrent.Volatile
  * showing the frames graded; AVFoundation's layer still maps points and follows the display.
  */
 internal class IosCameraPreview(
-    /** The size of the frames the camera streams. */
-    private val buffer: Resolution,
+    /** The size of the frames the camera streams, until [resize] says otherwise. Main thread. */
+    private var buffer: Resolution,
     /** Which way the camera faces, which decides whether its frames are mirrored. */
     private val facing: CameraFacing,
     /**
@@ -243,6 +243,16 @@ internal class IosCameraPreview(
     private fun placeLayers(layer: PreviewLayer, transform: PreviewTransform?, density: Float) {
         placePreviewLayer(layer.layer, transform, density)
         if (effectsShown) effects?.let { placePreviewLayer(it.layer, transform, density) }
+    }
+
+    /**
+     * Follows the camera into frames of [size], as its session's preset moves: the geometry is
+     * read again on the main thread, and the viewfinders place the frames anew. Any thread.
+     */
+    fun resize(size: Resolution) = main.async {
+        if (released) return@async
+        buffer = size
+        turned()
     }
 
     /** Reads how the frames lie now, after the display turns or the layer is first shown. */

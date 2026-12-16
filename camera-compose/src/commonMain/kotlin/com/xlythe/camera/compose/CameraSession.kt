@@ -638,8 +638,9 @@ public class CameraSession internal constructor(
      * mirrored as the picture is. Every platform writes that same shape, so galleries play it, and
      * an edit with [PictureEdits] keeps its clip. Each camera opens with them off.
      *
-     * Turning them on may reconfigure the camera, so its preview can pause for a moment, and the
-     * camera then keeps the last moments it saw, which costs some battery. A picture is returned
+     * Turning them on may reconfigure the camera, so its preview can pause for a moment, or move
+     * it into another format that takes them, as [CameraSessionState.Open.format] then says,
+     * until they're off; the camera then keeps the last moments it saw, which costs some battery. A picture is returned
      * once its clip is in, about a second and a half after its shutter, and its clip holds only
      * what the camera saw since it opened. While they're on, [CameraCapabilities.burst],
      * [CameraCapabilities.snapshot] and every format but [PictureFormat.JPEG] are
@@ -959,6 +960,13 @@ public class CameraSession internal constructor(
                 mutableState.value = CameraSessionState.Closed
             }
             is Event.Opened -> opened(event)
+            is Event.FormatChanged -> {
+                val attempt = event.attempt
+                if (attempt === current && attempt.opened != null) {
+                    attempt.format = event.format
+                    publish(attempt)
+                }
+            }
             is Event.CapabilitiesChanged -> {
                 val attempt = event.attempt
                 if (attempt === current && attempt.opened != null) {
@@ -1422,6 +1430,9 @@ public class CameraSession internal constructor(
         override fun onCapabilitiesChanged(capabilities: CameraCapabilities) =
             deliver(Event.CapabilitiesChanged(this, capabilities))
 
+        override fun onFormatChanged(format: CameraFormat) =
+            deliver(Event.FormatChanged(this, format))
+
         override fun onInterrupted(reason: InterruptionReason) =
             deliver(Event.Interrupted(this, reason))
 
@@ -1454,6 +1465,9 @@ public class CameraSession internal constructor(
 
         /** [attempt]'s camera can now do [capabilities]. */
         class CapabilitiesChanged(val attempt: Attempt, val capabilities: CameraCapabilities) : Event
+
+        /** [attempt]'s camera streams in [format] now. */
+        class FormatChanged(val attempt: Attempt, val format: CameraFormat) : Event
 
         /** The system stopped [attempt]'s camera for [reason]. */
         class Interrupted(val attempt: Attempt, val reason: InterruptionReason) : Event

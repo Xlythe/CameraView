@@ -31,7 +31,8 @@ internal class StillRequest(
     val png: Boolean = false,
     /**
      * Whether the picture is a motion photo: a JPEG with its Live Photo movie's video after it,
-     * as [PictureExtras.withClip] writes Google's motion photos.
+     * cut to [crop] and turned as the picture is, as [PictureExtras.withClip] writes Google's
+     * motion photos.
      */
     val motion: Boolean = false,
 )
@@ -106,15 +107,16 @@ internal class IosStillCapture(
     val canFlash: Boolean
         get() = PhotoFlash.ON in output.flashModes
 
-    /** Whether the camera takes Live Photos, which a motion photo is made from. */
-    val livePhotoSupported: Boolean
-        get() = output.livePhotoSupported
+    /** Where the camera takes Live Photos, which a motion photo is made from. */
+    val livePhotos: LivePhotoSupport
+        get() = output.livePhotos
 
     /**
      * Has the camera keep the moments around each picture for its movie, or stop, and returns
      * whether it does as asked. On the session queue, as it reconfigures the session.
      */
-    fun setLivePhotos(enabled: Boolean): Boolean = output.setLivePhotos(enabled)
+    fun setLivePhotos(enabled: Boolean, keepPreset: Boolean = false): Boolean =
+        output.setLivePhotos(enabled, keepPreset)
 
     /** Why [request] can't be taken now, or null where it can. */
     fun unsupported(request: StillRequest): IosCaptureFailure? = when {
@@ -179,7 +181,10 @@ internal class IosStillCapture(
                         ?.toByteArray()
                         ?: throw IosCaptureException(IosCaptureFailure.EncodeFailed)
                 }
-                val clip = result.movie?.let { LivePhotoClips.clipOf(it.path, it.stillUs) }
+                // Cut and turned as the still is, so it shows what the preview did.
+                val clip = result.movie?.let {
+                    LivePhotoClips.clipOf(it.path, it.stillUs, request.crop, orientation)
+                }
                 if (request.png) {
                     val png = uprightPngOf(bytes.toNSData())
                         ?: throw IosCaptureException(IosCaptureFailure.EncodeFailed)

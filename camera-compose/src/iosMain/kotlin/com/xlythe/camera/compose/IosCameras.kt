@@ -217,8 +217,13 @@ internal fun withCapture(
                 if (capture.takesPictures) Capability.NotImplemented else Capability.Unsupported,
         ),
         photoModes = processedPhotoModes(pictures, pictures),
-        // From the camera's Live Photos, which only some presets and formats take.
-        motionPhoto = supportedIf(capture.takesMotionPhotos),
+        // From the camera's Live Photos, which only some presets and formats take: the session
+        // moves to the photo preset for them, but never out of a format the app chose.
+        motionPhoto = when (capture.motionPhotoSupport) {
+            LivePhotoSupport.NOW, LivePhotoSupport.PHOTO_PRESET -> Capability.Supported(Unit)
+            LivePhotoSupport.NOT_IN_FORMAT -> Capability.Unavailable(UnavailableReason.Combination)
+            LivePhotoSupport.NEVER -> Capability.Unsupported
+        },
     )
 }
 

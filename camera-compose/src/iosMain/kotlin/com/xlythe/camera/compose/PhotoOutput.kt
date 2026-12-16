@@ -69,17 +69,20 @@ internal interface PhotoOutput {
     val flashModes: Set<PhotoFlash>
 
     /**
-     * Whether the camera takes Live Photos now, as AVFoundation says once the output is in a
-     * running session: only in some presets and formats, and never beside a movie file output.
+     * Where the camera takes Live Photos, which AVFoundation allows only in some presets and
+     * formats, as it said when the session was configured.
      */
-    val livePhotoSupported: Boolean
+    val livePhotos: LivePhotoSupport
 
     /**
      * Has the camera keep the moments around each picture for a Live Photo movie, or stop, and
      * returns whether it does as asked. Turning them either way reconfigures the session, which
-     * pauses its frames for a moment. Called on the session queue.
+     * pauses its frames for a moment; where [livePhotos] is [LivePhotoSupport.PHOTO_PRESET], it
+     * also moves the session to the photo preset while they're on, and back after unless
+     * [keepPreset] says to stay, which changes the format the camera streams. Called on the
+     * session queue.
      */
-    fun setLivePhotos(enabled: Boolean): Boolean
+    fun setLivePhotos(enabled: Boolean, keepPreset: Boolean = false): Boolean
 
     /**
      * Takes a picture as [settings] say, and calls [done] once, from any thread, with its file's
@@ -94,6 +97,21 @@ internal interface PhotoOutput {
 
     /** Takes the output out of its session. Pictures under way still finish. */
     fun release()
+}
+
+/** Where a camera takes Live Photos. */
+internal enum class LivePhotoSupport {
+    /** In the session's preset or format as it is. */
+    NOW,
+
+    /** In the photo preset, which the session moves to while they're on and back from after. */
+    PHOTO_PRESET,
+
+    /** In the photo preset, but not in the format the app opened the camera in. */
+    NOT_IN_FORMAT,
+
+    /** Nowhere. */
+    NEVER,
 }
 
 /** How a picture came out. */

@@ -17,6 +17,7 @@ import platform.AVFoundation.AVCapturePhotoOutput
 import platform.AVFoundation.AVCapturePhotoSettings
 import platform.AVFoundation.AVCaptureResolvedPhotoSettings
 import platform.AVFoundation.AVCaptureSession
+import platform.AVFoundation.AVCaptureSessionPresetPhoto
 import platform.AVFoundation.AVErrorSessionNotRunning
 import platform.AVFoundation.AVErrorUnknown
 import platform.AVFoundation.AVMediaTypeVideo
@@ -46,6 +47,11 @@ import platform.posix.memcpy
 internal class AvfPhotoOutput(
     /** The capture session the camera streams into. */
     private val session: AVCaptureSession,
+    /**
+     * Puts the camera back in the format the app chose, or null where it chose none and the
+     * session's preset may move.
+     */
+    private val chosenFormat: (() -> Unit)? = null,
 ) : PhotoOutput {
     /** AVFoundation's photo output. */
     private val output = AVCapturePhotoOutput()
@@ -94,12 +100,50 @@ internal class AvfPhotoOutput(
             }
         }.toSet()
 
-    override val livePhotoSupported: Boolean
-        get() = output.isLivePhotoCaptureSupported()
+    override val livePhotos: LivePhotoSupport = livePhotoSupport()
 
-    override fun setLivePhotos(enabled: Boolean): Boolean {
-        if (enabled && !output.isLivePhotoCaptureSupported()) return false
-        if (output.isLivePhotoCaptureEnabled() == enabled) return true
+    /**
+     * Where the camera takes Live Photos: tried in the photo preset where the session's own takes
+     * none, while it isn't running yet, so the try shows nothing.
+     */
+    private fun livePhotoSupport(): LivePhotoSupport {
+        if (!isAdded) return LivePhotoSupport.NEVER
+        if (output.isLivePhotoCaptureSupported()) return LivePhotoSupport.NOW
+        val photo = AVCaptureSessionPresetPhoto ?: return LivePhotoSupport.NEVER
+        val preset = session.sessionPreset
+        if (preset == photo || !session.canSetSessionPreset(photo)) return LivePhotoSupport.NEVER
+        session.sessionPreset = photo
+        val inPhotoPreset = output.isLivePhotoCaptureSupported()
+        val chosen = chosenFormat
+        if (chosen != null) chosen() else session.sessionPreset = preset
+        return when {
+            !inPhotoPreset -> LivePhotoSupport.NEVER
+            chosen != null -> LivePhotoSupport.NOT_IN_FORMAT
+            else -> LivePhotoSupport.PHOTO_PRESET
+        }
+    }
+
+    /** The preset Live Photos moved the session from, while they're on and have moved it. */
+    private var presetBefore: String? = null
+
+    override fun setLivePhotos(enabled: Boolean, keepPreset: Boolean): Boolean {
+        if (output.isLivePhotoCaptureEnabled() == enabled) {
+            // Off already, but left in the photo preset by a recording.
+            if (!enabled && !keepPreset) restorePreset()
+            return true
+        }
+        if (enabled && !output.isLivePhotoCaptureSupported() && livePhotos == LivePhotoSupport.PHOTO_PRESET) {
+            val photo = AVCaptureSessionPresetPhoto ?: return false
+            val preset = session.sessionPreset
+            session.beginConfiguration()
+            session.sessionPreset = photo
+            session.commitConfiguration()
+            presetBefore = preset
+        }
+        if (enabled && !output.isLivePhotoCaptureSupported()) {
+            restorePreset()
+            return false
+        }
         session.beginConfiguration()
         try {
             output.livePhotoCaptureEnabled = enabled
@@ -109,7 +153,17 @@ internal class AvfPhotoOutput(
         } finally {
             session.commitConfiguration()
         }
+        if (!enabled && !keepPreset) restorePreset()
         return output.isLivePhotoCaptureEnabled() == enabled
+    }
+
+    /** Moves the session back to the preset Live Photos moved it from, where they did. */
+    private fun restorePreset() {
+        val preset = presetBefore ?: return
+        presetBefore = null
+        session.beginConfiguration()
+        session.sessionPreset = preset
+        session.commitConfiguration()
     }
 
     override fun capture(
