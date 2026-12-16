@@ -48,6 +48,7 @@ import platform.AVFoundation.maxExposureTargetBias
 import platform.AVFoundation.minAvailableVideoZoomFactor
 import platform.AVFoundation.minExposureTargetBias
 import platform.AVFoundation.position
+import platform.AVFoundation.videoZoomFactor
 import platform.AVFoundation.virtualDeviceSwitchOverVideoZoomFactors
 import platform.CoreMedia.CMFormatDescriptionGetMediaSubType
 import platform.CoreMedia.CMVideoFormatDescriptionGetDimensions
@@ -208,11 +209,19 @@ private class AvfCaptureControl(
     override fun settings(mainLensFactor: Double): DeviceSettings =
         AvfDeviceSettings(device, mainLensFactor)
 
+    /** The active format's horizontal angle of view, its longer side's, narrowed by the zoom. */
+    override fun fieldOfView(): Float? =
+        device.activeFormat.videoFieldOfView.takeIf { it > 0f }
+            ?.let { zoomedFieldOfView(it, device.videoZoomFactor) }
+
     /** The photo output, once configured with the session's taking it. */
     private var photoOutput: AvfPhotoOutput? = null
 
     override val photos: PhotoOutput?
         get() = photoOutput
+
+    override val activeFormat: DeviceFormat
+        get() = device.activeFormat.let { describe(device.formats.indexOf(it), it) }
 
     override val hasMicrophone: Boolean
         get() = AVCaptureDevice.defaultDeviceWithMediaType(AVMediaTypeAudio) != null
@@ -257,13 +266,23 @@ private class AvfCaptureControl(
             session.commitConfiguration()
         }
         // Its own configuration, after the camera's format, which it would otherwise reset.
-        photoOutput = AvfPhotoOutput(session).takeIf { it.isAdded }
+        // Trying the photo preset for Live Photos moves the camera out of a format the app chose,
+        // which it's then put back in.
+        val chosen = format
+        photoOutput = AvfPhotoOutput(session, chosen?.let { asked -> { useFormat(asked) } }).takeIf { it.isAdded }
         val active = device.activeFormat
         Configuration.Done(
             format = describe(device.formats.indexOf(active), active),
             zoomFactors = device.minAvailableVideoZoomFactor..device.maxAvailableVideoZoomFactor,
             exposureBiases = device.minExposureTargetBias..device.maxExposureTargetBias,
         )
+    }
+
+    /** Puts the camera in [chosen], as the app asked. */
+    private fun useFormat(chosen: AVCaptureDeviceFormat) {
+        if (!device.lockForConfiguration(null)) return
+        device.activeFormat = chosen
+        device.unlockForConfiguration()
     }
 
     override fun startRunning() = session.startRunning()

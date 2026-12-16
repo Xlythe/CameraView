@@ -176,6 +176,13 @@ internal class BridgedCameraView(context: Context) : CameraView(context) {
     }
 
     /**
+     * Where a capture is tagged as taken now, as camera-view tags its own: the place given, or
+     * the device's while location tagging is on and the app may read it, or null.
+     */
+    @MainThread
+    fun captureLocation(): Location? = getCaptureLocationForLibrary()
+
+    /**
      * Asks which photo modes the active camera can take, and hands them to [answer] on the main
      * thread, without the main thread waiting on the phone maker's extension service.
      */

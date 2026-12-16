@@ -187,10 +187,10 @@ internal fun capabilitiesOf(
 }
 
 /**
- * [capabilities] with what [capture] takes: pictures, bursts and a picture beside a recording
- * where it has a photo pipeline, the flash where the camera has one, and recordings, paused as
- * the recorder pauses them, with sound where there's a microphone. Its permission is the
- * session's to weigh.
+ * [capabilities] with what [capture] takes: pictures, bursts, exposure brackets and a picture
+ * beside a recording where it has a photo pipeline, panoramas, the flash where the camera has one,
+ * and recordings, paused as the recorder pauses them, with sound where there's a microphone. Its
+ * permission is the session's to weigh.
  */
 internal fun withCapture(
     capabilities: CameraCapabilities,
@@ -205,6 +205,14 @@ internal fun withCapture(
         snapshot = pictures,
         pause = Capability.Supported(Unit),
         burst = pictures,
+        // Stepped through the exposure bias, so over its range.
+        exposureBracket = when {
+            !capture.takesPictures -> Capability.Unsupported
+            capture.exposure == null -> Capability.NotImplemented
+            else -> capabilities.exposureCompensation
+        },
+        // Stitched from the frames for analysis, which every camera streams.
+        panorama = Capability.Supported(Unit),
         flash = supportedIf(capture.canFlash),
         pictureFormats = mapOf(
             PictureFormat.JPEG to pictures,
@@ -217,6 +225,13 @@ internal fun withCapture(
                 if (capture.takesPictures) Capability.NotImplemented else Capability.Unsupported,
         ),
         photoModes = processedPhotoModes(pictures, pictures),
+        // From the camera's Live Photos, which only some presets and formats take: the session
+        // moves to the photo preset for them, but never out of a format the app chose.
+        motionPhoto = when (capture.motionPhotoSupport) {
+            LivePhotoSupport.NOW, LivePhotoSupport.PHOTO_PRESET -> Capability.Supported(Unit)
+            LivePhotoSupport.NOT_IN_FORMAT -> Capability.Unavailable(UnavailableReason.Combination)
+            LivePhotoSupport.NEVER -> Capability.Unsupported
+        },
     )
 }
 

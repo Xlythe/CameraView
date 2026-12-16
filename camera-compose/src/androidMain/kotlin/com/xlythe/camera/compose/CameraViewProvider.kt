@@ -220,6 +220,7 @@ internal class CameraViewProvider(
         view.lens = null
         view.setZoomRatio(1f)
         view.exposureCompensation = 0
+        view.isMotionPhotoEnabled = false
         view.isTorchEnabled = false
         view.isFocusLocked = false
         view.isExposureLocked = false
@@ -371,8 +372,8 @@ internal class CameraViewProvider(
     }
 
     /**
-     * What the open camera can do, as camera-view says. Every backend takes pictures, bursts and
-     * recordings; a picture beside a recording, a pause, the flash and every control are the
+     * What the open camera can do, as camera-view says. Every backend takes pictures, bursts,
+     * panoramas and recordings; a picture beside a recording, a pause, the flash and every control are the
      * camera's. A held lens rules out zooming, which camera-view says by not zooming while one is.
      */
     @MainThread
@@ -380,6 +381,13 @@ internal class CameraViewProvider(
         val minZoom = view.minZoomRatio
         val maxZoom = view.maxZoomRatio
         val step = view.exposureCompensationStep
+        val compensation = if (view.isExposureCompensationSupported && step > 0f) {
+            Capability.Supported(
+                SupportedRange(
+                    view.minExposureCompensation * step..view.maxExposureCompensation * step, step))
+        } else {
+            Capability.Unsupported
+        }
         return CameraCapabilities(
             photo = Capability.Supported(Unit),
             video = Capability.Supported(Unit),
@@ -389,20 +397,18 @@ internal class CameraViewProvider(
             snapshot = supportedIf(view.isSnapshotWhileRecordingSupported),
             pause = supportedIf(view.isRecordingPauseSupported),
             burst = Capability.Supported(Unit),
+            // Stitched from the analysis frames, which every backend streams.
+            panorama = Capability.Supported(Unit),
             flash = supportedIf(view.hasFlash()),
             zoomRatio = when {
                 view.lens != null -> Capability.Unavailable(UnavailableReason.Combination)
                 maxZoom > minZoom -> Capability.Supported(SupportedRange(minZoom..maxZoom, 0f))
                 else -> Capability.Unsupported
             },
-            exposureCompensation = if (view.isExposureCompensationSupported && step > 0f) {
-                Capability.Supported(
-                    SupportedRange(
-                        view.minExposureCompensation * step..view.maxExposureCompensation * step,
-                        step))
-            } else {
-                Capability.Unsupported
-            },
+            exposureCompensation = compensation,
+            // camera-view steps by ISO and exposure time where it can, and otherwise by
+            // compensation; the session holds the steps to the compensation's range either way.
+            exposureBracket = compensation,
             iso = if (view.isManualExposureSupported && view.maxIso > view.minIso) {
                 Capability.Supported(
                     SupportedRange(view.minIso.toFloat()..view.maxIso.toFloat(), 1f))
@@ -440,6 +446,8 @@ internal class CameraViewProvider(
             // Drawn by the same renderer as the look.
             overlays = supportedIf(view.isFrameEffectSupported),
             pictureFormats = pictureFormats(facing),
+            // camera-view writes Google's motion photos on every backend.
+            motionPhoto = supportedIf(view.isMotionPhotoSupported),
         )
     }
 

@@ -88,6 +88,10 @@ class CaptureTest {
         return opened
     }
 
+    /** What the open camera can do now. */
+    private fun CameraSession.capabilities(): CameraCapabilities =
+        assertIs<CameraSessionState.Open>(state.value).capabilities
+
     /** A file in the test's folder. */
     private fun file(name: String): MediaDestination.File =
         MediaDestination.File((folder / name).toString())
@@ -995,6 +999,89 @@ class CaptureTest {
         return started.getCompleted()
     }
 
+    // Exposure brackets
+
+    @Test
+    fun aBracketTakesEachStepHeldToTheCamerasRangeAsJpegs() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val capture = FakeCapture()
+        openWith(session, provider, capture, EVERY_FORMAT.copy(exposureBracket = BRACKET_RANGE))
+        session.setPictureFormat(PictureFormat.PNG)
+        val options = PictureOptions(FlashMode.OFF)
+
+        val taken = async {
+            session.takeExposureBracket(listOf(-3f, 0f, 1.5f), { file("bracket-$it.jpg") }, options)
+                .toList()
+        }
+        runCurrent()
+        val bracket = capture.brackets.single()
+        assertEquals(listOf(-2f, 0f, 1.5f), bracket.steps)
+        assertEquals(0f, bracket.compensation)
+        assertSame(options, bracket.pictures.options)
+        repeat(3) { bracket.pictures.take(byteArrayOf(it.toByte())) }
+        bracket.pictures.end()
+        runCurrent()
+
+        val media = taken.getCompleted()
+        assertEquals(listOf(MimeType.JPEG, MimeType.JPEG, MimeType.JPEG), media.map { it.mimeType })
+        media.forEachIndexed { index, picture ->
+            assertContentEquals(
+                byteArrayOf(index.toByte()), contentsOf(assertIs<MediaSource.File>(picture.source).path))
+        }
+        assertEquals(listOf("bracket-0.jpg", "bracket-1.jpg", "bracket-2.jpg"), namesIn(folder))
+        assertFalse(files.exists(bracket.pictures.directory.toPath()), "the camera's own files are deleted")
+        assertEquals(PictureFormat.PNG, session.controls.value.pictureFormat)
+    }
+
+    @Test
+    fun aBracketIsTakenAloneAndWithoutTheFlash() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val capture = FakeCapture()
+        openWith(session, provider, capture, EVERYTHING.copy(exposureBracket = BRACKET_RANGE))
+
+        assertEquals(
+            CaptureFailure.Unsupported,
+            failureOf {
+                session.takeExposureBracket(
+                    listOf(0f), { file("lit-$it.jpg") }, PictureOptions(FlashMode.ON)).toList()
+            })
+        val taken = async {
+            session.takeExposureBracket(listOf(-1f, 1f), { file("bracket-$it.jpg") }).toList()
+        }
+        runCurrent()
+        assertEquals(CaptureFailure.Busy, failureOf { session.takePicture(file("picture.jpg")) })
+        assertEquals(
+            CaptureFailure.Busy, failureOf { session.takeBurst(2, { file("burst-$it.jpg") }).toList() })
+        assertEquals(
+            CaptureFailure.Busy,
+            failureOf { session.takeExposureBracket(listOf(0f), { file("again-$it.jpg") }).toList() })
+        capture.brackets.single().pictures.end()
+        runCurrent()
+        assertEquals(emptyList(), taken.getCompleted())
+        assertTrue(capture.pictures.isEmpty())
+    }
+
+    @Test
+    fun aBracketTheCameraCannotTakeSaysWhy() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val capture = FakeCapture()
+        openWith(session, provider, capture, EVERYTHING)
+
+        assertEquals(
+            CaptureFailure.NotImplemented,
+            failureOf { session.takeExposureBracket(listOf(0f), { file("bracket-$it.jpg") }).toList() })
+        assertFailsWith<IllegalArgumentException> {
+            session.takeExposureBracket(emptyList(), { file("none.jpg") })
+        }
+        assertFailsWith<IllegalArgumentException> {
+            session.takeExposureBracket(listOf(Float.NaN), { file("none.jpg") })
+        }
+        assertTrue(capture.brackets.isEmpty())
+    }
+
     // Picture formats
 
     @Test
@@ -1103,6 +1190,117 @@ class CaptureTest {
         assertEquals(MimeType.DNG, result.getCompleted().mimeType)
     }
 
+    // Motion photos
+
+    /**
+     * Motion photos are the camera's to keep: turned on through its controls, they rule out
+     * bursts, snapshots and every format but JPEG; a format, look or photo mode that rules them
+     * out refuses them, and one set while they're on fails the next picture until it's gone.
+     */
+    @Test
+    fun motionPhotosAreJpegsTakenOneAtATime() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val capture = FakeCapture()
+        val control = FakeCameraControl()
+        val opening = async { session.open(BACK.id) }
+        runCurrent()
+        provider.opens.last().succeed(
+            capabilities = EVERY_FORMAT.copy(
+                motionPhoto = Capability.Supported(Unit),
+                photoModes = PhotoMode.entries.associateWith { Capability.Supported(Unit) },
+                look = Capability.Supported(Unit)),
+            capture = capture,
+            control = control)
+        runCurrent()
+        assertIs<CameraSessionState.Open>(opening.getCompleted())
+        val unavailable = Capability.Unavailable(UnavailableReason.Combination)
+        val refused = ControlFailure.Unavailable(UnavailableReason.Combination)
+
+        session.setPictureFormat(PictureFormat.HEIF)
+        assertEquals(unavailable, session.capabilities().motionPhoto)
+        assertEquals(refused, assertFailsWith<ControlException> { session.setMotionPhoto(true) }.failure)
+        session.setPictureFormat(PictureFormat.JPEG)
+
+        session.setMotionPhoto(true)
+        assertEquals("motion photo true", control.calls.last())
+        assertTrue(session.controls.value.motionPhoto)
+        val on = session.capabilities()
+        assertEquals(unavailable, on.burst)
+        assertEquals(unavailable, on.snapshot)
+        assertEquals(unavailable, on.pictureFormats[PictureFormat.HEIF])
+        assertEquals(Capability.Supported(Unit), on.pictureFormats[PictureFormat.JPEG])
+        val taken = async { session.takePicture(file("motion.jpg"), PictureOptions(FlashMode.OFF)) }
+        runCurrent()
+        capture.pictures.single().also { assertEquals(PictureFormat.JPEG, it.format) }.succeed()
+        runCurrent()
+        assertEquals(MimeType.JPEG, taken.getCompleted().mimeType)
+
+        session.setLook(Look(intensity = 0.5f))
+        runCurrent()
+        assertEquals(unavailable, session.capabilities().motionPhoto)
+        assertEquals(
+            CaptureFailure.Unavailable(UnavailableReason.Combination),
+            failureOf { session.takePicture(file("drawn.jpg")) })
+        session.setLook(null)
+        runCurrent()
+
+        session.setPhotoMode(PhotoMode.NIGHT)
+        assertEquals(unavailable, session.capabilities().motionPhoto)
+        session.setPhotoMode(null)
+        session.setMotionPhoto(false)
+        assertEquals("motion photo false", control.calls.last())
+        assertEquals(Capability.Supported(Unit), session.capabilities().burst)
+    }
+
+    @Test
+    fun aCameraWithoutMotionPhotosSaysWhy() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        openWith(session, provider, FakeCapture(), EVERYTHING)
+
+        assertEquals(Capability.NotImplemented, session.capabilities().motionPhoto)
+        assertEquals(
+            ControlFailure.NotImplemented,
+            assertFailsWith<ControlException> { session.setMotionPhoto(true) }.failure)
+    }
+
+    /** A bracket is several pictures, so motion photos, taken one at a time, rule it out. */
+    @Test
+    fun motionPhotosRuleOutExposureBrackets() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val capture = FakeCapture()
+        val opening = async { session.open(BACK.id) }
+        runCurrent()
+        provider.opens.last().succeed(
+            capabilities = EVERYTHING.copy(
+                motionPhoto = Capability.Supported(Unit), exposureBracket = BRACKET_RANGE),
+            capture = capture,
+            control = FakeCameraControl())
+        runCurrent()
+        assertIs<CameraSessionState.Open>(opening.getCompleted())
+
+        session.setMotionPhoto(true)
+        assertEquals(
+            Capability.Unavailable(UnavailableReason.Combination),
+            session.capabilities().exposureBracket)
+        assertEquals(
+            CaptureFailure.Unavailable(UnavailableReason.Combination),
+            failureOf { session.takeExposureBracket(listOf(-1f, 1f), { file("motion-$it.jpg") }).toList() })
+        assertTrue(capture.brackets.isEmpty())
+
+        session.setMotionPhoto(false)
+        assertEquals(BRACKET_RANGE, session.capabilities().exposureBracket)
+        val taken = async {
+            session.takeExposureBracket(listOf(-1f, 1f), { file("bracket-$it.jpg") }).toList()
+        }
+        runCurrent()
+        capture.brackets.single().pictures.end()
+        runCurrent()
+        assertEquals(emptyList(), taken.getCompleted())
+    }
+
     @Test
     fun aPhotoModeWritesJpegsAndTheFormatSetComesBackAfterIt() = runTest {
         val provider = FakeCameraProvider()
@@ -1147,6 +1345,9 @@ class CaptureTest {
 
     private companion object {
         /** A camera that can do everything the session asks of one. */
+        /** Exposure brackets of up to two stops either way, in any step. */
+        val BRACKET_RANGE = Capability.Supported(SupportedRange(-2f..2f, 0f))
+
         val EVERYTHING = PHONE_CAPABILITIES.copy(
             snapshot = Capability.Supported(Unit),
             pause = Capability.Supported(Unit),

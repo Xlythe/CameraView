@@ -1,6 +1,8 @@
 package com.xlythe.camera.compose
 
+import com.xlythe.camera.compose.photo.ArgbPicture
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 
 /**
  * What an open camera captures, which each platform implements and [CameraSession] drives. The
@@ -47,6 +49,24 @@ internal interface CameraCapture {
     ): Flow<BurstPicture>
 
     /**
+     * Takes one picture for each of [steps], in order, each exposed that many EV from the
+     * exposure the camera meters, without the flash, as [options] otherwise say, each into a new
+     * JPEG in [directory], and emits each as it's complete. The flow completes after the last,
+     * or earlier where the camera stops the bracket. Cancelling the collector stops it; the files
+     * are the session's, which deletes them. Once it ends the camera goes back to
+     * [compensation], the exposure compensation the session holds, in EV.
+     *
+     * @throws CaptureException where the camera fails it, or [CaptureFailure.NotImplemented]
+     *  where the platform takes no brackets.
+     */
+    fun takeExposureBracket(
+        directory: String,
+        steps: List<Float>,
+        options: PictureOptions,
+        compensation: Float,
+    ): Flow<BurstPicture> = flow { throw CaptureException(CaptureFailure.NotImplemented) }
+
+    /**
      * Starts recording as [options] say into a new file at [path], and returns once it's
      * recording. The platform keeps to the limits in [options], ending the recording there as
      * [PlatformRecording.stop] does.
@@ -57,6 +77,23 @@ internal interface CameraCapture {
      * @throws CaptureException where the camera can't start it.
      */
     suspend fun startRecording(path: String, options: RecordingOptions): PlatformRecording
+
+    /**
+     * Writes [picture], a panorama the session stitched from this camera's frames, stored
+     * upright, as a JPEG into a new file at [path], tagged as this camera's pictures are: taken
+     * now, by this camera, at the place [location] says.
+     *
+     * @throws CaptureException where it can't be written, or [CaptureFailure.NotImplemented] on a
+     *  platform that writes none.
+     */
+    suspend fun writePanorama(picture: ArgbPicture, path: String, location: CaptureLocation): Unit =
+        throw CaptureException(CaptureFailure.NotImplemented)
+
+    /**
+     * The angle of view across the longer side of the frames the camera hands over for analysis,
+     * in degrees, as its zoom stands now; or null where the platform doesn't know it.
+     */
+    suspend fun frameFieldOfView(): Float? = null
 }
 
 /** A picture of a burst, written into its file. */

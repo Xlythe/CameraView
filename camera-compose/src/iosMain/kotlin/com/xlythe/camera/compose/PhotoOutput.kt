@@ -49,6 +49,11 @@ internal class PhotoSettings(
     val flash: PhotoFlash,
     /** How it's turned and mirrored: as the preview is when it's taken. */
     val orientation: CaptureOrientation,
+    /**
+     * Where its Live Photo movie is written, a QuickTime file of the moments around it, or null
+     * for a still alone. Only while [PhotoOutput.setLivePhotos] has them on.
+     */
+    val movie: String? = null,
 )
 
 /**
@@ -62,6 +67,22 @@ internal interface PhotoOutput {
 
     /** The flash modes the camera takes now: only [PhotoFlash.OFF] where it has no flash. */
     val flashModes: Set<PhotoFlash>
+
+    /**
+     * Where the camera takes Live Photos, which AVFoundation allows only in some presets and
+     * formats, as it said when the session was configured.
+     */
+    val livePhotos: LivePhotoSupport
+
+    /**
+     * Has the camera keep the moments around each picture for a Live Photo movie, or stop, and
+     * returns whether it does as asked. Turning them either way reconfigures the session, which
+     * pauses its frames for a moment; where [livePhotos] is [LivePhotoSupport.PHOTO_PRESET], it
+     * also moves the session to the photo preset while they're on, and back after unless
+     * [keepPreset] says to stay, which changes the format the camera streams. Called on the
+     * session queue.
+     */
+    fun setLivePhotos(enabled: Boolean, keepPreset: Boolean = false): Boolean
 
     /**
      * Takes a picture as [settings] say, and calls [done] once, from any thread, with its file's
@@ -78,6 +99,21 @@ internal interface PhotoOutput {
     fun release()
 }
 
+/** Where a camera takes Live Photos. */
+internal enum class LivePhotoSupport {
+    /** In the session's preset or format as it is. */
+    NOW,
+
+    /** In the photo preset, which the session moves to while they're on and back from after. */
+    PHOTO_PRESET,
+
+    /** In the photo preset, but not in the format the app opened the camera in. */
+    NOT_IN_FORMAT,
+
+    /** Nowhere. */
+    NEVER,
+}
+
 /** How a picture came out. */
 internal sealed interface PhotoResult {
     /** It was taken and encoded into [bytes], whose metadata is [metadata]. */
@@ -86,6 +122,8 @@ internal sealed interface PhotoResult {
         val bytes: ByteArray,
         /** The metadata written into them, as ImageIO's property dictionary. */
         val metadata: Map<Any?, Any?>,
+        /** Its Live Photo movie, where one was asked for and the camera made it, or null. */
+        val movie: LiveMovie? = null,
     ) : PhotoResult
 
     /** The camera failed it, with AVFoundation's error [code]. */
@@ -94,3 +132,11 @@ internal sealed interface PhotoResult {
         val code: Long,
     ) : PhotoResult
 }
+
+/** A picture's Live Photo movie, as AVFoundation wrote it. */
+internal class LiveMovie(
+    /** The QuickTime file, which the picture's taker deletes. */
+    val path: String,
+    /** Where in the movie's timeline the still is shown, in microseconds. */
+    val stillUs: Long,
+)

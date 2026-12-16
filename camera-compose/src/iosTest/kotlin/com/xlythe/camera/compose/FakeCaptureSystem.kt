@@ -43,6 +43,9 @@ internal class FakeCaptureSystem(
      */
     var nextVideo: (() -> SharedVideoOutput)? = null
 
+    /** The angle of view each session's camera says it has at no zoom, or null for none. */
+    var angleOfView: Float? = null
+
     override fun devices(): List<CaptureDevice> = devices
 
     override fun authorizationStatus(permission: Permission): Long =
@@ -69,6 +72,7 @@ internal class FakeCaptureSystem(
                 exposureBiases = 0f..0f)
         return FakeControl(
             device, format, events, configuration, nextStart, hasMicrophone, nextVideo?.invoke(),
+            angleOfView,
         ).also { sessions += it }
     }
 }
@@ -89,7 +93,14 @@ internal class FakeControl(
     override val hasMicrophone: Boolean = true,
     /** Its one video data output, or null where it has none. */
     val video: SharedVideoOutput? = null,
+    /** The angle of view its camera says it has at no zoom, or null for none. */
+    private val angleOfView: Float? = null,
 ) : CaptureControl {
+    /** How far the camera is zoomed, as AVFoundation's zoom factor. */
+    var zoomFactor = 1.0
+
+    override fun fieldOfView(): Float? = angleOfView?.let { zoomedFieldOfView(it, zoomFactor) }
+
     /** How many times it was configured. */
     var configures = 0
         private set
@@ -105,6 +116,9 @@ internal class FakeControl(
     override var isRunning = false
 
     override var isInterrupted = false
+
+    /** The format it streams now, where a test moves it as Live Photos would; null where it never moves. */
+    override var activeFormat: DeviceFormat? = null
 
     override fun configure(): Configuration {
         configures++
@@ -209,6 +223,11 @@ internal class RecordingCallback : CameraCallback {
 
     override fun onCapabilitiesChanged(capabilities: CameraCapabilities) {
         reports += capabilities
+    }
+
+    override fun onFormatChanged(format: CameraFormat) {
+        this.format = format
+        reports += format
     }
 
     override fun onInterrupted(reason: InterruptionReason) {

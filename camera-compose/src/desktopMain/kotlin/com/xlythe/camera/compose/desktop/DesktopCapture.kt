@@ -2,9 +2,11 @@ package com.xlythe.camera.compose.desktop
 
 import com.xlythe.camera.compose.BurstPicture
 import com.xlythe.camera.compose.CameraCapture
+import com.xlythe.camera.compose.CameraControl
 import com.xlythe.camera.compose.Capability
 import com.xlythe.camera.compose.CaptureException
 import com.xlythe.camera.compose.CaptureFailure
+import com.xlythe.camera.compose.ControlException
 import com.xlythe.camera.compose.CaptureLocation
 import com.xlythe.camera.compose.CaptureQuality
 import com.xlythe.camera.compose.GeoLocation
@@ -12,7 +14,10 @@ import com.xlythe.camera.compose.MediaException
 import com.xlythe.camera.compose.MediaIo
 import com.xlythe.camera.compose.MediaOrientation
 import com.xlythe.camera.compose.MimeType
+import com.xlythe.camera.compose.NoControls
 import com.xlythe.camera.compose.extension
+import com.xlythe.camera.compose.photo.ArgbPicture
+import com.xlythe.camera.compose.PictureExtras
 import com.xlythe.camera.compose.PictureFormat
 import com.xlythe.camera.compose.PictureOptions
 import com.xlythe.camera.compose.PlatformRecording
@@ -24,8 +29,10 @@ import com.xlythe.camera.compose.media.CropRect
 import com.xlythe.camera.compose.media.EncoderCatalog
 import com.xlythe.camera.compose.media.EncoderSupport
 import com.xlythe.camera.compose.media.ExifMetadata
+import com.xlythe.camera.compose.media.ExifWriter
 import com.xlythe.camera.compose.media.FrameHub
 import com.xlythe.camera.compose.media.MediaRuntime
+import com.xlythe.camera.compose.media.MotionClips
 import com.xlythe.camera.compose.media.Recording
 import com.xlythe.camera.compose.media.RecordingRequest
 import com.xlythe.camera.compose.media.StillCapture
@@ -37,11 +44,16 @@ import com.xlythe.camera.compose.media.writeNew
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.time.Instant
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -75,6 +87,9 @@ internal class DesktopCameraCapture(
     /** Makes the recordings. */
     private val recorder = VideoRecorder(runtime, hub, io, catalog)
 
+    /** Keeps the moments before each picture while motion photos are on, and records clips. */
+    private val motion = MotionClips(runtime, hub, recorder)
+
     /**
      * The EXIF of the pictures written lately, by their paths, for a photo mode's processing to
      * carry over. Only the last few are kept, which is a mode's burst. Guarded by itself.
@@ -100,6 +115,13 @@ internal class DesktopCameraCapture(
     override val videoType: MimeType = MimeType.MP4
 
     /**
+     * Starts an exposure bracket's steps on the camera, or null where the desktop reaches none of
+     * its controls, so brackets aren't implemented. Set once the camera's controls are known.
+     */
+    @Volatile
+    var exposureSteps: (() -> ExposureSteps)? = null
+
+    /**
      * The formats pictures are written in: JPEG and PNG, encoded from the camera's frame, where
      * the machine has their encoders. A webcam sends frames it has already processed, so there
      * are no sensor readings for a DNG, and no gain map for Ultra HDR; HEIF has no encoder here
@@ -119,10 +141,77 @@ internal class DesktopCameraCapture(
         format: PictureFormat,
     ): MediaOrientation =
         captureFailures {
-            val still = stills.captureTo(path, stillRequest(options, format)).still
+            val request = stillRequest(options, format)
+            if (motion.isOn && request.format == StillFormat.JPEG) {
+                return@captureFailures motionPhoto(path, request, options.quality)
+            }
+            val still = stills.captureTo(path, request).still
             remember(path, still.exif)
             still.orientation
         }
+
+    /**
+     * Makes each JPEG from now on a motion photo, with a clip of the moments either side of it,
+     * or a still alone. Its clip is recorded as a recording is, so it's as supported as they are.
+     */
+    fun setMotionPhoto(enabled: Boolean) = motion.setEnabled(enabled)
+
+    /**
+     * Takes a motion photo as [request] asks into a new file at [path]: the picture, then its
+     * clip of the moments either side of it, cut and mirrored as the picture is, at [quality]'s
+     * lines and no more than [CLIP_LINES], written after it as Google's motion photos are. It's
+     * written once the clip is done, about a second and a half after the picture's frame.
+     */
+    private suspend fun motionPhoto(path: String, request: StillRequest, quality: CaptureQuality): MediaOrientation {
+        val taken = stills.take(request)
+        val clip = File.createTempFile("motion-", ".mp4")
+        try {
+            val lines = minOf(linesOf(quality) ?: CLIP_LINES, CLIP_LINES)
+            val presentationUs = motion.record(clip.path, taken.captureNanos, geometry(lines), recordings)
+            val still = taken.still
+            val bytes = PictureExtras.withClip(
+                still.bytes, PictureExtras.read(still.bytes).xmp, clip.readBytes() to presentationUs)
+            writeNew(path, bytes)
+            remember(path, still.exif)
+            return still.orientation
+        } finally {
+            clip.delete()
+        }
+    }
+
+    override fun takeExposureBracket(
+        directory: String,
+        steps: List<Float>,
+        options: PictureOptions,
+        compensation: Float,
+    ): Flow<BurstPicture> {
+        val start = exposureSteps ?: throw CaptureException(CaptureFailure.NotImplemented)
+        val request = stillRequest(options, PictureFormat.JPEG)
+        return flow {
+            val exposure = try {
+                start()
+            } catch (e: ControlException) {
+                throw CaptureException(CaptureFailure.Unsupported, e)
+            }
+            try {
+                for ((index, step) in steps.withIndex()) {
+                    exposure.step(step)
+                    // A webcam never says when its frames have the exposure; they follow it
+                    // within this long.
+                    delay(EXPOSURE_SETTLE_MILLIS)
+                    val path = File(directory, "bracket-$index.jpg").path
+                    val orientation = captureFailures {
+                        val still = stills.captureTo(path, request).still
+                        remember(path, still.exif)
+                        still.orientation
+                    }
+                    emit(BurstPicture(path, orientation))
+                }
+            } finally {
+                withContext(NonCancellable) { exposure.finish(compensation) }
+            }
+        }
+    }
 
     override fun takeBurst(
         directory: String,
@@ -169,9 +258,30 @@ internal class DesktopCameraCapture(
         return Started(recording)
     }
 
+    /** A JPEG with the EXIF a picture's own has: when, its size, upright, and where. */
+    override suspend fun writePanorama(picture: ArgbPicture, path: String, location: CaptureLocation) {
+        val taken = Instant.now()
+        captureFailures {
+            val bytes = withContext(Dispatchers.Default) {
+                val jpeg = DesktopPictureProcessing.jpegOf(picture, StillEncoder.DEFAULT_QUALITY)
+                val exif = ExifMetadata(
+                    orientation = MediaOrientation.NORMAL,
+                    width = picture.width,
+                    height = picture.height,
+                    capturedAt = taken,
+                    compressedYCbCr = true,
+                    location = placeOf(location),
+                )
+                ExifWriter.intoJpeg(jpeg, ExifWriter.tiff(exif))
+            }
+            writeNew(path, bytes)
+        }
+    }
+
     /** Stops the recording under way, keeping what it recorded, and lets the frames go. */
     override fun close() {
         synchronized(this) { active }?.stop()
+        motion.close()
         hub.clear()
         encoder.close()
     }
@@ -212,7 +322,13 @@ internal class DesktopCameraCapture(
      * How the preview shows the frames, mirrored as it mirrors them and cut to what it shows, at
      * [quality]'s lines.
      */
-    private fun geometry(quality: CaptureQuality): CaptureGeometry {
+    private fun geometry(quality: CaptureQuality): CaptureGeometry = geometry(linesOf(quality))
+
+    /**
+     * How the preview shows the frames, mirrored as it mirrors them and cut to what it shows, at
+     * [lines] along the shorter side, or the camera's own where that's null.
+     */
+    private fun geometry(lines: Int?): CaptureGeometry {
         val shown = preview.geometry.value
         val crop = shown?.let { geometry ->
             preview.visibleFrame?.let { frame ->
@@ -220,8 +336,7 @@ internal class DesktopCameraCapture(
                     geometry.buffer.width, geometry.buffer.height)
             }
         }
-        return CaptureGeometry(
-            mirrored = shown?.mirrored ?: false, crop = crop, lines = linesOf(quality))
+        return CaptureGeometry(mirrored = shown?.mirrored ?: false, crop = crop, lines = lines)
     }
 
     /** What [support] means for a capability. */
@@ -297,6 +412,9 @@ internal class DesktopCameraCapture(
             return CropRect(x0, y0, x1 - x0, y1 - y0)
         }
 
+        /** The most lines a motion photo's clip keeps along its shorter side, as Android's do. */
+        private const val CLIP_LINES = 1080
+
         /** How many pictures' EXIF is kept: a photo mode's longest burst, and some. */
         private const val KEPT_EXIF = 16
 
@@ -323,3 +441,31 @@ internal class DesktopCameraCapture(
         }
     }
 }
+
+/**
+ * A desktop camera's controls: [camera]'s, which a V4L2 camera has and others don't, and its
+ * motion photos, which [capture] takes.
+ */
+internal class DesktopCameraControl(
+    /** The camera's own controls, or [NoControls] for a camera without. */
+    private val camera: CameraControl,
+    /** Its pictures and recordings. */
+    private val capture: DesktopCameraCapture,
+) : CameraControl by camera {
+    override suspend fun setMotionPhoto(enabled: Boolean) = capture.setMotionPhoto(enabled)
+}
+
+/**
+ * An exposure bracket's steps on a camera, from the exposure it metered as the bracket began.
+ * Each call is the camera's, on the caller's thread.
+ */
+internal interface ExposureSteps {
+    /** Sets the exposure [ev] stops from the metered one. */
+    suspend fun step(ev: Float)
+
+    /** Gives the exposure back to the camera, at the session's compensation of [compensation] EV. */
+    suspend fun finish(compensation: Float)
+}
+
+/** How long a webcam's frames are given to follow a new exposure. */
+private const val EXPOSURE_SETTLE_MILLIS = 1_000L

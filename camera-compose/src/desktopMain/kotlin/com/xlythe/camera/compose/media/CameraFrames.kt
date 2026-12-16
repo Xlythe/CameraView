@@ -31,6 +31,21 @@ internal class CameraFrame(
     override fun close() = sample.close()
 }
 
+/** Where a recording takes the frames it records from: a live camera, or a motion photo's clip. */
+internal interface FrameFeed {
+    /**
+     * The newest frame, waiting up to [timeoutMillis] for one where none has come yet, retained
+     * for the caller to close. Null when none comes in time.
+     */
+    suspend fun awaitNewest(timeoutMillis: Long): CameraFrame?
+
+    /**
+     * Hands [consumer] every frame from now on, in the order captured, until the returned handle
+     * is closed. A frame is the consumer's only while it runs: it retains one to keep it.
+     */
+    fun subscribe(consumer: (CameraFrame) -> Unit): AutoCloseable
+}
+
 /**
  * Where a live camera pipeline hands each frame it shows, and where captures take frames from: a
  * picture takes the newest, and a recording each one from its start to its end. The pipeline
@@ -42,7 +57,7 @@ internal class CameraFrame(
 internal class FrameHub(
     /** The runtime the frames come from. */
     private val runtime: MediaRuntime,
-) {
+) : FrameFeed {
     /** Guards [newest]. */
     private val lock = Any()
 
@@ -91,7 +106,7 @@ internal class FrameHub(
      * The newest frame, waiting up to [timeoutMillis] for one where none has come yet, as just
      * after the camera opens. Null when none comes in time.
      */
-    suspend fun awaitNewest(timeoutMillis: Long): CameraFrame? = awaitNewer(Long.MIN_VALUE, timeoutMillis)
+    override suspend fun awaitNewest(timeoutMillis: Long): CameraFrame? = awaitNewer(Long.MIN_VALUE, timeoutMillis)
 
     /**
      * The newest frame if it was captured after [afterNanos], or else the next to come, waiting up
@@ -118,7 +133,7 @@ internal class FrameHub(
      * Hands [consumer] every frame from now on, on the pipeline's thread, until the returned
      * handle is closed. A frame is the consumer's only while it runs: it retains one to keep it.
      */
-    fun subscribe(consumer: (CameraFrame) -> Unit): AutoCloseable {
+    override fun subscribe(consumer: (CameraFrame) -> Unit): AutoCloseable {
         consumers += consumer
         return AutoCloseable { consumers -= consumer }
     }
