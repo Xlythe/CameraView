@@ -67,6 +67,48 @@ internal interface DeviceSettings {
 
     /** Holds the exposure where it is, or lets it follow the scene. */
     fun setExposureLocked(locked: Boolean)
+
+    /** The lowest and highest ISO it exposes at as told, or null where it can't expose as told. */
+    val isos: ClosedFloatingPointRange<Float>?
+
+    /**
+     * The shortest and longest it exposes a frame for as told, in seconds, or null where it can't
+     * expose as told.
+     */
+    val exposureDurations: ClosedFloatingPointRange<Double>?
+
+    /** Whether it focuses at a lens position it's told. */
+    val lensPositionSupported: Boolean
+
+    /** Whether it balances white with gains it's told. */
+    val whiteBalanceGainsSupported: Boolean
+
+    /** The ISO it exposes at now, which its automatic exposure chose where that's on. */
+    val currentIso: Float
+
+    /** How long it exposes a frame for now, in seconds, as [currentIso] says. */
+    val currentExposureDuration: Double
+
+    /** Exposes at [iso] for [seconds], each within its range, until [setAutoExposure]. */
+    fun setCustomExposure(iso: Float, seconds: Double)
+
+    /** Exposes by itself again, following the scene. */
+    fun setAutoExposure()
+
+    /**
+     * Focuses at the lens position [position], from 0, the closest, to 1, the farthest, as
+     * AVFoundation has them, or with null focuses by itself again.
+     */
+    fun setLensPosition(position: Float?)
+
+    /** Balances white for light of [kelvin], or with null balances it by itself again. */
+    fun setWhiteBalanceTemperature(kelvin: Float?)
+
+    /**
+     * Has the camera expose, focus and balance white by itself again where an earlier session set
+     * any of them by hand, since AVFoundation keeps them from one session to the next.
+     */
+    fun resetManualSettings()
 }
 
 /**
@@ -117,6 +159,37 @@ internal class IosCameraControl(
 
     override suspend fun setLens(lens: CameraLens?) =
         throw ControlException(ControlFailure.NotImplemented)
+
+    override suspend fun setManualExposure(iso: Float?, exposureTime: Float?): ManualExposure {
+        if (iso == null && exposureTime == null) {
+            settings.setAutoExposure()
+            return ManualExposure(null, null)
+        }
+        val isos = settings.isos ?: throw ControlException(ControlFailure.Unsupported)
+        val durations =
+            settings.exposureDurations ?: throw ControlException(ControlFailure.Unsupported)
+        // The one left to the camera keeps the exposure it last chose: the product of the two.
+        val metered = settings.currentIso * settings.currentExposureDuration
+        val seconds = exposureTime?.toDouble() ?: (metered / checkNotNull(iso))
+        val sensitivity = iso ?: (metered / seconds).toFloat()
+        settings.setCustomExposure(
+            sensitivity.coerceIn(isos), seconds.coerceIn(durations))
+        return ManualExposure(iso, exposureTime)
+    }
+
+    override suspend fun setFocusDistance(distance: Float?): Float? {
+        // AVFoundation's lens positions run from the closest, 0, to the farthest, 1.
+        settings.setLensPosition(distance?.let { 1f - it.coerceIn(0f, 1f) })
+        return distance
+    }
+
+    override suspend fun setColorTemperature(kelvin: Float?): Float? {
+        settings.setWhiteBalanceTemperature(kelvin)
+        return kelvin
+    }
+
+    /** Puts the camera's manual settings back to automatic, as every camera opens. */
+    fun reset() = settings.resetManualSettings()
 }
 
 /**
@@ -147,8 +220,37 @@ internal fun CameraCapabilities.withControlsOf(settings: DeviceSettings): Camera
         exposureLock = supportedIf(settings.exposureLockSupported),
         torch = supportedIf(settings.hasTorch),
         lensSelection = Capability.NotImplemented,
+        iso = settings.isos?.takeIf { it.endInclusive > it.start }
+            ?.let { Capability.Supported(SupportedRange(it, 0f)) }
+            ?: Capability.Unsupported,
+        exposureTime = settings.exposureDurations?.takeIf { it.endInclusive > it.start }
+            ?.let {
+                Capability.Supported(
+                    SupportedRange(it.start.toFloat()..it.endInclusive.toFloat(), 0f))
+            }
+            ?: Capability.Unsupported,
+        // AVFoundation's lens positions are ordered, not distances.
+        focusDistance = if (settings.lensPositionSupported) {
+            Capability.Supported(FocusDistances(SupportedRange(0f..1f, 0f), calibrated = false))
+        } else {
+            Capability.Unsupported
+        },
+        colorTemperature = if (settings.whiteBalanceGainsSupported) {
+            Capability.Supported(SupportedRange(MIN_KELVIN..MAX_KELVIN, 0f))
+        } else {
+            Capability.Unsupported
+        },
     )
 }
+
+/**
+ * The lowest colour temperature an iPhone balances white for, as Apple's AVCamManual sample
+ * offers: AVFoundation turns any temperature into gains, and these are the ones its cameras reach.
+ */
+private const val MIN_KELVIN = 3000f
+
+/** The highest colour temperature an iPhone balances white for, as [MIN_KELVIN] says. */
+private const val MAX_KELVIN = 8000f
 
 /** Supported where [supported], and otherwise unsupported. */
 private fun supportedIf(supported: Boolean): Capability<Unit> =

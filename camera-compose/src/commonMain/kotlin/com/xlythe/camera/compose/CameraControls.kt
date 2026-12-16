@@ -26,6 +26,20 @@ public data class CameraControls internal constructor(
      * between them as it zooms.
      */
     public val lens: CameraLens? = null,
+    /** The ISO the camera exposes at, or null where it chooses its own. */
+    public val iso: Float? = null,
+    /** How long the camera exposes each frame for, in seconds, or null where it chooses. */
+    public val exposureTime: Float? = null,
+    /**
+     * Where the lens focuses, on the scale of [CameraCapabilities.focusDistance], or null where
+     * the camera focuses itself.
+     */
+    public val focusDistance: Float? = null,
+    /**
+     * The colour temperature, in kelvin, of the light white is balanced for, or null where the
+     * camera balances white itself.
+     */
+    public val colorTemperature: Float? = null,
 )
 
 /** A control that failed, for [failure]. */
@@ -114,4 +128,35 @@ internal interface CameraControl {
      * lets the camera switch lenses as it zooms again.
      */
     suspend fun setLens(lens: CameraLens?)
+
+    /**
+     * Exposes at [iso] and for [exposureTime] seconds, each within its capability, or with null
+     * for the camera to choose. With one of them null, the camera works it out once, to keep the
+     * exposure its metering last chose, and holds it; with both null, it exposes by itself again.
+     * Returns the ISO and time the camera took, null for one it chooses.
+     */
+    suspend fun setManualExposure(iso: Float?, exposureTime: Float?): ManualExposure =
+        throw ControlException(ControlFailure.NotImplemented)
+
+    /**
+     * Focuses the lens at [distance], on the scale of [CameraCapabilities.focusDistance], or with
+     * null lets it focus itself again, and returns where it focused.
+     */
+    suspend fun setFocusDistance(distance: Float?): Float? =
+        throw ControlException(ControlFailure.NotImplemented)
+
+    /**
+     * Balances white for light of [kelvin], within [CameraCapabilities.colorTemperature], or with
+     * null lets the camera balance it again, and returns the temperature it took.
+     */
+    suspend fun setColorTemperature(kelvin: Float?): Float? =
+        throw ControlException(ControlFailure.NotImplemented)
 }
+
+/** An exposure set by hand: what [CameraControl.setManualExposure] took. */
+internal data class ManualExposure(
+    /** The ISO, or null where the camera chooses it. */
+    val iso: Float?,
+    /** The exposure time in seconds, or null where the camera chooses it. */
+    val exposureTime: Float?,
+)

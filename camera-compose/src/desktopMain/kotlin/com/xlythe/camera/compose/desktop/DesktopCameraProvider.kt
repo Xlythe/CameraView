@@ -227,7 +227,13 @@ internal class DesktopCameraProvider(
                 open.reported = true
                 val capabilities = capabilities(open.capturing)
                 open.callback.onOpened(
-                    open, format, controls?.let(capabilities::withV4l2Controls) ?: capabilities)
+                    open, format,
+                    controls?.let(capabilities::withV4l2Controls)
+                        ?: if (open.sources.any(::isMacCameraWithoutUsb)) {
+                            capabilities.withoutManualControls()
+                        } else {
+                            capabilities
+                        })
             }
             else -> open.fail(started)
         }
