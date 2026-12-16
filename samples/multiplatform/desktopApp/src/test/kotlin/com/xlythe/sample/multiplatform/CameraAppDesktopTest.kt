@@ -1,15 +1,29 @@
 package com.xlythe.sample.multiplatform
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.awt.ComposeWindow
+import androidx.compose.ui.graphics.toAwtImage
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import com.xlythe.camera.compose.CameraInfo
 import com.xlythe.camera.compose.rememberCameraSession
 import org.jetbrains.skia.Bitmap
@@ -24,9 +38,11 @@ import java.awt.Component
 import java.awt.Container
 import java.awt.Dimension
 import java.io.File
+import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
 import kotlin.test.BeforeTest
 import kotlin.test.Test
+import kotlin.test.assertTrue
 import kotlin.test.assertNotNull
 import kotlin.test.fail
 
@@ -56,6 +72,45 @@ class CameraAppDesktopTest {
         setContent { CameraApp() }
         waitUntil(timeoutMillis = TIMEOUT_MILLIS) {
             onAllNodesWithContentDescription(NO_CAMERA).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    /**
+     * The controls right to left at twice the text size, with no camera: each reads aloud by its
+     * description or label, the grid switch sits at the start, now the right, and the shutter,
+     * the record button and every setting and photo mode wait for a camera, disabled. Saved as a
+     * PNG in the folder -Psample.screenshots names.
+     */
+    @Test
+    fun theControlsReadAloudAndWaitForACameraRightToLeftInLargeText() = runComposeUiTest {
+        setContent {
+            CompositionLocalProvider(
+                LocalLayoutDirection provides LayoutDirection.Rtl,
+                LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f),
+            ) { CameraApp() }
+        }
+        waitUntil(timeoutMillis = TIMEOUT_MILLIS) {
+            onAllNodesWithContentDescription(NO_CAMERA).fetchSemanticsNodes().isNotEmpty()
+        }
+        onNodeWithContentDescription("Take a picture").assertIsNotEnabled()
+        onNodeWithContentDescription("Start recording").assertIsNotEnabled()
+        val grid = onNodeWithContentDescription("Show the grid").assertHasClickAction().fetchSemanticsNode()
+        val width = onRoot().fetchSemanticsNode().size.width
+        assertTrue(grid.boundsInRoot.left > width / 2, "the grid switch starts on the right")
+
+        onNodeWithContentDescription("Settings").performClick()
+        // Past the sheet's slide in, so the picture shows where it settles.
+        mainClock.advanceTimeBy(2_000)
+        waitForIdle()
+        for (label in listOf("Torch", "Focus lock", "Exposure lock", "Record sound")) {
+            onNode(hasText(label) and isToggleable()).assertIsNotEnabled()
+        }
+        for (mode in listOf("Auto", "HDR", "Night", "Portrait")) {
+            onNode(hasText(mode) and hasClickAction()).assertIsNotEnabled()
+        }
+        System.getProperty("sample.screenshots")?.let { folder ->
+            val shots = File(folder).apply { mkdirs() }
+            ImageIO.write(onRoot().captureToImage().toAwtImage(), "png", File(shots, "settings-rtl-large-text.png"))
         }
     }
 
