@@ -40,21 +40,21 @@ import java.io.IOException;
  * Started and stopped on the main thread. The recorder is stopped on a thread of its own, since
  * stopping waits for the encoder to drain and the file to be written.</p>
  */
-final class TimeLapseRecording {
+final class OwnRecording {
     /** Log tag shared with the camera modules. */
     private static final String TAG = ICameraModule.TAG;
 
     /** Hears how a recording goes, on the main thread. */
     interface Listener {
         /** The file has reached its size limit, so the recording is to be stopped. */
-        void onLimitReached(@NonNull TimeLapseRecording recording);
+        void onLimitReached(@NonNull OwnRecording recording);
 
         /**
          * The recorder has stopped and let go of the file.
          *
          * @param error why the file could not be finished, or null for a file written whole
          */
-        void onStopped(@NonNull TimeLapseRecording recording, @Nullable Exception error);
+        void onStopped(@NonNull OwnRecording recording, @Nullable Exception error);
     }
 
     /** The recorder that writes the file, fed through {@link #mSurface}. */
@@ -102,7 +102,7 @@ final class TimeLapseRecording {
      */
     private long mRunningSince = -1;
 
-    private TimeLapseRecording(@NonNull MediaRecorder recorder, @NonNull Surface surface,
+    private OwnRecording(@NonNull MediaRecorder recorder, @NonNull Surface surface,
             @NonNull File file, @NonNull Size size, @NonNull TimeLapse timeLapse, int speed,
             @NonNull Listener listener) {
         mRecorder = recorder;
@@ -131,7 +131,7 @@ final class TimeLapseRecording {
      */
     @MainThread
     @NonNull
-    static TimeLapseRecording prepare(@NonNull File file, @NonNull CamcorderProfile profile,
+    static OwnRecording prepare(@NonNull File file, @NonNull CamcorderProfile profile,
             @NonNull Size size, int videoEncoder, int bitRate, long maxFileSize,
             @Nullable Location location, @NonNull TimeLapse timeLapse,
             @IntRange(from = 2) int speed, @NonNull Listener listener) throws IOException {
@@ -156,7 +156,7 @@ final class TimeLapseRecording {
             if (surface == null) {
                 throw new IOException("The recorder gave no surface to draw into");
             }
-            TimeLapseRecording recording = new TimeLapseRecording(recorder, surface, file, size,
+            OwnRecording recording = new OwnRecording(recorder, surface, file, size,
                     timeLapse, speed, listener);
             recorder.setOnInfoListener((mr, what, extra) -> {
                 if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED) {

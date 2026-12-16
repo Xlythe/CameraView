@@ -594,7 +594,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      *
      * <p>A time-lapse is drawn through GL, because an encoder records every frame it is given at
      * the moment it was taken. A render thread keeps one frame in many and stamps them a frame
-     * interval apart; see {@link #mOwnTimeLapse}.</p>
+     * interval apart; see {@link #mOwnRecording}.</p>
      */
     @Nullable private TimeLapse mTimeLapse;
 
@@ -602,15 +602,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * The time-lapse being recorded, into an encoder of ours rather than CameraX's Recorder; null
      * otherwise. The render thread of the effect on the preview draws the frames it keeps from
      * the preview's stream, as Camera2's renderer draws them, and draws the other camera's into
-     * the same encoder through a lens switch. See {@link TimeLapseRecording}.
+     * the same encoder through a lens switch. See {@link OwnRecording}.
      */
-    @Nullable private TimeLapseRecording mOwnTimeLapse;
+    @Nullable private OwnRecording mOwnRecording;
 
     /**
-     * The display's rotation when {@link #mOwnTimeLapse} started, which every camera it is drawn
+     * The display's rotation when {@link #mOwnRecording} started, which every camera it is drawn
      * from has its frames turned for, to match the file's tag.
      */
-    private int mOwnTimeLapseDisplayRotation;
+    private int mOwnRecordingDisplayRotation;
 
     /**
      * The pipeline a time-lapse is drawn through when no caller has asked for one: a render thread
@@ -1932,7 +1932,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * {@link #mRecordingHost} them for a plain recording.</p>
      *
      * <p>So does a time-lapse, which is recorded into an encoder of ours rather than CameraX's:
-     * see {@link #mOwnTimeLapse}. The render thread drawing it draws the other camera's frames
+     * see {@link #mOwnRecording}. The render thread drawing it draws the other camera's frames
      * into the same encoder, on the same schedule. It needs GL, without which it isn't
      * recorded at all.</p>
      */
@@ -2060,7 +2060,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @MainThread
     private boolean copiesFramesUnderRecording() {
-        if (mOwnTimeLapse != null) {
+        if (mOwnRecording != null) {
             // Drawn by an effect on the preview, which every frame of the preview's stream reaches.
             return !mGlUnavailable && mFramesSource != null;
         }
@@ -2169,7 +2169,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                         return;
                     }
                 }
-                if (mOwnTimeLapse != null && !drawOwnTimeLapse()) {
+                if (mOwnRecording != null && !drawOwnRecording()) {
                     // Nothing draws the time-lapse on the camera bound now, so it ends with what
                     // it has.
                     Log.w(TAG, "Nothing draws the time-lapse on this camera; stopping it");
@@ -4792,7 +4792,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return;
         }
         if (timeLapseSpeed > 1) {
-            startOwnTimeLapse(file, timeLapseSpeed);
+            startOwnRecording(file, timeLapseSpeed);
             return;
         }
         // Before the recorder is built, which leaves out sound recorded apart.
@@ -5005,7 +5005,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     /**
      * Starts a time-lapse, recorded into an encoder of ours that the render thread of the effect
-     * on the preview draws the frames it keeps into: see {@link #mOwnTimeLapse}.
+     * on the preview draws the frames it keeps into: see {@link #mOwnRecording}.
      *
      * <p>The file is the one CameraX's Recorder wrote for a time-lapse: the size the quality
      * records at, upright and cut to the view's shape where a view port cuts the preview, at the
@@ -5014,7 +5014,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * would play past it, and the recording stops once it has run that long at its speed.</p>
      */
     @MainThread
-    private void startOwnTimeLapse(@NonNull File file, int speed) {
+    private void startOwnRecording(@NonNull File file, int speed) {
         Camera camera = mActiveCamera;
         CameraInfo info = camera == null ? null : camera.getCameraInfo();
         int aspectRatio = recorderAspectRatio();
@@ -5029,21 +5029,21 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return;
         }
         boolean viewPort = hasViewPort();
-        Size size = ownTimeLapseSize(videoSize, getRelativeCameraOrientation(),
+        Size size = ownRecordingSize(videoSize, getRelativeCameraOrientation(),
                 viewPort ? getWidth() : 0, viewPort ? getHeight() : 0);
         CameraView.VideoCodec codec = videoCodec();
         long maxDuration = getMaxVideoDuration();
         long maxSize = getMaxVideoSize();
         TimeLapse timeLapse = new TimeLapse(speed, TIME_LAPSE_FRAME_RATE,
                 Math.max(0, maxDuration));
-        TimeLapseRecording recording;
+        OwnRecording recording;
         try {
-            recording = TimeLapseRecording.prepare(file, profile, size,
+            recording = OwnRecording.prepare(file, profile, size,
                     codec == CameraView.VideoCodec.AUTO ? profile.videoCodec
                             : VideoFormats.mediaRecorderEncoder(codec),
                     timeLapseBitRate(profile, size, codec, getVideoBitRate()),
                     maxSize == CameraView.INDEFINITE_VIDEO_SIZE ? 0 : maxSize, getLocation(),
-                    timeLapse, speed, mOwnTimeLapseListener);
+                    timeLapse, speed, mOwnRecordingListener);
         } catch (IOException error) {
             Log.e(TAG, "Unable to set up the time-lapse's recorder", error);
             onVideoFailed(CameraErrors.writeFailed("Unable to start CameraX recording", file,
@@ -5058,10 +5058,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mRecordingAspectRatio = getAspectRatio();
         // Binds an effect on the preview, whose render thread draws the time-lapse.
         boolean bound = reconcileUseCases(false);
-        mOwnTimeLapse = recording;
-        mOwnTimeLapseDisplayRotation = getDisplayRotation();
-        if (!bound || !drawOwnTimeLapse()) {
-            mOwnTimeLapse = null;
+        mOwnRecording = recording;
+        mOwnRecordingDisplayRotation = getDisplayRotation();
+        if (!bound || !drawOwnRecording()) {
+            mOwnRecording = null;
             mTimeLapse = null;
             recording.stop();
             reconcileUseCases(false);
@@ -5082,7 +5082,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             recording.start();
         } catch (RuntimeException error) {
             Log.e(TAG, "Unable to start the time-lapse's recorder", error);
-            mOwnTimeLapse = null;
+            mOwnRecording = null;
             mTimeLapse = null;
             mVideoFile = null;
             recording.stop();
@@ -5102,7 +5102,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     /**
-     * Has the render thread of the effect bound on the preview draw {@link #mOwnTimeLapse} from
+     * Has the render thread of the effect bound on the preview draw {@link #mOwnRecording} from
      * the camera bound now, as Camera2's renderer draws a recording carried on to another
      * camera: turned upright for the display as it was when the recording started, mirrored as
      * this camera's preview is, and the middle of the frame kept in the file's shape.
@@ -5110,11 +5110,11 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * @return whether an effect is bound to draw it
      */
     @MainThread
-    private boolean drawOwnTimeLapse() {
-        TimeLapseRecording recording = mOwnTimeLapse;
+    private boolean drawOwnRecording() {
+        OwnRecording recording = mOwnRecording;
         FrameEffect source = mFramesSource;
         if (recording == null || source == null) return false;
-        int cameraRotation = getRelativeImageOrientation(mOwnTimeLapseDisplayRotation,
+        int cameraRotation = getRelativeImageOrientation(mOwnRecordingDisplayRotation,
                 getSensorOrientation(), mFrontFacing, false);
         boolean mirrored = mFrontFacing;
         Size recorded = recording.getSize();
@@ -5132,21 +5132,21 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return true;
     }
 
-    /** Hears how {@link #mOwnTimeLapse} goes, ignoring any recording since let go. */
-    private final TimeLapseRecording.Listener mOwnTimeLapseListener =
-            new TimeLapseRecording.Listener() {
+    /** Hears how {@link #mOwnRecording} goes, ignoring any recording since let go. */
+    private final OwnRecording.Listener mOwnRecordingListener =
+            new OwnRecording.Listener() {
                 @Override
-                public void onLimitReached(@NonNull TimeLapseRecording recording) {
-                    if (recording != mOwnTimeLapse) return;
+                public void onLimitReached(@NonNull OwnRecording recording) {
+                    if (recording != mOwnRecording) return;
                     onRecorderStoppedItself();
                     stopRecordingOnMainThread();
                 }
 
                 @Override
-                public void onStopped(@NonNull TimeLapseRecording recording,
+                public void onStopped(@NonNull OwnRecording recording,
                         @Nullable Exception error) {
-                    if (recording != mOwnTimeLapse) return;
-                    mOwnTimeLapse = null;
+                    if (recording != mOwnRecording) return;
+                    mOwnRecording = null;
                     File file = recording.getFile();
                     onRecordingFinalized(file, error == null ? null
                             : CameraErrors.writeFailed("Unable to finish the time-lapse", file,
@@ -5165,7 +5165,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @VisibleForTesting
     @NonNull
-    static Size ownTimeLapseSize(@NonNull Size videoSize, int relativeRotation, int viewWidth,
+    static Size ownRecordingSize(@NonNull Size videoSize, int relativeRotation, int viewWidth,
             int viewHeight) {
         boolean quarterTurned = relativeRotation % 180 != 0;
         long width = quarterTurned ? videoSize.getHeight() : videoSize.getWidth();
@@ -5238,7 +5238,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Override public void stopRecording() { runOnMainThread(this::stopRecordingOnMainThread); }
 
     private void stopRecordingOnMainThread() {
-        TimeLapseRecording own = mOwnTimeLapse;
+        OwnRecording own = mOwnRecording;
         if (own != null) {
             if (mState == State.STOPPING) return;
             cancelDurationStop();
@@ -5303,7 +5303,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @MainThread
     private boolean isRecordingUnderWay() {
-        return mVideoRecording != null || mOwnTimeLapse != null;
+        return mVideoRecording != null || mOwnRecording != null;
     }
 
     @Override public boolean isRecording() {
@@ -5327,7 +5327,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @MainThread
     @Override public void pauseRecording() {
         Recording recording = mVideoRecording;
-        TimeLapseRecording own = mOwnTimeLapse;
+        OwnRecording own = mOwnRecording;
         if ((recording == null && own == null) || mState == State.STOPPING || mRecordingPaused
                 || !isRecordingPauseSupported()) return;
         // The Recorder reads its own clock for the pause a moment later, on its executor.
@@ -5353,7 +5353,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @MainThread
     @Override public void resumeRecording() {
         Recording recording = mVideoRecording;
-        TimeLapseRecording own = mOwnTimeLapse;
+        OwnRecording own = mOwnRecording;
         if ((recording == null && own == null) || mState == State.STOPPING
                 || !mRecordingPaused) return;
         long resumedNs = SystemClock.elapsedRealtimeNanos();
@@ -5488,7 +5488,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     private void scheduleDurationStop(long operationId) {
         cancelDurationStop();
-        TimeLapseRecording own = mOwnTimeLapse;
+        OwnRecording own = mOwnRecording;
         long remaining = own != null
                 ? own.millisUntilLimit(getMaxVideoDuration())
                 : remainingDurationMillis(getMaxVideoDuration(), mRecordedVideoDurationMillis);
@@ -6423,7 +6423,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return Collections.singletonList(host);
         }
         // A time-lapse is drawn into our own encoder from the preview's stream, by the effect on
-        // the preview: see mOwnTimeLapse.
+        // the preview: see mOwnRecording.
         releaseRecordingHost();
         releaseCopyHost();
         FrameEffect pipelineEffect = pipeline != null ? mFrameEffect : null;
@@ -8129,8 +8129,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mVideoCapture = null;
         mSlowMotion = null;
         mVideoRecording = null;
-        TimeLapseRecording own = mOwnTimeLapse;
-        mOwnTimeLapse = null;
+        OwnRecording own = mOwnRecording;
+        mOwnRecording = null;
         if (own != null) {
             // Finished all the same, though nobody is left to be told.
             own.stop();
@@ -8425,7 +8425,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * The Recorder for a recording, in a shape. Beside another camera no larger than FHD, inside
      * the s1440p the concurrent stream combinations promise. An HDR recording is left to CameraX's
      * own codec, the HEVC HDR video is played in. A time-lapse is recorded apart: see
-     * {@link #startOwnTimeLapse}.
+     * {@link #startOwnRecording}.
      */
     @NonNull private Recorder createRecorder(int aspectRatio, @Nullable CameraInfo cameraInfo) {
         Recorder.Builder recorderBuilder = newRecorderBuilder().setQualitySelector(mBesideOthers

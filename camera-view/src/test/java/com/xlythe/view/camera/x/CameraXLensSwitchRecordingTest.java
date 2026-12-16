@@ -188,13 +188,13 @@ public class CameraXLensSwitchRecordingTest {
         FakeCameraXHost.idle();
         view.startRecording(folder.newFile("a.mp4"));
         assertTrue("the time-lapse starts", FakeCameraXHost.await(
-                () -> ReflectionHelpers.getField(module, "mOwnTimeLapse") != null));
+                () -> ReflectionHelpers.getField(module, "mOwnRecording") != null));
         assertTrue(view.isRecording());
         assertNull("CameraX's Recorder doesn't record it",
                 ReflectionHelpers.getField(module, "mVideoCapture"));
         assertNull(ReflectionHelpers.getField(module, "mVideoRecording"));
         assertTrue("it can move", view.isLensSwitchWhileRecordingSupported());
-        Object recording = ReflectionHelpers.getField(module, "mOwnTimeLapse");
+        Object recording = ReflectionHelpers.getField(module, "mOwnRecording");
         Object drawnBy = ReflectionHelpers.getField(module, "mFramesSource");
         assertNotNull("an effect on the preview draws it", drawnBy);
         Object backCamera = ReflectionHelpers.getField(module, "mActiveCamera");
@@ -206,7 +206,7 @@ public class CameraXLensSwitchRecordingTest {
         assertEquals(state, CameraView.LensFacing.FRONT, view.getLensFacing());
         assertTrue("the time-lapse carries on: " + state, view.isRecording());
         assertSame("the same time-lapse: " + state,
-                recording, ReflectionHelpers.getField(module, "mOwnTimeLapse"));
+                recording, ReflectionHelpers.getField(module, "mOwnRecording"));
         assertSame("drawn by the same effect: " + state,
                 drawnBy, ReflectionHelpers.getField(module, "mFramesSource"));
         assertTrue("a camera is bound: " + state, module.isCameraBoundForTesting());
@@ -223,13 +223,13 @@ public class CameraXLensSwitchRecordingTest {
      */
     @Test
     public void aTimeLapseIsWrittenUprightInTheViewsShape() {
-        assertEquals("a portrait view", new Size(886, 1920), CameraXModule.ownTimeLapseSize(
+        assertEquals("a portrait view", new Size(886, 1920), CameraXModule.ownRecordingSize(
                 new Size(1920, 1080), 90, 1080, 2340));
-        assertEquals("a landscape view", new Size(1920, 886), CameraXModule.ownTimeLapseSize(
+        assertEquals("a landscape view", new Size(1920, 886), CameraXModule.ownRecordingSize(
                 new Size(1920, 1080), 0, 2340, 1080));
         assertEquals("a nearly square view keeps the width", new Size(1080, 1078),
-                CameraXModule.ownTimeLapseSize(new Size(1920, 1080), 270, 1000, 999));
-        assertEquals("no view port", new Size(1080, 1920), CameraXModule.ownTimeLapseSize(
+                CameraXModule.ownRecordingSize(new Size(1920, 1080), 270, 1000, 999));
+        assertEquals("no view port", new Size(1080, 1920), CameraXModule.ownRecordingSize(
                 new Size(1920, 1080), 90, 0, 0));
     }
 
