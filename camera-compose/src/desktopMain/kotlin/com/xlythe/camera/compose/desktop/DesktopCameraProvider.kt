@@ -230,6 +230,7 @@ internal class DesktopCameraProvider(
                 val v4l2 = controls?.let { V4l2CameraControl(it).apply { reset() } }
                 // Motion photos are the capture's, which every camera that captures has.
                 open.cameraControl = open.capturing?.let { DesktopCameraControl(v4l2 ?: NoControls, it) } ?: v4l2
+                open.capturing?.exposureSteps = v4l2?.let { it::exposureSteps }
                 open.reported = true
                 val capabilities = capabilities(open.capturing)
                 open.callback.onOpened(

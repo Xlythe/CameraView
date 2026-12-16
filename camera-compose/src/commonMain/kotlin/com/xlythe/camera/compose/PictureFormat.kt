@@ -83,6 +83,7 @@ internal fun CameraCapabilities.withPictureFormat(
     if (motionPhoto) {
         now = now.copy(
             burst = now.burst.unavailableFor(UnavailableReason.Combination),
+            exposureBracket = now.exposureBracket.unavailableFor(UnavailableReason.Combination),
             snapshot = now.snapshot.unavailableFor(UnavailableReason.Combination),
             pictureFormats = now.pictureFormats.mapValues { (it, capability) ->
                 if (it == PictureFormat.JPEG) capability else capability.unavailableFor(UnavailableReason.Combination)

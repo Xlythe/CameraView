@@ -7,6 +7,7 @@ import com.xlythe.camera.compose.MediaIo
 import com.xlythe.camera.compose.MediaOrientation
 import com.xlythe.camera.compose.MediaSource
 import com.xlythe.camera.compose.MimeType
+import com.xlythe.camera.compose.Mp4Priming
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -319,9 +320,8 @@ internal class Recording(
     private var frameNanos = DEFAULT_FRAME_NANOS
 
     /**
-     * How many sample frames earlier the sound goes into the file than it was captured: the AAC
-     * encoder's priming, which decoders play before the first sound, so the sound plays as it
-     * was captured.
+     * How many sample frames of priming the AAC encoder puts before the first sound, which the
+     * finished file's edit list skips.
      */
     private val primingFrames = audioEncoder?.let(EncoderCatalog::aacPrimingSamples) ?: 0
 
@@ -463,6 +463,7 @@ internal class Recording(
                 null
             }
         }
+        var muxed = false
         try {
             readFirstFrame(firstCaps, format)
             val pipeline = runtime.pipeline(muxDescription(sound != null))
@@ -485,6 +486,7 @@ internal class Recording(
                     startNext(video, why = null)
                     frames = hub.subscribe(::onFrame)
                     supervise(pipeline, video, path, startedAt = runtime.clockNanos())
+                    muxed = true
                 } finally {
                     frames?.close()
                     val last = synchronized(lock) {
@@ -508,6 +510,10 @@ internal class Recording(
         } finally {
             sound?.close()
         }
+        // mp4mux writes nothing about the encoder's priming, so the file says it as Apple's and
+        // Android's encoders do, and every player skips it: Apple's players otherwise drop 2112
+        // samples of their own, whatever the encoder's priming.
+        if (muxed && sound != null) Mp4Priming.mark(path, primingFrames.toLong())
     }
 
     /**
@@ -928,7 +934,7 @@ internal class Recording(
             if (closed || ending || audioSource == null) return
             lastAudioCaptureEnd = captured.captureNanos + duration
             if (progress.value.audio == AudioState.Starting) publish { copy(audio = AudioState.Recording) }
-            timeline.audio(captured.captureNanos, frames, AudioCapture.SAMPLE_RATE, primingFrames)
+            timeline.audio(captured.captureNanos, frames, AudioCapture.SAMPLE_RATE)
         }
         if (pieces.isEmpty()) return
         controls.apply(samples, count)

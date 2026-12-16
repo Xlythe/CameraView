@@ -263,6 +263,35 @@ class IosCameraCaptureTest {
         assertEquals(480.0 to 720.0, track.naturalSize.useContents { width to height })
     }
 
+    /**
+     * A bracket takes each picture once the camera's frames have its bias, as JPEGs without the
+     * flash, then puts the session's compensation back; it's offered over the bias's range.
+     */
+    @Test
+    fun aBracketTakesEachPictureAtItsBiasAndPutsTheCompensationBack() = runBlocking {
+        val photos = FakePhotoOutput()
+        val settings = FakeDeviceSettings(exposureBiases = -2f..2f)
+        val capture = capture(photos, upright())
+        val biases = Capability.Supported(SupportedRange(-2f..2f, 0f))
+        val camera = BASE.copy(exposureCompensation = biases)
+        assertEquals(Capability.NotImplemented, withCapture(camera, capture).exposureBracket)
+        capture.exposure = settings
+        assertEquals(biases, withCapture(camera, capture).exposureBracket)
+        val directory = (folder / "bracket").toString()
+        FileSystem.SYSTEM.createDirectory(directory.toPath())
+
+        val takenAt = mutableListOf<String>()
+        capture.takeExposureBracket(directory, listOf(-3f, 0f, 1f), PictureOptions(FlashMode.AUTO), 0.5f)
+            .collect { picture ->
+                assertTrue(FileSystem.SYSTEM.exists(picture.path.toPath()))
+                takenAt += settings.calls.last()
+            }
+
+        assertEquals(listOf("bias -2.0", "bias 0.0", "bias 1.0"), takenAt)
+        assertEquals(listOf("bias -2.0", "bias 0.0", "bias 1.0", "bias 0.5"), settings.calls)
+        assertEquals(List(3) { PhotoCodec.JPEG to PhotoFlash.OFF }, photos.requests.map { it.codec to it.flash })
+    }
+
     /** A capture of [photos], seeing the viewfinder as [view], writing into [folder]. */
     private fun capture(photos: PhotoOutput, view: CaptureView): IosCameraCapture =
         IosCameraCapture(photos, { null }, { view }, io = MediaIo(temporaryDirectory = folder))

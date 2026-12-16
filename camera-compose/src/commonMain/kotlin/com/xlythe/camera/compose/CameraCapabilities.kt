@@ -46,8 +46,8 @@ public data class CameraCapabilities internal constructor(
     /**
      * Taking pictures in each [PhotoMode], as [CameraSession.setPhotoMode] turns one on. Every
      * mode is listed. While a mode is on, the camera takes pictures and nothing else, so
-     * [video], [snapshot], [pause], [burst], [flash], [torch], [look], [overlays],
-     * [motionPhoto], [iso], [exposureTime], [focusDistance], [colorTemperature] and
+     * [video], [snapshot], [pause], [burst], [exposureBracket], [flash], [torch], [look],
+     * [overlays], [motionPhoto], [iso], [exposureTime], [focusDistance], [colorTemperature] and
      * [exposureCompensation] are [Capability.Unavailable] for [UnavailableReason.Combination].
      */
     public val photoModes: Map<PhotoMode, Capability<Unit>> = NO_PHOTO_MODES,
@@ -87,12 +87,18 @@ public data class CameraCapabilities internal constructor(
      */
     public val colorTemperature: Capability<SupportedRange> = Capability.NotImplemented,
     /**
+     * Taking an exposure bracket, as [CameraSession.takeExposureBracket] does: the steps it takes,
+     * in EV from the exposure the camera meters, each held to this range. Unavailable for
+     * [UnavailableReason.Combination] while a photo mode or motion photos are on.
+     */
+    public val exposureBracket: Capability<SupportedRange> = Capability.NotImplemented,
+    /**
      * Taking each picture as a motion photo, as [CameraSession.setMotionPhoto] turns it on: a
      * JPEG with a short silent clip of the moments around it, in the shape Google's motion photos
      * take, which galleries play. While a look or overlays are set, a photo mode is on, or the
      * format is anything but [PictureFormat.JPEG], it's [Capability.Unavailable] for
-     * [UnavailableReason.Combination]; while motion photos are on, so are [burst], [snapshot] and
-     * every format but JPEG.
+     * [UnavailableReason.Combination]; while motion photos are on, so are [burst],
+     * [exposureBracket], [snapshot] and every format but JPEG.
      */
     public val motionPhoto: Capability<Unit> = Capability.NotImplemented,
 )
@@ -220,14 +226,15 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         exposureTime = exposureTime.unavailableFor(reason),
         focusDistance = focusDistance.unavailableFor(reason),
         colorTemperature = colorTemperature.unavailableFor(reason),
+        exposureBracket = exposureBracket.unavailableFor(reason),
         motionPhoto = motionPhoto.unavailableFor(reason),
     )
 
 /**
  * These capabilities while a photo mode is on, which takes JPEGs and nothing else: video,
- * snapshot, pause, burst, flash, torch, the look, the overlays, motion photos, every picture
- * format but JPEG, and the exposure, focus and white balance the app would set become
- * unavailable for [UnavailableReason.Combination].
+ * snapshot, pause, burst, exposure brackets, flash, torch, the look, the overlays, motion photos,
+ * every picture format but JPEG, and the exposure, focus and white balance the app would set
+ * become unavailable for [UnavailableReason.Combination].
  */
 internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     video = video.unavailableFor(UnavailableReason.Combination),
@@ -243,6 +250,7 @@ internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     focusDistance = focusDistance.unavailableFor(UnavailableReason.Combination),
     colorTemperature = colorTemperature.unavailableFor(UnavailableReason.Combination),
     exposureCompensation = exposureCompensation.unavailableFor(UnavailableReason.Combination),
+    exposureBracket = exposureBracket.unavailableFor(UnavailableReason.Combination),
     motionPhoto = motionPhoto.unavailableFor(UnavailableReason.Combination),
     pictureFormats = pictureFormats.mapValues { (format, capability) ->
         if (format == PictureFormat.JPEG) {

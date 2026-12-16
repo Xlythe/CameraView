@@ -87,6 +87,7 @@ internal class KsV4l2Controls(
         }
         V4L2_CID_FOCUS_AUTO -> switch(false, CAMERA_CONTROL_FOCUS)
         V4L2_CID_AUTO_WHITE_BALANCE -> switch(true, PROC_AMP_WHITE_BALANCE)
+        V4L2_CID_AUTOGAIN -> switch(true, PROC_AMP_GAIN)
         else -> PROPERTIES[id]?.let { (procAmp, property) ->
             properties.range(procAmp, property)?.takeIf { it.manual }?.let {
                 V4l2Control(it.minimum, it.maximum, it.step.coerceAtLeast(1))
@@ -103,6 +104,7 @@ internal class KsV4l2Controls(
         V4L2_CID_FOCUS_AUTO -> if (properties.get(false, CAMERA_CONTROL_FOCUS).second) 1 else 0
         V4L2_CID_AUTO_WHITE_BALANCE ->
             if (properties.get(true, PROC_AMP_WHITE_BALANCE).second) 1 else 0
+        V4L2_CID_AUTOGAIN -> if (properties.get(true, PROC_AMP_GAIN).second) 1 else 0
         else -> {
             val (procAmp, property) =
                 PROPERTIES[id] ?: throw ControlException(ControlFailure.Unsupported)
@@ -125,6 +127,7 @@ internal class KsV4l2Controls(
             }
             V4L2_CID_FOCUS_AUTO -> setAuto(false, CAMERA_CONTROL_FOCUS, value != 0)
             V4L2_CID_AUTO_WHITE_BALANCE -> setAuto(true, PROC_AMP_WHITE_BALANCE, value != 0)
+            V4L2_CID_AUTOGAIN -> setAuto(true, PROC_AMP_GAIN, value != 0)
             else -> {
                 val (procAmp, property) =
                     PROPERTIES[id] ?: throw ControlException(ControlFailure.Unsupported)
@@ -163,11 +166,15 @@ internal class KsV4l2Controls(
         /** strmif.h's VideoProcAmp_WhiteBalance, in kelvin. */
         const val PROC_AMP_WHITE_BALANCE = 7
 
+        /** strmif.h's VideoProcAmp_Gain, in the camera's own units. */
+        const val PROC_AMP_GAIN = 9
+
         /** The properties behind V4L2's IDs that keep their values as they are. */
         val PROPERTIES = mapOf(
             V4L2_CID_ZOOM_ABSOLUTE to (false to CAMERA_CONTROL_ZOOM),
             V4L2_CID_FOCUS_ABSOLUTE to (false to CAMERA_CONTROL_FOCUS),
             V4L2_CID_WHITE_BALANCE_TEMPERATURE to (true to PROC_AMP_WHITE_BALANCE),
+            V4L2_CID_GAIN to (true to PROC_AMP_GAIN),
         )
 
         /** A power of two seconds in 100 µs steps, at least one. */

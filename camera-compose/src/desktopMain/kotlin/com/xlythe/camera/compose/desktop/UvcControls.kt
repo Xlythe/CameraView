@@ -228,6 +228,7 @@ internal class UvcV4l2Controls(
             V4L2_CID_FOCUS_AUTO to UvcControl(true, 0x08, 17, 1, boolean = true),
             V4L2_CID_WHITE_BALANCE_TEMPERATURE to UvcControl(false, 0x0A, 6, 2),
             V4L2_CID_AUTO_WHITE_BALANCE to UvcControl(false, 0x0B, 12, 1, boolean = true),
+            V4L2_CID_GAIN to UvcControl(false, 0x04, 9, 2),
         )
 
         /** UVC's exposure mode bits, and V4L2's menu item for each. */

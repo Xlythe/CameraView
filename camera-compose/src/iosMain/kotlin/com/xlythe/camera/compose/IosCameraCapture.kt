@@ -7,10 +7,13 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import platform.AVFoundation.AVErrorDeviceAlreadyUsedByAnotherSession
 import platform.AVFoundation.AVErrorDeviceInUseByAnotherApplication
 import platform.AVFoundation.AVErrorDeviceNotConnected
@@ -85,6 +88,13 @@ internal class IosCameraCapture(
      */
     @Volatile
     var effects: CoreImageEffects? = null
+
+    /**
+     * The camera's exposure bias, which an exposure bracket steps, or null where it can't be
+     * set, so brackets aren't implemented. Set once the camera is configured.
+     */
+    @Volatile
+    var exposure: DeviceSettings? = null
 
     /** Takes the pictures, or null without a photo pipeline. */
     private val stills = photos?.let { output ->
@@ -173,6 +183,33 @@ internal class IosCameraCapture(
         return stills.burst(directory, count, stillRequest(stills, options, format))
             .map { BurstPicture(it.path, it.orientation) }
             .catch { throw (it as? IosCaptureException)?.let(::captureException) ?: it }
+    }
+
+    override fun takeExposureBracket(
+        directory: String,
+        steps: List<Float>,
+        options: PictureOptions,
+        compensation: Float,
+    ): Flow<BurstPicture> {
+        val stills = stills ?: throw CaptureException(CaptureFailure.Unsupported)
+        val exposure = exposure ?: throw CaptureException(CaptureFailure.NotImplemented)
+        if (options.flash == FlashMode.ON) throw CaptureException(CaptureFailure.Unsupported)
+        val unlit = PictureOptions(FlashMode.OFF, options.quality, options.location)
+        val request = stillRequest(stills, unlit, PictureFormat.JPEG)
+        return flow {
+            try {
+                for ((index, step) in steps.withIndex()) {
+                    // Returns once frames come with the bias, so each picture is exposed at it.
+                    exposure.setExposureBias(step.coerceIn(exposure.exposureBiases))
+                    val path = "${directory.trimEnd('/')}/bracket-$index.jpg"
+                    emit(BurstPicture(path, stills.takePicture(path, request)))
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    exposure.setExposureBias(compensation.coerceIn(exposure.exposureBiases))
+                }
+            }
+        }.catch { throw (it as? IosCaptureException)?.let(::captureException) ?: it }
     }
 
     override suspend fun startRecording(

@@ -286,15 +286,63 @@ public class CameraSession internal constructor(
         options: PictureOptions = PictureOptions(),
     ): Flow<Media> {
         require(count >= 1) { "A burst takes at least one picture" }
+        return pictures(CaptureKind.BURST, options.flash, destination) { capture, files, request ->
+            capture.takeBurst(files, count, options, request.format)
+        }
+    }
+
+    /**
+     * Takes one picture for each of [steps], in order, each exposed that many EV from the
+     * exposure the camera meters, held to [CameraCapabilities.exposureBracket]'s range, as
+     * [options] say, writes the picture at each index, from 0, to the destination [destination]
+     * names for it, and emits each once it's written, as an HDR merge or a pro's bracket wants.
+     * The bracket starts as the flow is collected; cancelling the collector ends it early, keeping
+     * the pictures already emitted. Each picture is a JPEG, whatever [setPictureFormat] set, and
+     * is taken without the flash, so [FlashMode.ON] fails as [CaptureFailure.Unsupported]. Each
+     * step is given time to settle, so a bracket takes longer than a burst.
+     *
+     * The flow fails with [CaptureException] where the camera can't take a bracket, as
+     * [CameraCapabilities.exposureBracket] says; where a recording, a burst or another bracket is
+     * under way; or where the camera closes, is interrupted or fails first.
+     *
+     * @throws IllegalArgumentException where [steps] is empty or holds a number that isn't finite.
+     */
+    public fun takeExposureBracket(
+        steps: List<Float>,
+        destination: (index: Int) -> MediaDestination,
+        options: PictureOptions = PictureOptions(),
+    ): Flow<Media> {
+        require(steps.isNotEmpty() && steps.all { it.isFinite() }) {
+            "A bracket takes at least one step, each a number of EV: $steps"
+        }
+        return pictures(CaptureKind.BRACKET, options.flash, destination) { capture, files, request ->
+            val range = (request.capabilities?.exposureBracket as? Capability.Supported)?.value
+            capture.takeExposureBracket(
+                files, steps.map { range?.fit(it) ?: it }, options,
+                mutableControls.value.exposureCompensation)
+        }
+    }
+
+    /**
+     * Takes the pictures of a capture of [kind], with [flash], with [take] once the camera lets
+     * it go ahead, into a temporary folder; writes each to the destination [destination] names
+     * for its index; and emits each once it's written. Each collection is a capture of its own.
+     */
+    private fun pictures(
+        kind: CaptureKind,
+        flash: FlashMode,
+        destination: (index: Int) -> MediaDestination,
+        take: (CameraCapture, String, CaptureRequest) -> Flow<BurstPicture>,
+    ): Flow<Media> {
         return channelFlow {
-            val request = CaptureRequest(CaptureKind.BURST, options.flash, audio = false)
+            val request = CaptureRequest(kind, flash, audio = false)
             val capture = acquire(request)
             var folder: String? = null
             try {
                 guarded(request) {
                     val files = writing { io.temporaryFolder() }.also { folder = it }
                     var index = 0
-                    capture.takeBurst(files, count, options, request.format).collect { picture ->
+                    take(capture, files, request).collect { picture ->
                         val media = writing {
                             io.copy(
                                 MediaSource.File(picture.path), destination(index),
@@ -638,11 +686,12 @@ public class CameraSession internal constructor(
      * mirrored as the picture is. Every platform writes that same shape, so galleries play it, and
      * an edit with [PictureEdits] keeps its clip. Each camera opens with them off.
      *
-     * Turning them on may reconfigure the camera, so its preview can pause for a moment, or move
-     * it into another format that takes them, as [CameraSessionState.Open.format] then says,
-     * until they're off; the camera then keeps the last moments it saw, which costs some battery. A picture is returned
-     * once its clip is in, about a second and a half after its shutter, and its clip holds only
-     * what the camera saw since it opened. While they're on, [CameraCapabilities.burst],
+     * Turning them on may reconfigure the camera, so its preview can pause for a moment, or move it
+     * into another format that takes them, as [CameraSessionState.Open.format] then says, until
+     * they're off; the camera then keeps the last moments it saw, which costs some battery. A
+     * picture is returned once its clip is in, about a second and a half after its shutter, and its
+     * clip holds only what the camera saw since it opened. While they're on,
+     * [CameraCapabilities.burst], [CameraCapabilities.exposureBracket],
      * [CameraCapabilities.snapshot] and every format but [PictureFormat.JPEG] are
      * [Capability.Unavailable] for [UnavailableReason.Combination]; a look, overlays or a photo
      * mode set afterwards make motion photos unavailable, so a picture taken then fails until
@@ -1157,13 +1206,14 @@ public class CameraSession internal constructor(
 
     /**
      * Takes [request] in turn, or refuses it at once where something under way rules it out:
-     * one recording at a time, and nothing beside a burst but a recording's own end.
+     * one recording at a time, and nothing beside a burst or a bracket but a recording's own end.
      */
     private fun enqueue(request: CaptureRequest) {
         val queued = listOfNotNull(still, recording) + waiting
         val busy = when (request.kind) {
-            CaptureKind.PICTURE -> queued.any { it.kind == CaptureKind.BURST }
-            CaptureKind.BURST, CaptureKind.RECORDING ->
+            CaptureKind.PICTURE ->
+                queued.any { it.kind == CaptureKind.BURST || it.kind == CaptureKind.BRACKET }
+            CaptureKind.BURST, CaptureKind.BRACKET, CaptureKind.RECORDING ->
                 queued.any { it.kind != CaptureKind.PICTURE }
         }
         if (busy) {
@@ -1217,6 +1267,14 @@ public class CameraSession internal constructor(
                     add(capabilities.photo)
                     add(formatOf(request, capabilities))
                     add(capabilities.burst)
+                }
+                CaptureKind.BRACKET -> {
+                    add(capabilities.photo)
+                    add(capabilities.exposureBracket)
+                    // Without the flash, which would light each step alike.
+                    if (request.flash == FlashMode.ON) add(Capability.Unsupported)
+                    request.format = PictureFormat.JPEG
+                    request.capabilities = capabilities
                 }
                 CaptureKind.RECORDING -> {
                     add(capabilities.video)
@@ -1592,6 +1650,12 @@ public class CameraSession internal constructor(
          */
         var format: PictureFormat = PictureFormat.JPEG
 
+        /**
+         * What the camera could do as the loop let it go ahead, for a bracket to hold its steps
+         * to. Written by the loop before the capture starts, and read by it after.
+         */
+        var capabilities: CameraCapabilities? = null
+
         /** Answers that it may not run, for [failure]. */
         fun refuse(failure: CaptureFailure) {
             answer.completeExceptionally(CaptureException(failure))
@@ -1605,6 +1669,9 @@ public class CameraSession internal constructor(
 
         /** Pictures in quick succession, from [takeBurst]. */
         BURST,
+
+        /** A picture for each exposure step, from [takeExposureBracket]. */
+        BRACKET,
 
         /** A video, from [startRecording]. */
         RECORDING,
