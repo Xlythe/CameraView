@@ -126,17 +126,29 @@ class DesktopCaptureSessionTest {
     }
 
     /**
-     * A bracket sets each step's bias, gives the webcam's metering time to follow, and takes a
-     * JPEG of what the viewfinder shows; then it puts the session's compensation back. A camera
-     * without V4L2's bias control has no bracket.
+     * A bracket sets each step's exposure, gives the webcam's frames time to follow, and takes a
+     * JPEG of what the viewfinder shows; then it gives the exposure back at the session's
+     * compensation. A camera with no exposure control the desktop reaches has no bracket.
      */
     @Test
     fun aBracketTakesAPictureAtEachBias() = runBlocking {
         withCamera(CameraFacing.EXTERNAL, null) { _, open, folder ->
-            assertEquals(Capability.NotImplemented, open.capabilities.exposureBracket)
+            // A test pattern has no exposure to step: unsupported where it stands in for a Mac's
+            // own camera, and otherwise not implemented, as no controls are reached.
+            assertTrue(open.capabilities.exposureBracket !is Capability.Supported)
             val capture = assertNotNull(built)
             val biases = mutableListOf<Float>()
-            capture.exposureBias = { biases += it }
+            capture.exposureSteps = {
+                object : ExposureSteps {
+                    override suspend fun step(ev: Float) {
+                        biases += ev
+                    }
+
+                    override suspend fun finish(compensation: Float) {
+                        biases += compensation
+                    }
+                }
+            }
             val directory = Files.createDirectory(folder.resolve("bracket")).toString()
 
             val taken = capture.takeExposureBracket(

@@ -9,6 +9,7 @@ import com.xlythe.camera.compose.FocusDistances
 import com.xlythe.camera.compose.ManualExposure
 import com.xlythe.camera.compose.SupportedRange
 import kotlinx.coroutines.test.runTest
+import kotlin.math.log2
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -54,6 +55,53 @@ class V4l2CameraControlTest {
             NONE.copy(photo = Capability.Supported(Unit)).withV4l2Controls(camera).exposureBracket)
         V4l2CameraControl(camera).setExposureCompensation(0.666f)
         assertEquals(-2000 + 8 * 333, camera.values[BIAS])
+    }
+
+    /**
+     * Without a bias, a bracket holds the metered exposure time times 2^EV, makes up with gain
+     * what the time's range can't reach, and gives the camera back its automatic exposure and
+     * gain once it ends. Only a camera whose exposure can't be set by hand has no bracket.
+     */
+    @Test
+    fun aBracketWithoutABiasStepsTheMeteredTimeThenTheGain() = runTest {
+        val camera = FakeV4l2(
+            EXPOSURE_AUTO to V4l2Control(0, 3, 1, menu = setOf(1, 3)),
+            EXPOSURE_TIME to V4l2Control(1, 5000, 1),
+            GAIN to V4l2Control(0, 255, 1),
+            AUTOGAIN to V4l2Control(0, 1, 1),
+        ).apply {
+            values[EXPOSURE_AUTO] = V4L2_EXPOSURE_APERTURE_PRIORITY
+            values[EXPOSURE_TIME] = 1200
+            values[GAIN] = 40
+            values[AUTOGAIN] = 1
+        }
+        val photos = NONE.copy(photo = Capability.Supported(Unit))
+        val span = log2(5000f)
+        assertEquals(
+            Capability.Supported(SupportedRange(-span..span, 0f)),
+            photos.withV4l2Controls(camera).exposureBracket)
+
+        val steps = V4l2CameraControl(camera).exposureSteps()
+        assertEquals(V4L2_EXPOSURE_MANUAL, camera.values[EXPOSURE_AUTO])
+        steps.step(-2f)
+        assertEquals(300 to 40, camera.values[EXPOSURE_TIME] to camera.values[GAIN])
+        steps.step(2f)
+        assertEquals(4800 to 40, camera.values[EXPOSURE_TIME] to camera.values[GAIN])
+        steps.step(3f)
+        assertEquals(5000 to 77, camera.values[EXPOSURE_TIME] to camera.values[GAIN])
+        assertEquals(0, camera.values[AUTOGAIN])
+        steps.step(0f)
+        assertEquals(1200 to 40, camera.values[EXPOSURE_TIME] to camera.values[GAIN])
+        steps.finish(0f)
+        assertEquals(V4L2_EXPOSURE_APERTURE_PRIORITY, camera.values[EXPOSURE_AUTO])
+        assertEquals(1, camera.values[AUTOGAIN])
+        assertEquals(40, camera.values[GAIN])
+
+        val automaticOnly = FakeV4l2(EXPOSURE_AUTO to V4l2Control(3, 3, 1, menu = setOf(3)))
+        assertEquals(Capability.Unsupported, photos.withV4l2Controls(automaticOnly).exposureBracket)
+        assertEquals(
+            Capability.Unsupported, photos.withoutManualControls().exposureBracket,
+            "a camera that never lets go of its exposure")
     }
 
     @Test
@@ -320,6 +368,8 @@ class V4l2CameraControlTest {
         const val FOCUS = V4L2_CID_FOCUS_ABSOLUTE
         const val WHITE_AUTO = V4L2_CID_AUTO_WHITE_BALANCE
         const val WHITE = V4L2_CID_WHITE_BALANCE_TEMPERATURE
+        const val GAIN = V4L2_CID_GAIN
+        const val AUTOGAIN = V4L2_CID_AUTOGAIN
 
         /** Capabilities with none of the controls, for [withV4l2Controls] to fill in. */
         val NONE = CameraCapabilities(

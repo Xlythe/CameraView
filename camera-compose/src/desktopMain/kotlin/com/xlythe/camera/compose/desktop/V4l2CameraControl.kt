@@ -10,6 +10,9 @@ import com.xlythe.camera.compose.ControlFailure
 import com.xlythe.camera.compose.FocusDistances
 import com.xlythe.camera.compose.ManualExposure
 import com.xlythe.camera.compose.SupportedRange
+import kotlin.math.abs
+import kotlin.math.log2
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /** One V4L2 control as the driver describes it. */
@@ -57,6 +60,26 @@ internal class V4l2CameraControl(
 ) : CameraControl {
     /** The automatic exposure mode a hold replaced, which letting go of the hold restores. */
     private var heldFromMode: Int? = null
+
+    /**
+     * Starts an exposure bracket from what the camera meters now: stepping its exposure bias
+     * where it has one, and otherwise its exposure time, by hand, as [MeteredSteps] does.
+     *
+     * @throws ControlException where the camera has neither, as its capabilities say.
+     */
+    fun exposureSteps(): ExposureSteps {
+        val bias = controls.query(V4L2_CID_AUTO_EXPOSURE_BIAS)
+        if (bias != null && bias.maximum > bias.minimum) {
+            return object : ExposureSteps {
+                override suspend fun step(ev: Float) = setExposureCompensation(ev)
+
+                override suspend fun finish(compensation: Float) =
+                    setExposureCompensation(compensation)
+            }
+        }
+        if (!controls.holdsExposureByHand()) throw ControlException(ControlFailure.Unsupported)
+        return MeteredSteps(controls)
+    }
 
     override suspend fun setZoomRatio(ratio: Float): Float {
         val zoom = controls.query(V4L2_CID_ZOOM_ABSOLUTE)?.takeIf { it.minimum > 0 }
@@ -238,6 +261,18 @@ internal fun CameraCapabilities.withV4l2Controls(controls: V4l2Controls): Camera
         Capability.Supported(
             SupportedRange(it.minimum / MILLI_EV..it.maximum / MILLI_EV, it.step / MILLI_EV))
     } ?: Capability.Unsupported
+    // Without a bias, the exposure time is stepped by hand from the metered time, as far either
+    // way as its range spans; the gain takes a step on past the time's limit.
+    val steps = when {
+        compensation is Capability.Supported -> compensation
+        controls.holdsExposureByHand() -> controls.query(V4L2_CID_EXPOSURE_ABSOLUTE)
+            ?.takeIf { it.maximum > it.minimum }
+            ?.let {
+                val span = log2(it.maximum.toFloat() / it.minimum.coerceAtLeast(1))
+                Capability.Supported(SupportedRange(-span..span, 0f))
+            } ?: Capability.Unsupported
+        else -> Capability.Unsupported
+    }
     return copy(
         zoomRatio = zoom?.let {
             Capability.Supported(
@@ -245,8 +280,8 @@ internal fun CameraCapabilities.withV4l2Controls(controls: V4l2Controls): Camera
                     1f..it.maximum.toFloat() / it.minimum, it.step.toFloat() / it.minimum))
         } ?: Capability.Unsupported,
         exposureCompensation = compensation,
-        // Stepped through the bias, by the pictures the desktop takes.
-        exposureBracket = if (photo is Capability.Supported) compensation else Capability.NotImplemented,
+        // Stepped by the pictures the desktop takes.
+        exposureBracket = if (photo is Capability.Supported) steps else Capability.NotImplemented,
         focusPoint = Capability.Unsupported,
         meteringPoint = Capability.Unsupported,
         focusLock = supportedIf(
@@ -283,6 +318,9 @@ internal fun CameraCapabilities.withV4l2Controls(controls: V4l2Controls): Camera
  * [isMacCameraWithoutUsb] says of a Mac's own cameras.
  */
 internal fun CameraCapabilities.withoutManualControls(): CameraCapabilities = copy(
+    // Nothing can step an exposure the camera never lets go of.
+    exposureBracket =
+        if (photo is Capability.Supported) Capability.Unsupported else Capability.NotImplemented,
     iso = Capability.Unsupported,
     exposureTime = Capability.Unsupported,
     focusDistance = Capability.Unsupported,
@@ -339,6 +377,74 @@ private fun V4l2Controls.lock(bit: Int, locked: Boolean) {
     set(V4L2_CID_3A_LOCK, if (locked) held or bit else held and bit.inv())
 }
 
+/**
+ * An exposure bracket's steps on a camera without an exposure bias: the exposure held by hand at
+ * the time the camera metered as it began, times 2 to the power of each step, and where that's
+ * past the time's range, the gain the camera metered scaled by what the time couldn't reach. The
+ * gain is taken as linear, which UVC doesn't promise but webcams come close to. The camera's own
+ * exposure mode, time and gain come back once it ends.
+ */
+private class MeteredSteps(
+    /** The camera's controls. */
+    private val controls: V4l2Controls,
+) : ExposureSteps {
+    /** The exposure mode the bracket began in, which it goes back to. */
+    private val mode = controls.get(V4L2_CID_EXPOSURE_AUTO)
+
+    /** The exposure time the camera metered, in 100 µs. */
+    private val metered = controls.get(V4L2_CID_EXPOSURE_ABSOLUTE)
+
+    /** The camera's gain, where it can be set. */
+    private val gain = controls.query(V4L2_CID_GAIN)?.takeIf { it.maximum > it.minimum }
+
+    /** The gain the camera metered, where it can be set. */
+    private val meteredGain = gain?.let { controls.get(V4L2_CID_GAIN) }
+
+    /** Whether the camera set its gain by itself, where it says. */
+    private val autoGain =
+        controls.query(V4L2_CID_AUTOGAIN)?.let { controls.get(V4L2_CID_AUTOGAIN) != 0 }
+
+    /** Whether a step has set the gain, which then goes back. */
+    private var gainSet = false
+
+    init {
+        controls.set(V4L2_CID_EXPOSURE_AUTO, V4L2_EXPOSURE_MANUAL)
+        controls.set(V4L2_CID_EXPOSURE_ABSOLUTE, metered)
+    }
+
+    override suspend fun step(ev: Float) {
+        val time = controls.query(V4L2_CID_EXPOSURE_ABSOLUTE)
+            ?: throw ControlException(ControlFailure.Unsupported)
+        val wanted = metered.coerceAtLeast(1) * 2.0.pow(ev.toDouble())
+        controls.set(V4L2_CID_EXPOSURE_ABSOLUTE, time.fit(wanted.toFloat()))
+        val gain = gain ?: return
+        val meteredGain = meteredGain ?: return
+        // The camera may hold the time to steps of its own, as Windows' powers of two.
+        val rest = wanted / controls.get(V4L2_CID_EXPOSURE_ABSOLUTE).coerceAtLeast(1)
+        val short = abs(log2(rest)) >= GAIN_THRESHOLD_STOPS
+        if (!short && !gainSet) return
+        if (autoGain == true) controls.set(V4L2_CID_AUTOGAIN, 0)
+        controls.set(
+            V4L2_CID_GAIN,
+            if (short) gain.fit((meteredGain.coerceAtLeast(1) * rest).toFloat()) else meteredGain)
+        gainSet = true
+    }
+
+    override suspend fun finish(compensation: Float) {
+        if (gainSet) {
+            meteredGain?.let { controls.set(V4L2_CID_GAIN, it) }
+            if (autoGain == true) controls.set(V4L2_CID_AUTOGAIN, 1)
+        }
+        controls.set(V4L2_CID_EXPOSURE_ABSOLUTE, metered)
+        if (mode != V4L2_EXPOSURE_MANUAL) controls.set(V4L2_CID_EXPOSURE_AUTO, mode)
+    }
+
+    private companion object {
+        /** How far from a step, in stops, the time may fall before the gain makes it up. */
+        const val GAIN_THRESHOLD_STOPS = 0.25
+    }
+}
+
 /** Whether the camera's exposure can be set by hand and back to automatic. */
 private fun V4l2Controls.holdsExposureByHand(): Boolean {
     val modes = query(V4L2_CID_EXPOSURE_AUTO)?.menu ?: return false
@@ -368,6 +474,12 @@ private const val V4L2_CID_BASE = 0x00980900
 
 /** Whether the camera balances white by itself. */
 internal const val V4L2_CID_AUTO_WHITE_BALANCE = V4L2_CID_BASE + 12
+
+/** Whether the camera sets its gain by itself. */
+internal const val V4L2_CID_AUTOGAIN = V4L2_CID_BASE + 18
+
+/** The sensor's gain, in the camera's own units, which the camera keeps to in manual exposure. */
+internal const val V4L2_CID_GAIN = V4L2_CID_BASE + 19
 
 /** The colour temperature white is balanced for, in kelvin, while the camera doesn't itself. */
 internal const val V4L2_CID_WHITE_BALANCE_TEMPERATURE = V4L2_CID_BASE + 26

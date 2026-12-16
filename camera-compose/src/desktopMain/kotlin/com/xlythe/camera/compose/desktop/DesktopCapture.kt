@@ -5,6 +5,7 @@ import com.xlythe.camera.compose.CameraCapture
 import com.xlythe.camera.compose.Capability
 import com.xlythe.camera.compose.CaptureException
 import com.xlythe.camera.compose.CaptureFailure
+import com.xlythe.camera.compose.ControlException
 import com.xlythe.camera.compose.CaptureLocation
 import com.xlythe.camera.compose.CaptureQuality
 import com.xlythe.camera.compose.GeoLocation
@@ -104,12 +105,11 @@ internal class DesktopCameraCapture(
     override val videoType: MimeType = MimeType.MP4
 
     /**
-     * Sets the camera's exposure bias, in EV, which an exposure bracket steps, or null where the
-     * camera has no controls to set it with, so brackets aren't implemented. Set once the
-     * camera's controls are known.
+     * Starts an exposure bracket's steps on the camera, or null where the desktop reaches none of
+     * its controls, so brackets aren't implemented. Set once the camera's controls are known.
      */
     @Volatile
-    var exposureBias: (suspend (Float) -> Unit)? = null
+    var exposureSteps: (() -> ExposureSteps)? = null
 
     /**
      * The formats pictures are written in: JPEG and PNG, encoded from the camera's frame, where
@@ -142,15 +142,20 @@ internal class DesktopCameraCapture(
         options: PictureOptions,
         compensation: Float,
     ): Flow<BurstPicture> {
-        val bias = exposureBias ?: throw CaptureException(CaptureFailure.NotImplemented)
+        val start = exposureSteps ?: throw CaptureException(CaptureFailure.NotImplemented)
         val request = stillRequest(options, PictureFormat.JPEG)
         return flow {
+            val exposure = try {
+                start()
+            } catch (e: ControlException) {
+                throw CaptureException(CaptureFailure.Unsupported, e)
+            }
             try {
                 for ((index, step) in steps.withIndex()) {
-                    bias(step)
-                    // A webcam never says when its frames have the bias; its metering follows it
+                    exposure.step(step)
+                    // A webcam never says when its frames have the exposure; they follow it
                     // within this long.
-                    delay(BIAS_SETTLE_MILLIS)
+                    delay(EXPOSURE_SETTLE_MILLIS)
                     val path = File(directory, "bracket-$index.jpg").path
                     val orientation = captureFailures {
                         val still = stills.captureTo(path, request).still
@@ -160,7 +165,7 @@ internal class DesktopCameraCapture(
                     emit(BurstPicture(path, orientation))
                 }
             } finally {
-                withContext(NonCancellable) { bias(compensation) }
+                withContext(NonCancellable) { exposure.finish(compensation) }
             }
         }
     }
@@ -365,5 +370,17 @@ internal class DesktopCameraCapture(
     }
 }
 
-/** How long a webcam's metering is given to follow a new exposure bias. */
-private const val BIAS_SETTLE_MILLIS = 1_000L
+/**
+ * An exposure bracket's steps on a camera, from the exposure it metered as the bracket began.
+ * Each call is the camera's, on the caller's thread.
+ */
+internal interface ExposureSteps {
+    /** Sets the exposure [ev] stops from the metered one. */
+    suspend fun step(ev: Float)
+
+    /** Gives the exposure back to the camera, at the session's compensation of [compensation] EV. */
+    suspend fun finish(compensation: Float)
+}
+
+/** How long a webcam's frames are given to follow a new exposure. */
+private const val EXPOSURE_SETTLE_MILLIS = 1_000L
