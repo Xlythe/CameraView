@@ -570,6 +570,14 @@ in `commonMain` (#621):
   such a frame is cut to its middle in the preview's shape, which is the part the preview shows.
 - **Lifetime.** It runs until it's cancelled, from camera to camera as the session opens them, one
   analysis to a session at a time. An analyzer that throws ends it with that exception.
+- **Backpressure.** `droppedFrames` says how many frames the camera captured between the
+  analyzer's last frame and this one that it never got, counted from each frame's place among all
+  the camera captured: 0 while it keeps up. An analyzer can lower `maxDimension` or skip work when
+  it climbs. Only one frame is ever held for the analyzer, so the count is the whole cost.
+- **Capture.** `exposureTimeNanos`, `iso` and `focusDistanceDiopters` are the camera's own report
+  for that frame, or null where the platform has none (table below). On a Galaxy S25 Ultra they
+  match the Exif of a picture taken among the frames: 41.622 ms against 41.667 ms, ISO 6938 for
+  both, on Camera2 and CameraX.
 
 | | Android | iOS | Desktop |
 |---|---|---|---|
@@ -577,9 +585,9 @@ in `commonMain` (#621):
 | As the camera gives them | YUV | YUV (`420f`) or BGRA, as asked | BGRA |
 | Timestamp | camera-view's: the sensor's clock on Camera2 and CameraX, and when the frame arrived on the old camera API, on the boot clock | The presentation time, on the host clock | When the stream took the frame, on `System.nanoTime()` |
 | Turn | The display's, as the preview's | The interface orientation's, as the preview's | None |
-
-Exposure and ISO per frame aren't given: the desktop's cameras report none, and camera-view's
-analysis frames carry none.
+| Exposure time, ISO | Each frame's capture result, on Camera2 and CameraX (ISO with the sensitivity boost, as Exif has it); none on the old camera API, which reports none | The Exif AVFoundation attaches to each frame | None: GStreamer's camera sources carry none |
+| Focus distance | Each frame's capture result, on Camera2 and CameraX, in diopters | None: AVFoundation's lens position has no unit | None |
+| Dropped frames | Counted from every capture result, or every preview callback on the old camera API | Counted from every frame the output delivers or drops as late | Counted from the source's frame numbers where it numbers them (V4L2, the test source), else from the frames the stream took |
 
 Barcodes, text and documents
 ----------------------------
