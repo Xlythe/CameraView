@@ -1,5 +1,6 @@
 package com.xlythe.view.camera.v2;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -20,6 +21,7 @@ import android.hardware.camera2.params.ExtensionSessionConfiguration;
 import android.media.FakeImage;
 import android.media.ImageReader;
 import android.os.Build;
+import android.os.Looper;
 import android.util.Range;
 
 import androidx.exifinterface.media.ExifInterface;
@@ -140,6 +142,38 @@ public class Camera2PhotoModeTest {
         }
         assertEquals("asked once, however often it is asked about",
                 1, ShadowCameraExtensionCharacteristics.getQueries());
+    }
+
+    /**
+     * The modes a camera can take are asked for off the main thread, which never waits on the
+     * extension service, and handed back on it: the camera's own and the library's, with NONE.
+     */
+    @Test
+    public void theSupportedModesAreAskedForOffTheMainThread() throws Exception {
+        AtomicReference<int[]> answer = new AtomicReference<>();
+        AtomicInteger answeredOffMain = new AtomicInteger();
+
+        module.askSupportedPhotoModes(modes -> {
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                answeredOffMain.incrementAndGet();
+            }
+            answer.set(modes);
+        });
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (answer.get() == null && System.currentTimeMillis() < deadline) {
+            FakeCamera2.idleMainLooper();
+            Thread.sleep(5);
+        }
+
+        assertNotNull("the modes were never handed back", answer.get());
+        assertEquals("handed back on the main thread", 0, answeredOffMain.get());
+        assertArrayEquals(new int[] {CameraView.PhotoMode.NONE,
+                CameraView.PhotoMode.BACKGROUND_BLUR, CameraView.PhotoMode.HDR,
+                CameraView.PhotoMode.NIGHT, CameraView.PhotoMode.FACE_RETOUCH,
+                CameraView.PhotoMode.AUTO}, answer.get());
+        assertEquals(1, ShadowCameraExtensionCharacteristics.getQueries());
+        assertEquals("the service is never asked on the main thread",
+                0, ShadowCameraExtensionCharacteristics.getMainThreadQueries());
     }
 
     /**

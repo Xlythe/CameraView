@@ -216,6 +216,7 @@ internal fun withCapture(
             PictureFormat.ULTRA_HDR to
                 if (capture.takesPictures) Capability.NotImplemented else Capability.Unsupported,
         ),
+        photoModes = processedPhotoModes(pictures, pictures),
     )
 }
 

@@ -1103,6 +1103,48 @@ class CaptureTest {
         assertEquals(MimeType.DNG, result.getCompleted().mimeType)
     }
 
+    @Test
+    fun aPhotoModeWritesJpegsAndTheFormatSetComesBackAfterIt() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val capture = FakeCapture()
+        val opening = async { session.open(BACK.id) }
+        runCurrent()
+        // The camera runs the mode itself, as Android's does.
+        provider.opens.last().succeed(
+            capabilities = EVERY_FORMAT.copy(
+                photoModes = PhotoMode.entries.associateWith { Capability.Supported(Unit) }),
+            capture = capture,
+            control = FakeCameraControl())
+        runCurrent()
+        assertIs<CameraSessionState.Open>(opening.getCompleted())
+        session.setPictureFormat(PictureFormat.HEIF)
+        val unavailable = Capability.Unavailable(UnavailableReason.Combination)
+
+        session.setPhotoMode(PhotoMode.NIGHT)
+        val formats = assertIs<CameraSessionState.Open>(session.state.value).capabilities.pictureFormats
+        assertEquals(Capability.Supported(Unit), formats[PictureFormat.JPEG])
+        for (format in PictureFormat.entries - PictureFormat.JPEG) assertEquals(unavailable, formats[format])
+        assertEquals(
+            ControlFailure.Unavailable(UnavailableReason.Combination),
+            assertFailsWith<ControlException> { session.setPictureFormat(PictureFormat.PNG) }.failure)
+        val inMode = async { session.takePicture(file("night.jpg"), PictureOptions(FlashMode.OFF)) }
+        runCurrent()
+        assertEquals(PictureFormat.JPEG, capture.pictures.single().format)
+        capture.pictures.single().succeed()
+        runCurrent()
+        assertEquals(MimeType.JPEG, inMode.getCompleted().mimeType)
+
+        session.setPhotoMode(null)
+        assertEquals(PictureFormat.HEIF, session.controls.value.pictureFormat)
+        val after = async { session.takePicture(file("after.heic"), PictureOptions(FlashMode.OFF)) }
+        runCurrent()
+        assertEquals(PictureFormat.HEIF, capture.pictures.last().format)
+        capture.pictures.last().succeed()
+        runCurrent()
+        assertEquals(MimeType.HEIC, after.getCompleted().mimeType)
+    }
+
     private companion object {
         /** A camera that can do everything the session asks of one. */
         val EVERYTHING = PHONE_CAPABILITIES.copy(

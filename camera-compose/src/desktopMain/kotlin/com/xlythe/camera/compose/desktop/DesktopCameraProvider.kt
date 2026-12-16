@@ -20,6 +20,8 @@ import com.xlythe.camera.compose.PendingOpen
 import com.xlythe.camera.compose.Permission
 import com.xlythe.camera.compose.PermissionStatus
 import com.xlythe.camera.compose.PictureFormat
+import com.xlythe.camera.compose.PictureProcessing
+import com.xlythe.camera.compose.processedPhotoModes
 import com.xlythe.camera.compose.media.PreparedOverlay
 import com.xlythe.camera.compose.mirrorsPreview
 import kotlinx.coroutines.CoroutineScope
@@ -228,7 +230,13 @@ internal class DesktopCameraProvider(
                 open.reported = true
                 val capabilities = capabilities(open.capturing)
                 open.callback.onOpened(
-                    open, format, controls?.let(capabilities::withV4l2Controls) ?: capabilities)
+                    open, format,
+                    controls?.let(capabilities::withV4l2Controls)
+                        ?: if (open.sources.any(::isMacCameraWithoutUsb)) {
+                            capabilities.withoutManualControls()
+                        } else {
+                            capabilities
+                        })
             }
             else -> open.fail(started)
         }
@@ -285,6 +293,7 @@ internal class DesktopCameraProvider(
             flash = if (capture == null) Capability.NotImplemented else Capability.Unsupported,
             zoomRatio = Capability.NotImplemented,
             exposureCompensation = Capability.NotImplemented,
+            photoModes = processedPhotoModes(captures, captures),
             // Graded on the CPU, which every desktop has.
             look = Capability.Supported(Unit),
             // Drawn on the CPU too, with the look.
@@ -439,6 +448,9 @@ internal class DesktopCameraProvider(
 
         override val capture: CameraCapture?
             get() = capturing
+
+        override val pictureProcessing: PictureProcessing?
+            get() = capturing?.processing
 
         override val frames: FrameSource?
             get() = desktopPreview?.analysis

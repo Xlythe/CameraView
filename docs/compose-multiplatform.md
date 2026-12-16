@@ -283,6 +283,12 @@ access with `AVCaptureDevice.requestAccess(for:)`; until the user answers, the c
 is `REQUESTABLE`. The system's prompt takes the app out of the active state and back, and the
 session hears the answer then.
 
+Manual controls (#618) are AVFoundation's own: ISO and exposure time as a custom exposure, the
+one not set worked out once from the exposure the camera last metered; focus as a lens position,
+uncalibrated, from 0 at the farthest to 1 at the closest; and white balance as the gains for a
+temperature, from 3000 K to 8000 K, the range Apple's own manual camera sample offers. A camera
+opens with all of them automatic.
+
 AVFoundation's preview layer draws an open camera's frames (#608), hosted in the viewfinder
 through Compose's UIKit interop, behind the overlay, and placed where the shared transform puts
 the frames. AVFoundation turns them upright as the interface stands, and mirrors a front camera's
@@ -384,9 +390,15 @@ The desktop's `CameraProvider`, in `desktopMain` (#612 to #615), runs on the
 - **Capabilities and failures.** Pictures and recordings are `Supported`, and sound where there's a
   microphone (#616, #617; see below). Controls (#618) are a V4L2 camera's own on Linux, through its
   device node beside the stream: zoom as UVC's ratio of focal lengths, exposure bias, focus and
-  exposure holds and an LED torch, where the camera has them, reset to the defaults as it opens.
-  V4L2 gives these cameras no point of interest, so tap to focus is unsupported. On macOS and
-  Windows, controls are `NotImplemented`. A camera another app holds is `InUse` as it opens and
+  exposure holds, an LED torch, and an exposure time, focus position and white balance
+  temperature set by hand, where the camera has them, reset to the defaults as it opens. A USB
+  camera on macOS gives the same UVC controls through IOKit, and a camera on Windows its
+  DirectShow camera and video properties through Media Foundation. A Mac's own camera, and an
+  iPhone's as a Continuity Camera, take none of these, which macOS keeps to itself, so they're
+  `Unsupported`. A webcam has no ISO, only a gain in units of its own, so ISO is `Unsupported`
+  too; its focus positions aren't distances, so `focusDistance` is uncalibrated, from 0 at its
+  farthest to 1 at its closest. V4L2 gives these cameras no point of interest, so tap to focus is
+  unsupported. A camera another app holds is `InUse` as it opens and
   `Interrupted` while it streams, until it's free again; one that's unplugged is `Disconnected`; a
   refusal is `PermissionDenied`, as `RESTRICTED` where the settings read granted.
 
@@ -790,6 +802,24 @@ as Android's recorder writes it, in a video; the desktop reads no location servi
 `CaptureLocation.Device` tags nothing. `Library` is the Pictures and Videos folders. No desktop
 camera API drives a flash, so `flash` is `Unsupported`.
 
+`CameraSession.setPhotoMode` takes pictures in a `PhotoMode`: night, HDR, auto, face retouch or
+background blur, each listed in `CameraCapabilities.photoModes`. Android runs camera-view's modes,
+the phone maker's processing where the camera has it and camera-view's own where it hasn't. Which
+modes the maker's processing runs is asked of its extension service off the main thread, once per
+camera, which some phones answer slowly or never, so the modes are `Unavailable` for
+`UnavailableReason.Pending` until it answers. iOS
+and the desktop run a port of camera-view's own processing in common code, so a mode's pictures
+come out alike: night, HDR and auto take a short burst through the camera's own burst, line its
+frames up, average them and tone-map the result, and the picture keeps the reference frame's
+metadata with EXIF's custom rendered and scene capture type fields set. Face retouch and background
+blur find faces and people with the same detectors as `FaceDetector` and `PersonSegmenter`, so
+they're offered where those run: on the desktop where the app adds ONNX Runtime and the models,
+`Unavailable` for `ModelMissing` otherwise, and on iOS everywhere but the simulator. Android's
+background blur, where the camera doesn't blur itself, needs ML Kit's selfie segmenter in the app,
+and is `Unavailable` for `ModelMissing` without it. While a mode is on the camera
+takes pictures and nothing else, on every platform: recordings, bursts, the flash and the torch are
+unavailable for the combination, and frame analysis is handed no frames until the mode is off.
+
 `CaptureContract`, in `src/captureContract`, holds all three to the same checks through the real
 session, a place read back from each picture and video among them: Android on a device's camera
 through each of camera-view's three backends (`CaptureContractDeviceTest`, `-e backend`) and on
@@ -953,7 +983,7 @@ nothing to replace an Android-only capability with.
 | PNG pictures | Extension | The camera's JPEG, written again | The camera's JPEG, written again | The frame, through libpng | The frame, through libpng | The frame, through libpng |
 | RAW pictures, as DNG | Extension | Per camera | The camera's RAW pixel format | No: a webcam's frames are processed | No: a webcam's frames are processed | No: a webcam's frames are processed |
 | Ultra HDR pictures | Extension | Android 14 cameras that list JPEG_R | Not yet (#619) | No | No | No |
-| Photo modes and the deprecated extensions | Extension | Per camera | #619 | #619 | #619 | #619 |
+| Photo modes and the deprecated extensions | Extension | Per camera | Night, HDR and auto, the library's own processing (#619) | Night, HDR and auto, the library's own processing (#619) | Night, HDR and auto, the library's own processing (#619) | Night, HDR and auto, the library's own processing (#619) |
 | Exposure brackets | Extension | Per camera | #619 | #619 | #619 | #619 |
 | Panorama and photosphere capture | Extension | With rotation sensors | #619 | #619 | #619 | #619 |
 | Motion photos | Extension | Per device | #619 | #619 | #619 | #619 |

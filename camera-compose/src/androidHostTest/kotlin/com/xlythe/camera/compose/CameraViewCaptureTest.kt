@@ -67,6 +67,7 @@ import kotlin.test.assertTrue
     sdk = [34],
     shadows = [
         ShadowSurfaceTextureView::class, ShadowJpegCamera::class, ShadowWritingMediaRecorder::class,
+        ShadowCameraExtensions::class,
     ],
 )
 class CameraViewCaptureTest {

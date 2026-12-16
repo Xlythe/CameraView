@@ -2,6 +2,7 @@ package com.xlythe.camera.compose
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import com.xlythe.camera.compose.photo.ArgbPicture
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -74,6 +75,26 @@ internal class UprightImage(
                     else -> y * width + x
                 }
                 out[index] = argb
+            }
+        }
+    }
+
+    /**
+     * Reads in [upright], a picture already upright, such as a photo mode's copy of a picture
+     * it processes: each pixel the nearest of [upright]'s where it's longer than [maxSide].
+     */
+    fun read(upright: ArgbPicture) {
+        val (scaledWidth, scaledHeight) =
+            FramePixels.fitted(upright.width, upright.height, maxSide)
+        turn = 0
+        width = scaledWidth
+        height = scaledHeight
+        if (pixels.size < width * height) pixels = IntArray(width * height)
+        for (y in 0 until height) {
+            val row = (y * upright.height / height) * upright.width
+            for (x in 0 until width) {
+                pixels[y * width + x] =
+                    (0xFF shl 24) or upright.pixels[row + x * upright.width / width]
             }
         }
     }

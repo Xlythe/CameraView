@@ -37,6 +37,16 @@ internal data class ExifMetadata(
     val compressedYCbCr: Boolean = true,
     /** Where the picture was taken, written as the GPS fields, or null to say nothing of it. */
     val location: GeoLocation? = null,
+    /**
+     * Whether the library processed the picture after the camera took it, as a photo mode does,
+     * which EXIF's custom rendered field says.
+     */
+    val processed: Boolean = false,
+    /**
+     * The scene the picture was processed for, as EXIF's scene capture type numbers it: 2 for a
+     * portrait, 3 for night; null to leave it out, which reads as standard.
+     */
+    val sceneCaptureType: Int? = null,
 )
 
 /**
@@ -81,6 +91,8 @@ internal object ExifWriter {
         exif += short(TAG_COLOR_SPACE, COLOR_SPACE_SRGB)
         exif += long(TAG_PIXEL_X_DIMENSION, metadata.width.toLong())
         exif += long(TAG_PIXEL_Y_DIMENSION, metadata.height.toLong())
+        if (metadata.processed) exif += short(TAG_CUSTOM_RENDERED, CUSTOM_PROCESS)
+        metadata.sceneCaptureType?.let { exif += short(TAG_SCENE_CAPTURE_TYPE, it) }
 
         val gps = metadata.location?.let(::gpsEntries)
 
@@ -414,6 +426,15 @@ internal object ExifWriter {
 
     /** GPSInfo, in IFD0: where the GPS IFD starts. */
     private const val TAG_GPS_IFD_POINTER = 0x8825
+
+    /** Whether the picture was processed after it was taken. */
+    private const val TAG_CUSTOM_RENDERED = 0xA401
+
+    /** The kind of scene the picture was taken as. */
+    private const val TAG_SCENE_CAPTURE_TYPE = 0xA406
+
+    /** [TAG_CUSTOM_RENDERED]'s value for a picture processed after it was taken. */
+    private const val CUSTOM_PROCESS = 1
 
     /** GPSVersionID, in the GPS IFD: 2.3, the version whose fields it holds. */
     private const val TAG_GPS_VERSION_ID = 0x0000

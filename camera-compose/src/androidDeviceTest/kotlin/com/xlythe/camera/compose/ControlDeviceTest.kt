@@ -32,6 +32,7 @@ import org.junit.runner.RunWith
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -185,6 +186,96 @@ class ControlDeviceTest {
                     timed { session.setTorchEnabled(false) }
                     assertEquals(false, onMain { view.isTorchEnabled })
                 }
+            }
+        }
+    }
+
+    /**
+     * Each camera's manual controls: what it says it can set, as camera-view says; ISO, exposure
+     * time, focus distance and colour temperature each read back from camera-view; the preview
+     * brighter at the highest ISO than at the lowest for one exposure time; and each handed back
+     * to the camera with null.
+     */
+    @Test
+    fun eachCameraTakesItsManualControls() {
+        assumeTrue("the camera permission is granted", granted(Manifest.permission.CAMERA))
+        withViewfinder { scenario, session ->
+            for (camera in session.cameras.value.filter { it.facing != CameraFacing.EXTERNAL }) {
+                val (open, view) = open(scenario, camera.id)
+                val can = open.capabilities
+                report(
+                    "manualCapabilities",
+                    "facing" to camera.facing,
+                    "iso" to can.iso.describe(),
+                    "exposureTime" to can.exposureTime.describe(),
+                    "focusDistance" to can.focusDistance.describe(),
+                    "colorTemperature" to can.colorTemperature.describe())
+                val manual = onMain { view.isManualExposureSupported }
+                assertEquals(manual, can.iso is Capability.Supported)
+                assertEquals(manual, can.exposureTime is Capability.Supported)
+                assertEquals(
+                    onMain { view.isManualFocusSupported }, can.focusDistance is Capability.Supported)
+                assertEquals(
+                    onMain { view.isColorTemperatureSupported },
+                    can.colorTemperature is Capability.Supported)
+
+                (can.iso as? Capability.Supported)?.value?.let { isos ->
+                    val times = (can.exposureTime as Capability.Supported).value.range
+                    val time = timed { session.setExposureTime((1 / 60f).coerceIn(times)) }.first
+                    val (darkest, brightest) =
+                        listOf(isos.range.start, isos.range.endInclusive).map { target ->
+                            val (applied, millis) = timed { session.setIso(target) }
+                            assertEquals(applied?.roundToInt(), onMain { view.iso })
+                            Thread.sleep(EXPOSURE_SETTLE_MILLIS)
+                            val mean = thumbnail(scenario, view).average().toFloat()
+                            report(
+                                "iso", "facing" to camera.facing, "asked" to target,
+                                "applied" to applied, "seconds" to time, "ms" to millis,
+                                "previewMean" to "%.1f".format(mean))
+                            mean
+                        }
+                    assertEquals(
+                        session.controls.value.exposureTime?.let { (it * 1e9).roundToLong() },
+                        onMain { view.getExposureTime(TimeUnit.NANOSECONDS) })
+                    // Where either has light to tell apart, on a real camera.
+                    if ((darkest in LIT || brightest in LIT) && !emulated) {
+                        assertTrue(darkest < brightest, "brighter at a higher ISO: $darkest, $brightest")
+                    }
+                    timed { session.setIso(null) }
+                    timed { session.setExposureTime(null) }
+                    assertEquals(CameraView.ISO_AUTO, onMain { view.iso })
+                    assertEquals(
+                        CameraView.EXPOSURE_TIME_AUTO,
+                        onMain { view.getExposureTime(TimeUnit.NANOSECONDS) })
+                }
+
+                (can.focusDistance as? Capability.Supported)?.value?.let { focus ->
+                    val closest = onMain { view.minimumFocusDistance }
+                    for (target in listOf(focus.distances.range.endInclusive, 0f)) {
+                        val (applied, millis) = timed { session.setFocusDistance(target) }
+                        val expected = if (focus.calibrated) applied else applied?.times(closest)
+                        assertEquals(assertNotNull(expected), onMain { view.focusDistance }, 0.001f)
+                        report(
+                            "focusDistance", "facing" to camera.facing,
+                            "calibrated" to focus.calibrated, "asked" to target,
+                            "applied" to applied, "ms" to millis)
+                    }
+                    timed { session.setFocusDistance(null) }
+                    assertEquals(CameraView.FOCUS_DISTANCE_AUTO, onMain { view.focusDistance })
+                }
+
+                (can.colorTemperature as? Capability.Supported)?.value?.let { kelvins ->
+                    for (target in listOf(3000f, 7000f).map { it.coerceIn(kelvins.range) }) {
+                        val (applied, millis) = timed { session.setColorTemperature(target) }
+                        assertEquals(applied?.roundToInt(), onMain { view.colorTemperature })
+                        report(
+                            "colorTemperature", "facing" to camera.facing, "asked" to target,
+                            "applied" to applied, "ms" to millis)
+                    }
+                    timed { session.setColorTemperature(null) }
+                    assertEquals(CameraView.COLOR_TEMPERATURE_AUTO, onMain { view.colorTemperature })
+                }
+                assertEquals(CameraControls(), session.controls.value, "all automatic again")
             }
         }
     }

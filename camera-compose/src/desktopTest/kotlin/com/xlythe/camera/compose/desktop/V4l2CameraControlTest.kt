@@ -5,6 +5,8 @@ import com.xlythe.camera.compose.CameraCapabilities
 import com.xlythe.camera.compose.Capability
 import com.xlythe.camera.compose.ControlException
 import com.xlythe.camera.compose.ControlFailure
+import com.xlythe.camera.compose.FocusDistances
+import com.xlythe.camera.compose.ManualExposure
 import com.xlythe.camera.compose.SupportedRange
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
@@ -63,6 +65,10 @@ class V4l2CameraControlTest {
         assertEquals(Capability.Unsupported, capabilities.exposureLock)
         assertEquals(Capability.Unsupported, capabilities.torch)
         assertEquals(Capability.Unsupported, capabilities.lensSelection)
+        assertEquals(Capability.Unsupported, capabilities.iso)
+        assertEquals(Capability.Unsupported, capabilities.exposureTime)
+        assertEquals(Capability.Unsupported, capabilities.focusDistance)
+        assertEquals(Capability.Unsupported, capabilities.colorTemperature)
         val failure = assertFailsWith<ControlException> {
             V4l2CameraControl(camera).focusAt(Offset(0.5f, 0.5f))
         }
@@ -169,6 +175,105 @@ class V4l2CameraControlTest {
         assertEquals(mapOf(ZOOM to 300, BIAS to 0), camera.values)
     }
 
+    @Test
+    fun anExposureTimeIsHeldInManualModeInV4l2sTenthsOfAMillisecond() = runTest {
+        val camera = FakeV4l2(
+            EXPOSURE_AUTO to V4l2Control(0, 3, 1, menu = setOf(1, 3)),
+            EXPOSURE_TIME to V4l2Control(3, 2047, 1),
+        ).apply { values[EXPOSURE_AUTO] = V4L2_EXPOSURE_APERTURE_PRIORITY }
+        val control = V4l2CameraControl(camera)
+
+        assertEquals(
+            Capability.Supported(SupportedRange(0.0003f..0.2047f, 0.0001f)),
+            NONE.withV4l2Controls(camera).exposureTime)
+        assertEquals(ManualExposure(null, 0.0333f), control.setManualExposure(null, 1 / 30f))
+        assertEquals(V4L2_EXPOSURE_MANUAL, camera.values[EXPOSURE_AUTO])
+        assertEquals(333, camera.values[EXPOSURE_TIME])
+        assertEquals(ManualExposure(null, null), control.setManualExposure(null, null))
+        assertEquals(V4L2_EXPOSURE_APERTURE_PRIORITY, camera.values[EXPOSURE_AUTO])
+    }
+
+    @Test
+    fun anExposureTimeLeavesTheGainToShutterPriorityWhereTheCameraHasIt() = runTest {
+        val camera = FakeV4l2(
+            EXPOSURE_AUTO to V4l2Control(0, 3, 1, menu = setOf(0, 1, 2, 3)),
+            EXPOSURE_TIME to V4l2Control(1, 5000, 1),
+        )
+        val control = V4l2CameraControl(camera)
+
+        control.setManualExposure(null, 0.01f)
+        assertEquals(V4L2_EXPOSURE_SHUTTER_PRIORITY, camera.values[EXPOSURE_AUTO])
+        assertEquals(100, camera.values[EXPOSURE_TIME])
+        control.reset()
+        assertEquals(V4L2_EXPOSURE_AUTO, camera.values[EXPOSURE_AUTO])
+    }
+
+    @Test
+    fun aLockOnAnExposureSetByHandKeepsItWhenLetGo() = runTest {
+        val camera = FakeV4l2(
+            EXPOSURE_AUTO to V4l2Control(0, 3, 1, menu = setOf(1, 3)),
+            EXPOSURE_TIME to V4l2Control(3, 2047, 1),
+        )
+        val control = V4l2CameraControl(camera)
+
+        control.setManualExposure(null, 0.01f)
+        control.setExposureLocked(true)
+        control.setExposureLocked(false)
+        assertEquals(V4L2_EXPOSURE_MANUAL, camera.values[EXPOSURE_AUTO])
+        assertEquals(100, camera.values[EXPOSURE_TIME])
+    }
+
+    @Test
+    fun aWebcamHasNoIsoButASensorDriversIsntMappedYet() = runTest {
+        assertEquals(Capability.Unsupported, NONE.withV4l2Controls(FakeV4l2()).iso)
+        assertEquals(
+            Capability.NotImplemented,
+            NONE.withV4l2Controls(FakeV4l2(ISO to V4l2Control(0, 4, 1, menu = setOf(0, 1)))).iso)
+        val failure = assertFailsWith<ControlException> {
+            V4l2CameraControl(FakeV4l2()).setManualExposure(100f, null)
+        }
+        assertEquals(ControlFailure.Unsupported, failure.failure)
+    }
+
+    @Test
+    fun aFocusDistanceIsAShareOfTheCamerasPositionsTowardTheClosest() = runTest {
+        val camera = FakeV4l2(
+            FOCUS_AUTO to V4l2Control(0, 1, 1),
+            FOCUS to V4l2Control(0, 250, 5),
+        ).apply { values[FOCUS_AUTO] = 1 }
+        val control = V4l2CameraControl(camera)
+
+        assertEquals(
+            Capability.Supported(FocusDistances(SupportedRange(0f..1f, 0.02f), calibrated = false)),
+            NONE.withV4l2Controls(camera).focusDistance)
+        assertEquals(0.4f, control.setFocusDistance(0.405f))
+        assertEquals(0, camera.values[FOCUS_AUTO])
+        assertEquals(100, camera.values[FOCUS])
+        assertEquals(null, control.setFocusDistance(null))
+        assertEquals(1, camera.values[FOCUS_AUTO])
+    }
+
+    @Test
+    fun aColorTemperatureTurnsTheAutomaticWhiteBalanceOff() = runTest {
+        val camera = FakeV4l2(
+            WHITE_AUTO to V4l2Control(0, 1, 1),
+            WHITE to V4l2Control(2000, 6500, 10),
+        ).apply { values[WHITE_AUTO] = 1 }
+        val control = V4l2CameraControl(camera)
+
+        assertEquals(
+            Capability.Supported(SupportedRange(2000f..6500f, 10f)),
+            NONE.withV4l2Controls(camera).colorTemperature)
+        assertEquals(4000f, control.setColorTemperature(4003f))
+        assertEquals(0, camera.values[WHITE_AUTO])
+        assertEquals(4000, camera.values[WHITE])
+        assertEquals(null, control.setColorTemperature(null))
+        assertEquals(1, camera.values[WHITE_AUTO])
+        camera.values[WHITE_AUTO] = 0
+        control.reset()
+        assertEquals(1, camera.values[WHITE_AUTO])
+    }
+
     /** A V4L2 camera in memory with [offered] controls. */
     private class FakeV4l2(vararg offered: Pair<Int, V4l2Control>) : V4l2Controls {
         /** The controls the camera has. */
@@ -207,6 +312,10 @@ class V4l2CameraControlTest {
         const val EXPOSURE_AUTO = V4L2_CID_EXPOSURE_AUTO
         const val EXPOSURE_TIME = V4L2_CID_EXPOSURE_ABSOLUTE
         const val LED = V4L2_CID_FLASH_LED_MODE
+        const val ISO = V4L2_CID_ISO_SENSITIVITY
+        const val FOCUS = V4L2_CID_FOCUS_ABSOLUTE
+        const val WHITE_AUTO = V4L2_CID_AUTO_WHITE_BALANCE
+        const val WHITE = V4L2_CID_WHITE_BALANCE_TEMPERATURE
 
         /** Capabilities with none of the controls, for [withV4l2Controls] to fill in. */
         val NONE = CameraCapabilities(

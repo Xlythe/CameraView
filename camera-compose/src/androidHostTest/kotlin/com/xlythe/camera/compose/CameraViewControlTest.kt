@@ -4,6 +4,8 @@ import android.Manifest
 import android.graphics.Bitmap
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.params.ColorSpaceTransform
+import android.util.Range
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -54,7 +56,7 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 // At API 34, as the module's other host tests are.
-@Config(sdk = [34], shadows = [ShadowSurfaceTextureView::class])
+@Config(sdk = [34], shadows = [ShadowSurfaceTextureView::class, ShadowCameraExtensions::class])
 class CameraViewControlTest {
     private val app = RuntimeEnvironment.getApplication()
 
@@ -124,6 +126,61 @@ class CameraViewControlTest {
             ControlFailure.Unsupported,
             assertIs<ControlException>(harness.attempt { setLens(null) }).failure,
             "a camera with one lens has none to hold")
+    }
+
+    /**
+     * A back camera with a manual sensor and colour calibration takes ISO 100 to 3200, 1/8000 s
+     * to 1/2 s, focus from infinity to 10 diopters and colour temperatures; the front camera,
+     * with none of them, says so. The view keeps each setting, and null hands it back.
+     */
+    @Test
+    fun manualControlsReachTheCamera() = runAndroidComposeUiTest<ComponentActivity> {
+        addBackWithAManualSensor()
+        FakeCameras.add(
+            app, FakeCameras.FRONT_ID,
+            FakeCameras.characteristics(CameraMetadata.LENS_FACING_FRONT, 270))
+        val harness = compose()
+
+        val back = harness.openAndWait("BACK").capabilities
+        assertEquals(Capability.Supported(SupportedRange(100f..3200f, 1f)), back.iso)
+        assertEquals(Capability.Supported(SupportedRange(0.000125f..0.5f, 0f)), back.exposureTime)
+        assertEquals(
+            Capability.Supported(FocusDistances(SupportedRange(0f..10f, 0f), calibrated = true)),
+            back.focusDistance)
+        assertEquals(
+            Capability.Supported(SupportedRange(2000f..10000f, 1f)), back.colorTemperature)
+        val view = assertNotNull(harness.view())
+
+        assertEquals(400f, harness.ask { setIso(400f) })
+        assertEquals(0.01f, harness.ask { setExposureTime(0.01f) })
+        assertEquals(2f, harness.ask { setFocusDistance(2f) })
+        assertEquals(5500f, harness.ask { setColorTemperature(5500f) })
+        assertEquals(400, view.iso)
+        assertEquals(10_000_000L, view.getExposureTime(TimeUnit.NANOSECONDS))
+        assertEquals(2f, view.focusDistance)
+        assertEquals(5500, view.colorTemperature)
+        assertEquals(
+            CameraControls(
+                iso = 400f, exposureTime = 0.01f, focusDistance = 2f, colorTemperature = 5500f),
+            harness.session.controls.value)
+
+        assertEquals(null, harness.ask { setIso(null) })
+        assertEquals(null, harness.ask { setFocusDistance(null) })
+        assertEquals(CameraView.ISO_AUTO, view.iso)
+        assertEquals(10_000_000L, view.getExposureTime(TimeUnit.NANOSECONDS), "still the app's")
+        assertEquals(CameraView.FOCUS_DISTANCE_AUTO, view.focusDistance)
+
+        val front = harness.openAndWait("FRONT").capabilities
+        assertEquals(CameraControls(), harness.session.controls.value)
+        assertEquals(CameraView.EXPOSURE_TIME_AUTO, view.getExposureTime(TimeUnit.NANOSECONDS))
+        assertEquals(CameraView.COLOR_TEMPERATURE_AUTO, view.colorTemperature)
+        for (none in listOf(front.iso, front.exposureTime, front.colorTemperature)) {
+            assertEquals(Capability.Unsupported, none)
+        }
+        assertEquals(Capability.Unsupported, front.focusDistance)
+        assertEquals(
+            ControlFailure.Unsupported,
+            assertIs<ControlException>(harness.attempt { setIso(100f) }).failure)
     }
 
     /** camera-view keeps its settings from one camera to the next; the session's cameras don't. */
@@ -243,6 +300,43 @@ class CameraViewControlTest {
     }
 
     /** The back camera, with a flash. */
+    /**
+     * Registers a back camera with a manual sensor, a lens that focuses from infinity to 10
+     * diopters, and the colour calibration that white balance by temperature works from.
+     */
+    private fun addBackWithAManualSensor() {
+        FakeCameras.add(
+            app, FakeCameras.BACK_ID,
+            FakeCameras.characteristics(CameraMetadata.LENS_FACING_BACK, 90).also {
+                val shadow = Shadow.extract<ShadowCameraCharacteristics>(it)
+                shadow.set(
+                    CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES,
+                    intArrayOf(
+                        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE,
+                        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR,
+                        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING))
+                shadow.set(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE, Range(100, 3200))
+                shadow.set(
+                    CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE,
+                    Range(125_000L, 500_000_000L))
+                shadow.set(
+                    CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES,
+                    intArrayOf(CameraMetadata.CONTROL_AF_MODE_OFF, CameraMetadata.CONTROL_AF_MODE_AUTO))
+                shadow.set(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE, 10f)
+                shadow.set(
+                    CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION,
+                    CameraMetadata.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_APPROXIMATE)
+                shadow.set(
+                    CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES,
+                    intArrayOf(CameraMetadata.CONTROL_AWB_MODE_OFF, CameraMetadata.CONTROL_AWB_MODE_AUTO))
+                shadow.set(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1, IDENTITY)
+                shadow.set(CameraCharacteristics.SENSOR_FORWARD_MATRIX1, IDENTITY)
+                shadow.set(
+                    CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1,
+                    CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D65)
+            })
+    }
+
     private fun addBackWithAFlash() {
         FakeCameras.add(
             app, FakeCameras.BACK_ID,
@@ -346,6 +440,10 @@ class CameraViewControlTest {
     private companion object {
         /** The viewfinder's side, in pixels. */
         const val VIEW_PIXELS = 320
+
+        /** A colour transform that changes nothing: a sensor whose colours are CIE XYZ's. */
+        val IDENTITY = ColorSpaceTransform(
+            intArrayOf(1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1))
 
         /** Supported where [supported], and otherwise unsupported. */
         fun supportedIf(supported: Boolean): Capability<Unit> =

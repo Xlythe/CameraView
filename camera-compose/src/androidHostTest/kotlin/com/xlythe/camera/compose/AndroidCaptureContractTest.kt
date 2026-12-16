@@ -38,6 +38,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowCamcorderProfile
 import org.robolectric.shadows.ShadowCamera
 import org.robolectric.shadows.ShadowLooper
@@ -59,6 +60,8 @@ import kotlin.test.assertIs
     sdk = [34],
     shadows = [ShadowSurfaceTextureView::class, ShadowJpegCamera::class, ShadowMovieRecorder::class],
 )
+// Real bitmaps, so camera-view's own photo modes decode and merge the camera's JPEGs here.
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AndroidCaptureContractTest : CaptureContract() {
     @get:Rule
     val folder = TemporaryFolder()
