@@ -44,6 +44,13 @@ public data class CameraCapabilities internal constructor(
     /** Holding to one of the camera's [CameraInfo.lenses], as [CameraSession.setLens] does. */
     public val lensSelection: Capability<Unit> = Capability.NotImplemented,
     /**
+     * Taking pictures in each [PhotoMode], as [CameraSession.setPhotoMode] turns one on. Every
+     * mode is listed. While a mode is on, the camera takes pictures and nothing else, so
+     * [video], [snapshot], [pause], [burst], [flash], [torch], [look] and [overlays] are
+     * [Capability.Unavailable] for [UnavailableReason.Combination].
+     */
+    public val photoModes: Map<PhotoMode, Capability<Unit>> = NO_PHOTO_MODES,
+    /**
      * Grading the preview and the captures with a [Look], as [CameraSession.setLook] asks. Where
      * it's anything but supported, the camera's own colours show and are captured.
      */
@@ -84,6 +91,10 @@ public data class FocusDistances internal constructor(
     /** Whether [distances] are in diopters. */
     public val calibrated: Boolean,
 )
+
+/** Every photo mode, none of them implemented. */
+internal val NO_PHOTO_MODES: Map<PhotoMode, Capability<Unit>> =
+    PhotoMode.entries.associateWith { Capability.NotImplemented }
 
 /**
  * Whether a camera can do something now, and if it can't, why not. Unsupported means the device
@@ -140,6 +151,12 @@ public sealed interface UnavailableReason {
     public data object Combination : UnavailableReason
 
     /**
+     * The camera hasn't said yet, as a phone can take a moment to say which photo modes its
+     * maker's processing runs. The capability changes once it has.
+     */
+    public data object Pending : UnavailableReason
+
+    /**
      * A detector's model, or a runtime that runs it on this machine, isn't in the app. The
      * detector's own documentation names what the app adds on each platform.
      */
@@ -177,6 +194,7 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         exposureLock = exposureLock.unavailableFor(reason),
         torch = torch.unavailableFor(reason),
         lensSelection = lensSelection.unavailableFor(reason),
+        photoModes = photoModes.mapValues { it.value.unavailableFor(reason) },
         look = look.unavailableFor(reason),
         overlays = overlays.unavailableFor(reason),
         iso = iso.unavailableFor(reason),
@@ -184,6 +202,22 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         focusDistance = focusDistance.unavailableFor(reason),
         colorTemperature = colorTemperature.unavailableFor(reason),
     )
+
+/**
+ * These capabilities while a photo mode is on, which takes pictures and nothing else: video,
+ * snapshot, pause, burst, flash, torch, the look and the overlays become unavailable for
+ * [UnavailableReason.Combination].
+ */
+internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
+    video = video.unavailableFor(UnavailableReason.Combination),
+    snapshot = snapshot.unavailableFor(UnavailableReason.Combination),
+    pause = pause.unavailableFor(UnavailableReason.Combination),
+    burst = burst.unavailableFor(UnavailableReason.Combination),
+    flash = flash.unavailableFor(UnavailableReason.Combination),
+    torch = torch.unavailableFor(UnavailableReason.Combination),
+    look = look.unavailableFor(UnavailableReason.Combination),
+    overlays = overlays.unavailableFor(UnavailableReason.Combination),
+)
 
 /**
  * Why [what], a detector, can't read where [availability] isn't [Capability.Supported]: the

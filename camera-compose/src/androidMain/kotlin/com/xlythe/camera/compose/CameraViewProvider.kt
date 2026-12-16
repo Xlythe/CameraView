@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.xlythe.view.camera.CameraError
+import com.xlythe.view.camera.CameraLens as CameraViewLens
 import com.xlythe.view.camera.CameraView
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -76,6 +77,16 @@ internal class CameraViewProvider(
      * before then: its lenses, and the format it streams.
      */
     private val learned = mutableMapOf<CameraView.LensFacing, Learned>()
+
+    /**
+     * The photo modes each camera takes, by the facing and lens camera-view opens it by, once
+     * asked. Asking can wait on the phone maker's extension service, so it's done off the main
+     * thread, once for each camera, and its modes are pending until then. Main thread.
+     */
+    private val photoModes = mutableMapOf<PhotoModeCamera, Set<PhotoMode>>()
+
+    /** The cameras whose photo modes are being asked for. Main thread. */
+    private val askingPhotoModes = mutableSetOf<PhotoModeCamera>()
 
     /** Written on the main thread only. */
     private val mutableCameras = MutableStateFlow(listCameras())
@@ -209,6 +220,7 @@ internal class CameraViewProvider(
         view.setExposureTime(CameraView.EXPOSURE_TIME_AUTO, TimeUnit.NANOSECONDS)
         view.focusDistance = CameraView.FOCUS_DISTANCE_AUTO
         view.colorTemperature = CameraView.COLOR_TEMPERATURE_AUTO
+        view.setPhotoMode(CameraView.PhotoMode.NONE)
     }
 
     /** Opens the view for [open], or answers why it can't. */
@@ -415,11 +427,46 @@ internal class CameraViewProvider(
             exposureLock = supportedIf(view.isExposureLockSupported),
             torch = supportedIf(view.hasFlash()),
             lensSelection = supportedIf(view.lenses.size > 1),
+            photoModes = photoModesOfOpenCamera(),
             // Every backend draws through GL, from API 21 on, unless the device's GL won't start.
             look = supportedIf(view.isFrameEffectSupported),
             // Drawn by the same renderer as the look.
             overlays = supportedIf(view.isFrameEffectSupported),
         )
+    }
+
+    /**
+     * The photo modes of the camera the view has open, as camera-view says once asked, and
+     * pending until then. The first time a camera is open, this asks, and reports again once
+     * camera-view answers.
+     */
+    @MainThread
+    private fun photoModesOfOpenCamera(): Map<PhotoMode, Capability<Unit>> {
+        val camera = PhotoModeCamera(view.lensFacing, view.lens)
+        val known = photoModes[camera]
+        if (known != null) {
+            val matte = platformMatteAvailability()
+            return PhotoMode.entries.associateWith { mode ->
+                when {
+                    mode in known -> Capability.Supported(Unit)
+                    // camera-view blurs a picture's background with ML Kit's segmenter, which the
+                    // app adds, where the camera doesn't blur it itself.
+                    mode == PhotoMode.BACKGROUND_BLUR && matte is Capability.Unavailable -> matte
+                    else -> Capability.Unsupported
+                }
+            }
+        }
+        if (askingPhotoModes.add(camera)) {
+            view.askPhotoModes { modes ->
+                askingPhotoModes -= camera
+                photoModes[camera] = modes
+                val open = current ?: return@askPhotoModes
+                step(open) { report(open) }
+            }
+        }
+        return PhotoMode.entries.associateWith {
+            Capability.Unavailable(UnavailableReason.Pending)
+        }
     }
 
     /** Lists the cameras again, as camera-view sees them now. */
@@ -597,6 +644,14 @@ internal class CameraViewProvider(
 
         override fun close() = close(this)
     }
+
+    /** A camera whose photo modes are asked for: the facing and lens camera-view opens it by. */
+    private data class PhotoModeCamera(
+        /** The way it faces. */
+        val facing: CameraView.LensFacing,
+        /** The lens picked on it, or null for none. */
+        val lens: CameraViewLens?,
+    )
 
     /** What a camera has said of itself once open. */
     private class Learned(

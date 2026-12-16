@@ -4,8 +4,10 @@ import androidx.compose.runtime.Stable
 import androidx.compose.ui.geometry.Offset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -64,6 +66,8 @@ public class CameraSession internal constructor(
     private val timeSource: TimeSource = TimeSource.Monotonic,
     /** Where captures are written, with the platform's shared library. */
     private val io: MediaIo = MediaIo(library = provider.library),
+    /** Where a photo mode's pictures are processed: off the caller's thread, except in tests. */
+    private val processor: CoroutineDispatcher = Dispatchers.Default,
 ) {
     /** Guards [prompts]. */
     private val asking = Mutex()
@@ -241,11 +245,20 @@ public class CameraSession internal constructor(
     ): Media {
         val request = CaptureRequest(CaptureKind.PICTURE, options.flash, audio = false)
         val capture = acquire(request)
+        // As it stands now the picture may go ahead, which a mode can't change during a burst.
+        val mode = mutableControls.value.photoMode
+        val processing = request.camera?.pictureProcessing
         try {
             return guarded(request) {
                 writing {
-                    io.writeFile(destination, capture.pictureType) { path ->
-                        capture.takePicture(path, options)
+                    if (mode != null && processing != null) {
+                        io.writeFile(destination, MimeType.JPEG) { path ->
+                            PhotoModePictures(capture, processing, io, processor).take(path, options, mode)
+                        }
+                    } else {
+                        io.writeFile(destination, capture.pictureType) { path ->
+                            capture.takePicture(path, options)
+                        }
                     }
                 }
             }
@@ -593,6 +606,58 @@ public class CameraSession internal constructor(
     }
 
     /**
+     * Takes pictures in [mode] from now on, or with null takes the camera's ordinary pictures
+     * again, as [CameraCapabilities.photoModes] allows. Changing the mode may reconfigure the
+     * camera, so its preview can pause for a moment.
+     *
+     * While a mode is on, the camera shows its preview and takes pictures, and nothing else:
+     * [CameraCapabilities.video], [CameraCapabilities.snapshot], [CameraCapabilities.pause],
+     * [CameraCapabilities.burst], [CameraCapabilities.flash], [CameraCapabilities.torch],
+     * [CameraCapabilities.look] and [CameraCapabilities.overlays] are [Capability.Unavailable] for
+     * [UnavailableReason.Combination], so a picture asking for [FlashMode.AUTO] is taken without
+     * the flash; a lit torch is put out as the mode comes on; neither the preview nor the pictures
+     * show the look or the overlays, which stay set and show again once the mode is off; and
+     * [analyzeFrames] is handed no frames until the mode is off again. A picture can take a
+     * second or more in a mode that combines frames.
+     *
+     * Every camera opens with no mode on.
+     *
+     * @throws ControlException where the camera can't take pictures in [mode], as
+     *  [CameraCapabilities.photoModes] says; where a recording or a burst is under way or waiting,
+     *  as [ControlFailure.Unavailable] for [UnavailableReason.Combination]; or where the camera
+     *  closes or is interrupted first. Turning the mode off is refused only for those last two.
+     */
+    public suspend fun setPhotoMode(mode: PhotoMode?) {
+        val needs = { capabilities: CameraCapabilities ->
+            if (mode == null) {
+                null
+            } else {
+                (capabilities.photoModes[mode] ?: Capability.NotImplemented).controlFailure()
+                    ?: if (busyForPhotoMode()) {
+                        ControlFailure.Unavailable(UnavailableReason.Combination)
+                    } else {
+                        null
+                    }
+            }
+        }
+        setting(needs, sessionsOwn = true) { platform, _, _ ->
+            val putOut = mode != null && controls.value.torchEnabled
+            if (putOut) platform.setTorchEnabled(false)
+            platform.setPhotoMode(mode)
+            Applied(Unit) {
+                it.copy(photoMode = mode, torchEnabled = it.torchEnabled && !putOut)
+            }
+        }
+    }
+
+    /**
+     * Whether a capture under way or waiting rules out turning a photo mode on: anything but a
+     * picture. The loop's alone.
+     */
+    private fun busyForPhotoMode(): Boolean =
+        (listOfNotNull(still, recording) + waiting).any { it.kind != CaptureKind.PICTURE }
+
+    /**
      * Grades the camera's frames with [look], or shows the camera's own colours again for null,
      * from the next frame on: in the preview, and in every picture and recording, which look as
      * the preview does. The look stays set as the session opens other cameras, and [look] says
@@ -601,7 +666,8 @@ public class CameraSession internal constructor(
      * it does.
      *
      * Analysis still reads the camera's own frames, so a look never changes what a detector sees.
-     * A look set during a recording grades the rest of it.
+     * A look set during a recording grades the rest of it. While a photo mode is on, nothing is
+     * graded until it's off, as [setPhotoMode] says.
      */
     public fun setLook(look: Look?) {
         mutableLook.value = look
@@ -617,7 +683,8 @@ public class CameraSession internal constructor(
      * captures show them.
      *
      * Analysis reads the camera's own frames, without them. Overlays set during a recording are
-     * drawn into the rest of it.
+     * drawn into the rest of it. While a photo mode is on, none are drawn until it's off, as
+     * [setPhotoMode] says.
      */
     public fun setOverlays(overlays: List<CameraOverlay>) {
         mutableOverlays.value = overlays.toList()
@@ -631,8 +698,9 @@ public class CameraSession internal constructor(
      */
     private suspend fun <T> setting(
         needs: (CameraCapabilities) -> ControlFailure?,
+        sessionsOwn: Boolean = false,
         block: suspend (CameraControl, CameraCapabilities, CameraInfo) -> Applied<T>,
-    ): T = settings.withLock { control(needs, cancellable = false, block) }
+    ): T = settings.withLock { control(needs, cancellable = false, sessionsOwn, block) }
 
     /**
      * Sets a control on the open camera, once the loop finds [needs] met: [block] runs with the
@@ -646,9 +714,10 @@ public class CameraSession internal constructor(
     private suspend fun <T> control(
         needs: (CameraCapabilities) -> ControlFailure?,
         cancellable: Boolean,
+        sessionsOwn: Boolean = false,
         block: suspend (CameraControl, CameraCapabilities, CameraInfo) -> Applied<T>,
     ): T {
-        val request = ControlRequest(needs)
+        val request = ControlRequest(needs, sessionsOwn)
         deliver(Event.Control(request))
         var reported = false
         try {
@@ -795,8 +864,7 @@ public class CameraSession internal constructor(
     private fun handle(event: Event) {
         when (event) {
             is Event.Open -> start(event.attempt)
-            Event.LookChanged -> provider.setLook(mutableLook.value)
-            Event.OverlaysChanged -> provider.setOverlays(mutableOverlays.value)
+            Event.LookChanged, Event.OverlaysChanged -> drawEffects()
             is Event.GiveUp -> if (event.attempt === current) {
                 end()
                 mutableState.value = CameraSessionState.Closed
@@ -872,7 +940,9 @@ public class CameraSession internal constructor(
                 if (update == null) {
                     request.written.complete(Unit)
                 } else if (request.camera === current?.opened) {
+                    val before = mutableControls.value.photoMode
                     mutableControls.value = update(mutableControls.value)
+                    if (mutableControls.value.photoMode != before) photoModeChanged()
                     request.written.complete(Unit)
                 } else {
                     // A camera closed meanwhile took what it was set to with it.
@@ -906,6 +976,7 @@ public class CameraSession internal constructor(
         }
         val opened = attempt?.opened
         val control = opened?.cameraControl
+            ?: if (request.sessionsOwn && opened?.pictureProcessing != null) NoControls else null
         if (camera == null || control == null) {
             request.refuse(ControlFailure.NotImplemented)
             return
@@ -945,6 +1016,44 @@ public class CameraSession internal constructor(
     /** [value] held to this capability's range where it's supported, and as it is otherwise. */
     private fun Capability<SupportedRange>.fitted(value: Float?): Float? =
         (this as? Capability.Supported)?.value?.let { range -> value?.let(range::fit) } ?: value
+
+    /** The look the platform was last asked to draw. The loop's alone. */
+    private var drawnLook: Look? = null
+
+    /** The overlays the platform was last asked to draw. The loop's alone. */
+    private var drawnOverlays: List<CameraOverlay> = emptyList()
+
+    /**
+     * Asks the platform to draw the look and the overlays set, or neither while a photo mode is
+     * on: Android's photo modes draw nothing into their preview or their pictures, so no
+     * platform does. Only what changed is asked for, as a new look can rebuild the camera's
+     * session.
+     */
+    private fun drawEffects() {
+        val inMode = mutableControls.value.photoMode != null
+        val look = if (inMode) null else mutableLook.value
+        val overlays = if (inMode) emptyList() else mutableOverlays.value
+        if (look != drawnLook) {
+            drawnLook = look
+            provider.setLook(look)
+        }
+        if (overlays != drawnOverlays) {
+            drawnOverlays = overlays
+            provider.setOverlays(overlays)
+        }
+    }
+
+    /**
+     * Publishes what the camera can do in the photo mode it's in now, has the look and the
+     * overlays drawn only while it's in none, and hands frames out for analysis only then too.
+     */
+    private fun photoModeChanged() {
+        drawEffects()
+        val attempt = current ?: return
+        val opened = attempt.opened ?: return
+        publish(attempt)
+        mutableFrameSource.value = if (mutableControls.value.photoMode == null) opened.frames else null
+    }
 
     /**
      * Takes [request] in turn, or refuses it at once where something under way rules it out:
@@ -1074,6 +1183,7 @@ public class CameraSession internal constructor(
         attempt.capabilities = event.capabilities
         // Every camera opens at its defaults.
         mutableControls.value = CameraControls()
+        drawEffects()
         // As the platform lists it now, which may say more than it could before it opened.
         attempt.camera = provider.cameras.value.firstOrNull { it.id == attempt.cameraId }
             ?: attempt.camera
@@ -1101,6 +1211,7 @@ public class CameraSession internal constructor(
         val capabilities = attempt.capabilities ?: return
         val microphone = provider.permissionStatus(Permission.MICROPHONE).value
         var now = capabilities
+        if (mutableControls.value.photoMode != null) now = now.inPhotoMode()
         if (microphone != PermissionStatus.GRANTED) {
             now = now.copy(
                 audio = now.audio.unavailableFor(
@@ -1141,6 +1252,7 @@ public class CameraSession internal constructor(
         val attempt = current ?: return
         current = null
         mutableControls.value = CameraControls()
+        drawEffects()
         // Before the camera goes, as a preview shown from the start of an open is shown before
         // the camera has opened.
         mutablePreview.value = null
@@ -1284,6 +1396,11 @@ public class CameraSession internal constructor(
     private class ControlRequest(
         /** Why the camera can't take it, as its capabilities stand, or null where it can. */
         val needs: (CameraCapabilities) -> ControlFailure?,
+        /**
+         * Whether the session can see to it itself where the platform has no controls, as it
+         * processes a photo mode's pictures itself there.
+         */
+        val sessionsOwn: Boolean = false,
     ) {
         /** The camera's controls once it may go ahead, or why it may not. */
         val answer = CompletableDeferred<Granted>()

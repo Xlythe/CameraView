@@ -100,6 +100,7 @@ class CaptureContractDeviceTest : CaptureContract() {
                 override val capabilities = open.capabilities
                 override fun file(name: String): String = File(folder, name).path
                 override suspend fun stream(millis: Long) = delay(millis)
+                override val makerPhotoModes = true
             }
             val started = SystemClock.elapsedRealtime()
             runBlocking { scene.test() }

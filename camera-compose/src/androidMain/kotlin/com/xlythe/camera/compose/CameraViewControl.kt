@@ -98,6 +98,17 @@ internal class CameraViewControl(
         view.colorTemperature.takeIf { it != CameraView.COLOR_TEMPERATURE_AUTO }?.toFloat()
     }
 
+    override suspend fun setPhotoMode(mode: PhotoMode?) = onCamera {
+        val wanted = mode?.toCameraView() ?: CameraView.PhotoMode.NONE
+        // camera-view refuses a mode while frames are analyzed, which the session stops handing
+        // out while one is on anyway.
+        if (mode != null) view.stopFrameAnalysis()
+        view.setPhotoMode(wanted)
+        if (view.photoMode != wanted) {
+            throw ControlException(ControlFailure.Unavailable(UnavailableReason.Combination))
+        }
+    }
+
     /** Runs [action] on the view, on the main thread, while this open still has it. */
     private suspend fun <T> onCamera(action: () -> T): T =
         withContext(Dispatchers.Main.immediate) {
@@ -114,4 +125,13 @@ internal class CameraViewControl(
         /** Nanoseconds in a second, camera-view's unit of exposure time against the shared one. */
         const val NANOS_PER_SECOND = 1_000_000_000f
     }
+}
+
+/** camera-view's number for this mode. */
+internal fun PhotoMode.toCameraView(): Int = when (this) {
+    PhotoMode.NIGHT -> CameraView.PhotoMode.NIGHT
+    PhotoMode.HDR -> CameraView.PhotoMode.HDR
+    PhotoMode.AUTO -> CameraView.PhotoMode.AUTO
+    PhotoMode.FACE_RETOUCH -> CameraView.PhotoMode.FACE_RETOUCH
+    PhotoMode.BACKGROUND_BLUR -> CameraView.PhotoMode.BACKGROUND_BLUR
 }

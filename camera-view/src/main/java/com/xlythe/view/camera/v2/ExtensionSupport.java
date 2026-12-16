@@ -127,10 +127,13 @@ final class ExtensionSupport {
         }
     }
 
-    /** The modes a camera runs, asked for once. */
+    /**
+     * The modes a camera runs, asked for once: the first time, a call into the extension service,
+     * which can take a while.
+     */
     @AnyThread
     @NonNull
-    private synchronized Set<Integer> photoModes(@NonNull String cameraId) {
+    synchronized Set<Integer> photoModes(@NonNull String cameraId) {
         Set<Integer> offered = mPhotoModes.get(cameraId);
         if (offered == null) {
             offered = Build.VERSION.SDK_INT >= 31

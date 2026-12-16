@@ -148,7 +148,9 @@ internal class FakeOpen(
         preview: CameraPreview? = null,
         capture: CameraCapture? = null,
         control: CameraControl? = null,
-    ): FakeOpenedCamera = FakeOpenedCamera(preview, capture, control)
+        frames: FrameSource? = null,
+        processing: PictureProcessing? = null,
+    ): FakeOpenedCamera = FakeOpenedCamera(preview, capture, control, frames, processing)
         .also { callback.onOpened(it, format, capabilities) }
 
     /** Fails the open, or the open camera. */
@@ -163,6 +165,10 @@ internal class FakeOpenedCamera(
     override val capture: CameraCapture? = null,
     /** Its controls, or null for none. */
     override val cameraControl: CameraControl? = null,
+    /** Its frames for analysis, or null for none. */
+    override val frames: FrameSource? = null,
+    /** How the session processes its photo modes' pictures, or null where the camera does. */
+    override val pictureProcessing: PictureProcessing? = null,
 ) : OpenedCamera {
     /** How many times it was closed; exactly once is right. */
     var closes = 0

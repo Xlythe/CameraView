@@ -56,7 +56,7 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 // At API 34, as the module's other host tests are.
-@Config(sdk = [34], shadows = [ShadowSurfaceTextureView::class])
+@Config(sdk = [34], shadows = [ShadowSurfaceTextureView::class, ShadowCameraExtensions::class])
 class CameraViewControlTest {
     private val app = RuntimeEnvironment.getApplication()
 

@@ -78,6 +78,7 @@ internal class FakeCameraControl : CameraControl {
         set("white balance $kelvin")
         return kelvin
     }
+    override suspend fun setPhotoMode(mode: PhotoMode?) = set("photo mode $mode")
 
     /** Lets every held setter return. */
     fun release() {
