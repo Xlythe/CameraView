@@ -149,6 +149,12 @@ final class HlgRecorder {
          * player shows it flat, as log footage is, and a grading tool decodes it.
          */
         boolean log;
+        /**
+         * Whether the file has sound. Without it the microphone is never opened, the file has
+         * the picture alone, and the muxer starts on the video track, as MediaRecorder does with
+         * no audio source.
+         */
+        boolean sound = true;
 
         Settings(@NonNull Size size, int frameRate, int videoBitRate, int level,
                 int audioSampleRate, int audioChannels, int audioBitRate, int orientationHint,
@@ -350,6 +356,10 @@ final class HlgRecorder {
             // dropped rather than queued to be encoded once it does.
             video.start();
 
+            if (!mSettings.sound) {
+                prepareMuxer();
+                return;
+            }
             MediaCodec audio = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
             mAudioEncoder = audio;
             audio.configure(audioFormat(mSettings), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
@@ -372,21 +382,26 @@ final class HlgRecorder {
             }
             MicrophoneDirections.choose(record, mDirection);
 
-            MediaMuxer muxer = new MediaMuxer(mFile.getAbsolutePath(),
-                    MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
-            muxer.setOrientationHint(mSettings.orientationHint);
-            Location location = mSettings.location;
-            if (location != null) {
-                muxer.setLocation((float) location.getLatitude(),
-                        (float) location.getLongitude());
-            }
-            synchronized (mMuxerLock) {
-                mMuxer = muxer;
-            }
+            prepareMuxer();
         } catch (IOException | RuntimeException error) {
             release();
             throw error instanceof IOException ? (IOException) error
                     : new IOException("Unable to prepare an HLG recording", error);
+        }
+    }
+
+    /** Makes the muxer, tagged with the orientation and the location. */
+    @MainThread
+    private void prepareMuxer() throws IOException {
+        MediaMuxer muxer = new MediaMuxer(mFile.getAbsolutePath(),
+                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        muxer.setOrientationHint(mSettings.orientationHint);
+        Location location = mSettings.location;
+        if (location != null) {
+            muxer.setLocation((float) location.getLatitude(), (float) location.getLongitude());
+        }
+        synchronized (mMuxerLock) {
+            mMuxer = muxer;
         }
     }
 
@@ -407,7 +422,7 @@ final class HlgRecorder {
         MediaCodec video = mVideoEncoder;
         MediaCodec audio = mAudioEncoder;
         AudioRecord record = mAudioRecord;
-        if (video == null || audio == null || record == null) {
+        if (video == null || (mSettings.sound && (audio == null || record == null))) {
             throw new IllegalStateException("Not prepared");
         }
         long startUs = TimeUnit.NANOSECONDS.toMicros(System.nanoTime());
@@ -415,13 +430,17 @@ final class HlgRecorder {
         resume.putInt(MediaCodec.PARAMETER_KEY_SUSPEND, 0);
         resume.putLong(MediaCodec.PARAMETER_KEY_SUSPEND_TIME, startUs);
         video.setParameters(resume);
-        audio.start();
-        record.startRecording();
+        if (audio != null && record != null) {
+            audio.start();
+            record.startRecording();
+        }
         mRunning = true;
         mVideoThread = new Thread(() -> drainVideo(video), "HlgRecorderVideo");
-        mAudioThread = new Thread(() -> encodeAudio(record, audio), "HlgRecorderAudio");
         mVideoThread.start();
-        mAudioThread.start();
+        if (audio != null && record != null) {
+            mAudioThread = new Thread(() -> encodeAudio(record, audio), "HlgRecorderAudio");
+            mAudioThread.start();
+        }
     }
 
     /**
@@ -759,7 +778,7 @@ final class HlgRecorder {
             } else {
                 mAudioTrack = muxer.addTrack(format);
             }
-            if (mVideoTrack >= 0 && mAudioTrack >= 0 && !mMuxing) {
+            if (mVideoTrack >= 0 && (mAudioTrack >= 0 || !mSettings.sound) && !mMuxing) {
                 muxer.start();
                 mMuxing = true;
                 // Each frame writes the held audio as late as it.
