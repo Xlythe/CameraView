@@ -35,7 +35,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Ultra HDR pictures and motion photos the back camera takes, edited on the device: Android's
+ * Ultra HDR pictures and motion photos the back camera takes, through the backend the run names
+ * with `-e backend CAMERA2`, `CAMERA_X` or `LEGACY`, edited on the device: Android's
  * export keeps the gain map, moved as the picture is, and the clip, turned with the picture or
  * left out of a crop; and the container code the desktop and iOS exports share reads them and
  * writes files that Android's own decoders and camera-view's reader read.
@@ -57,17 +58,27 @@ class CapturedExtrasDeviceTest {
     /** Where this run's captures are written, and deleted from. */
     private val folder = File(context.cacheDir, "captured-extras-test")
 
+    /** The backend this run drives, as `-e backend CAMERA2`, `CAMERA_X` or `LEGACY` names it. */
+    private val backend: CameraView.Backend = CameraView.Backend.valueOf(
+        InstrumentationRegistry.getArguments().getString("backend") ?: "CAMERA2")
+
     @Before
     fun setUp() {
         folder.deleteRecursively()
         folder.mkdirs()
-        instrumentation.runOnMainSync { Scene.reset() }
+        instrumentation.runOnMainSync {
+            CameraView.setDefaultBackend(backend)
+            Scene.reset()
+        }
     }
 
     @After
     fun tearDown() {
         folder.deleteRecursively()
-        instrumentation.runOnMainSync { Scene.reset() }
+        instrumentation.runOnMainSync {
+            Scene.reset()
+            CameraView.setDefaultBackend(CameraView.Backend.AUTO)
+        }
     }
 
     /**
@@ -333,6 +344,7 @@ class CapturedExtrasDeviceTest {
                 view.setShutterSoundEnabled(false)
                 view.flash = CameraView.Flash.OFF
             }
+            assertEquals(backend, onMain { view.backend })
             Thread.sleep(SETTLE_MILLIS)
             try {
                 block(session, view)
@@ -382,7 +394,7 @@ class CapturedExtrasDeviceTest {
     /** Logs one result as a line of fields. */
     private fun report(what: String, vararg fields: Pair<String, Any?>) {
         val line = fields.joinToString(" ") { (key, value) -> "$key=$value" }
-        Log.i(TAG, "$what sdk=${Build.VERSION.SDK_INT} model=${Build.MODEL} $line")
+        Log.i(TAG, "$what backend=$backend sdk=${Build.VERSION.SDK_INT} model=${Build.MODEL} $line")
     }
 
     /** Where [part] last starts in this, which holds it. */
