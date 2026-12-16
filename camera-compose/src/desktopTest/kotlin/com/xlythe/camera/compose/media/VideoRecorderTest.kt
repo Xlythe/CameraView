@@ -488,7 +488,7 @@ class VideoRecorderTest {
         val markers = Markers()
         val hub = FrameHub(runtime)
         val target = File(tempDir(), "failed-once.mp4")
-        val first = EncoderCatalog(runtime).videoChoices(VideoCodec.H264).first().element
+        val first = firstH264Encoder(runtime)
         // The encoder fails on its sixth frame, as VideoToolbox did (#725); its second go works.
         val faults = EncoderFaults { encoder, attempt -> if (encoder == first && attempt == 0) 6 else null }
         SyntheticCamera(runtime, hub, pattern = "black", observer = markers::onFrame).use { camera ->
@@ -597,7 +597,7 @@ class VideoRecorderTest {
     @Test
     fun anEncoderThatFailsTwiceAfterWritingVideoStopsAndKeepsWhatWasRecorded() = runBlocking {
         // Every H.264 encoder the machine has may go on, but only the one already in the file does.
-        val only = EncoderCatalog(runtime).videoChoices(VideoCodec.H264).first().element
+        val only = firstH264Encoder(runtime)
         val hub = FrameHub(runtime)
         val target = File(tempDir(), "gave-out.mp4")
         // Its first go fails a second in; its second, half a second after it starts.
@@ -622,7 +622,7 @@ class VideoRecorderTest {
 
     @Test
     fun anEncoderThatNeverWorksFailsTheRecordingAndLeavesNothing() = runBlocking {
-        val only = EncoderCatalog(runtime).videoChoices(VideoCodec.H264).first().element
+        val only = firstH264Encoder(runtime)
         val hub = FrameHub(runtime)
         val folder = tempDir()
         SyntheticCamera(runtime, hub, width = 320, height = 240).use {
@@ -784,6 +784,17 @@ class VideoRecorderTest {
     }
 
     private fun tone() = AudioInput("audiotestsrc is-live=true wave=sine samplesperbuffer=480")
+
+    /**
+     * The first H.264 encoder this machine has. Where it has none, fails as a recording here does,
+     * with the [CaptureUnsupportedException] that names what to install.
+     */
+    private fun firstH264Encoder(runtime: MediaRuntime): String {
+        val catalog = EncoderCatalog(runtime)
+        val support = catalog.video(VideoCodec.H264)
+        if (support !is EncoderSupport.Supported) throw CaptureUnsupportedException(support)
+        return catalog.videoChoices(VideoCodec.H264).first().element
+    }
 
     private fun tempDir(): File = Files.createTempDirectory("video-recorder-test").toFile().also { made += it }
 
