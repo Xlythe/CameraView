@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose
 
+import androidx.compose.ui.graphics.ColorMatrix
 import com.xlythe.camera.compose.FakeCameraProvider.Companion.BACK
 import com.xlythe.camera.compose.FakeCameraProvider.Companion.PHONE_CAPABILITIES
 import com.xlythe.camera.compose.photo.ArgbPicture
@@ -219,6 +220,41 @@ class PhotoModeTest {
 
         session.setPhotoMode(null)
         assertEquals(frames, session.frameSource.value)
+    }
+
+    @Test
+    fun theLookAndTheOverlaysAreDrawnOnlyWhileNoModeIsOn() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        openWith(session, provider, capabilities = WITH_MODES.copy(
+            look = Capability.Supported(Unit), overlays = Capability.Supported(Unit)))
+        val look = Look(ColorMatrix().apply { setToSaturation(0f) })
+        val overlays = listOf(CameraOverlay(ImageStub(4, 2)))
+        session.setLook(look)
+        session.setOverlays(overlays)
+        runCurrent()
+
+        session.setPhotoMode(PhotoMode.HDR)
+
+        val combination = Capability.Unavailable(UnavailableReason.Combination)
+        assertEquals(combination, session.capabilities().look)
+        assertEquals(combination, session.capabilities().overlays)
+        assertEquals(listOf(look, null), provider.looks)
+        assertEquals(listOf(overlays, emptyList()), provider.overlays)
+        // Still set, for when the mode is off.
+        assertEquals(look, session.look.value)
+        assertEquals(overlays, session.overlays.value)
+
+        session.setPhotoMode(null)
+
+        assertEquals(Capability.Supported(Unit), session.capabilities().look)
+        assertEquals(listOf(look, null, look), provider.looks)
+        assertEquals(listOf(overlays, emptyList(), overlays), provider.overlays)
+
+        // A camera opens with no mode on, so it draws them again.
+        session.setPhotoMode(PhotoMode.NIGHT)
+        openWith(session, provider)
+        assertEquals(listOf(look, null, look, null, look), provider.looks)
     }
 
     @Test

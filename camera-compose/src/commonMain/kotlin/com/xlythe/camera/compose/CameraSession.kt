@@ -151,6 +151,25 @@ public class CameraSession internal constructor(
      */
     public val controls: StateFlow<CameraControls> = mutableControls.asStateFlow()
 
+    /** Written by [setLook] only. */
+    private val mutableLook = MutableStateFlow<Look?>(null)
+
+    /**
+     * The look the session draws into the preview, the pictures and the recordings, as
+     * [setLook] last set it, or null for the camera's own colours. It stays as the session opens
+     * other cameras.
+     */
+    public val look: StateFlow<Look?> = mutableLook.asStateFlow()
+
+    /** Written by [setOverlays] only. */
+    private val mutableOverlays = MutableStateFlow<List<CameraOverlay>>(emptyList())
+
+    /**
+     * The overlays the session draws over the preview, the pictures and the recordings, as
+     * [setOverlays] last set them, bottom first. They stay as the session opens other cameras.
+     */
+    public val overlays: StateFlow<List<CameraOverlay>> = mutableOverlays.asStateFlow()
+
     /**
      * Takes the setters one at a time, in the order they're called, so the camera ends on the
      * last value asked for and [controls] says the same. [focusAt] isn't one: a new point
@@ -505,10 +524,12 @@ public class CameraSession internal constructor(
      *
      * While a mode is on, the camera shows its preview and takes pictures, and nothing else:
      * [CameraCapabilities.video], [CameraCapabilities.snapshot], [CameraCapabilities.pause],
-     * [CameraCapabilities.burst], [CameraCapabilities.flash] and [CameraCapabilities.torch] are
-     * [Capability.Unavailable] for [UnavailableReason.Combination], so a picture asking for
-     * [FlashMode.AUTO] is taken without the flash; a lit torch is put out as the mode comes on;
-     * and [analyzeFrames] is handed no frames until the mode is off again. A picture can take a
+     * [CameraCapabilities.burst], [CameraCapabilities.flash], [CameraCapabilities.torch],
+     * [CameraCapabilities.look] and [CameraCapabilities.overlays] are [Capability.Unavailable] for
+     * [UnavailableReason.Combination], so a picture asking for [FlashMode.AUTO] is taken without
+     * the flash; a lit torch is put out as the mode comes on; neither the preview nor the pictures
+     * show the look or the overlays, which stay set and show again once the mode is off; and
+     * [analyzeFrames] is handed no frames until the mode is off again. A picture can take a
      * second or more in a mode that combines frames.
      *
      * Every camera opens with no mode on.
@@ -547,6 +568,40 @@ public class CameraSession internal constructor(
      */
     private fun busyForPhotoMode(): Boolean =
         (listOfNotNull(still, recording) + waiting).any { it.kind != CaptureKind.PICTURE }
+
+    /**
+     * Grades the camera's frames with [look], or shows the camera's own colours again for null,
+     * from the next frame on: in the preview, and in every picture and recording, which look as
+     * the preview does. The look stays set as the session opens other cameras, and [look] says
+     * which it is. Where the open camera can't draw a look, as [CameraCapabilities.look] says, its
+     * frames and captures keep the camera's own colours, and a camera opened after that can draw
+     * it does.
+     *
+     * Analysis still reads the camera's own frames, so a look never changes what a detector sees.
+     * A look set during a recording grades the rest of it. While a photo mode is on, nothing is
+     * graded until it's off, as [setPhotoMode] says.
+     */
+    public fun setLook(look: Look?) {
+        mutableLook.value = look
+        events.trySend(Event.LookChanged)
+    }
+
+    /**
+     * Draws [overlays] over what the camera sees, the first at the bottom, from the next frame on:
+     * in the preview, and at the same place in every picture and recording, so a capture shows
+     * them as the viewfinder did; none takes them off. They're drawn over the look, and stay set
+     * as the session opens other cameras, and [overlays] says which they are. Where the open
+     * camera can't draw them, as [CameraCapabilities.overlays] says, neither its preview nor its
+     * captures show them.
+     *
+     * Analysis reads the camera's own frames, without them. Overlays set during a recording are
+     * drawn into the rest of it. While a photo mode is on, none are drawn until it's off, as
+     * [setPhotoMode] says.
+     */
+    public fun setOverlays(overlays: List<CameraOverlay>) {
+        mutableOverlays.value = overlays.toList()
+        events.trySend(Event.OverlaysChanged)
+    }
 
     /**
      * Runs a setter, after the ones called before it, as [control] runs a control. Once it has
@@ -721,6 +776,7 @@ public class CameraSession internal constructor(
     private fun handle(event: Event) {
         when (event) {
             is Event.Open -> start(event.attempt)
+            Event.LookChanged, Event.OverlaysChanged -> drawEffects()
             is Event.GiveUp -> if (event.attempt === current) {
                 end()
                 mutableState.value = CameraSessionState.Closed
@@ -863,11 +919,38 @@ public class CameraSession internal constructor(
         )
     }
 
+    /** The look the platform was last asked to draw. The loop's alone. */
+    private var drawnLook: Look? = null
+
+    /** The overlays the platform was last asked to draw. The loop's alone. */
+    private var drawnOverlays: List<CameraOverlay> = emptyList()
+
     /**
-     * Publishes what the camera can do in the photo mode it's in now, and hands frames out for
-     * analysis only while it's in none.
+     * Asks the platform to draw the look and the overlays set, or neither while a photo mode is
+     * on: Android's photo modes draw nothing into their preview or their pictures, so no
+     * platform does. Only what changed is asked for, as a new look can rebuild the camera's
+     * session.
+     */
+    private fun drawEffects() {
+        val inMode = mutableControls.value.photoMode != null
+        val look = if (inMode) null else mutableLook.value
+        val overlays = if (inMode) emptyList() else mutableOverlays.value
+        if (look != drawnLook) {
+            drawnLook = look
+            provider.setLook(look)
+        }
+        if (overlays != drawnOverlays) {
+            drawnOverlays = overlays
+            provider.setOverlays(overlays)
+        }
+    }
+
+    /**
+     * Publishes what the camera can do in the photo mode it's in now, has the look and the
+     * overlays drawn only while it's in none, and hands frames out for analysis only then too.
      */
     private fun photoModeChanged() {
+        drawEffects()
         val attempt = current ?: return
         val opened = attempt.opened ?: return
         publish(attempt)
@@ -1002,6 +1085,7 @@ public class CameraSession internal constructor(
         attempt.capabilities = event.capabilities
         // Every camera opens at its defaults.
         mutableControls.value = CameraControls()
+        drawEffects()
         // As the platform lists it now, which may say more than it could before it opened.
         attempt.camera = provider.cameras.value.firstOrNull { it.id == attempt.cameraId }
             ?: attempt.camera
@@ -1070,6 +1154,7 @@ public class CameraSession internal constructor(
         val attempt = current ?: return
         current = null
         mutableControls.value = CameraControls()
+        drawEffects()
         // Before the camera goes, as a preview shown from the start of an open is shown before
         // the camera has opened.
         mutablePreview.value = null
@@ -1173,6 +1258,12 @@ public class CameraSession internal constructor(
 
         /** The system's list of cameras changed. */
         data object CamerasChanged : Event
+
+        /** The app set a new look, which [look] holds. */
+        data object LookChanged : Event
+
+        /** The app set new overlays, which [overlays] holds. */
+        data object OverlaysChanged : Event
 
         /** Where [permission] stands changed. */
         class PermissionChanged(val permission: Permission) : Event

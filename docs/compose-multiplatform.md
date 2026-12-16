@@ -21,6 +21,8 @@ and what each platform is to support.
 - [Faces, hands and people](#faces-hands-and-people)
 - [Pictures and recordings](#pictures-and-recordings)
 - [Showing what was captured](#showing-what-was-captured)
+- [Looks](#looks)
+- [Overlays](#overlays)
 - [Capability matrix](#capability-matrix)
 
 
@@ -846,6 +848,76 @@ sideways, and a picture with an Exif orientation. `PlaybackContract` plays them 
 each platform: on the JVM through GStreamer, on the iOS simulator, and on Android devices.
 
 
+Looks
+-----
+`CameraSession.setLook(look)` grades the camera's frames with a `Look`, in `commonMain` (#624):
+
+- **What a look is.** A colour matrix (Compose's 4x5 `ColorMatrix`, offsets from 0 to 255, its
+  alpha row and column ignored), then a `ColorLut`, each optional, mixed with the camera's own
+  colours by an `intensity` from 0 to 1. `ColorLut.parseCube(text)` reads a `.cube` file: every
+  keyword of the Adobe Cube LUT Specification 1.0 and Resolve's input ranges, 1D, 3D or both, as
+  camera-view's `ColorLut.fromCube` does.
+- **One meaning.** The grade is camera-view's: each colour through the matrix, held to 0 to 1, then
+  through the table, held again, mixed by the intensity, and baked into one 33x33x33 table read
+  trilinearly. Every platform draws that table, so a look is the same colour everywhere.
+- **Where it shows.** The preview, every picture and every recording, from the next frame on, so a
+  capture looks as the preview did. Analysis reads the camera's own frames.
+- **How long it lasts.** It stays as the session opens other cameras; `CameraSession.look` says
+  which it is, and null takes it off.
+- **Capability.** `CameraCapabilities.look`. Where it isn't `Supported`, the camera's own colours
+  show and are captured.
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Drawn by | camera-view's `LookFilter`, through `setFrameRenderer`, on all three backends | Core Image's `CIColorCube`, on the GPU | The CPU, across every core, once a frame |
+| Preview | The drawn frames | The graded frames, over AVFoundation's preview layer | The graded frames |
+| Pictures | Drawn as the preview shows them, written as JPEG | The camera's picture graded, in its own format, with its metadata | From the graded frame |
+| Recordings | From the drawn frames | Each frame graded before the writer takes it | From the graded frames |
+| `Unsupported` | Where the device's GL won't start | Where Core Image has no GPU: never on an iPhone or iPad | Never |
+
+On the desktop the stream grades each frame it pulls once, into a GStreamer buffer of its own,
+which the preview copies and the captures take, so a capture is the preview's frame to the byte;
+the camera's own frame goes to analysis. On iOS, Core Image grades the session's video frames on
+the GPU, with its colour management off so it reads the colours as they're stored, as
+camera-view's shader does. While a look is set the preview shows them through an
+`AVSampleBufferDisplayLayer` laid over AVFoundation's preview layer, which still maps points; a
+picture is graded once the camera has made it, and a recording's frames before its writer takes
+them. A simulator run without the Simulator app has no GPU, so Core Image draws nothing there;
+`-Pcameraview.ios.simulator=<udid>` runs the iOS tests in a booted simulator, which has one.
+`LookContract`, in `src/captureContract`, holds each
+platform to the same checks through the real session: a look that makes every colour one colour,
+one that takes colour out, and one that swaps red and blue, each read back from the preview, a
+picture and a recording.
+
+
+Overlays
+--------
+`CameraSession.setOverlays(overlays)` draws pictures over the camera's frames, in `commonMain`
+(#624), for a watermark, a frame or a sticker that every capture keeps:
+
+- **What an overlay is.** A `CameraOverlay`: a Compose `ImageBitmap`, the `bounds` it fills in
+  fractions of the picture the viewfinder shows, from (0, 0) at its top left to (1, 1) at its
+  bottom right as it's seen (upright, and mirrored where the preview is), and an `alpha` from 0
+  to 1. The list is drawn bottom first, over the look, the picture read between its pixels.
+- **Where it shows.** The preview, every picture and every recording, from the next frame on, at
+  the same place on each, since every capture is cut to what the viewfinder shows. Analysis reads
+  the camera's own frames.
+- **How long it lasts.** It stays as the session opens other cameras; `CameraSession.overlays`
+  says which they are, and an empty list takes them off.
+- **Capability.** `CameraCapabilities.overlays`. Where it isn't `Supported`, nothing is drawn.
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Drawn by | GL quads after the look, in the one renderer camera-view takes | Core Image, source over, on the GPU | The CPU, across every core, into the graded frame |
+| Placed on | Each output, which camera-view draws as the preview shows it | The preview's frame once turned and mirrored; a picture as its orientation shows it; a recording's upright frames, within the part it keeps | The frame, within the part the viewfinder shows, mirrored as the preview is |
+| `Unsupported` | Where the device's GL won't start | Where Core Image has no GPU | Never |
+
+On Android a look and overlays share one `FrameRenderer`, as camera-view takes one at a time: the
+look draws the camera's frame and the overlays go over it. `LookContract` places a magenta and
+yellow picture over a grey look and a white one at half strength, and finds each in the preview,
+a picture and a recording, where it was set and the same way round.
+
+
 Capability matrix
 -----------------
 What each platform is to do with each capability of the Compose API. Only the Android column
@@ -910,7 +982,10 @@ nothing to replace an Android-only capability with.
 | Face masks | Extension | Per device | #624 | #624 | #624 | #624 |
 | Photosphere viewing with the gyroscope | Extension | With a gyroscope | #626 | #626 | #626 | #626 |
 | Streaming and remote preview | Extension | `VideoStream` | #628 | #628 | #628 | #628 |
-| `FrameRenderer` and `CameraTextureProvider` | Android only | OpenGL ES | Portable looks (#624) | Portable looks (#624) | Portable looks (#624) | Portable looks (#624) |
+| Looks: a colour matrix and a `.cube` LUT | Extension | GL, from API 21 | Core Image | The CPU | The CPU | The CPU |
+| Overlays drawn into captures | Extension | GL | Core Image | The CPU | The CPU | The CPU |
+| Masks and background replacement drawn into captures | Extension | GL | #624 | #624 | #624 | #624 |
+| `FrameRenderer` and `CameraTextureProvider` | Android only | OpenGL ES | Looks and overlays (#624) | Looks and overlays (#624) | Looks and overlays (#624) | Looks and overlays (#624) |
 | Hardware keys and the volume-key shutter (`KeyEvent`) | Android only | Yes | The app's own key handler calls `takePicture` (#604) | The app's own key handler (#604) | The app's own key handler (#604) | The app's own key handler (#604) |
 | Actions beside suggestions, barcodes and text (`Menu`) | Android only | Yes | The app's own buttons (#604) | The app's own buttons (#604) | The app's own buttons (#604) | The app's own buttons (#604) |
 | `onView` access to the hosted view | Android only | Yes | No | No | No | No |

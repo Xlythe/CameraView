@@ -62,6 +62,11 @@ public class TransformerExporterTest {
     }
 
     @Test
+    public void anExportNotStartedSaysNoProgress() {
+        assertEquals(VideoEditor.PROGRESS_UNKNOWN, exporter.getProgress());
+    }
+
+    @Test
     public void aCompletedExportIsPassedOn() {
         exporter.setCallback(callback);
 

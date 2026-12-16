@@ -1,16 +1,14 @@
 package com.xlythe.camera.compose
 
-/** A video codec a recording's frames are encoded in. */
-internal enum class VideoCodec(
-    /** Its name, to say in a message. */
-    val label: String,
-) {
-    /** H.264, which every iPhone and iPad encodes. */
-    H264("H.264"),
-
-    /** HEVC, which devices with a hardware HEVC encoder encode, from iOS 11. */
-    HEVC("HEVC"),
-}
+/**
+ * [VideoCodec]'s name, to say in a message. Every iPhone and iPad encodes H.264; devices with a
+ * hardware HEVC encoder encode HEVC, from iOS 11.
+ */
+internal val VideoCodec.label: String
+    get() = when (this) {
+        VideoCodec.H264 -> "H.264"
+        VideoCodec.HEVC -> "HEVC"
+    }
 
 /** A recording's sound track, as the microphone gives it and AAC encodes it. */
 internal data class AudioTrackFormat(

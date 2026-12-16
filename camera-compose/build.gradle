@@ -144,6 +144,8 @@ kotlin {
             // What every platform's picture edits do, which Android's device tests hold
             // camera-view's editor to.
             kotlin.srcDir('src/editContract/kotlin')
+            // What every platform's video exports do, likewise.
+            kotlin.srcDir('src/videoContract/kotlin')
             dependencies {
                 implementation 'org.jetbrains.kotlin:kotlin-test'
                 implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0'
@@ -175,6 +177,7 @@ kotlin {
             kotlin.srcDir('src/portraitContract/kotlin')
             kotlin.srcDir('src/playbackContract/kotlin')
             kotlin.srcDir('src/editContract/kotlin')
+            kotlin.srcDir('src/videoContract/kotlin')
             dependencies {
                 // The instrumentation runner, ActivityScenario and the JUnit4 runner on a device.
                 implementation 'androidx.test:runner:1.7.0'
@@ -280,6 +283,12 @@ tasks.withType(AbstractTestTask).configureEach {
     timeout = Duration.ofMinutes(30)
 }
 
+// The Android host tests load a Robolectric SDK for each level a test runs on, as camera-view's do,
+// and take the heap camera-view's take for it.
+tasks.matching { it.name == 'testAndroidHostTest' }.configureEach {
+    maxHeapSize = '2g'
+}
+
 tasks.named('desktopTest') {
     // A GStreamer runtime unpacked outside the places apps look, such as on a test machine, is
     // named with -Pcameraview.gstreamer.root=<folder>.
@@ -314,6 +323,17 @@ tasks.named('desktopTest') {
         if (display.isPresent()) {
             environment 'DISPLAY', display.get()
         }
+    }
+}
+
+// The iOS tests run in a simulator of their own, which has no GPU, so Core Image draws nothing
+// there and the tests of the looks it draws say so and stop. -Pcameraview.ios.simulator=<udid>
+// runs them in that booted simulator instead, whose GPU Core Image draws with.
+tasks.named('iosSimulatorArm64Test') {
+    def simulator = providers.gradleProperty('cameraview.ios.simulator')
+    if (simulator.isPresent()) {
+        device.set(simulator.get())
+        standalone.set(false)
     }
 }
 

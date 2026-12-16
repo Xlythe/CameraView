@@ -35,27 +35,42 @@ internal interface VideoDataOutput {
     fun remove()
 }
 
+/** Where a camera's frames come out for the preview a look draws. */
+internal interface EffectFrames {
+    /**
+     * Starts handing [listener] the camera's frames, in the camera's own pixel format, on a queue
+     * of the output's own, one at a time: a frame that comes while [listener] runs is dropped.
+     * Says whether the session took the output.
+     */
+    fun startEffects(listener: FrameListener): Boolean
+
+    /** Stops handing frames over, and takes the output out of the session unless it's in use. */
+    fun stopEffects()
+}
+
 /**
- * The one video data output a capture session has, shared by frame analysis and a recording, so
- * either can start while the other runs: a session may take only one, and AVAssetWriter records
- * from the same frames the analyzer reads.
+ * The one video data output a capture session has, shared by frame analysis, a recording and the
+ * preview a look draws, so each can start while the others run: a session may take only one,
+ * and AVAssetWriter records from the same frames the analyzer reads and the look grades.
  *
- * The output joins the session when the first of the two starts, in the analyzer's pixel format
- * where it's first and in the camera's own where the recording is, and leaves after the last
- * stops. The format never changes while the output is in the session, since a recording's writer
+ * The output joins the session when the first of them starts, in the analyzer's pixel format
+ * where it's first and in the camera's own where the recording or the look is, and leaves after
+ * the last stops. The format never changes while the output is in the session, since a recording's writer
  * takes one format for the whole file; an analyzer that asked for another converts the frames.
  *
  * Each frame goes to the recording first, on the output's queue, and then to the analyzer on
- * [analysisQueue], where a frame that comes while the analyzer runs is dropped: a slow analyzer
- * never holds up the recording. While a recording has turned and mirrored the frames as its
- * preview shows them, each frame tells the analyzer so.
+ * [analysisQueue] and the look on [effectsQueue], where a frame that comes while either is still at
+ * the last is dropped for it: neither holds up the recording or the other. While a recording has
+ * turned and mirrored the frames as its preview shows them, each frame tells them so.
  */
 internal class SharedVideoOutput(
     /** The session's output. */
     private val output: VideoDataOutput,
     /** Where the analyzer is handed each frame, one at a time. */
     private val analysisQueue: SerialQueue,
-) : FrameOutput {
+    /** Where the look is handed each frame, one at a time. */
+    private val effectsQueue: SerialQueue = dispatchQueue("camera.effects"),
+) : FrameOutput, EffectFrames {
     /**
      * Serializes adding, turning and removing the output. Never held while a frame is handed
      * over, so a session waiting on its frames' queue as it changes can't wait on this.
@@ -74,11 +89,17 @@ internal class SharedVideoOutput(
     /** Takes the frames for a recording, while one runs. */
     private var recording: ((MediaBuffer) -> Unit)? = null
 
+    /** Takes the frames for the preview a look draws, while one does. */
+    private var look: FrameListener? = null
+
     /** How the recording has turned and mirrored the frames, or null while they're unturned. */
     private var turnedTo: CaptureOrientation? = null
 
     /** Whether the analyzer has a frame now, so the next is dropped. */
     private val analyzing = AtomicBoolean(false)
+
+    /** Whether the look has a frame now, so the next is dropped. */
+    private val grading = AtomicBoolean(false)
 
     override fun start(pixelFormat: UInt, listener: FrameListener): Boolean = changes {
         if (!join(pixelFormat)) return@changes false
@@ -88,6 +109,17 @@ internal class SharedVideoOutput(
 
     override fun stop() = changes {
         locked { analysis = null }
+        leaveIfUnused()
+    }
+
+    override fun startEffects(listener: FrameListener): Boolean = changes {
+        if (!join(null)) return@changes false
+        locked { look = listener }
+        true
+    }
+
+    override fun stopEffects() = changes {
+        locked { look = null }
         leaveIfUnused()
     }
 
@@ -123,6 +155,7 @@ internal class SharedVideoOutput(
         locked {
             analysis = null
             recording = null
+            look = null
             turnedTo = null
         }
         if (added) output.remove()
@@ -136,41 +169,58 @@ internal class SharedVideoOutput(
         return added
     }
 
-    /** Takes the output out of the session once neither the analyzer nor a recording uses it. */
+    /** Takes the output out of the session once no analyzer, recording or look uses it. */
     private fun leaveIfUnused() {
-        val unused = locked { analysis == null && recording == null }
+        val unused = locked { analysis == null && recording == null && look == null }
         if (!unused || !added) return
         output.remove()
         added = false
     }
 
-    /** Hands [sample] to the recording, and to the analyzer unless it's still busy. */
+    /** Hands [sample] to the recording, and to the analyzer and the look unless they're busy. */
     private fun onFrame(sample: CMSampleBufferRef) {
         var take: ((MediaBuffer) -> Unit)? = null
-        var listener: FrameListener? = null
+        var analyzer: FrameListener? = null
+        var grader: FrameListener? = null
         var turned: CaptureOrientation? = null
         locked {
             take = recording
-            listener = analysis
+            analyzer = analysis
+            grader = look
             turned = turnedTo
         }
         take?.let { SampleBuffer.retain(sample).use(it) }
-        val analyzer = listener ?: return
-        if (!analyzing.compareAndSet(false, true)) return
+        analyzer?.let { hand(sample, it, turned, analyzing, analysisQueue) { analysis } }
+        grader?.let { hand(sample, it, turned, grading, effectsQueue) { look } }
+    }
+
+    /**
+     * Hands [sample]'s pixels to [listener] on [queue], unless [busy] says it still has the last,
+     * and only while [current] still names it: not to one that has stopped since, whose stop has
+     * returned.
+     */
+    private fun hand(
+        sample: CMSampleBufferRef,
+        listener: FrameListener,
+        turned: CaptureOrientation?,
+        busy: AtomicBoolean,
+        queue: SerialQueue,
+        current: () -> FrameListener?,
+    ) {
+        if (!busy.compareAndSet(false, true)) return
         val pixels = CMSampleBufferGetImageBuffer(sample)
         if (pixels == null) {
-            analyzing.store(false)
+            busy.store(false)
             return
         }
         val timestamp = nanosOf(CMSampleBufferGetPresentationTimeStamp(sample))
         CVPixelBufferRetain(pixels)
-        analysisQueue.async {
+        queue.async {
             try {
-                // Not to an analyzer that has stopped since: its stop has returned.
-                if (locked { analysis } === analyzer) analyzer.onFrame(pixels, timestamp, turned)
+                if (locked(current) === listener) listener.onFrame(pixels, timestamp, turned)
             } finally {
                 CVPixelBufferRelease(pixels)
-                analyzing.store(false)
+                busy.store(false)
             }
         }
     }

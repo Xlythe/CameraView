@@ -281,6 +281,11 @@ internal class MediaRuntime private constructor(
                         "$MINIMUM_VERSION. " + installAdvice(platform),
                 )
             }
+            // GStreamer's segtrap catches any SIGSEGV while a plugin loads and exits the process.
+            // The JVM raises SIGSEGV on purpose, at safepoint polls and implicit null checks, and
+            // handles it, so a JVM thread faulting during a plugin load would end the app. With
+            // the trap off, the JVM's own handler sees every fault.
+            gst.gst_segtrap_set_enabled(false)
             val error = PointerByReference()
             if (!gst.gst_init_check(null, null, error)) {
                 val message = error.value?.let {

@@ -46,10 +46,20 @@ public data class CameraCapabilities internal constructor(
     /**
      * Taking pictures in each [PhotoMode], as [CameraSession.setPhotoMode] turns one on. Every
      * mode is listed. While a mode is on, the camera takes pictures and nothing else, so
-     * [video], [snapshot], [pause], [burst], [flash] and [torch] are
+     * [video], [snapshot], [pause], [burst], [flash], [torch], [look] and [overlays] are
      * [Capability.Unavailable] for [UnavailableReason.Combination].
      */
     public val photoModes: Map<PhotoMode, Capability<Unit>> = NO_PHOTO_MODES,
+    /**
+     * Grading the preview and the captures with a [Look], as [CameraSession.setLook] asks. Where
+     * it's anything but supported, the camera's own colours show and are captured.
+     */
+    public val look: Capability<Unit> = Capability.NotImplemented,
+    /**
+     * Drawing [CameraOverlay]s over the preview and into the captures, as
+     * [CameraSession.setOverlays] asks. Where it's anything but supported, neither shows them.
+     */
+    public val overlays: Capability<Unit> = Capability.NotImplemented,
 )
 
 /** Every photo mode, none of them implemented. */
@@ -155,11 +165,14 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         torch = torch.unavailableFor(reason),
         lensSelection = lensSelection.unavailableFor(reason),
         photoModes = photoModes.mapValues { it.value.unavailableFor(reason) },
+        look = look.unavailableFor(reason),
+        overlays = overlays.unavailableFor(reason),
     )
 
 /**
  * These capabilities while a photo mode is on, which takes pictures and nothing else: video,
- * snapshot, pause, burst, flash and torch become unavailable for [UnavailableReason.Combination].
+ * snapshot, pause, burst, flash, torch, the look and the overlays become unavailable for
+ * [UnavailableReason.Combination].
  */
 internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     video = video.unavailableFor(UnavailableReason.Combination),
@@ -168,6 +181,8 @@ internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     burst = burst.unavailableFor(UnavailableReason.Combination),
     flash = flash.unavailableFor(UnavailableReason.Combination),
     torch = torch.unavailableFor(UnavailableReason.Combination),
+    look = look.unavailableFor(UnavailableReason.Combination),
+    overlays = overlays.unavailableFor(UnavailableReason.Combination),
 )
 
 /**

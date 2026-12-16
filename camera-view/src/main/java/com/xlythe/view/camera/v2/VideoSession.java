@@ -337,6 +337,13 @@ class VideoSession extends PictureSession {
         return mStreamSurface != null;
     }
 
+    /** The stream this session was built to carry beside the recording, or null. */
+    @MainThread
+    @Nullable
+    VideoRecorder.SurfaceProvider getStream() {
+        return mStreamSurface == null ? null : mStreamSurface.mSurfaceProvider;
+    }
+
     /** A recording keeps the lens's shifts beside the gyroscope, so it always asks for them. */
     @Override
     boolean asksForOisData() {
@@ -464,6 +471,21 @@ class VideoSession extends PictureSession {
             return getPreviewSurfaceProfile();
         }
         return super.getDynamicRangeProfile(surface);
+    }
+
+    /**
+     * A renderer's input is a SurfaceTexture, which a camera tunes as one more preview unless it
+     * is told the stream is a recording's: the Galaxy S25 Ultra wrote a 1080p recording drawn
+     * from one about a fifth larger than one it wrote into the recorder itself. The recorder's
+     * own surface says so through its usage.
+     */
+    @MainThread
+    @Override
+    public long getStreamUseCase(@NonNull Surface surface) {
+        if (mPath == RecordingPath.RECORDING_RENDERER && surface == mRecordingInput) {
+            return Camera2Module.VIDEO_RECORD_STREAM_USE_CASE;
+        }
+        return super.getStreamUseCase(surface);
     }
 
     /** The profile the preview streams in, which an HDR recording shares. */
@@ -764,7 +786,7 @@ class VideoSession extends PictureSession {
         mVideoSurface.close();
     }
 
-    /** Closes this session for one that records the same file without the stream. */
+    /** Closes this session for one that records the same file with less asked of the camera. */
     @MainThread
     void closeForRetry() {
         mRetrying = true;

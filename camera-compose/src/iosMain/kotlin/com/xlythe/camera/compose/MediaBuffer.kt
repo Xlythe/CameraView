@@ -2,6 +2,7 @@
 
 package com.xlythe.camera.compose
 
+import androidx.compose.ui.geometry.Rect
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -28,6 +29,7 @@ import platform.CoreMedia.CMSampleBufferGetFormatDescription
 import platform.CoreMedia.CMSampleBufferGetImageBuffer
 import platform.CoreMedia.CMSampleBufferGetNumSamples
 import platform.CoreMedia.CMSampleBufferGetPresentationTimeStamp
+import platform.CoreMedia.CMSampleBufferGetSampleTimingInfo
 import platform.CoreMedia.CMSampleBufferRef
 import platform.CoreMedia.CMSampleBufferRefVar
 import platform.CoreMedia.CMSampleTimingInfo
@@ -89,6 +91,13 @@ internal interface MediaBuffer : AutoCloseable {
      * a frame of its pixel format.
      */
     fun copy(first: Int, count: Int, time: Long, timescale: Int, crop: PixelRect? = null): MediaBuffer?
+
+    /**
+     * A video frame, upright, whose [visible] part the viewfinder shows, in fractions of it, or
+     * all of it for null, drawn on by [effects] into a buffer from [pool] of its size, format and
+     * timing. Null for sound, and where Core Image can't draw it.
+     */
+    fun drawn(effects: CoreImageEffects, visible: Rect?, pool: PixelPool): MediaBuffer?
 }
 
 /** A Core Media sample buffer, held until closed. */
@@ -160,6 +169,30 @@ internal class SampleBuffer private constructor(
         if (source != ref) CFRelease(source)
         if (status != 0) return null
         copy.value?.let { adopt(it) }
+    }
+
+    override fun drawn(effects: CoreImageEffects, visible: Rect?, pool: PixelPool): SampleBuffer? = memScoped {
+        val source = CMSampleBufferGetImageBuffer(ref) ?: return null
+        val pixels = effects.drawnPixels(source, visible, pool) ?: return null
+        try {
+            val format = alloc<CMFormatDescriptionRefVar>()
+            val described =
+                CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, pixels, format.ptr)
+            if (described != 0) return null
+            val timing = alloc<CMSampleTimingInfo>()
+            if (CMSampleBufferGetSampleTimingInfo(ref, 0, timing.ptr) != 0) {
+                CFRelease(format.value)
+                return null
+            }
+            val sample = alloc<CMSampleBufferRefVar>()
+            val status = CMSampleBufferCreateReadyWithImageBuffer(
+                kCFAllocatorDefault, pixels, format.value, timing.ptr, sample.ptr)
+            CFRelease(format.value)
+            if (status != 0) return null
+            sample.value?.let { adopt(it) }
+        } finally {
+            CVPixelBufferRelease(pixels)
+        }
     }
 
     /** The frame's [crop] in a new pixel buffer, stamped [time] ticks of [timescale] a second. */
