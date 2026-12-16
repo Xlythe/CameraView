@@ -5134,6 +5134,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * at is the recorder's to keep, and the duration the time-lapse's: it keeps no frame that
      * would play past it, and the recording stops once it has run that long at its speed.</p>
      */
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
     @MainThread
     private void startOwnRecording(@NonNull File file, int speed) {
         Camera camera = mActiveCamera;
