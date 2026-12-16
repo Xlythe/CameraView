@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
@@ -50,8 +51,8 @@ import java.util.List;
  * A lens switch asked of a CameraX view during a recording. Where both cameras record alike, the
  * recording is persistent and moves to the other camera; otherwise the switch waits for it.
  *
- * <p>The fake back and front cameras have the same sizes and record SDR, so a plain recording
- * and one with frames drawn into it can move between them, and a time-lapse cannot.</p>
+ * <p>The fake back and front cameras have the same sizes and record SDR, so a plain recording,
+ * one with frames drawn into it and a time-lapse can all move between them.</p>
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37}, qualifiers = "w360dp-h800dp-xxxhdpi",
@@ -111,15 +112,15 @@ public class CameraXLensSwitchRecordingTest {
 
     /**
      * Two cameras that record alike can carry a recording, one with frames drawn into it among
-     * them, which an effect of ours draws that the next bind keeps. A time-lapse can't: CameraX
-     * starts the encoder again at that bind, and drops the frames a time-lapse stamps behind it.
+     * them, which an effect of ours draws that the next bind keeps, and a time-lapse, which is
+     * drawn into an encoder of ours that no bind starts again.
      */
     @Test
     public void camerasThatRecordAlikeCanSwitch() {
         assertTrue(view.isLensSwitchWhileRecordingSupported());
 
         view.setTimeLapseSpeed(8);
-        assertFalse("a time-lapse", view.isLensSwitchWhileRecordingSupported());
+        assertTrue("a time-lapse", view.isLensSwitchWhileRecordingSupported());
 
         view.setTimeLapseSpeed(1);
         view.setFrameRenderer(new PlainRenderer());
@@ -170,6 +171,66 @@ public class CameraXLensSwitchRecordingTest {
                 backCamera, ReflectionHelpers.getField(module, "mActiveCamera"));
         assertTrue("the VideoCapture is bound to it: " + state, ReflectionHelpers
                 .<List<?>>getField(module, "mBoundUseCases").contains(capture));
+    }
+
+    /**
+     * A time-lapse is recorded into an encoder of ours, drawn from the preview's stream by the
+     * effect on the preview, rather than through CameraX's Recorder. A switch binds the front
+     * camera under it, and the same render thread goes on drawing the same recording from the
+     * front camera's frames.
+     *
+     * <p>The fake camera feeds no frames, so the file is never written; what is checked is the
+     * recording and who draws it, read straight after the switch, as above.</p>
+     */
+    @Test
+    public void aTimeLapseMovesToTheOtherCamera() throws Exception {
+        view.setTimeLapseSpeed(2);
+        FakeCameraXHost.idle();
+        view.startRecording(folder.newFile("a.mp4"));
+        assertTrue("the time-lapse starts", FakeCameraXHost.await(
+                () -> ReflectionHelpers.getField(module, "mOwnTimeLapse") != null));
+        assertTrue(view.isRecording());
+        assertNull("CameraX's Recorder doesn't record it",
+                ReflectionHelpers.getField(module, "mVideoCapture"));
+        assertNull(ReflectionHelpers.getField(module, "mVideoRecording"));
+        assertTrue("it can move", view.isLensSwitchWhileRecordingSupported());
+        Object recording = ReflectionHelpers.getField(module, "mOwnTimeLapse");
+        Object drawnBy = ReflectionHelpers.getField(module, "mFramesSource");
+        assertNotNull("an effect on the preview draws it", drawnBy);
+        Object backCamera = ReflectionHelpers.getField(module, "mActiveCamera");
+
+        view.toggleCamera();
+
+        String state = "state " + ReflectionHelpers.getField(module, "mState")
+                + ", pending lens " + ReflectionHelpers.getField(module, "mPendingLensFacing");
+        assertEquals(state, CameraView.LensFacing.FRONT, view.getLensFacing());
+        assertTrue("the time-lapse carries on: " + state, view.isRecording());
+        assertSame("the same time-lapse: " + state,
+                recording, ReflectionHelpers.getField(module, "mOwnTimeLapse"));
+        assertSame("drawn by the same effect: " + state,
+                drawnBy, ReflectionHelpers.getField(module, "mFramesSource"));
+        assertTrue("a camera is bound: " + state, module.isCameraBoundForTesting());
+        assertNotSame("the front camera is bound: " + state,
+                backCamera, ReflectionHelpers.getField(module, "mActiveCamera"));
+
+        view.stopRecording();
+        assertTrue("the time-lapse ends", FakeCameraXHost.await(() -> !view.isRecording()));
+    }
+
+    /**
+     * A time-lapse of ours is written at the size the Recorder wrote one at: the quality's size,
+     * upright, cut about its middle to the view's shape where a view port cuts the preview.
+     */
+    @Test
+    public void aTimeLapseIsWrittenUprightInTheViewsShape() {
+        assertEquals("a portrait view", new Size(886, 1920), CameraXModule.ownTimeLapseSize(
+                new Size(1920, 1080), 90, 1080, 2340));
+        assertEquals("a landscape view", new Size(1920, 886), CameraXModule.ownTimeLapseSize(
+                new Size(1920, 1080), 0, 2340, 1080));
+        assertEquals("a nearly square view keeps the width", new Size(1080, 1078),
+                CameraXModule.ownTimeLapseSize(new Size(1920, 1080), 270, 1000, 999));
+        assertEquals("no view port", new Size(1080, 1920), CameraXModule.ownTimeLapseSize(
+                new Size(1920, 1080), 90, 0, 0));
     }
 
     /**
@@ -287,25 +348,6 @@ public class CameraXLensSwitchRecordingTest {
             return state != null && state.getValue() != null
                     && state.getValue().getType() == CameraState.Type.OPEN;
         }));
-    }
-
-    /** A switch during a time-lapse waits for it, and happens once it is reported. */
-    @Test
-    public void aTimeLapseSwitchWaitsForTheRecording() throws Exception {
-        view.setTimeLapseSpeed(8);
-        view.startRecording(folder.newFile("a.mp4"));
-        assertTrue("the time-lapse starts", FakeCameraXHost.await(
-                () -> ReflectionHelpers.getField(module, "mVideoRecording") != null));
-
-        // The view keeps the switch for later within the call.
-        view.toggleCamera();
-        assertTrue("the time-lapse runs on", view.isRecording());
-        assertEquals(CameraView.LensFacing.BACK, view.getLensFacing());
-
-        view.stopRecording();
-        assertTrue("the time-lapse is reported", FakeCameraXHost.await(() -> !view.isRecording()));
-        assertTrue("the front camera binds", FakeCameraXHost.await(
-                () -> view.getLensFacing() == CameraView.LensFacing.FRONT));
     }
 
     /**

@@ -270,15 +270,18 @@ public class CameraXStreamDuringRecordingTest {
     }
 
     /**
-     * A time-lapse is drawn from a stream of its own, every frame of which reaches its thread,
-     * so frames asked for during one are copied from that stream, with nothing bound again.
+     * A time-lapse is drawn into an encoder of ours from the preview's stream, every frame of
+     * which reaches the effect bound on the preview, so frames asked for during one are copied
+     * from that stream, with nothing bound again.
      */
     @Test
     public void framesAskedForDuringATimeLapseAreCopiedFromItsStream() throws Exception {
         open(CameraView.AspectRatio.AUTO);
         view.setTimeLapseSpeed(8);
-        Object recording = startRecording();
-        Object capture = ReflectionHelpers.getField(module, "mVideoCapture");
+        view.startRecording(folder.newFile("a.mp4"));
+        assertTrue("the time-lapse starts", FakeCameraXHost.await(
+                () -> ReflectionHelpers.getField(module, "mOwnTimeLapse") != null));
+        Object recording = ReflectionHelpers.getField(module, "mOwnTimeLapse");
         List<?> bound = new ArrayList<>(ReflectionHelpers.getField(module, "mBoundUseCases"));
         FrameEffect timeLapseHost = ReflectionHelpers.getField(module, "mTimeLapseHost");
         assertNotNull(timeLapseHost);
@@ -286,10 +289,11 @@ public class CameraXStreamDuringRecordingTest {
         module.attachSurface(frames);
 
         String state = "state " + ReflectionHelpers.getField(module, "mState");
-        assertCarriedOn(state, recording, capture);
+        assertTrue("the time-lapse carries on: " + state, view.isRecording());
+        assertSame(state, recording, ReflectionHelpers.getField(module, "mOwnTimeLapse"));
         assertEquals(state, bound, ReflectionHelpers.getField(module, "mBoundUseCases"));
         assertCopiedFrom(state, timeLapseHost);
-        assertTrue("from the recording's own stream",
+        assertFalse("from the preview's stream",
                 ReflectionHelpers.<Boolean>getField(module, "mFramesFromRecordingStream"));
     }
 
