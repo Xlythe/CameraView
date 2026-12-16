@@ -1921,10 +1921,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     /**
-     * True where a persistent recording can move to the other built-in camera: both record SDR at
-     * the same size for the quality, and no lens, photo mode, slow motion or camera beside this
-     * one pins the bind. During a recording, only once it has started and until it is stopping,
-     * and for the quality and shape it was set up for.
+     * True where a persistent recording can move to the other built-in camera: both record in the
+     * same dynamic range at the same size for the quality, and no lens, photo mode, slow motion or
+     * camera beside this one pins the bind. During a recording, only once it has started and until
+     * it is stopping, and for the quality and shape it was set up for.
+     *
+     * <p>An HDR recording moves where the other camera records the same range and nothing is
+     * drawn into it, as {@link #carriesRange} says.</p>
      *
      * <p>A recording with frames drawn into it moves too. It is drawn from a stream of its own by
      * the caller's {@link #mFrameEffect}, which the bind on the other camera keeps, and CameraX
@@ -1966,14 +1969,33 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         try {
             CameraInfo here = mActiveCamera.getCameraInfo();
             CameraInfo there = mCameraProvider.getCameraInfo(selectorFor(opposite));
-            if (!DynamicRange.SDR.equals(recordingRange(here))
-                    || !DynamicRange.SDR.equals(recordingRange(there))) return false;
+            if (!carriesRange(recordingRange(here), recordingRange(there), isDrawingFrames())) {
+                return false;
+            }
             int ratio = recorderAspectRatio(aspectRatio);
             Size size = videoSizeOn(here, quality, ratio);
             return size != null && size.equals(videoSizeOn(there, quality, ratio));
         } catch (RuntimeException unavailable) {
             return false;
         }
+    }
+
+    /**
+     * Whether a recording in one range can move to a camera that records in another: only where
+     * they are the same, as CameraX streams a use case and encodes it in one range, and, for HDR,
+     * only where no frames are drawn into it. A drawn HDR recording is written through CameraX's
+     * stream sharing, whose bind on the next camera hands its new encoder a surface it has already
+     * closed, so the video ends at the switch while the sound runs on (Galaxy S25 Ultra, CameraX
+     * 1.7.0). An undrawn one is bound to the next camera on its own and goes on.
+     *
+     * @param here the range the recording is made in
+     * @param there the range the other camera would record it in
+     * @param drawn whether frames are drawn into the recording
+     */
+    @VisibleForTesting
+    static boolean carriesRange(@NonNull DynamicRange here, @NonNull DynamicRange there,
+            boolean drawn) {
+        return here.equals(there) && (DynamicRange.SDR.equals(here) || !drawn);
     }
 
     /**
