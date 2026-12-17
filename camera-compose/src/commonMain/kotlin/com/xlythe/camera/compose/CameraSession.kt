@@ -178,6 +178,16 @@ public class CameraSession internal constructor(
      */
     public val overlays: StateFlow<List<CameraOverlay>> = mutableOverlays.asStateFlow()
 
+    /** Written by [setRecordingInset] only. */
+    private val mutableRecordingInset = MutableStateFlow<RecordingInset?>(null)
+
+    /**
+     * The second camera the session draws into the preview and the recordings, as
+     * [setRecordingInset] last set it, or null for none. It stays as the session opens other
+     * cameras.
+     */
+    public val recordingInset: StateFlow<RecordingInset?> = mutableRecordingInset.asStateFlow()
+
     /** Written by [setBackground] only. */
     private val mutableBackground = MutableStateFlow<CameraBackground?>(null)
 
@@ -1044,6 +1054,27 @@ public class CameraSession internal constructor(
     }
 
     /**
+     * Streams [inset]'s camera beside the open one and draws it into a part of its frames, picture
+     * in picture, from the next frame on: in the preview, and at the same place in every
+     * recording, with the open camera's sound, as phones' dual video modes do, and in every
+     * picture, which shows what the preview did; or with null takes it off and lets the second
+     * camera go. The inset goes over the look and under the overlays, as [RecordingInset] says,
+     * and [recordingInset] says which it is.
+     *
+     * The inset stays set as the session opens other cameras, and shows wherever the open camera
+     * lists its camera in [CameraCapabilities.recordingInset]; elsewhere neither the preview nor
+     * the recordings show it, and a camera opened after that can show it does. Opening the
+     * second camera may reconfigure the open one, so its preview can pause for a moment, and
+     * while both run, each streams at the smaller sizes the device promises two cameras at once.
+     * A recording keeps the inset it started with. While a photo mode is on, none is drawn until
+     * it's off, as [setPhotoMode] says. Analysis reads the open camera's own frames, without it.
+     */
+    public fun setRecordingInset(inset: RecordingInset?) {
+        mutableRecordingInset.value = inset
+        events.trySend(Event.OverlaysChanged)
+    }
+
+    /**
      * Draws [background] behind the people the camera sees, from the next frame on, in the
      * preview and in every picture and recording alike, so a capture shows the background the
      * viewfinder did; null shows the camera's own again. The look grades it with the rest of the
@@ -1313,7 +1344,11 @@ public class CameraSession internal constructor(
                 val request = event.request
                 waiting.remove(request)
                 if (request === still) still = null
-                if (request === recording) recording = null
+                if (request === recording) {
+                    recording = null
+                    // An inset set during the recording is drawn once it's over.
+                    drawEffects()
+                }
                 next()
                 // A panorama gives the frames back as it ends.
                 if (request.kind == CaptureKind.PANORAMA) publishFrames()
@@ -1416,6 +1451,9 @@ public class CameraSession internal constructor(
     /** The overlays the platform was last asked to draw. The loop's alone. */
     private var drawnOverlays: List<CameraOverlay> = emptyList()
 
+    /** The inset the platform was last asked to draw. The loop's alone. */
+    private var drawnInset: RecordingInset? = null
+
     /** The background the platform was last asked to draw. The loop's alone. */
     private var drawnBackground: CameraBackground? = null
 
@@ -1436,6 +1474,12 @@ public class CameraSession internal constructor(
         if (overlays != drawnOverlays) {
             drawnOverlays = overlays
             provider.setOverlays(overlays)
+        }
+        val inset = if (inMode) null else mutableRecordingInset.value
+        // A recording keeps its inset: a second camera coming or going reconfigures the first.
+        if (inset != drawnInset && recording == null) {
+            drawnInset = inset
+            if (provider.setRecordingInset(inset)) current?.let { start(Attempt(it.cameraId, it.format)) }
         }
         val background = if (inMode) null else mutableBackground.value
         if (background != drawnBackground) {
@@ -1831,7 +1875,7 @@ public class CameraSession internal constructor(
         /** The app set a new look, which [look] holds. */
         data object LookChanged : Event
 
-        /** The app set new overlays, which [overlays] holds. */
+        /** The app set new overlays, which [overlays] holds, or a new [recordingInset]. */
         data object OverlaysChanged : Event
 
         /** The app set another background, which [background] holds. */

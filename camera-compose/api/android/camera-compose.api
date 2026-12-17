@@ -120,6 +120,7 @@ public final class com/xlythe/camera/compose/CameraCapabilities {
 	public final fun component3 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component30 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component31 ()Lcom/xlythe/camera/compose/Capability;
+	public final fun component32 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component4 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component5 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component6 ()Lcom/xlythe/camera/compose/Capability;
@@ -151,6 +152,7 @@ public final class com/xlythe/camera/compose/CameraCapabilities {
 	public final fun getPhoto ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getPhotoModes ()Ljava/util/Map;
 	public final fun getPictureFormats ()Ljava/util/Map;
+	public final fun getRecordingInset ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getSlowMotionFrameRates ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getSnapshot ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getStabilization ()Ljava/util/Map;
@@ -355,6 +357,7 @@ public final class com/xlythe/camera/compose/CameraSession {
 	public final fun getControls ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun getLook ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun getOverlays ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getRecordingInset ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun getState ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun open-wftLTxE (Ljava/lang/String;Lcom/xlythe/camera/compose/CameraFormat;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun open-wftLTxE$default (Lcom/xlythe/camera/compose/CameraSession;Ljava/lang/String;Lcom/xlythe/camera/compose/CameraFormat;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -374,6 +377,7 @@ public final class com/xlythe/camera/compose/CameraSession {
 	public final fun setOverlays (Ljava/util/List;)V
 	public final fun setPhotoMode (Lcom/xlythe/camera/compose/PhotoMode;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setPictureFormat (Lcom/xlythe/camera/compose/PictureFormat;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun setRecordingInset (Lcom/xlythe/camera/compose/RecordingInset;)V
 	public final fun setSlowMotionFrameRate (Ljava/lang/Integer;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setStabilization (Lcom/xlythe/camera/compose/Stabilization;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setTorchEnabled (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -1361,6 +1365,20 @@ public final class com/xlythe/camera/compose/Recording {
 	public final fun pause (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun resume (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun stop (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/xlythe/camera/compose/RecordingInset {
+	public static final field $stable I
+	public synthetic fun <init> (Ljava/lang/String;Landroidx/compose/ui/geometry/Rect;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1-2lGmkqk ()Ljava/lang/String;
+	public final fun component2 ()Landroidx/compose/ui/geometry/Rect;
+	public final fun copy-Z2NIqys (Ljava/lang/String;Landroidx/compose/ui/geometry/Rect;)Lcom/xlythe/camera/compose/RecordingInset;
+	public static synthetic fun copy-Z2NIqys$default (Lcom/xlythe/camera/compose/RecordingInset;Ljava/lang/String;Landroidx/compose/ui/geometry/Rect;ILjava/lang/Object;)Lcom/xlythe/camera/compose/RecordingInset;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBounds ()Landroidx/compose/ui/geometry/Rect;
+	public final fun getCamera-2lGmkqk ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class com/xlythe/camera/compose/RecordingOptions {
