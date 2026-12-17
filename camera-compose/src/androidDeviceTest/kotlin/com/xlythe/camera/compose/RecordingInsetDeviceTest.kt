@@ -4,7 +4,9 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.util.Log
@@ -33,7 +35,8 @@ import kotlin.test.assertTrue
 /**
  * The front camera inset into the back camera's frames, with a look set, on the backend the run
  * names with `-e backend`: the back camera lists the front one, and the inset shows at the same
- * place in the preview, read from the screen, and in a recording, read from its middle frame. A
+ * place in the preview, read from the screen, in a recording, read from its middle frame, and in a
+ * picture. A
  * camera that isn't listed, the back camera itself, draws no inset and nothing fails.
  *
  * The look paints the back camera red, whatever it faces, so the inset is found where the
@@ -76,7 +79,7 @@ class RecordingInsetDeviceTest {
     }
 
     @Test
-    fun theInsetShowsAtTheSamePlaceInThePreviewAndTheRecording() {
+    fun theInsetShowsAtTheSamePlaceInThePreviewTheRecordingAndThePicture() {
         assumeTrue("the camera permission is granted", granted(Manifest.permission.CAMERA))
         ActivityScenario.launch(ViewfinderActivity::class.java).use { scenario ->
             val session = await("the session") { Scene.session }
@@ -103,15 +106,17 @@ class RecordingInsetDeviceTest {
                 Thread.sleep(SETTLE_MILLIS)
                 val preview = findBox("preview", screen(view))
                 val recorded = findBox("recording", recordingFrame(session))
-                report("inset", "bounds" to BOUNDS, "preview" to preview, "recording" to recorded)
-                assertTrue(preview != null && recorded != null, "the inset shows in both")
-                for ((asked, seen) in listOf(
-                    BOUNDS.left to preview.left, BOUNDS.top to preview.top,
-                    BOUNDS.right to preview.right, BOUNDS.bottom to preview.bottom,
-                    preview.left to recorded.left, preview.top to recorded.top,
-                    preview.right to recorded.right, preview.bottom to recorded.bottom,
-                )) {
-                    assertTrue(abs(asked - seen) < TOLERANCE, "$asked against $seen")
+                val pictured = findBox("picture", picture(session))
+                report("inset", "bounds" to BOUNDS.precise(), "preview" to preview?.precise(),
+                    "recording" to recorded?.precise(), "picture" to pictured?.precise())
+                assertTrue(preview != null && recorded != null && pictured != null, "the inset shows in all")
+                for (box in listOf(preview, recorded, pictured)) {
+                    for ((asked, seen) in listOf(
+                        BOUNDS.left to box.left, BOUNDS.top to box.top,
+                        BOUNDS.right to box.right, BOUNDS.bottom to box.bottom,
+                    )) {
+                        assertTrue(abs(asked - seen) < TOLERANCE, "$asked against $seen")
+                    }
                 }
                 session.setRecordingInset(null)
                 session.setLook(null)
@@ -134,6 +139,25 @@ class RecordingInsetDeviceTest {
         val height = onMain { view.height }
         return Bitmap.createBitmap(readable, location[0], location[1], width, height)
     }
+
+    /** Takes a picture, and returns it upright, as the preview showed it, deleting the file. */
+    private fun picture(session: CameraSession): Bitmap {
+        val file = File(folder, "inset.jpg")
+        val media = runBlocking { session.takePicture(MediaDestination.File(file.path), PictureOptions(flash = FlashMode.OFF)) }
+        try {
+            val stored = BitmapFactory.decodeFile(file.path)!!
+            val upright = Matrix().apply {
+                if (media.orientation.isMirrored) postScale(-1f, 1f)
+                postRotate(media.orientation.rotationDegrees.toFloat())
+            }
+            return Bitmap.createBitmap(stored, 0, 0, stored.width, stored.height, upright, false)
+        } finally {
+            file.delete()
+        }
+    }
+
+    /** The edges to three places, for the log. */
+    private fun Rect.precise() = "%.3f,%.3f,%.3f,%.3f".format(left, top, right, bottom)
 
     /** Records a second without sound, and returns its middle frame, deleting the file. */
     private fun recordingFrame(session: CameraSession): Bitmap {

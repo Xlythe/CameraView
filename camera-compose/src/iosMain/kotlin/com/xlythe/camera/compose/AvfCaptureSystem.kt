@@ -12,6 +12,9 @@ import kotlinx.cinterop.ptr
 import kotlinx.cinterop.useContents
 import kotlinx.cinterop.value
 import platform.AVFoundation.AVCaptureDevice
+import platform.AVFoundation.AVCaptureMultiCamSession
+import platform.AVFoundation.isMultiCamSupported
+import platform.AVFoundation.supportedMultiCamDeviceSets
 import platform.AVFoundation.AVCaptureDeviceDiscoverySession
 import platform.AVFoundation.AVCaptureDeviceFormat
 import platform.AVFoundation.AVCaptureDeviceInput
@@ -98,8 +101,10 @@ internal object AvfCaptureSystem : CaptureSystem {
         uniqueId: String,
         format: DeviceFormat?,
         events: SessionEvents,
+        inset: String?,
     ): CaptureControl? {
         val device = AVCaptureDevice.deviceWithUniqueID(uniqueId) ?: return null
+        val second = inset?.let { AVCaptureDevice.deviceWithUniqueID(it) ?: return null }
         // A device's list of formats is its own and doesn't change, so a format is where
         // discovery saw it.
         val avFormat = if (format == null) {
@@ -107,7 +112,17 @@ internal object AvfCaptureSystem : CaptureSystem {
         } else {
             device.formats.getOrNull(format.index) as? AVCaptureDeviceFormat ?: return null
         }
-        return AvfCaptureControl(device, avFormat, events)
+        return AvfCaptureControl(device, avFormat, events, second)
+    }
+
+    override fun insetPartners(uniqueId: String): List<String> {
+        if (!atLeastIos(13) || !AVCaptureMultiCamSession.isMultiCamSupported()) return emptyList()
+        return AVCaptureMultiCamSession.supportedMultiCamDeviceSets
+            .mapNotNull { set -> (set as? Set<*>)?.filterIsInstance<AVCaptureDevice>() }
+            .filter { set -> set.any { it.uniqueID == uniqueId } }
+            .flatMap { set -> set.map { it.uniqueID } }
+            .filter { it != uniqueId }
+            .distinct()
     }
 
     /**
@@ -199,9 +214,17 @@ private class AvfCaptureControl(
     private val format: AVCaptureDeviceFormat?,
     /** Where the session's notifications go. */
     events: SessionEvents,
+    /** The camera streamed beside it, in a multi-camera session, or null for none. */
+    private val second: AVCaptureDevice?,
 ) : CaptureControl {
-    /** The session. */
-    private val session = AVCaptureSession()
+    /** The session: one for several cameras where there's a second. */
+    private val session = if (second != null) AVCaptureMultiCamSession() else AVCaptureSession()
+
+    /** The second camera's input and output, once it's joined the session. */
+    private var inset: AvfInsetOutput? = null
+
+    override val insetFrames: InsetFrames?
+        get() = inset
 
     /** Listens to [session] until [release]. */
     private val observers = observeSession(session, events)
@@ -265,6 +288,9 @@ private class AvfCaptureControl(
         } finally {
             session.commitConfiguration()
         }
+        // The second camera on connections of its own, as a multi-camera session asks; the
+        // open camera streams alone where the device can't run both.
+        if (second != null) inset = AvfInsetOutput(session as AVCaptureMultiCamSession, second).takeIf { it.add() }
         // Its own configuration, after the camera's format, which it would otherwise reset.
         // Trying the photo preset for Live Photos moves the camera out of a format the app chose,
         // which it's then put back in.
