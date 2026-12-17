@@ -162,7 +162,6 @@ public class ShadowCallbackCameraCaptureSession extends ShadowCameraCaptureSessi
         }
     }
 
-    @Resetter
     /**
      * Makes the next {@code capture()} report its shutter and then fail, without pushing its
      * frame, as a camera that loses a capture does.
@@ -177,6 +176,7 @@ public class ShadowCallbackCameraCaptureSession extends ShadowCameraCaptureSessi
         return sLastSession;
     }
 
+    @Resetter
     public static void reset() {
         sFailNextCapture = false;
         sDeliverCallbacks = true;

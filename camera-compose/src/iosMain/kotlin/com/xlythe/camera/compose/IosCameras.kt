@@ -162,10 +162,16 @@ internal fun cameraFormatOf(device: CaptureDevice, active: DeviceFormat): Camera
 internal fun capabilitiesOf(
     configuration: Configuration.Done,
     mainZoomFactor: Double,
+    formats: List<DeviceFormat> = emptyList(),
 ): CameraCapabilities {
     val zoom = configuration.zoomFactors
     val bias = configuration.exposureBiases
+    // The camera runs at a rate its format takes, and the recorder stamps the frames at it.
+    val (steady, slowMotion) = frameRateCapabilities(
+        configuration.format.frameRates, formats.flatMap { it.frameRates })
     return CameraCapabilities(
+        videoFrameRates = steady,
+        slowMotionFrameRates = slowMotion,
         photo = Capability.NotImplemented,
         video = Capability.NotImplemented,
         audio = Capability.NotImplemented,

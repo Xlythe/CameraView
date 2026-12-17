@@ -32,6 +32,8 @@ internal class IosCameraProvider(
     private val main: SerialQueue,
     /** Photos, where pictures and videos go for [MediaDestination.Library]. */
     override val library: MediaLibrary? = PhotosLibrary(),
+    /** The microphone sound is streamed from. */
+    override val microphone: MicrophoneSource? = IosMicrophone(),
     /**
      * Makes an open camera's pictures and recordings from its session and what its viewfinder
      * shows: AVFoundation's outputs, or a test's stand-ins.
@@ -308,7 +310,8 @@ internal class IosCameraProvider(
                     format = opened
                     val settings = control.settings(camera.mainZoomFactor)
                     cameraControl = IosCameraControl(settings, ::setMotionPhoto).apply { reset() }
-                    capabilities = capabilitiesOf(configuration, camera.mainZoomFactor)
+                    capabilities = capabilitiesOf(
+                        configuration, camera.mainZoomFactor, camera.device.formats)
                         .withControlsOf(settings)
                         // Drawn by Core Image from the session's frames, which every camera
                         // gives, wherever there's a GPU for it to draw with.
