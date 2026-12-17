@@ -639,6 +639,30 @@ in `commonMain` (#621):
 | Motion | camera-view's motion stream, on every backend | Core Motion's device motion, 100 times a second | None: a desktop camera doesn't move with the computer |
 | Dropped frames | Counted from every capture result, or every preview callback on the old camera API | Counted from every frame the output delivers or drops as late | Counted from the source's frame numbers where it numbers them (V4L2, the test source), else from the frames the stream took |
 
+Streaming frames
+----------------
+`CameraSession.streamFrames(options, transport)` sends the open camera's frames to a peer, through
+a `FrameTransport` the app supplies (#628): a socket, a WebRTC track, or `FrameLoopback` in the
+same process. It runs on `analyzeFrames`, so it follows the session from camera to camera.
+Analyzers and streams share one start of the camera's frames, each in its own options and at its
+own pace: a slow one holds back none of the others.
+
+- **Frames.** Each is a copy that stays valid after the call, in the format and size
+  `FrameOptions` asks for, with the camera's `timestampNanos` and its turn and mirroring to show
+  it upright. `CameraFrame.toImageBitmap()` draws one as it came from the camera.
+- **Backpressure.** A slow peer builds no queue. While `send` runs, only the camera's newest
+  frame waits, and the next frame sent counts in `droppedFrames` the ones the peer was too slow
+  for. The preview and any recording run on at their own rate.
+- **Lifecycle.** The stream ends when the caller is cancelled or `send` throws, as for a peer
+  that's gone. The camera's frames stop with it, and a waiting frame is dropped, so a peer that
+  reconnects on a new stream gets only frames from after it came back.
+- **Permissions.** Streaming needs the camera, open, and nothing more: the library opens no
+  connection, so the network, and what leaves the device, is the transport's.
+- **Sound.** Not yet: streaming the microphone is the issue's second half.
+
+The sample's settings turn on a remote preview: the frames sent through a `FrameLoopback` as slow
+as a network's, drawn in a corner as a peer would see them.
+
 Barcodes, text and documents
 ----------------------------
 Detectors an analyzer runs on the frames it's given, in `commonMain` (#622):
@@ -994,6 +1018,45 @@ On Android a look and overlays share one `FrameRenderer`, as camera-view takes o
 look draws the camera's frame and the overlays go over it. `LookContract` places a magenta and
 yellow picture over a grey look and a white one at half strength, and finds each in the preview,
 a picture and a recording, where it was set and the same way round.
+
+
+Backgrounds
+-----------
+`CameraSession.setBackground(background)` draws something else behind the people in the camera's
+frames, in `commonMain` (#624), for a video call's backdrop that every capture keeps:
+
+- **What a background is.** A `CameraBackground`: `color(color)`, drawn opaque; `image(image)`, a
+  Compose `ImageBitmap` that covers the picture the viewfinder shows, its middle in the middle,
+  the right way round even where the preview is mirrored, drawn opaque over black; or
+  `look(look)`, the camera's own frame through a `Look`, such as one that blurs or greys it.
+- **One meaning.** Every platform draws the same three steps, the order `CameraProvider`
+  documents: the background behind the person by the segmenter's matte, read between its cells as
+  a texture is, then the session's look over the whole picture, then the overlays over that. A
+  frame the segmenter hasn't seen past yet is drawn as the camera saw it, so a person is never
+  lost behind the background.
+- **Where it shows.** The preview, every picture and every recording, from the segmenter's next
+  matte on, behind the same half on each; the matte trails a quick movement by a frame or two.
+  A picture's people are found in the picture itself on iOS, and with the matte nearest it
+  elsewhere. Analysis reads the camera's own frames.
+- **How long it lasts.** It stays as the session opens other cameras; `CameraSession.background`
+  says which it is, and null takes it off. A photo mode suppresses it as it does a look.
+- **Capability.** `CameraCapabilities.background`: `Unavailable(ModelMissing)` where the
+  segmenter's model isn't there, `Unavailable(Combination)` in a photo mode and, on Android,
+  while frame analysis runs, since camera-view's segmenter reads the same frames.
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Segmented by | camera-view's ML Kit selfie segmenter, from its analysis frames | Vision's person segmentation, on the preview's frames turned upright | PP-HumanSeg through ONNX Runtime, on the frames as they come |
+| Drawn by | camera-view's `BackgroundReplacer` in the one renderer, graded through the look's table in an offscreen canvas | Core Image's `CIBlendWithMask`, before the look's `CIColorCube` | The CPU, across every core, before the look grades the frame |
+| `Unsupported` | Where the device's GL won't start | Where Core Image has no GPU, or Vision can't segment, as in the simulator | Never |
+
+On Android the canvases are kept by size, so a preview, a recording and a picture that take
+turns each keep theirs, and let go of once a size stops being drawn; a new GL context forgets
+them. `LookContract` stands in a segmenter that finds a person in the left half of every frame, and
+holds each platform to filling the other half with a colour, a grey look's grey and a striped
+picture's stripes, meeting where the shape shown puts them, at the same place in the preview, a
+picture and a recording, and to drawing only the last of many changes made faster than the frames
+come.
 
 
 Capability matrix

@@ -67,7 +67,7 @@ internal class FrameGrade(table: LookTable) {
     }
 
     /** Grades the [width] BGRA pixels of [row] in place. */
-    private fun gradeRow(row: ByteArray, width: Int) {
+    fun gradeRow(row: ByteArray, width: Int) {
         val v = values
         val green = STEP_GREEN
         val blue = STEP_BLUE
@@ -150,10 +150,12 @@ internal class FrameGrader {
 }
 
 /**
- * A new sample of [sample]'s frame, [width] by [height] BGRA pixels, graded by [grade] where
- * there's one and then with each of [overlays] drawn over it where its placement puts it, in the
- * frame's pixels: its own buffer, with the caps, segment and timestamps of [sample], which stays
- * the caller's. The caller closes the new sample.
+ * A new sample of [sample]'s frame, [width] by [height] BGRA pixels: with a background drawn
+ * behind the people by [background] where there's one, which takes the frame's bytes, the new
+ * buffer's and the stride; then graded by [grade] where there's one; and then with each of
+ * [overlays] drawn over it where its placement puts it, in the frame's pixels: the order every
+ * platform draws them in. Its own buffer, with the caps, segment and timestamps of [sample],
+ * which stays the caller's. The caller closes the new sample.
  */
 internal fun MediaRuntime.graded(
     sample: MediaSample,
@@ -161,6 +163,7 @@ internal fun MediaRuntime.graded(
     overlays: List<Pair<PreparedOverlay, Affine>>,
     width: Int,
     height: Int,
+    background: ((ByteBuffer, ByteBuffer, Int) -> Unit)? = null,
 ): MediaSample =
     sample.read { data, length ->
         val stride = (length / height).toInt()
@@ -175,7 +178,14 @@ internal fun MediaRuntime.graded(
             try {
                 val target = info.getPointer(GstConstants.MAP_INFO_DATA_OFFSET).getByteBuffer(0, length)
                 val source = data.getByteBuffer(0, length)
-                if (grade != null) grade.grade(source, target, stride, width, height) else target.put(0, source, 0, length.toInt())
+                if (background != null) {
+                    background(source, target, stride)
+                    grade?.grade(target, target, stride, width, height)
+                } else if (grade != null) {
+                    grade.grade(source, target, stride, width, height)
+                } else {
+                    target.put(0, source, 0, length.toInt())
+                }
                 for ((overlay, placement) in overlays) overlay.draw(target, stride, width, height, placement)
             } finally {
                 gst.gst_buffer_unmap(buffer, info)
