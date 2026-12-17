@@ -658,10 +658,18 @@ own pace: a slow one holds back none of the others.
   reconnects on a new stream gets only frames from after it came back.
 - **Permissions.** Streaming needs the camera, open, and nothing more: the library opens no
   connection, so the network, and what leaves the device, is the transport's.
-- **Sound.** Not yet: streaming the microphone is the issue's second half.
+- **Sound.** `CameraSession.streamAudio(transport)` sends the microphone's sound to an
+  `AudioTransport` in `AudioChunk`s: 20 ms of 16-bit samples, channels interleaved, each stamped
+  on the clock the camera's frames are, so a peer lines the two up. A slow peer gets up to half a
+  second of sound waiting; past that the oldest is dropped, and the next chunk counts it in
+  `droppedChunks`. It needs `Permission.MICROPHONE`, and throws `CaptureException` with
+  `Unavailable` without it, or `Unsupported` where the device has no microphone. It runs with or
+  without a camera open, and when it returns, the stream's microphone stops and waiting sound is
+  dropped. `AudioLoopback` is its in-process peer.
 
 The sample's settings turn on a remote preview: the frames sent through a `FrameLoopback` as slow
-as a network's, drawn in a corner as a peer would see them.
+as a network's, drawn in a corner as a peer would see them, with the microphone's level, through an
+`AudioLoopback`, along its bottom.
 
 Barcodes, text and documents
 ----------------------------
