@@ -10,6 +10,9 @@ config.set({
                 '--use-fake-device-for-media-stream=device-count=2',
                 '--use-fake-ui-for-media-stream',
                 '--autoplay-policy=no-user-gesture-required',
+                // WebGL on the CPU where the machine has no GPU Chrome will use, as a headless
+                // runner hasn't, for the session's effects.
+                '--enable-unsafe-swiftshader',
                 // A Linux runner's AppArmor refuses the sandbox's user namespaces.
                 '--no-sandbox',
             ],

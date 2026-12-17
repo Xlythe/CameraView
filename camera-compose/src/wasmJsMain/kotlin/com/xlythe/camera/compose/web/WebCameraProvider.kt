@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose.web
 
+import com.xlythe.camera.compose.CameraBackground
 import com.xlythe.camera.compose.CameraCallback
 import com.xlythe.camera.compose.CameraCapabilities
 import com.xlythe.camera.compose.CameraCapture
@@ -10,12 +11,15 @@ import com.xlythe.camera.compose.CameraFormat
 import com.xlythe.camera.compose.CameraId
 import com.xlythe.camera.compose.CameraInfo
 import com.xlythe.camera.compose.CameraLens
+import com.xlythe.camera.compose.CameraOverlay
 import com.xlythe.camera.compose.CameraPreview
 import com.xlythe.camera.compose.DynamicRange
 import com.xlythe.camera.compose.FrameSource
 import com.xlythe.camera.compose.CameraProvider
 import com.xlythe.camera.compose.Capability
 import com.xlythe.camera.compose.InterruptionReason
+import com.xlythe.camera.compose.Look
+import com.xlythe.camera.compose.MatteEngine
 import com.xlythe.camera.compose.MediaLibrary
 import com.xlythe.camera.compose.MicrophoneSource
 import com.xlythe.camera.compose.OpenedCamera
@@ -26,6 +30,8 @@ import com.xlythe.camera.compose.PictureFormat
 import com.xlythe.camera.compose.Resolution
 import com.xlythe.camera.compose.Stabilization
 import com.xlythe.camera.compose.mirrorsPreview
+import com.xlythe.camera.compose.platformMatteAvailability
+import com.xlythe.camera.compose.platformMatteEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.await
@@ -46,6 +52,10 @@ import kotlinx.coroutines.launch
 internal class WebCameraProvider(
     /** Where the provider's own work runs, for as long as it's in use. */
     private val scope: CoroutineScope,
+    /** Makes the segmenter a background is drawn behind the people with, or null where there's none. */
+    private val mattes: () -> MatteEngine? = ::platformMatteEngine,
+    /** Whether [mattes] has a segmenter to give, as the person segmenter's availability says. */
+    private val matteAvailability: () -> Capability<Unit> = ::platformMatteAvailability,
 ) : CameraProvider {
     /** The cameras, as last listed. */
     private val mutableCameras = MutableStateFlow<List<CameraInfo>>(emptyList())
@@ -71,6 +81,18 @@ internal class WebCameraProvider(
 
     /** The listing under way, which a refresh waits for rather than starting another. */
     private var listing: Job? = null
+
+    /** The cameras open now, which the session's effects reach. */
+    private val live = mutableSetOf<WebOpen>()
+
+    /** The look the session last set. */
+    private var look: Look? = null
+
+    /** The overlays the session last set. */
+    private var overlays: List<CameraOverlay> = emptyList()
+
+    /** The background the session last set. */
+    private var background: CameraBackground? = null
 
     override val library: MediaLibrary = DownloadsLibrary()
 
@@ -113,6 +135,21 @@ internal class WebCameraProvider(
             permissions.getValue(permission).value = PermissionStatus.DENIED
         }
         refresh()
+    }
+
+    override fun setLook(look: Look?) {
+        this.look = look
+        for (open in live) open.effects?.setLook(look)
+    }
+
+    override fun setOverlays(overlays: List<CameraOverlay>) {
+        this.overlays = overlays
+        for (open in live) open.effects?.setOverlays(overlays)
+    }
+
+    override fun setBackground(background: CameraBackground?) {
+        this.background = background
+        for (open in live) open.effects?.setBackground(background)
     }
 
     override fun open(camera: CameraInfo, format: CameraFormat?, callback: CameraCallback): PendingOpen {
@@ -187,7 +224,17 @@ internal class WebCameraProvider(
         val controls = WebControls.of(track)
         val control = WebCameraControl(track, controls) { !open.done }
         open.cameraControl = control
-        val capture = WebCapture(video, preview, settings.rate, control)
+        // The session's effects, drawn where the browser has WebGL 2.
+        val effects = if (browserHasWebGl2()) WebEffects(scope, video, preview, mattes) else null
+        open.effects = effects
+        preview.drawing = effects
+        live += open
+        effects?.apply {
+            setLook(look)
+            setOverlays(overlays)
+            setBackground(background)
+        }
+        val capture = WebCapture(video, preview, settings.rate, control, effects)
         open.capture = capture
         open.frames = WebFrames(scope, video, preview.mirrored)
         onResize(video) { width, height -> preview.sized(width, height) }
@@ -215,14 +262,14 @@ internal class WebCameraProvider(
             listOf(settings.rate.toFloat().let { if (it > 0f) it..it else DEFAULT_RATE..DEFAULT_RATE }),
         )
         open.reported = true
-        open.callback.onOpened(open, opened, capabilities(capture, controls))
+        open.callback.onOpened(open, opened, capabilities(capture, controls, effects != null))
     }
 
     /**
      * What a browser camera can do: pictures and recordings drawn from its stream, and the
      * controls its track's capabilities list.
      */
-    private fun capabilities(capture: WebCapture?, controls: WebControls): CameraCapabilities {
+    private fun capabilities(capture: WebCapture?, controls: WebControls, draws: Boolean): CameraCapabilities {
         val captures = if (capture == null) Capability.NotImplemented else Capability.Supported(Unit)
         val records = if (capture?.recordedType == null) Capability.Unsupported else captures
         val capabilities = controls.applyTo(
@@ -256,6 +303,12 @@ internal class WebCameraProvider(
                 dynamicRanges = DynamicRange.entries.associateWith {
                     if (it == DynamicRange.SDR) records else Capability.Unsupported
                 },
+                // Drawn through WebGL 2, which every current browser has; one without it can't
+                // draw onto a frame fast enough for a preview.
+                look = if (draws) captures else Capability.Unsupported,
+                overlays = if (draws) captures else Capability.Unsupported,
+                // Behind the people the browser's segmenter finds, where the page has one.
+                background = if (draws) matteAvailability() else Capability.Unsupported,
             ),
         )
         // A bracket steps the exposure compensation, from picture to picture.
@@ -305,6 +358,9 @@ internal class WebCameraProvider(
         /** The video element showing the stream. */
         var video: VideoJs? = null
 
+        /** The session's effects on this camera, where the browser draws them. */
+        var effects: WebEffects? = null
+
         override var preview: CameraPreview? = null
 
         override var capture: CameraCapture? = null
@@ -328,8 +384,10 @@ internal class WebCameraProvider(
         fun release() {
             if (done) return
             done = true
+            live -= this
             job?.cancel()
             (capture as? WebCapture)?.close()
+            effects?.close()
             (frames as? WebFrames)?.close()
             video?.let(::releaseVideo)
             stream?.let(::stopStream)

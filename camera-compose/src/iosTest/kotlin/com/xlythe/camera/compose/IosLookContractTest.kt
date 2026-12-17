@@ -122,7 +122,7 @@ class IosLookContractTest : LookContract() {
                     })
                 }
 
-                override fun recordingPixels(path: String): Pixels = middleFrameOf(path)
+                override suspend fun recordingPixels(path: String): Pixels = middleFrameOf(path)
 
                 // The camera's segmenter is a stand-in that always finds the person there.
                 override fun findPersonOnTheLeft() {}
