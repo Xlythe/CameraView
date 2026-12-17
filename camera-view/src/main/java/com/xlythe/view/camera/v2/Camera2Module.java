@@ -1344,6 +1344,13 @@ public class Camera2Module extends ICameraModule {
     @Nullable
     private File mPendingPictureFile;
 
+    /**
+     * A picture being taken again after the camera closed the photo mode's session under it,
+     * which is not taken a third time, or null. Main thread.
+     */
+    @Nullable
+    private File mRetakenPicture;
+
     /** Fails {@link #mPendingPictureFile} if the session never configures. */
     @Nullable
     private Runnable mPendingPictureTimeout;
@@ -1988,6 +1995,25 @@ public class Camera2Module extends ICameraModule {
                 }
                 Log.w(TAG, "The camera would not configure its photo mode");
                 fallBackFrom(session);
+            }
+
+            @Override
+            public void onClosedByCamera(@Nullable File retake) {
+                if (!mIsOpen || mCameraDevice == null || mActiveSession != session) {
+                    if (retake != null) {
+                        onImageFailed(new CameraError.Cancelled(
+                                "The camera closed before the picture was taken"));
+                    }
+                    return;
+                }
+                // The mode is built again in a session of its own, and the picture taken in it.
+                mActiveSession = null;
+                closeSession(session);
+                setSession(newPictureSession());
+                if (retake != null) {
+                    mRetakenPicture = retake;
+                    awaitSessionThenCapture(retake);
+                }
             }
         });
     }
@@ -5945,7 +5971,9 @@ public class Camera2Module extends ICameraModule {
         }
 
         if (Build.VERSION.SDK_INT >= 31 && mActiveSession instanceof ExtensionSession) {
-            ((ExtensionSession) mActiveSession).takePicture(file, mCameraDevice);
+            boolean mayRetake = file != mRetakenPicture;
+            mRetakenPicture = null;
+            ((ExtensionSession) mActiveSession).takePicture(file, mCameraDevice, mayRetake);
         } else if (mActiveSession instanceof PictureSession) {
             PictureSession pictureSession = (PictureSession) mActiveSession;
             pictureSession.takePicture(file, mCameraDevice, mCaptureSession);

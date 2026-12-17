@@ -561,6 +561,7 @@ public final class com/xlythe/camera/compose/ColorLut$Companion {
 public final class com/xlythe/camera/compose/ComposableSingletons$ViewfinderKt {
 	public static final field INSTANCE Lcom/xlythe/camera/compose/ComposableSingletons$ViewfinderKt;
 	public fun <init> ()V
+	public final fun getLambda$596535739$camera_compose ()Lkotlin/jvm/functions/Function3;
 	public final fun getLambda$922664707$camera_compose ()Lkotlin/jvm/functions/Function3;
 }
 
@@ -1337,6 +1338,10 @@ public final class com/xlythe/camera/compose/SupportedRange {
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class com/xlythe/camera/compose/TestCamerasKt {
+	public static final fun TestCameras (Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;I)V
+}
+
 public final class com/xlythe/camera/compose/TextLine {
 	public static final field $stable I
 	public fun equals (Ljava/lang/Object;)Z
@@ -1508,7 +1513,8 @@ public final class com/xlythe/camera/compose/VideoSound {
 }
 
 public final class com/xlythe/camera/compose/ViewfinderKt {
-	public static final fun Viewfinder (Lcom/xlythe/camera/compose/CameraSession;Landroidx/compose/ui/Modifier;Landroidx/compose/ui/layout/ContentScale;Landroidx/compose/ui/Alignment;Lkotlin/jvm/functions/Function3;Landroidx/compose/runtime/Composer;II)V
+	public static final synthetic fun Viewfinder (Lcom/xlythe/camera/compose/CameraSession;Landroidx/compose/ui/Modifier;Landroidx/compose/ui/layout/ContentScale;Landroidx/compose/ui/Alignment;Lkotlin/jvm/functions/Function3;Landroidx/compose/runtime/Composer;II)V
+	public static final fun Viewfinder (Lcom/xlythe/camera/compose/CameraSession;Landroidx/compose/ui/Modifier;Landroidx/compose/ui/layout/ContentScale;Landroidx/compose/ui/Alignment;ZZLkotlin/jvm/functions/Function3;Landroidx/compose/runtime/Composer;II)V
 }
 
 public abstract interface class com/xlythe/camera/compose/ViewfinderScope : androidx/compose/foundation/layout/BoxScope {
