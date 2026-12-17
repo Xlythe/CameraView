@@ -18,6 +18,7 @@ import androidx.annotation.Nullable;
 import androidx.lifecycle.Lifecycle;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
+import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.rule.GrantPermissionRule;
 
 import com.xlythe.view.camera.CameraView;
@@ -87,8 +88,22 @@ public final class SlowMotionDeviceTest {
      */
     private static final long NORMAL_RECORDING_MILLIS = 5_000;
 
+    /**
+     * How many times faster the recording after each case plays where the microphone isn't
+     * granted: a time-lapse, which needs no sound.
+     */
+    private static final int SILENT_TIME_LAPSE_SPEED = 2;
+
     /** How soon after starting a recording the early-stop case stops it. */
     private static final long STOP_EARLY_MILLIS = 300;
+
+    /**
+     * Further moments the early-stop case stops a recording at, as the camera builds its session,
+     * starts it, and runs it, which vary between runs: stopped once the S25 Ultra's session was
+     * built but before its first batch came back, a slow-motion encoder let go of too soon left
+     * the camera refusing every session after.
+     */
+    private static final long[] STOP_LATER_MILLIS = {450, 600};
 
     /** The frame rate a slow-motion file plays back at. */
     private static final int PLAYBACK_FRAME_RATE = 30;
@@ -120,11 +135,16 @@ public final class SlowMotionDeviceTest {
                 CameraView.Backend.LEGACY);
     }
 
+    /**
+     * The camera's permission, and the microphone's unless the run is told
+     * {@code -e microphone false}, for a phone the camera alone is granted on. The recording made
+     * after each case is then a time-lapse, which records no sound.
+     */
     @Rule
-    public final GrantPermissionRule permissions = GrantPermissionRule.grant(
-            Manifest.permission.CAMERA,
-            Manifest.permission.RECORD_AUDIO
-    );
+    public final GrantPermissionRule permissions = withTheMicrophone()
+            ? GrantPermissionRule.grant(Manifest.permission.CAMERA,
+                    Manifest.permission.RECORD_AUDIO)
+            : GrantPermissionRule.grant(Manifest.permission.CAMERA);
 
     /** Skips, rather than fails, a test that the emulator's camera HAL stalled under. */
     @Rule
@@ -229,31 +249,42 @@ public final class SlowMotionDeviceTest {
 
     /**
      * Sent to the background part way through, a slow-motion recording is kept as far as it got,
-     * and the camera records normally once it is back.
+     * and the camera records normally once it is back. At each rate, since a rate recorded from a
+     * faster session is written by a recorder of the library's own.
      */
     @Test
     public void slowMotionIsKeptWhenTheAppGoesToTheBackground() throws Exception {
         List<Integer> rates = supportedRates(CameraView.LensFacing.BACK);
         Assume.assumeFalse(backend + " records no slow motion here", rates.isEmpty());
-        Plan plan = new Plan();
-        plan.frameRate = rates.get(rates.size() - 1);
-        plan.background = true;
-        Recording recording = record(plan);
+        for (int rate : rates) {
+            Plan plan = new Plan();
+            plan.frameRate = rate;
+            plan.background = true;
+            Recording recording = record(plan);
 
-        assertPlaysSlower(recording);
-        assertTrue("the camera recorded nothing once it came back", recording.recordedAfterwards);
+            assertPlaysSlower(recording);
+            assertTrue("the camera recorded nothing once it came back at " + rate,
+                    recording.recordedAfterwards);
+        }
     }
 
     /**
      * A maximum duration is the length of the video rather than the time it took: a four second
-     * limit ends a recording at the fastest rate after a fraction of that, by itself.
+     * limit ends a recording at each rate after a fraction of that, by itself.
      */
     @Test
     public void aMaximumDurationIsTheLengthOfTheVideo() throws Exception {
         List<Integer> rates = supportedRates(CameraView.LensFacing.BACK);
         Assume.assumeFalse(backend + " records no slow motion here", rates.isEmpty());
+        for (int rate : rates) {
+            stopsItselfAtTheLimit(rate);
+        }
+    }
+
+    /** A recording at a rate with a four second limit stops itself with four seconds of video. */
+    private void stopsItselfAtTheLimit(int rate) throws Exception {
         Plan plan = new Plan();
-        plan.frameRate = rates.get(rates.size() - 1);
+        plan.frameRate = rate;
         plan.maxDurationMillis = MAX_DURATION_MILLIS;
         Recording recording = record(plan);
 
@@ -272,20 +303,33 @@ public final class SlowMotionDeviceTest {
                 recording.wallMillis < MAX_DURATION_MILLIS);
     }
 
-    /** Stopped at once, slow motion reports one way or the other, and the camera records again. */
+    /**
+     * Stopped at once, or soon after, slow motion reports one way or the other at each rate, and
+     * the camera records again.
+     */
     @Test
     public void slowMotionStoppedAtOnceStillReports() throws Exception {
         List<Integer> rates = supportedRates(CameraView.LensFacing.BACK);
         Assume.assumeFalse(backend + " records no slow motion here", rates.isEmpty());
-        Plan plan = new Plan();
-        plan.frameRate = rates.get(rates.size() - 1);
-        plan.recordMillis = STOP_EARLY_MILLIS;
-        Recording recording = record(plan);
+        List<Long> moments = new ArrayList<>();
+        moments.add(STOP_EARLY_MILLIS);
+        for (long later : STOP_LATER_MILLIS) {
+            moments.add(later);
+        }
+        for (int rate : rates) {
+            for (long moment : moments) {
+                Plan plan = new Plan();
+                plan.frameRate = rate;
+                plan.recordMillis = moment;
+                Recording recording = record(plan);
 
-        Log.i(TAG, backend + " stopped after " + recording.wallMillis + " ms: "
-                + (recording.file == null ? "reported a failure" : recording.file.length()
-                + " bytes"));
-        assertTrue("the camera recorded nothing after an early stop", recording.recordedAfterwards);
+                Log.i(TAG, backend + " at " + rate + " fps stopped after " + recording.wallMillis
+                        + " ms: " + (recording.file == null ? "reported a failure"
+                                : recording.file.length() + " bytes"));
+                assertTrue("the camera recorded nothing after a stop at " + moment + " ms at "
+                        + rate, recording.recordedAfterwards);
+            }
+        }
     }
 
     private void assertPlaysSlower(@NonNull Recording recording) throws Exception {
@@ -303,10 +347,10 @@ public final class SlowMotionDeviceTest {
         Log.i(TAG, String.format(Locale.US,
                 "%s at %d fps: recorded for %d ms of wall clock, the file plays for %d ms in %d"
                         + " frames, %.0f%% of them %.1f ms apart, so %.0f frames a second were"
-                        + " taken (expected about %.0f ms, %.0fx slower)",
+                        + " taken (expected about %.0f ms, %.0fx slower); gaps from frame 10 %s",
                 backend, recording.frameRate, recording.wallMillis, fileMillis, stamps.size(),
                 onTime * 100, intervalMicros / 1000, capturedPerSecond, expectedMillis,
-                slowdown));
+                slowdown, gapsMillis(stamps, 10, 12)));
 
         assertEquals("a slow-motion recording has no sound", 0, audioTracks(recording.file));
         double longestMillis =
@@ -574,7 +618,15 @@ public final class SlowMotionDeviceTest {
         return taken.get();
     }
 
-    /** Opens the camera if it is closed and records normally, saying whether a file came out. */
+    /** Whether the run grants the microphone, which it does unless told not to. */
+    private static boolean withTheMicrophone() {
+        return !"false".equals(InstrumentationRegistry.getArguments().getString("microphone"));
+    }
+
+    /**
+     * Opens the camera if it is closed and records normally, saying whether a file came out:
+     * as a time-lapse where the microphone isn't granted.
+     */
     private boolean recordNormally(@NonNull ActivityScenario<CameraTestActivity> scenario)
             throws Exception {
         open(scenario, CameraView.LensFacing.BACK);
@@ -587,6 +639,7 @@ public final class SlowMotionDeviceTest {
             CameraView camera = activity.getCameraView();
             camera.setFrameRenderer(null);
             camera.setSlowMotionFrameRate(0);
+            camera.setTimeLapseSpeed(withTheMicrophone() ? 1 : SILENT_TIME_LAPSE_SPEED);
             camera.setOnVideoCapturedListener(new CameraView.OnVideoCapturedListener() {
                 @Override public void onVideoConfirmation() {}
 
@@ -605,6 +658,7 @@ public final class SlowMotionDeviceTest {
         scenario.onActivity(activity -> activity.getCameraView().stopRecording());
         assertTrue("the normal recording never reported",
                 finished.await(TIMEOUT_SECONDS, TimeUnit.SECONDS));
+        scenario.onActivity(activity -> activity.getCameraView().setTimeLapseSpeed(1));
         File file = recorded.get();
         return file != null && file.length() > 0 && durationMillis(file) > 0;
     }
@@ -647,6 +701,17 @@ public final class SlowMotionDeviceTest {
             extractor.release();
         }
         throw new AssertionError("the recording has no video track");
+    }
+
+    /** The gaps after a frame, in milliseconds, for the log: how the frames are spaced. */
+    @NonNull
+    private static String gapsMillis(@NonNull List<Long> stamps, int from, int count) {
+        StringBuilder gaps = new StringBuilder();
+        for (int i = from + 1; i < stamps.size() && i <= from + count; i++) {
+            gaps.append(String.format(Locale.US, "%s%.1f", gaps.length() == 0 ? "" : " ",
+                    (stamps.get(i) - stamps.get(i - 1)) / 1000.0));
+        }
+        return "[" + gaps + "]";
     }
 
     /** The share of the gaps between frames that are one interval, give or take the tolerance. */

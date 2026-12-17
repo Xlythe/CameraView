@@ -1413,6 +1413,13 @@ public class Camera2Module extends ICameraModule {
 
             @Override
             public void onClosed(@NonNull CameraDevice cameraDevice) {
+                // A closed camera draws into nothing more, though a camera session it closed with
+                // requests under way never reports its own onClosed.
+                Retirement retirement = mRetirement;
+                if (retirement != null && retirement.mAwaitedClose != null
+                        && retirement.mAwaitedClose.getDevice() == cameraDevice) {
+                    retirement.finish();
+                }
                 if (cameraDevice == mClosingDevice) {
                     mClosingDevice = null;
                     runWhatWaitedForTheClose();
@@ -1727,6 +1734,18 @@ public class Camera2Module extends ICameraModule {
                 }
 
                 @Override
+                public void onClosed(@NonNull CameraCaptureSession cameraCaptureSession) {
+                    // Posted, as a camera session another thread closed may report it there.
+                    mHandler.post(() -> {
+                        Retirement retirement = mRetirement;
+                        if (retirement != null
+                                && retirement.mAwaitedClose == cameraCaptureSession) {
+                            retirement.finish();
+                        }
+                    });
+                }
+
+                @Override
                 public void onConfigureFailed(@NonNull CameraCaptureSession cameraCaptureSession) {
                     if (!mIsOpen || mRegisteringSession != session) {
                         cameraCaptureSession.close();
@@ -1758,7 +1777,8 @@ public class Camera2Module extends ICameraModule {
      * captures and closes on the closing thread, where aborting them waits for the HAL to flush,
      * which took up to a tenth of a second on the main thread. The sessions' own surfaces are
      * released back here once it has, as the camera may draw into them until then, and then
-     * {@link #mNextSession} is built.
+     * {@link #mNextSession} is built. For a session the camera may still draw into once the abort
+     * has returned, that is once the camera session reports it has closed.
      *
      * @param abort whether the captures under way are aborted rather than left to finish
      */
@@ -1768,7 +1788,24 @@ public class Camera2Module extends ICameraModule {
         Retirement retirement = new Retirement(sessions);
         mRetirement = retirement;
         mHandler.postDelayed(retirement, RETIRE_TIMEOUT_MILLIS);
+        if (captureSession != null && isDrawnIntoAfterAbort(sessions)) {
+            // Finished by the camera session's onClosed, which comes once the camera has handed
+            // every request back, rather than once close() returns.
+            retirement.mAwaitedClose = captureSession;
+            DeviceCloser.retire(captureSession, abort, () -> {});
+            return;
+        }
         DeviceCloser.retire(captureSession, abort, () -> mHandler.post(retirement::finish));
+    }
+
+    /** Whether the camera may still draw into any of these sessions once an abort returns. */
+    private static boolean isDrawnIntoAfterAbort(@NonNull List<Session> sessions) {
+        for (Session session : sessions) {
+            if (session.isDrawnIntoAfterAbort()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1798,13 +1835,20 @@ public class Camera2Module extends ICameraModule {
 
     /**
      * Sessions the camera has moved on from, released once their camera session has stopped on
-     * the closing thread, or once {@link #RETIRE_TIMEOUT_MILLIS} has passed, whichever is first.
-     * As a {@link Runnable}, the timeout.
+     * the closing thread, or has closed where they wait for that, or once
+     * {@link #RETIRE_TIMEOUT_MILLIS} has passed, whichever is first. As a {@link Runnable}, the
+     * timeout.
      */
     private final class Retirement implements Runnable {
         /** The sessions whose surfaces the stopping camera session drew into. */
         @NonNull
         private final List<Session> mSessions;
+        /**
+         * The camera session whose onClosed, or its camera's, finishes this, for sessions the
+         * camera may still draw into once the abort has returned; null where the stop finishes it.
+         */
+        @Nullable
+        CameraCaptureSession mAwaitedClose;
         /** What waits for the surfaces to be let go of, run once they are. */
         @NonNull
         final List<Runnable> mAfter = new ArrayList<>();
@@ -5706,22 +5750,68 @@ public class Camera2Module extends ICameraModule {
     private VideoSession.HighSpeed highSpeedFor(int frameRate,
             @NonNull CameraView.Quality quality) {
         StreamConfigurationMap map = highSpeedConfigurations();
-        if (map == null) {
-            return null;
-        }
+        return map == null ? null : highSpeedFor(map, frameRate, quality, Build.VERSION.SDK_INT);
+    }
+
+    /**
+     * The size and range a camera with these high-speed configurations records a slow-motion
+     * rate with, or null where it records none at it.
+     *
+     * <p>The size is the one the rate's own range offers for the quality. Where the camera also
+     * holds a whole multiple of the rate at that size, it runs at that instead and the recording
+     * keeps one frame in so many (see {@link SlowMotion#fasterRangeFor}). That takes an encoder
+     * told to drop frames, which an app can set up from API 29.</p>
+     */
+    @VisibleForTesting
+    @Nullable
+    static VideoSession.HighSpeed highSpeedFor(@NonNull StreamConfigurationMap map, int frameRate,
+            @NonNull CameraView.Quality quality, int sdkInt) {
         try {
-            Range<Integer> range = SlowMotion.rangeFor(
-                    Arrays.asList(map.getHighSpeedVideoFpsRanges()), frameRate);
+            List<Range<Integer>> ranges = Arrays.asList(map.getHighSpeedVideoFpsRanges());
+            Range<Integer> range = SlowMotion.rangeFor(ranges, frameRate);
             if (range == null) {
                 return null;
             }
             Size size = SlowMotion.sizeFor(
                     Arrays.asList(map.getHighSpeedVideoSizesFor(range)), quality);
-            return size == null ? null : new VideoSession.HighSpeed(size, range);
+            if (size == null) {
+                return null;
+            }
+            Range<Integer> faster = null;
+            if (sdkInt >= 29) {
+                List<Range<Integer>> atSize = new ArrayList<>();
+                for (Range<Integer> other : ranges) {
+                    if (Arrays.asList(map.getHighSpeedVideoSizesFor(other)).contains(size)) {
+                        atSize.add(other);
+                    }
+                }
+                faster = SlowMotion.fasterRangeFor(atSize, frameRate);
+            }
+            return faster == null ? new VideoSession.HighSpeed(size, range)
+                    : new VideoSession.HighSpeed(size, faster, frameRate);
         } catch (IllegalArgumentException error) {
             Log.w(TAG, "The camera publishes no sizes for its own high-speed range", error);
             return null;
         }
+    }
+
+    /**
+     * Whether a camera records a slow-motion rate at a quality by keeping one of its frames in so
+     * many, from its characteristics alone. Public for the CameraX backend, whose own high-speed
+     * recordings would come out jerking where this one runs the camera faster, so it hands them to
+     * this one.
+     */
+    public static boolean slowMotionDropsFrames(@Nullable CameraCharacteristics characteristics,
+            int frameRate, @NonNull CameraView.Quality quality) {
+        if (characteristics == null
+                || !slowMotionFrameRates(characteristics).contains(frameRate)) {
+            return false;
+        }
+        StreamConfigurationMap map =
+                characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        VideoSession.HighSpeed highSpeed = map == null ? null
+                : highSpeedFor(map, frameRate, quality, Build.VERSION.SDK_INT);
+        return highSpeed != null && highSpeed.dropsFrames();
     }
 
     boolean isRecordingSnapshotSupported() {
@@ -6854,6 +6944,17 @@ public class Camera2Module extends ICameraModule {
          */
         default boolean isHighSpeed() {
             return false;
+        }
+
+        /**
+         * Whether the camera may still draw into this session's surfaces once an abort of its
+         * camera session has returned, so they are let go of only once that camera session has
+         * closed. A camera at high speed can hand back the batch it holds after the abort: the
+         * Galaxy S25 Ultra's did so 90 ms later, and an encoder let go of meanwhile left the
+         * camera refusing every session after.
+         */
+        default boolean isDrawnIntoAfterAbort() {
+            return isHighSpeed();
         }
 
         void initialize(@NonNull StreamConfigurationMap map) throws CameraAccessException;
