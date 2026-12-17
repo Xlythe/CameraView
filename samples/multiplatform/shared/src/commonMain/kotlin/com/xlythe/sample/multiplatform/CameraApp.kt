@@ -50,6 +50,7 @@ import com.xlythe.camera.compose.Permission
 import com.xlythe.camera.compose.PermissionStatus
 import com.xlythe.camera.compose.Recording
 import com.xlythe.camera.compose.RecordingOptions
+import com.xlythe.camera.compose.TestCameras
 import com.xlythe.camera.compose.Viewfinder
 import com.xlythe.camera.compose.rememberCameraSession
 import kotlinx.coroutines.launch
@@ -61,10 +62,19 @@ import kotlinx.coroutines.launch
  *
  * It asks for the camera once as it starts, as a camera app does; the library never asks by
  * itself. Then it opens the camera the user picked, or its own choice, and the session's state
- * says the rest.
+ * says the rest. Tap the viewfinder to focus and pinch it to zoom, where the camera can.
+ *
+ * With [testCameras], it runs on the library's test cameras instead of the device's, as each
+ * launcher does when asked to: on a simulator or a computer with no camera, and in tests.
  */
 @Composable
-fun CameraApp() {
+fun CameraApp(testCameras: Boolean = false) {
+    if (testCameras) TestCameras { CameraScreen() } else CameraScreen()
+}
+
+/** The screen, on whichever cameras the session opens. */
+@Composable
+private fun CameraScreen() {
     val session = rememberCameraSession()
     val state by session.state.collectAsState()
     val cameras by session.cameras.collectAsState()
@@ -101,7 +111,9 @@ fun CameraApp() {
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        Viewfinder(session, Modifier.fillMaxSize()) {
+        // The viewfinder takes taps, pinches, the wheel, keys and a screen reader's adjust and
+        // activate by itself; the app names it for screen readers.
+        Viewfinder(session, Modifier.fillMaxSize().semantics { contentDescription = "Viewfinder" }) {
             if (grid) ThirdsGrid()
         }
         StatusBarScrim()
