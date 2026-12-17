@@ -138,6 +138,9 @@ class DesktopCameraProviderTest {
                 background = platformMatteAvailability(),
                 // The desktop's only camera, so there's no other to inset.
                 recordingInset = Capability.Unsupported,
+                // No desktop has an AR runtime.
+                ar = Capability.Unsupported,
+                arDepth = Capability.Unsupported,
             ),
             opened.capabilities)
         val start = streams.started.single()
