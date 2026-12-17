@@ -20,6 +20,7 @@ import com.xlythe.camera.compose.CameraViewCapture.Companion.toCameraView
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraLens as CameraViewLens
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.gl.SegmentationMask
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -60,8 +61,13 @@ internal class CameraViewProvider(
     /** What [view] streams, for a viewfinder to show. */
     private val preview = ViewPreview(view)
 
-    /** [view]'s frames, for analysis. */
-    private val frames = CameraViewFrames(context, view) { view.geometry.value?.buffer }
+    /**
+     * [view]'s frames, for analysis. camera-view's segmenter reads the same frames, so the
+     * background waits while analysis or a panorama has them.
+     */
+    private val frames = CameraViewFrames(context, view, { view.geometry.value?.buffer }) { taken ->
+        effects.framesTaken = taken
+    }
 
     /**
      * The session's look and overlays on [view], for every camera it opens. Whether the camera can
@@ -169,6 +175,16 @@ internal class CameraViewProvider(
     override fun setLook(look: Look?) = looks.set(look)
 
     override fun setOverlays(overlays: List<CameraOverlay>) = effects.setOverlays(overlays)
+
+    override fun setBackground(background: CameraBackground?) = looks.setBackground(background)
+
+    /**
+     * Draws backgrounds with masks from [masks], in the view's coordinates, in place of
+     * camera-view's segmenter's, or with the segmenter's again for null: for a test that has to
+     * know where the person is, which no camera's scene can promise.
+     */
+    @MainThread
+    internal fun useTestMasks(masks: (() -> SegmentationMask)?) = effects.useTestMasks(masks)
 
     override fun permissionStatus(permission: Permission): StateFlow<PermissionStatus> {
         // Read again on every ask, since a permission granted from the system's prompt is told
@@ -449,6 +465,14 @@ internal class CameraViewProvider(
             look = supportedIf(view.isFrameEffectSupported),
             // Drawn by the same renderer as the look.
             overlays = supportedIf(view.isFrameEffectSupported),
+            background = when {
+                !view.isFrameEffectSupported -> Capability.Unsupported
+                // camera-view's segmenter reads the frames analysis or a panorama has now.
+                effects.framesTaken -> Capability.Unavailable(UnavailableReason.Combination)
+                // camera-view refuses where its segmenter's model isn't on the device.
+                effects.backgroundRefused -> Capability.Unavailable(UnavailableReason.ModelMissing)
+                else -> platformMatteAvailability()
+            },
             pictureFormats = pictureFormats(facing),
             // camera-view writes Google's motion photos on every backend.
             motionPhoto = supportedIf(view.isMotionPhotoSupported),
@@ -468,7 +492,7 @@ internal class CameraViewProvider(
                 when {
                     it.isEmpty() -> Capability.Unsupported
                     // camera-view's high-speed sessions stream to the encoder alone, so nothing
-                    // draws the session's look or overlays onto their frames.
+                    // draws the session's look, overlays or background onto their frames.
                     view.frameRenderer != null ->
                         Capability.Unavailable(UnavailableReason.Combination)
                     else -> Capability.Supported(it.toList())
@@ -606,6 +630,8 @@ internal class CameraViewProvider(
                 runCatching { closeView() }
                 return
             }
+            // A background set while the camera was closed starts with it.
+            effects.onOpened()
             step(open) { report(open) }
         }
 

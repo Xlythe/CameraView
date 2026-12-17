@@ -3,6 +3,7 @@
 package com.xlythe.camera.compose
 
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import com.xlythe.camera.compose.Devices.wide
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -75,6 +76,18 @@ class IosLookContractTest : LookContract() {
         assertFalse(output.isAdded, "the frames are let go once nothing is drawn")
     }
 
+    @Test
+    fun aBackgroundTakesTheFramesOnlyWhileItsSet() = withCamera { session, capabilities, _, output ->
+        val expected = if (CoreImageEffects.available) Capability.Supported(Unit) else Capability.Unsupported
+        assertEquals(expected, capabilities.background)
+        session.setBackground(CameraBackground.color(Color.Green))
+        delay(SETTLE_MILLIS)
+        assertEquals(CoreImageEffects.available, output.isAdded, "the frames are taken while a background is drawn")
+        session.setBackground(null)
+        delay(SETTLE_MILLIS)
+        assertFalse(output.isAdded, "the frames are let go once it's off")
+    }
+
     override fun withLookCamera(test: suspend LookScene.() -> Unit) {
         if (!drawsHere("contract")) return
         withCamera { cameraSession, cameraCapabilities, folder, _ ->
@@ -88,7 +101,11 @@ class IosLookContractTest : LookContract() {
                     val preview = assertIs<IosCameraPreview>(cameraSession.preview.value)
                     // Without a look or overlays, AVFoundation's own layer shows the camera's
                     // frames as they are.
-                    if (cameraSession.look.value == null && cameraSession.overlays.value.isEmpty()) return scene()
+                    if (cameraSession.look.value == null && cameraSession.overlays.value.isEmpty() &&
+                        cameraSession.background.value == null
+                    ) {
+                        return scene()
+                    }
                     val frame = assertNotNull(preview.effectsFrame(), "a drawn frame shown")
                     try {
                         return pixelsOf(frame)
@@ -106,6 +123,9 @@ class IosLookContractTest : LookContract() {
                 }
 
                 override fun recordingPixels(path: String): Pixels = middleFrameOf(path)
+
+                // The camera's segmenter is a stand-in that always finds the person there.
+                override fun findPersonOnTheLeft() {}
 
                 override fun report(test: String, vararg fields: Pair<String, Any?>) {
                     println(
@@ -149,6 +169,9 @@ class IosLookContractTest : LookContract() {
 
                 override fun follow() = AutoCloseable {}
             },
+            // The simulator has no Vision segmenter; the person is where the test says.
+            mattes = { PersonOnTheLeft() },
+            matteAvailability = { Capability.Supported(Unit) },
         ).also { it.watch() }
         val session = CameraSession(provider, scope, io = MediaIo(temporaryDirectory = folder))
         try {

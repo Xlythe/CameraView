@@ -46,6 +46,13 @@ internal class FakeCameraProvider(
         looks += look
     }
 
+    /** Every background the session handed the platform, in order. */
+    val backgrounds = mutableListOf<CameraBackground?>()
+
+    override fun setBackground(background: CameraBackground?) {
+        backgrounds += background
+    }
+
     override fun permissionStatus(permission: Permission): StateFlow<PermissionStatus> =
         permissions.getValue(permission)
 

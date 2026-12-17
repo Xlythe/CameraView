@@ -390,6 +390,29 @@ public class BackgroundReplacerTest {
         assertArrayEquals(new float[] {1f, 1f}, read(reads, 1f, 0f), TOLERANCE);
     }
 
+    /**
+     * With the view's shape set, the image fills the part of each output the view shows: on a
+     * preview output wider than the view, the middle 80% across, as a capture cut to the view
+     * shows it whole.
+     */
+    @Test
+    public void anImageFillsThePartOfTheOutputTheViewShows() {
+        float[] reads = BackgroundReplacer.shownBackgroundMatrix(1000, 2000, 400, 1000, 0.4f);
+        assertArrayEquals("the view's left edge reads the image's top left",
+                new float[] {0f, 0f}, read(reads, 0.1f, 1f), TOLERANCE);
+        assertArrayEquals("and its right edge the image's bottom right",
+                new float[] {1f, 1f}, read(reads, 0.9f, 0f), TOLERANCE);
+
+        reads = BackgroundReplacer.shownBackgroundMatrix(800, 2000, 400, 1000, 0.4f);
+        assertArrayEquals("a capture of the view's shape shows it whole",
+                new float[] {0f, 0f}, read(reads, 0f, 1f), TOLERANCE);
+        assertArrayEquals(new float[] {1f, 1f}, read(reads, 1f, 0f), TOLERANCE);
+
+        reads = BackgroundReplacer.shownBackgroundMatrix(1000, 1000, 2000, 1000, 0f);
+        assertArrayEquals("with no shape, each output is filled whole as before",
+                new float[] {0.25f, 0f}, read(reads, 0f, 1f), TOLERANCE);
+    }
+
     @Test
     public void anImageOfTheFramesShapeIsShownWhole() {
         float[] reads = BackgroundReplacer.backgroundMatrix(960, 1280, 480, 640);

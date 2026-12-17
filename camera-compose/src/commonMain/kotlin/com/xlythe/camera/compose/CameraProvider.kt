@@ -50,6 +50,20 @@ internal interface CameraProvider {
      * app last set; a platform that doesn't draw them yet ignores them.
      */
     fun setOverlays(overlays: List<CameraOverlay>) {}
+
+    /**
+     * Draws [background] behind the people in the frames of the open camera, and of every camera
+     * opened after, from the next frame on, or the camera's own background again for null: under
+     * the look and the overlays, in the preview and the captures alike, never in analysis. Where
+     * a camera can't, its [CameraCapabilities.background] says so. Called from the session's
+     * loop, with the background the app last set; a platform that doesn't draw one ignores it.
+     *
+     * Every platform's renderer draws the session's effects in the same order, which is what
+     * makes a capture match the preview on each: the background behind the people, by the
+     * segmenter's matte, as [behindPerson] mixes a pixel; then the look over all of it, as
+     * [LookTable] grades a colour; then the overlays on top, where [overlayPlacement] puts them.
+     */
+    fun setBackground(background: CameraBackground?) {}
 }
 
 /** An open that hasn't reported yet. */
