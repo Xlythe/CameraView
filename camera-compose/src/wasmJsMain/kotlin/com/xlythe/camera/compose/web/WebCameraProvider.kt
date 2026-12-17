@@ -226,6 +226,9 @@ internal class WebCameraProvider(
                     PictureFormat.HEIF, PictureFormat.RAW, PictureFormat.ULTRA_HDR -> Capability.Unsupported
                 }
             },
+            // A browser without WebXR has no AR runtime to follow the camera through the room.
+            ar = if (hasWebXr()) Capability.NotImplemented else Capability.Unsupported,
+            arDepth = if (hasWebXr()) Capability.NotImplemented else Capability.Unsupported,
         )
     }
 
@@ -392,3 +395,6 @@ internal fun facingOfLabel(label: String): CameraFacing {
 
 /** The elements of a JS array, as a list. */
 private fun <T : JsAny?> JsArray<T>.toList(): List<T> = List(length) { get(it)!! }
+
+/** Whether the browser has WebXR, the only AR runtime a page can reach. */
+private fun hasWebXr(): Boolean = js("!!(globalThis.navigator && globalThis.navigator.xr)")

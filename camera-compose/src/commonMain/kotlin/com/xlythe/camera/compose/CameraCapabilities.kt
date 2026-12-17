@@ -48,7 +48,7 @@ public data class CameraCapabilities internal constructor(
      * mode is listed. While a mode is on, the camera takes pictures and nothing else, so
      * [video], [snapshot], [pause], [burst], [exposureBracket], [panorama], [flash], [torch],
      * [look], [overlays], [background], [motionPhoto], [iso], [exposureTime], [focusDistance],
-     * [colorTemperature] and [exposureCompensation] are [Capability.Unavailable] for
+     * [colorTemperature], [exposureCompensation] and [ar] are [Capability.Unavailable] for
      * [UnavailableReason.Combination].
      */
     public val photoModes: Map<PhotoMode, Capability<Unit>> = NO_PHOTO_MODES,
@@ -145,6 +145,21 @@ public data class CameraCapabilities internal constructor(
      * are set.
      */
     public val slowMotionFrameRates: Capability<List<Int>> = Capability.NotImplemented,
+    /**
+     * Following the device through the room with the platform's AR, as [CameraSession.runAr]
+     * does: [Capability.Unsupported] where the device can't, as on a camera that doesn't face
+     * away from the user, a phone the AR runtime doesn't support, the desktop and the browser;
+     * [Capability.Unavailable] for [UnavailableReason.RuntimeMissing] where the runtime isn't
+     * installed, for [UnavailableReason.Pending] while the platform is still checking the device,
+     * and for [UnavailableReason.Combination] while a photo mode is on. While AR runs, everything
+     * else the camera can do is unavailable for [UnavailableReason.Combination].
+     */
+    public val ar: Capability<Unit> = Capability.NotImplemented,
+    /**
+     * Measuring how far away the scene is while AR runs, which [ArFrame.depth] then carries:
+     * unsupported where the device can't, and otherwise as [ar] is.
+     */
+    public val arDepth: Capability<Unit> = Capability.NotImplemented,
 )
 
 /** The distances a lens can be told to focus at, from the farthest to the closest. */
@@ -229,6 +244,13 @@ public sealed interface UnavailableReason {
      * detector's own documentation names what the app adds on each platform.
      */
     public data object ModelMissing : UnavailableReason
+
+    /**
+     * The platform's AR runtime isn't installed on a device it supports, as Google Play Services
+     * for AR can be missing from an Android phone; installing it from the store makes AR
+     * available.
+     */
+    public data object RuntimeMissing : UnavailableReason
 }
 
 /** A range of values a setting takes. */
@@ -278,13 +300,19 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         dynamicRanges = dynamicRanges.mapValues { it.value.unavailableFor(reason) },
         videoFrameRates = videoFrameRates.unavailableFor(reason),
         slowMotionFrameRates = slowMotionFrameRates.unavailableFor(reason),
+        ar = ar.unavailableFor(reason),
+        arDepth = arDepth.unavailableFor(reason),
     )
+
+/** These capabilities while AR runs, which rules out everything else the camera does. */
+internal fun CameraCapabilities.inAr(): CameraCapabilities =
+    unavailableFor(UnavailableReason.Combination).copy(ar = ar, arDepth = arDepth)
 
 /**
  * These capabilities while a photo mode is on, which takes JPEGs and nothing else: video,
  * snapshot, pause, burst, exposure brackets, panoramas, flash, torch, the look, the overlays,
- * the background, motion photos, every picture format but JPEG, and the exposure, focus and white
- * balance the app would set become unavailable for [UnavailableReason.Combination].
+ * the background, motion photos, AR, every picture format but JPEG, and the exposure, focus and
+ * white balance the app would set become unavailable for [UnavailableReason.Combination].
  */
 internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     video = video.unavailableFor(UnavailableReason.Combination),
@@ -304,6 +332,8 @@ internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     exposureCompensation = exposureCompensation.unavailableFor(UnavailableReason.Combination),
     exposureBracket = exposureBracket.unavailableFor(UnavailableReason.Combination),
     motionPhoto = motionPhoto.unavailableFor(UnavailableReason.Combination),
+    ar = ar.unavailableFor(UnavailableReason.Combination),
+    arDepth = arDepth.unavailableFor(UnavailableReason.Combination),
     pictureFormats = pictureFormats.mapValues { (format, capability) ->
         if (format == PictureFormat.JPEG) {
             capability

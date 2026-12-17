@@ -363,6 +363,9 @@ internal class DesktopCameraProvider(
             },
             videoFrameRates = if (capture == null) Capability.NotImplemented else steady,
             slowMotionFrameRates = if (capture == null) Capability.NotImplemented else slowMotion,
+            // No desktop has an AR runtime to follow a camera through the room.
+            ar = Capability.Unsupported,
+            arDepth = Capability.Unsupported,
         )
     }
 

@@ -131,6 +131,13 @@ internal fun interface OpenedCamera {
      */
     val pictureProcessing: PictureProcessing?
         get() = null
+
+    /**
+     * The platform's AR on this camera, or null where its implementation has none, so
+     * [CameraSession.runAr] refuses. Its capabilities say whether the device can run it.
+     */
+    val ar: PlatformAr?
+        get() = null
 }
 
 /**
