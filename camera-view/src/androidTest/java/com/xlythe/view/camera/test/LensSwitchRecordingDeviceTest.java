@@ -12,11 +12,14 @@ import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
+import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.camera.core.Preview;
+import androidx.camera.video.VideoCapture;
 import androidx.lifecycle.Lifecycle;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
@@ -36,6 +39,7 @@ import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
 
 import java.io.File;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -115,7 +119,15 @@ public final class LensSwitchRecordingDeviceTest {
         /** Every frame, in HDR: HLG, in HEVC Main 10. */
         HDR,
         /** In HDR, drawn by the library's own filter, which draws HLG. */
-        HDR_DRAWN;
+        HDR_DRAWN,
+        /** Every frame, with stabilization on. */
+        STEADY,
+        /**
+         * Every frame, with stabilization on, drawn by CameraX into the library's own encoder, as
+         * a recording whose size the other camera can't record is: forced, since this phone's
+         * cameras may record alike.
+         */
+        OWN;
 
         /** Whether this kind is recorded in HDR. */
         boolean isHdr() {
@@ -155,6 +167,12 @@ public final class LensSwitchRecordingDeviceTest {
      * never fed keeps far fewer.
      */
     private static final double MIN_FRAMES_KEPT = 0.75;
+
+    /**
+     * The fewest frames a second a phone's recording of ours may run at on either camera: a 30
+     * fps profile's, less a margin for the frames around the switch.
+     */
+    private static final double MIN_OWN_FPS = 25;
 
     @Parameterized.Parameters(name = "{0}")
     public static Collection<CameraView.Backend> backends() {
@@ -360,6 +378,33 @@ public final class LensSwitchRecordingDeviceTest {
         carry(CameraView.LensFacing.FRONT, CameraView.LensFacing.BACK, null, Kind.HDR_DRAWN);
     }
 
+    /** A steadied recording, carried from the back camera to the front. */
+    @Test
+    public void aSteadyRecordingCarriedFromTheBackToTheFront() throws Exception {
+        carry(CameraView.LensFacing.BACK, CameraView.LensFacing.FRONT, null, Kind.STEADY);
+    }
+
+    /** And from the front camera to the back. */
+    @Test
+    public void aSteadyRecordingCarriedFromTheFrontToTheBack() throws Exception {
+        carry(CameraView.LensFacing.FRONT, CameraView.LensFacing.BACK, null, Kind.STEADY);
+    }
+
+    /**
+     * On CameraX, a steadied recording drawn into the library's own encoder, carried from the
+     * back camera to the front: its PROOF line is compared with the steadied one's.
+     */
+    @Test
+    public void anOwnRecordingCarriedFromTheBackToTheFront() throws Exception {
+        carry(CameraView.LensFacing.BACK, CameraView.LensFacing.FRONT, null, Kind.OWN);
+    }
+
+    /** And from the front camera to the back. */
+    @Test
+    public void anOwnRecordingCarriedFromTheFrontToTheBack() throws Exception {
+        carry(CameraView.LensFacing.FRONT, CameraView.LensFacing.BACK, null, Kind.OWN);
+    }
+
     /**
      * Records on one camera and switches to the other part way through, where the view says it
      * can carry the recording, and checks the one file it reports: both cameras' stretches in
@@ -402,6 +447,11 @@ public final class LensSwitchRecordingDeviceTest {
      */
     private void carry(@NonNull CameraView.LensFacing from, @NonNull CameraView.LensFacing to,
             @Nullable CameraView.AspectRatio aspectRatio, @NonNull Kind kind) throws Exception {
+        if (kind == Kind.OWN) {
+            Assume.assumeTrue("only CameraX draws a recording of ours this way",
+                    mBackend == CameraView.Backend.CAMERA_X);
+            setOwnRecordingForced(true);
+        }
         try (ActivityScenario<CameraTestActivity> scenario =
                      ActivityScenario.launch(CameraTestActivity.class)) {
             Session session = open(scenario);
@@ -429,6 +479,9 @@ public final class LensSwitchRecordingDeviceTest {
                     if (kind.isHdr()) {
                         session.camera.setDynamicRange(CameraView.DynamicRange.HDR);
                     }
+                    if (kind == Kind.STEADY || kind == Kind.OWN) {
+                        session.camera.setStabilizationEnabled(true);
+                    }
                 });
                 // A renderer, or another range, binds the camera again.
                 SystemClock.sleep(SETTLE_MILLIS);
@@ -451,6 +504,11 @@ public final class LensSwitchRecordingDeviceTest {
             startRecording(session);
             assertTrue(mBackend + " said it could carry the recording, then not once started",
                     waitFor(session.camera::isLensSwitchWhileRecordingSupported));
+            String steadied = onMain(() -> steadied(session.camera));
+            if (kind == Kind.OWN) {
+                assertTrue("CameraX recorded the forced recording itself: " + steadied,
+                        steadied.startsWith("own"));
+            }
             SystemClock.sleep(RECORD_MILLIS);
             Bitmap fromPreview = ShownFrames.onScreen(session.camera);
             session.switchedAt = SystemClock.elapsedRealtime();
@@ -464,6 +522,7 @@ public final class LensSwitchRecordingDeviceTest {
             SystemClock.sleep(COMPARE_MARGIN_MILLIS);
             assertTrue(mBackend + " stopped recording after the switch",
                     onMain(session.camera::isRecording));
+            String steadiedAfter = onMain(() -> steadied(session.camera));
             File saved = stop(session);
             onMain(session.camera::close);
 
@@ -486,7 +545,7 @@ public final class LensSwitchRecordingDeviceTest {
                             + " switchMs=%d lengthMs=%d recordedMs=%d expectedFrames=%d"
                             + " fpsBefore=%.1f fpsAfter=%.1f audioSamples=%d audioGapMs=%d"
                             + " audioRegressions=%d audioLengthMs=%d %s=%s %s=%s"
-                            + " video=%s transfer=%d",
+                            + " video=%s transfer=%d size=%s bitRate=%d steadied=%s>%s",
                     mBackend, kind, from, to, aspectRatio != null ? aspectRatio : "view",
                     tracks.video.size(), split, after, gapUs / 1000,
                     tracks.video.get(split) / 1000, session.switchedAt - session.startedAt,
@@ -496,7 +555,8 @@ public final class LensSwitchRecordingDeviceTest {
                     tracks.audio.size(),
                     tracks.largestAudioGap() / 1000, tracks.audioRegressions(),
                     tracks.audioEnd() / 1000, from, fromMirror, to, toMirror,
-                    tracks.videoMime, tracks.transfer));
+                    tracks.videoMime, tracks.transfer, tracks.size, tracks.bitRate(), steadied,
+                    steadiedAfter));
             if (kind.isHdr()) {
                 assertEquals(mBackend + " wrote no HEVC", MediaFormat.MIMETYPE_VIDEO_HEVC,
                         tracks.videoMime);
@@ -511,6 +571,11 @@ public final class LensSwitchRecordingDeviceTest {
             assertBothStretches(tracks, session);
             if (!DeviceState.isEmulator()) {
                 assertKeptThroughout(tracks, split, session);
+                if (kind == Kind.OWN) {
+                    // Held to the file's rate, as CameraX's Recorder holds its recordings.
+                    assertTrue("a recording of ours ran at " + fpsBefore + " then " + fpsAfter
+                            + " fps", fpsBefore >= MIN_OWN_FPS && fpsAfter >= MIN_OWN_FPS);
+                }
             }
             // An emulator's microphone has no audio behind it and writes sound at the wrong
             // rate, so the sound is judged on a phone. A time-lapse records none.
@@ -529,7 +594,53 @@ public final class LensSwitchRecordingDeviceTest {
                     fromMirror.startsWith("mirrored"));
             assertFalse(mBackend + " recorded the " + to + " camera backwards: " + toMirror,
                     toMirror.startsWith("mirrored"));
+        } finally {
+            if (kind == Kind.OWN) {
+                setOwnRecordingForced(false);
+            }
         }
+    }
+
+    /**
+     * Has CameraX draw every recording it can into the library's own encoder, through the hook
+     * CameraXModule keeps for this, or stops it.
+     */
+    private static void setOwnRecordingForced(boolean forced) throws Exception {
+        Field field = Class.forName("com.xlythe.view.camera.x.CameraXModule")
+                .getDeclaredField("sOwnRecordingForced");
+        field.setAccessible(true);
+        field.setBoolean(null, forced);
+    }
+
+    /**
+     * How a CameraX recording is being steadied, read from its bind: {@code own} or
+     * {@code recorder} for who records it, then whether the preview and the VideoCapture bound
+     * are stabilized. Other backends say {@code n/a}.
+     */
+    @NonNull
+    private static String steadied(@NonNull CameraView camera) throws Exception {
+        Field moduleField = CameraView.class.getDeclaredField("mCameraModule");
+        moduleField.setAccessible(true);
+        Object module = moduleField.get(camera);
+        if (module == null
+                || !module.getClass().getName().equals("com.xlythe.view.camera.x.CameraXModule")) {
+            return "n/a";
+        }
+        Field ownField = module.getClass().getDeclaredField("mOwnRecording");
+        ownField.setAccessible(true);
+        Field boundField = module.getClass().getDeclaredField("mBoundUseCases");
+        boundField.setAccessible(true);
+        boolean preview = false;
+        boolean video = false;
+        for (Object useCase : (List<?>) boundField.get(module)) {
+            if (useCase instanceof Preview) {
+                preview |= ((Preview) useCase).isPreviewStabilizationEnabled();
+            } else if (useCase instanceof VideoCapture) {
+                video |= ((VideoCapture<?>) useCase).isVideoStabilizationEnabled();
+            }
+        }
+        return (ownField.get(module) != null ? "own" : "recorder")
+                + "/preview:" + preview + "/video:" + video;
     }
 
     /**
@@ -833,6 +944,16 @@ public final class LensSwitchRecordingDeviceTest {
         @Nullable String videoMime;
         /** The video track's colour transfer, or 0 where the file says none. */
         int transfer;
+        /** The video track's size, as WIDTHxHEIGHT. */
+        String size = "?";
+        /** How many bytes the video track's samples hold, or -1 where that can't be read. */
+        long videoBytes = -1;
+
+        /** The video track's bit rate over its length, in bits a second, or -1. */
+        long bitRate() {
+            long end = end();
+            return videoBytes < 0 || end <= 0 ? -1 : videoBytes * 8 * 1_000_000 / end;
+        }
 
         @NonNull
         static Tracks of(@NonNull File file) throws Exception {
@@ -845,6 +966,9 @@ public final class LensSwitchRecordingDeviceTest {
                     String mime = format.getString(MediaFormat.KEY_MIME);
                     if (mime != null && mime.startsWith("video/")) {
                         tracks.videoMime = mime;
+                        tracks.size = format.getInteger(MediaFormat.KEY_WIDTH) + "x"
+                                + format.getInteger(MediaFormat.KEY_HEIGHT);
+                        tracks.videoBytes = videoBytes(extractor, i);
                         if (format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
                             tracks.transfer = format.getInteger(MediaFormat.KEY_COLOR_TRANSFER);
                         }
@@ -858,6 +982,22 @@ public final class LensSwitchRecordingDeviceTest {
             }
             Collections.sort(tracks.video);
             return tracks;
+        }
+
+        /** How many bytes a track's samples hold, or -1 before API 28, which can't say. */
+        private static long videoBytes(@NonNull MediaExtractor extractor, int track) {
+            if (Build.VERSION.SDK_INT < 28) {
+                return -1;
+            }
+            long bytes = 0;
+            extractor.selectTrack(track);
+            extractor.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+            while (extractor.getSampleTime() >= 0) {
+                bytes += extractor.getSampleSize();
+                extractor.advance();
+            }
+            extractor.unselectTrack(track);
+            return bytes;
         }
 
         /** Reads one track's sample times, in the order the file holds them. */

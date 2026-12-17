@@ -280,8 +280,8 @@ public class CameraXStreamDuringRecordingTest {
         view.setTimeLapseSpeed(8);
         view.startRecording(folder.newFile("a.mp4"));
         assertTrue("the time-lapse starts", FakeCameraXHost.await(
-                () -> ReflectionHelpers.getField(module, "mOwnTimeLapse") != null));
-        Object recording = ReflectionHelpers.getField(module, "mOwnTimeLapse");
+                () -> ReflectionHelpers.getField(module, "mOwnRecording") != null));
+        Object recording = ReflectionHelpers.getField(module, "mOwnRecording");
         List<?> bound = new ArrayList<>(ReflectionHelpers.getField(module, "mBoundUseCases"));
         FrameEffect timeLapseHost = ReflectionHelpers.getField(module, "mTimeLapseHost");
         assertNotNull(timeLapseHost);
@@ -290,7 +290,7 @@ public class CameraXStreamDuringRecordingTest {
 
         String state = "state " + ReflectionHelpers.getField(module, "mState");
         assertTrue("the time-lapse carries on: " + state, view.isRecording());
-        assertSame(state, recording, ReflectionHelpers.getField(module, "mOwnTimeLapse"));
+        assertSame(state, recording, ReflectionHelpers.getField(module, "mOwnRecording"));
         assertEquals(state, bound, ReflectionHelpers.getField(module, "mBoundUseCases"));
         assertCopiedFrom(state, timeLapseHost);
         assertFalse("from the preview's stream",
