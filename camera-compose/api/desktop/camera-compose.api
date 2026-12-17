@@ -86,6 +86,7 @@ public final class com/xlythe/camera/compose/CameraCapabilities {
 	public final fun component3 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component30 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component31 ()Lcom/xlythe/camera/compose/Capability;
+	public final fun component32 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component4 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component5 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component6 ()Lcom/xlythe/camera/compose/Capability;
