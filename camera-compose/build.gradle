@@ -105,16 +105,13 @@ kotlin {
     wasmJs {
         browser {
             testTask {
-                // The browsers named with -Pcameraview.web.browsers, such as chrome,firefox, each
-                // with a fake camera and microphone that it grants without asking; see
-                // karma.config.d. The binary path of each is Karma's usual CHROME_BIN or
-                // FIREFOX_BIN where it isn't installed in the usual place.
+                // Headless Chrome and Firefox, each with a fake camera and microphone that it
+                // grants without asking; see karma.config.d. Each is found where it's installed
+                // as usual, else where Karma's CHROME_BIN or FIREFOX_BIN says.
                 useKarma {
                     useConfigDirectory(file('karma.config.d'))
-                    def browsers = providers.gradleProperty('cameraview.web.browsers')
-                            .getOrElse('chrome').split(',')
-                    if ('chrome' in browsers) useChromeHeadless()
-                    if ('firefox' in browsers) useFirefoxHeadless()
+                    useChromeHeadless()
+                    useFirefoxHeadless()
                 }
             }
         }
@@ -292,7 +289,16 @@ tasks.matching { it.name in ['klibApiMerge', 'klibApiMergeInferred'] }.configure
             if (line.isBlank() && kept && kept.last().isBlank()) return
             kept << line
         }
-        dump.setText(kept.collect { it + '\n' }.join(''), 'UTF-8')
+        // A target group that held only markers goes too: its header and the blank line after.
+        List<String> grouped = []
+        kept.eachWithIndex { line, i ->
+            boolean emptyGroup = line.startsWith('// Targets: [') && i > 0 &&
+                    (i + 1 == kept.size() || kept[i + 1].isBlank())
+            if (emptyGroup) return
+            if (line.isBlank() && grouped && grouped.last().isBlank()) return
+            grouped << line
+        }
+        dump.setText(grouped.collect { it + '\n' }.join(''), 'UTF-8')
     }
 }
 

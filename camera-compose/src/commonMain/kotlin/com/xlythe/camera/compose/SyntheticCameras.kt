@@ -36,7 +36,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okio.FileSystem
 import okio.Path.Companion.toPath
-import okio.SYSTEM
 import kotlin.concurrent.Volatile
 import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.nanoseconds
@@ -443,7 +442,7 @@ internal class SyntheticCamera(
     private suspend fun write(path: String, bytes: ByteArray) {
         try {
             withContext(Dispatchers.Default) {
-                FileSystem.SYSTEM.write(path.toPath(), mustCreate = true) { write(bytes) }
+                platformFileSystem.write(path.toPath(), mustCreate = true) { write(bytes) }
             }
         } catch (e: CancellationException) {
             throw e
@@ -498,7 +497,7 @@ internal class SyntheticCamera(
                 video.append(TestPattern.pixels(facing, tick.index, region, mirrored), pts)
                 frames++
                 val maxBytes = options.maxBytes
-                if (maxBytes != null && (FileSystem.SYSTEM.metadataOrNull(path.toPath())?.size ?: 0) >= maxBytes) {
+                if (maxBytes != null && (platformFileSystem.metadataOrNull(path.toPath())?.size ?: 0) >= maxBytes) {
                     stopping.value = true
                 }
             }
@@ -533,7 +532,7 @@ internal class SyntheticCamera(
                 withContext(NonCancellable + Dispatchers.Default) {
                     writing.join()
                     video.abandon()
-                    runCatching { FileSystem.SYSTEM.delete(path.toPath()) }
+                    runCatching { platformFileSystem.delete(path.toPath()) }
                 }
                 throw e
             }
@@ -542,7 +541,7 @@ internal class SyntheticCamera(
                 frames > 0 && video.finish()
             }
             if (!complete) {
-                runCatching { FileSystem.SYSTEM.delete(path.toPath()) }
+                runCatching { platformFileSystem.delete(path.toPath()) }
                 throw CaptureException(CaptureFailure.WriteFailed(MediaFailure.IoError))
             }
             return MediaOrientation.NORMAL

@@ -76,8 +76,8 @@ module, so an app that doesn't add it resolves exactly what it did before.
 | Browser, through Kotlin/Wasm | `wasmJsMain` | On CI, with the tests in headless Chrome and Firefox |
 
 CI runs `:camera-compose:lint`, `:camera-compose:compileCommonMainKotlinMetadata`,
-`:camera-compose:testAndroidHostTest`, `:camera-compose:desktopTest` and
-`:camera-compose:apiCheck`. A change also runs `:camera-compose:desktopTest`,
+`:camera-compose:testAndroidHostTest`, `:camera-compose:desktopTest`,
+`:camera-compose:wasmJsBrowserTest`, with the browser's own tests, and `:camera-compose:apiCheck`. A change also runs `:camera-compose:desktopTest`,
 `:camera-compose:iosSimulatorArm64Test` and `:camera-compose:linkDebugTestIosArm64` on a Mac and
 `:camera-compose:desktopTest` on Windows, and its PR gives the results.
 
