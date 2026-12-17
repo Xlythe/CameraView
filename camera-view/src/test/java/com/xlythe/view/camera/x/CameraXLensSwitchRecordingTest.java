@@ -188,13 +188,13 @@ public class CameraXLensSwitchRecordingTest {
         FakeCameraXHost.idle();
         view.startRecording(folder.newFile("a.mp4"));
         assertTrue("the time-lapse starts", FakeCameraXHost.await(
-                () -> ReflectionHelpers.getField(module, "mOwnTimeLapse") != null));
+                () -> ReflectionHelpers.getField(module, "mOwnRecording") != null));
         assertTrue(view.isRecording());
         assertNull("CameraX's Recorder doesn't record it",
                 ReflectionHelpers.getField(module, "mVideoCapture"));
         assertNull(ReflectionHelpers.getField(module, "mVideoRecording"));
         assertTrue("it can move", view.isLensSwitchWhileRecordingSupported());
-        Object recording = ReflectionHelpers.getField(module, "mOwnTimeLapse");
+        Object recording = ReflectionHelpers.getField(module, "mOwnRecording");
         Object drawnBy = ReflectionHelpers.getField(module, "mFramesSource");
         assertNotNull("an effect on the preview draws it", drawnBy);
         Object backCamera = ReflectionHelpers.getField(module, "mActiveCamera");
@@ -206,7 +206,7 @@ public class CameraXLensSwitchRecordingTest {
         assertEquals(state, CameraView.LensFacing.FRONT, view.getLensFacing());
         assertTrue("the time-lapse carries on: " + state, view.isRecording());
         assertSame("the same time-lapse: " + state,
-                recording, ReflectionHelpers.getField(module, "mOwnTimeLapse"));
+                recording, ReflectionHelpers.getField(module, "mOwnRecording"));
         assertSame("drawn by the same effect: " + state,
                 drawnBy, ReflectionHelpers.getField(module, "mFramesSource"));
         assertTrue("a camera is bound: " + state, module.isCameraBoundForTesting());
@@ -223,13 +223,13 @@ public class CameraXLensSwitchRecordingTest {
      */
     @Test
     public void aTimeLapseIsWrittenUprightInTheViewsShape() {
-        assertEquals("a portrait view", new Size(886, 1920), CameraXModule.ownTimeLapseSize(
+        assertEquals("a portrait view", new Size(886, 1920), CameraXModule.ownRecordingSize(
                 new Size(1920, 1080), 90, 1080, 2340));
-        assertEquals("a landscape view", new Size(1920, 886), CameraXModule.ownTimeLapseSize(
+        assertEquals("a landscape view", new Size(1920, 886), CameraXModule.ownRecordingSize(
                 new Size(1920, 1080), 0, 2340, 1080));
         assertEquals("a nearly square view keeps the width", new Size(1080, 1078),
-                CameraXModule.ownTimeLapseSize(new Size(1920, 1080), 270, 1000, 999));
-        assertEquals("no view port", new Size(1080, 1920), CameraXModule.ownTimeLapseSize(
+                CameraXModule.ownRecordingSize(new Size(1920, 1080), 270, 1000, 999));
+        assertEquals("no view port", new Size(1080, 1920), CameraXModule.ownRecordingSize(
                 new Size(1920, 1080), 90, 0, 0));
     }
 
@@ -282,17 +282,24 @@ public class CameraXLensSwitchRecordingTest {
     /**
      * A 4:3 recording is bound at each camera's own 4:3 size, so the switch is judged at those:
      * the back camera lists 1440x1080 and the front only 640x480, though both record 1920x1080
-     * at 16:9.
+     * at 16:9. CameraX's Recorder can't carry the 4:3 one on, so it is recorded by us, and the
+     * switch is offered for it too (see CameraXOwnRecordingTest).
      */
     @Test
-    public void camerasThatRecordAlikeOnlyAt16By9CannotSwitchA4By3Recording() throws Exception {
+    public void a4By3RecordingTheCamerasRecordAtDifferentSizesIsOurs() throws Exception {
         reopenWithA4By3SizeOnTheBackOnly();
         assertTrue("16:9 records alike", view.isLensSwitchWhileRecordingSupported());
 
         view.setAspectRatio(CameraView.AspectRatio.RATIO_4_3);
         FakeCameraXHost.idle();
+        assertTrue("4:3 too", view.isLensSwitchWhileRecordingSupported());
 
-        assertFalse("4:3 does not", view.isLensSwitchWhileRecordingSupported());
+        view.startRecording(folder.newFile("a.mp4"));
+        assertTrue("recorded by us", FakeCameraXHost.await(
+                () -> ReflectionHelpers.getField(module, "mOwnRecording") != null));
+        assertNull(ReflectionHelpers.getField(module, "mVideoRecording"));
+        view.stopRecording();
+        assertTrue(FakeCameraXHost.await(() -> !view.isRecording()));
     }
 
     /**
