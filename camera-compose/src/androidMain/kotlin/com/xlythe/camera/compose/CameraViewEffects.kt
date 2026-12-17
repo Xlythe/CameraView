@@ -5,6 +5,7 @@ import android.opengl.GLES20
 import android.opengl.GLUtils
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.View
 import androidx.annotation.AnyThread
 import androidx.annotation.MainThread
@@ -12,9 +13,12 @@ import androidx.annotation.WorkerThread
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asAndroidBitmap
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.gl.GlFrame
 import com.xlythe.view.camera.gl.LookFilter
+import com.xlythe.view.camera.gl.SegmentationMask
+import com.xlythe.view.camera.gl.StillAwaiting
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -23,10 +27,12 @@ import com.xlythe.view.camera.gl.Look as GlLook
 
 /**
  * What the session draws on [view]'s frames, through one renderer, since camera-view takes one:
- * the look, through camera-view's own [LookFilter], and the overlays over it. camera-view draws
+ * the background behind the people, through camera-view's own [BackgroundReplacer] and the masks
+ * its segmenter makes; the look over that, through camera-view's own [LookFilter], or through the
+ * look's table where a background is under it; and the overlays over both. camera-view draws
  * every frame through the renderer on its way to the preview, the recording and the pictures on
- * each backend, the right way up as each shows it, so the overlays land at the same place in
- * each. With neither, the renderer comes off, so the frames go to each as they do without one.
+ * each backend, the right way up as each shows it, so each shows the same. With none of them,
+ * the renderer comes off, so the frames go to each as they do without one.
  */
 internal class CameraViewEffects(
     /** The view the effects are drawn on. */
@@ -46,24 +52,58 @@ internal class CameraViewEffects(
     /** Whether any overlay is drawn now. Main thread only. */
     private var overlaid = false
 
+    /** The background the session wants drawn, or null. Main thread only. */
+    private var background: DrawnBackground? = null
+
+    /** The replacer drawing [background] now, or null while none is. Main thread only. */
+    private var replacer: BackgroundReplacer? = null
+
+    /**
+     * Whether analysis or a panorama has the camera's frames, which camera-view's segmenter would
+     * read too, so the background waits until they're given back. Main thread only.
+     */
+    var framesTaken: Boolean = false
+        @MainThread set(taken) {
+            if (field == taken) return
+            field = taken
+            refreshBackground()
+        }
+
+    /**
+     * Masks to draw with in place of camera-view's segmenter's, for a test that has to know where
+     * the person is, or null for the segmenter's. Main thread only.
+     */
+    private var testMasks: (() -> SegmentationMask)? = null
+
     /** Whether [release] has run, after which nothing is put on the view. Main thread only. */
     private var released = false
 
-    /** Tells the overlays the view's shape as it's laid out. */
+    /**
+     * Whether camera-view refused the background the last time it was asked with the camera
+     * open: where its segmenter's model isn't on the device. Main thread only.
+     */
+    var backgroundRefused: Boolean = false
+        private set
+
+    /** Tells the overlays and the background the view's shape as it's laid out. */
     private val layout = View.OnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
-        renderer.overlays.shape = shapeOf(right - left, bottom - top)
+        shaped(shapeOf(right - left, bottom - top))
     }
 
     init {
         view.addOnLayoutChangeListener(layout)
-        renderer.overlays.shape = shapeOf(view.width, view.height)
+        shaped(shapeOf(view.width, view.height))
     }
 
-    /** Grades the frames with [look] from the next frame on, or not at all for null. */
+    /**
+     * Grades the frames with [look] from the next frame on, or not at all for null: camera-view's
+     * look, and the same look as its [table], which grades a frame a background was drawn into.
+     */
     @MainThread
-    fun setLook(look: GlLook?) {
+    fun setLook(look: GlLook?, table: LookTable?) {
         if (released) return
         renderer.filter.setLook(look)
+        renderer.table.set(table)
         grading = look != null
         install()
     }
@@ -81,19 +121,121 @@ internal class CameraViewEffects(
         }
     }
 
+    /** Draws [drawn] behind the people from the next frame on, or the camera's own for null. */
+    @MainThread
+    fun setBackground(drawn: DrawnBackground?) {
+        if (released) return
+        background = drawn
+        refreshBackground()
+    }
+
+    /** Starts the background again once the camera has opened, where it wasn't open to start. */
+    @MainThread
+    fun onOpened() {
+        if (released) return
+        // camera-view lets go of a replacement whose segmenter won't start again on a reopen,
+        // and takes the renderer off as it does, so both are put back.
+        if (replacer != null && testMasks == null && !view.isReplacingBackground) {
+            replacer = null
+            renderer.setReplacer(null)
+        }
+        refreshBackground()
+    }
+
+    /**
+     * Draws each background with masks from [masks], every frame or so, in place of
+     * camera-view's segmenter's, or with the segmenter's again for null.
+     */
+    @MainThread
+    fun useTestMasks(masks: (() -> SegmentationMask)?) {
+        stopBackground()
+        testMasks = masks
+        refreshBackground()
+    }
+
     /** Takes the renderer off the view, for good. */
     @MainThread
     fun release() {
         released = true
         main.removeCallbacksAndMessages(null)
         view.removeOnLayoutChangeListener(layout)
+        stopBackground()
         view.setFrameRenderer(null)
+    }
+
+    /** Tells what draws on the frames that the view is [shape] wide for each unit high. */
+    private fun shaped(shape: Float) {
+        renderer.overlays.shape = shape
+        renderer.shape = shape
+    }
+
+    /**
+     * Has camera-view draw the background wanted, while the frames are free for its segmenter
+     * and the camera is open to start it, or stops drawing one.
+     */
+    @MainThread
+    private fun refreshBackground() {
+        if (released) return
+        val wanted = background?.takeIf { !framesTaken }
+        if (wanted == null) {
+            backgroundRefused = false
+            stopBackground()
+            install()
+            return
+        }
+        val drawing = replacer ?: BackgroundReplacer()
+        wanted.applyTo(drawing)
+        val masks = testMasks
+        if (masks != null) {
+            if (replacer == null) feedTestMasks(drawing, masks)
+        } else if (!view.isReplacingBackground) {
+            val entered = view.isOpen && try {
+                view.enterBackgroundReplacement(drawing)
+            } catch (e: IllegalStateException) {
+                Log.w(TAG, "camera-view wouldn't replace the background", e)
+                false
+            }
+            backgroundRefused = view.isOpen && !entered
+            if (!entered) {
+                // Tried again as the camera opens, or as the frames are given back.
+                replacer = null
+                renderer.setReplacer(null)
+                install()
+                return
+            }
+        }
+        replacer = drawing
+        renderer.setReplacer(drawing)
+        install()
+    }
+
+    /** Hands [drawing] a mask from [masks] now and every so often, while it's the one drawn. */
+    @MainThread
+    private fun feedTestMasks(drawing: BackgroundReplacer, masks: () -> SegmentationMask) {
+        val feed = object : Runnable {
+            override fun run() {
+                if (replacer !== drawing || testMasks !== masks) return
+                drawing.setMask(masks())
+                main.postDelayed(this, TEST_MASK_MILLIS)
+            }
+        }
+        main.post(feed)
+    }
+
+    /** Stops camera-view's segmenter and the replacer, leaving the rest as it is. */
+    @MainThread
+    private fun stopBackground() {
+        if (replacer == null) return
+        replacer = null
+        renderer.setReplacer(null)
+        // camera-view takes the renderer off as it stops, which install puts back.
+        if (view.isReplacingBackground) view.exitBackgroundReplacement()
     }
 
     /** Puts the renderer on the view while it draws anything, and takes it off otherwise. */
     @MainThread
     private fun install() {
-        val wanted = if (grading || overlaid) renderer else null
+        val wanted = if (grading || overlaid || replacer != null) renderer else null
         if (view.frameRenderer !== wanted) view.setFrameRenderer(wanted)
         onChanged()
         // A device whose GL won't start says so only once the renderer has tried.
@@ -101,11 +243,42 @@ internal class CameraViewEffects(
     }
 
     private companion object {
+        /** The tag this logs under. */
+        const val TAG = "CameraViewEffects"
+
         /** How long a renderer's first frames take to show whether GL runs on the device. */
         const val GL_START_MILLIS = 1_000L
 
+        /** How often a test's masks are handed over, about as often as a segmenter's come. */
+        const val TEST_MASK_MILLIS = 100L
+
         /** A [width] x [height] view's width over its height, or 0 before it's laid out. */
         fun shapeOf(width: Int, height: Int): Float = if (width > 0 && height > 0) width / height.toFloat() else 0f
+    }
+}
+
+/**
+ * A [CameraBackground] as camera-view draws one: a colour, an opaque picture or camera-view's
+ * look, made off the main thread, as reading a picture or a look's table takes a moment.
+ */
+internal class DrawnBackground(
+    /** The colour, 0xRRGGBB, or null where it's a picture or a look. */
+    private val color: Int?,
+    /** The picture, opaque, or null where it's a colour or a look. */
+    private val bitmap: Bitmap?,
+    /** camera-view's look for the camera's own background, or null where it's a colour or a picture. */
+    private val look: GlLook?,
+) {
+    /** Has [replacer] draw this, in place of whatever it drew before. */
+    fun applyTo(replacer: BackgroundReplacer) {
+        replacer.setBackgroundLook(look)
+        replacer.setBackgroundImage(bitmap)
+        replacer.setBackgroundColor(OPAQUE or (color ?: 0))
+    }
+
+    private companion object {
+        /** A colour's alpha, all the way opaque. */
+        const val OPAQUE = 0xFF shl 24
     }
 }
 
@@ -136,33 +309,99 @@ internal class DrawnOverlay(
 )
 
 /**
- * The look, and then each overlay over it, into every frame. Every method but [OverlayDrawer.set]
- * runs on camera-view's render thread with its context current.
+ * The background, the look over it, and then each overlay over both, into every frame. Every
+ * method but [setReplacer], [awaitsAnalysisFor] and the setters of what it draws runs on
+ * camera-view's render thread with its context current.
  */
-internal class EffectsRenderer : FrameRenderer {
-    /** Grades the frame while a look is set; draws nothing without one. */
+internal class EffectsRenderer : FrameRenderer, StillAwaiting {
+    /** Grades the frame while a look is set and no background is; draws nothing without one. */
     val filter = LookFilter()
+
+    /** The look's table, which grades the frame a background was drawn into. */
+    val table = TableLook()
 
     /** Draws the overlays over the frame. */
     val overlays = OverlayDrawer()
 
+    /**
+     * The view's width over its height, which says what part of each output it shows, or 0
+     * before it's laid out. Set from the main thread; read on the GL thread.
+     */
+    @Volatile
+    var shape: Float = 0f
+
+    /** The replacer to draw the background with, as last set, or null for none. */
+    private val wanted = AtomicReference<BackgroundReplacer?>(null)
+
+    /** The replacer started on this context, or null. GL thread only. */
+    private var started: BackgroundReplacer? = null
+
+    /** Whether the context is up, between [onRendererStarted] and [onRendererStopped]. */
+    private var running = false
+
+    /** Draws the background with [replacer] from the next frame on, or none for null. */
+    @AnyThread
+    fun setReplacer(replacer: BackgroundReplacer?) {
+        wanted.set(replacer)
+    }
+
     @WorkerThread
     override fun onDrawFrame(frame: GlFrame): Boolean {
-        if (!filter.onDrawFrame(frame)) frame.drawCameraFrame()
+        val replacer = replacerNow()
+        if (replacer == null) {
+            if (!filter.onDrawFrame(frame)) frame.drawCameraFrame()
+        } else {
+            replacer.setShownShape(shape)
+            // The background goes in first, and the look grades all of it, as on every platform.
+            val graded = table.grades && table.drawGraded(frame.width, frame.height) {
+                if (!replacer.onDrawFrame(frame)) frame.drawCameraFrame()
+            }
+            // Where the look's canvas can't be made, the background is drawn ungraded, so the
+            // people are never lost from the frame.
+            if (!graded && !replacer.onDrawFrame(frame)) {
+                if (!filter.onDrawFrame(frame)) frame.drawCameraFrame()
+            }
+        }
         overlays.draw(frame.width, frame.height)
         return true
     }
 
     @WorkerThread
     override fun onRendererStarted() {
+        running = true
         filter.onRendererStarted()
+        table.start()
         overlays.start()
+        replacerNow()
     }
 
     @WorkerThread
     override fun onRendererStopped() {
+        running = false
+        started?.onRendererStopped()
+        started = null
         filter.onRendererStopped()
+        table.stop()
         overlays.stop()
+    }
+
+    @AnyThread
+    override fun awaitsAnalysisFor(timestampNanos: Long): Boolean =
+        wanted.get()?.awaitsMaskFor(timestampNanos) ?: false
+
+    /** The replacer wanted now, started on this context, having stopped the one before. */
+    @WorkerThread
+    private fun replacerNow(): BackgroundReplacer? {
+        val replacer = wanted.get()
+        if (replacer !== started) {
+            started?.onRendererStopped()
+            started = null
+            if (replacer != null && running) {
+                replacer.onRendererStarted()
+                started = replacer
+            }
+        }
+        return started
     }
 }
 
@@ -342,35 +581,35 @@ internal class OverlayDrawer {
                 gl_FragColor = texture2D(uTexture, vTextureCoordinate) * uAlpha;
             }
         """
-
-        /** The two shaders linked, or 0 where the driver refuses either. */
-        fun linkProgram(vertexSource: String, fragmentSource: String): Int {
-            val vertex = compile(GLES20.GL_VERTEX_SHADER, vertexSource)
-            val fragment = compile(GLES20.GL_FRAGMENT_SHADER, fragmentSource)
-            if (vertex == 0 || fragment == 0) return 0
-            val program = GLES20.glCreateProgram()
-            GLES20.glAttachShader(program, vertex)
-            GLES20.glAttachShader(program, fragment)
-            GLES20.glLinkProgram(program)
-            GLES20.glDeleteShader(vertex)
-            GLES20.glDeleteShader(fragment)
-            val linked = IntArray(1)
-            GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linked, 0)
-            if (linked[0] != 0) return program
-            GLES20.glDeleteProgram(program)
-            return 0
-        }
-
-        /** [source] compiled as a shader of [type], or 0 where the driver refuses it. */
-        fun compile(type: Int, source: String): Int {
-            val shader = GLES20.glCreateShader(type)
-            GLES20.glShaderSource(shader, source)
-            GLES20.glCompileShader(shader)
-            val compiled = IntArray(1)
-            GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, compiled, 0)
-            if (compiled[0] != 0) return shader
-            GLES20.glDeleteShader(shader)
-            return 0
-        }
     }
+}
+
+/** The two shaders linked, or 0 where the driver refuses either. */
+internal fun linkProgram(vertexSource: String, fragmentSource: String): Int {
+    val vertex = compile(GLES20.GL_VERTEX_SHADER, vertexSource)
+    val fragment = compile(GLES20.GL_FRAGMENT_SHADER, fragmentSource)
+    if (vertex == 0 || fragment == 0) return 0
+    val program = GLES20.glCreateProgram()
+    GLES20.glAttachShader(program, vertex)
+    GLES20.glAttachShader(program, fragment)
+    GLES20.glLinkProgram(program)
+    GLES20.glDeleteShader(vertex)
+    GLES20.glDeleteShader(fragment)
+    val linked = IntArray(1)
+    GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linked, 0)
+    if (linked[0] != 0) return program
+    GLES20.glDeleteProgram(program)
+    return 0
+}
+
+/** [source] compiled as a shader of [type], or 0 where the driver refuses it. */
+private fun compile(type: Int, source: String): Int {
+    val shader = GLES20.glCreateShader(type)
+    GLES20.glShaderSource(shader, source)
+    GLES20.glCompileShader(shader)
+    val compiled = IntArray(1)
+    GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, compiled, 0)
+    if (compiled[0] != 0) return shader
+    GLES20.glDeleteShader(shader)
+    return 0
 }

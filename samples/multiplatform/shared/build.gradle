@@ -47,5 +47,35 @@ kotlin {
                 implementation 'org.jetbrains.compose.ui:ui:1.10.3'
             }
         }
+        // The app on the library's test cameras, in a test on the desktop and in the iOS
+        // simulator, neither of which has a camera to open.
+        commonTest {
+            dependencies {
+                implementation 'org.jetbrains.kotlin:kotlin-test'
+                implementation 'org.jetbrains.compose.ui:ui-test:1.10.3'
+            }
+        }
+        desktopTest {
+            dependencies {
+                // Skia's native library for the machine running the tests.
+                implementation compose.desktop.currentOs
+            }
+        }
+    }
+}
+
+// The library's switches pass through to the desktop tests as -P, such as
+// -Pcom.xlythe.camera.gstreamer.root=<folder>, and -Psample.screenshots=<folder> saves the
+// screens the tests see there as PNGs, on the desktop and from the simulator alike.
+tasks.named('desktopTest') {
+    project.properties.findAll { it.key.startsWith('com.xlythe.camera.') || it.key.startsWith('sample.') }.each {
+        systemProperty it.key, it.value.toString()
+    }
+}
+tasks.named('iosSimulatorArm64Test') {
+    def screenshots = providers.gradleProperty('sample.screenshots')
+    if (screenshots.isPresent()) {
+        // simctl passes the variables named SIMCTL_CHILD_ on to the test, without the prefix.
+        environment('SIMCTL_CHILD_SAMPLE_SCREENSHOTS', screenshots.get())
     }
 }

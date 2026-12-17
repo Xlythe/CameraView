@@ -53,6 +53,12 @@ internal interface GstDeviceLibrary : Library {
 
     fun gst_bin_add(bin: Pointer, element: Pointer): Boolean
 
+    fun gst_parse_bin_from_description(
+        description: String,
+        ghostUnlinkedPads: Boolean,
+        error: PointerByReference,
+    ): Pointer?
+
     fun gst_element_link(source: Pointer, destination: Pointer): Boolean
 
     fun gst_structure_n_fields(structure: Pointer): Int

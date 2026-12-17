@@ -316,8 +316,22 @@ What an app shows a camera with, in `commonMain` (#603):
   away leaves the camera open.
 - **Overlay.** Its `overlay` slot is a `ViewfinderScope`, a `BoxScope` that maps between the
   viewfinder's pixels and frame coordinates, from (0, 0) at the top left of the frame as the
-  sensor reads it to (1, 1) at its bottom right. A tap becomes a point to focus on (#618), and a
-  face or focus area the camera reports lands on the part of the scene it means.
+  sensor reads it to (1, 1) at its bottom right. A face or focus area the camera reports lands on
+  the part of the scene it means. A tap the overlay handles itself, as a button does, never
+  reaches the viewfinder.
+- **Gestures (#629).** The viewfinder focuses where a tap or a click lands, through
+  `CameraSession.focusAt`, and zooms by how far a pinch spreads, a notch of the wheel or the plus
+  and minus keys, through `setZoomRatio`, each on every platform and only where the camera can.
+  `tapToFocus = false` and `pinchToZoom = false` leave either to the app. While it has focus,
+  Enter or space focuses the middle.
+- **Accessibility.** For a screen reader the viewfinder is one node that adjusts the zoom
+  (Compose's progress semantics, over the camera's zoom range) and whose activate focuses the
+  middle. It says nothing itself: the app names it, with `Modifier.semantics` on the viewfinder,
+  in its own words and language.
+
+```kotlin
+Viewfinder(session, Modifier.fillMaxSize().semantics { contentDescription = "Viewfinder" })
+```
 
 Each platform's opened camera hands the viewfinder an internal `CameraPreview`: how its frames
 lie (their size, their turn to upright, whether they're mirrored, and the part of them to show)
@@ -332,8 +346,29 @@ the shared math to them.
 `rememberCameraSession()` opens the platform's own cameras: camera-view's on Android,
 AVFoundation's on iOS, and on the desktop the ones GStreamer's device monitor lists. A desktop
 without a camera, or without the [desktop runtime](#desktop-runtime), lists none, so opening one
-fails with `NotFound`; nothing stands in for a camera. Each session has a provider of its own,
-which follows the system's cameras while the call stays in the composition.
+fails with `NotFound`; nothing stands in for a camera unless the app asks for the
+[test cameras](#test-cameras). Each session has a provider of its own, which follows the system's
+cameras while the call stays in the composition.
+
+### Test cameras
+
+`TestCameras { ... }` opens test cameras in place of the platform's in every
+`rememberCameraSession()` inside it (#629): a back camera filming colour bars that scroll left and
+a front one filming dimmer bars that scroll right, live, with no permission to ask for. The
+viewfinder moves, analysis gets every frame, and pictures and recordings are real files that play
+back: on the desktop through the same GStreamer pipelines a webcam takes, on iOS through Skia's
+encoders and AVFoundation's writer, and on Android through `Bitmap.compress`, `MediaCodec` and
+`MediaMuxer`. They have no microphone and no lens controls such as zoom or focus. It's for an
+app's own tests, and for running an app where there's no camera, as on the iOS simulator or a
+build machine.
+
+```kotlin
+@Test
+fun takesAPicture() = runComposeUiTest {
+    setContent { TestCameras { MyCameraScreen() } }
+    // Tap the shutter; the session writes a 640x480 picture of the bars.
+}
+```
 
 ### On Android
 
@@ -445,8 +480,17 @@ screen, which `androidApp`, `desktopApp`, `webApp` and the Xcode project in `ios
   The session's state shows as icons, with no text: a spinner while the camera opens, and for a
   camera that's paused, failed, refused or missing, an icon and what the user can do about it,
   such as asking again, opening the system's settings or trying again.
+- **Gestures.** Tap the viewfinder to focus and pinch it to zoom, where the camera can; the app
+  names the viewfinder for screen readers.
+- **Test cameras.** Each launcher runs the app on the [test cameras](#test-cameras) when asked:
+  the Android app with the intent extra `testCameras` set to true, the desktop app with
+  `--test-cameras`, and the iOS app launched with `-testCameras`, as on the simulator.
+  `gradle :samples:multiplatform:shared:desktopTest` and `:iosSimulatorArm64Test` run it on them,
+  through a live viewfinder, a picture, a recording and, on the desktop, its playback;
+  `-Psample.screenshots=<folder>` saves what they see.
 - **Android.** `gradle :samples:multiplatform:androidApp:installDebug`.
-- **Desktop.** `gradle :samples:multiplatform:desktopApp:run`, on a machine with the
+- **Desktop.** `gradle :samples:multiplatform:desktopApp:run` (`--args=--test-cameras` for the
+  test cameras), on a machine with the
   [desktop runtime](#desktop-runtime). `-Pcom.xlythe.camera.gstreamer.root=<folder>` names a
   GStreamer unpacked outside the places an app looks. `gradle :samples:multiplatform:desktopApp:test`
   runs it offscreen on the machine's own cameras, and with `-Psample.window=true` in a window too.
@@ -629,6 +673,30 @@ in `commonMain` (#621):
 | Focus distance | Each frame's capture result, on Camera2 and CameraX, in diopters | None: AVFoundation's lens position has no unit | None |
 | Motion | camera-view's motion stream, on every backend | Core Motion's device motion, 100 times a second | None: a desktop camera doesn't move with the computer |
 | Dropped frames | Counted from every capture result, or every preview callback on the old camera API | Counted from every frame the output delivers or drops as late | Counted from the source's frame numbers where it numbers them (V4L2, the test source), else from the frames the stream took |
+
+Streaming frames
+----------------
+`CameraSession.streamFrames(options, transport)` sends the open camera's frames to a peer, through
+a `FrameTransport` the app supplies (#628): a socket, a WebRTC track, or `FrameLoopback` in the
+same process. It runs on `analyzeFrames`, so it follows the session from camera to camera.
+Analyzers and streams share one start of the camera's frames, each in its own options and at its
+own pace: a slow one holds back none of the others.
+
+- **Frames.** Each is a copy that stays valid after the call, in the format and size
+  `FrameOptions` asks for, with the camera's `timestampNanos` and its turn and mirroring to show
+  it upright. `CameraFrame.toImageBitmap()` draws one as it came from the camera.
+- **Backpressure.** A slow peer builds no queue. While `send` runs, only the camera's newest
+  frame waits, and the next frame sent counts in `droppedFrames` the ones the peer was too slow
+  for. The preview and any recording run on at their own rate.
+- **Lifecycle.** The stream ends when the caller is cancelled or `send` throws, as for a peer
+  that's gone. The camera's frames stop with it, and a waiting frame is dropped, so a peer that
+  reconnects on a new stream gets only frames from after it came back.
+- **Permissions.** Streaming needs the camera, open, and nothing more: the library opens no
+  connection, so the network, and what leaves the device, is the transport's.
+- **Sound.** Not yet: streaming the microphone is the issue's second half.
+
+The sample's settings turn on a remote preview: the frames sent through a `FrameLoopback` as slow
+as a network's, drawn in a corner as a peer would see them.
 
 Barcodes, text and documents
 ----------------------------
@@ -985,6 +1053,45 @@ On Android a look and overlays share one `FrameRenderer`, as camera-view takes o
 look draws the camera's frame and the overlays go over it. `LookContract` places a magenta and
 yellow picture over a grey look and a white one at half strength, and finds each in the preview,
 a picture and a recording, where it was set and the same way round.
+
+
+Backgrounds
+-----------
+`CameraSession.setBackground(background)` draws something else behind the people in the camera's
+frames, in `commonMain` (#624), for a video call's backdrop that every capture keeps:
+
+- **What a background is.** A `CameraBackground`: `color(color)`, drawn opaque; `image(image)`, a
+  Compose `ImageBitmap` that covers the picture the viewfinder shows, its middle in the middle,
+  the right way round even where the preview is mirrored, drawn opaque over black; or
+  `look(look)`, the camera's own frame through a `Look`, such as one that blurs or greys it.
+- **One meaning.** Every platform draws the same three steps, the order `CameraProvider`
+  documents: the background behind the person by the segmenter's matte, read between its cells as
+  a texture is, then the session's look over the whole picture, then the overlays over that. A
+  frame the segmenter hasn't seen past yet is drawn as the camera saw it, so a person is never
+  lost behind the background.
+- **Where it shows.** The preview, every picture and every recording, from the segmenter's next
+  matte on, behind the same half on each; the matte trails a quick movement by a frame or two.
+  A picture's people are found in the picture itself on iOS, and with the matte nearest it
+  elsewhere. Analysis reads the camera's own frames.
+- **How long it lasts.** It stays as the session opens other cameras; `CameraSession.background`
+  says which it is, and null takes it off. A photo mode suppresses it as it does a look.
+- **Capability.** `CameraCapabilities.background`: `Unavailable(ModelMissing)` where the
+  segmenter's model isn't there, `Unavailable(Combination)` in a photo mode and, on Android,
+  while frame analysis runs, since camera-view's segmenter reads the same frames.
+
+| | Android | iOS | Desktop |
+|---|---|---|---|
+| Segmented by | camera-view's ML Kit selfie segmenter, from its analysis frames | Vision's person segmentation, on the preview's frames turned upright | PP-HumanSeg through ONNX Runtime, on the frames as they come |
+| Drawn by | camera-view's `BackgroundReplacer` in the one renderer, graded through the look's table in an offscreen canvas | Core Image's `CIBlendWithMask`, before the look's `CIColorCube` | The CPU, across every core, before the look grades the frame |
+| `Unsupported` | Where the device's GL won't start | Where Core Image has no GPU, or Vision can't segment, as in the simulator | Never |
+
+On Android the canvases are kept by size, so a preview, a recording and a picture that take
+turns each keep theirs, and let go of once a size stops being drawn; a new GL context forgets
+them. `LookContract` stands in a segmenter that finds a person in the left half of every frame, and
+holds each platform to filling the other half with a colour, a grey look's grey and a striped
+picture's stripes, meeting where the shape shown puts them, at the same place in the preview, a
+picture and a recording, and to drawing only the last of many changes made faster than the frames
+come.
 
 
 Capability matrix

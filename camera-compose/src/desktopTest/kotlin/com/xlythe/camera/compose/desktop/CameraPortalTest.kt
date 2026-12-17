@@ -7,6 +7,12 @@ import com.sun.jna.Memory
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.ptr.PointerByReference
+import com.xlythe.camera.compose.CameraCallback
+import com.xlythe.camera.compose.CameraCapabilities
+import com.xlythe.camera.compose.CameraFailure
+import com.xlythe.camera.compose.CameraFormat
+import com.xlythe.camera.compose.InterruptionReason
+import com.xlythe.camera.compose.OpenedCamera
 import com.xlythe.camera.compose.Permission
 import com.xlythe.camera.compose.PermissionStatus
 import com.xlythe.camera.compose.media.DBusBindings
@@ -26,6 +32,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -201,6 +208,91 @@ class CameraPortalTest {
         root.deleteRecursively()
     }
 
+    /**
+     * A sandboxed app's camera, from start to frames, through the portal alone: PipeWire here is
+     * a graph of the test's own, which the portal's connection is the only way to, and its
+     * camera streams a test pattern as a USB camera's YUY2. Runs with
+     * -Pcameraview.desktop.pipewire=true where PipeWire, WirePlumber and the GStreamer PipeWire
+     * plugin are installed.
+     */
+    @Test
+    fun aSandboxedAppPreviewsPipeWiresCameraThroughThePortal() {
+        if (System.getProperty("cameraview.desktop.pipewire") != "true" || !PipeWireGraph.available()) return
+        val runtime = MediaRuntime.get()
+        val root = Files.createTempDirectory("sandbox").toFile()
+        File(root, ".flatpak-info").writeText("[Application]\nname=com.example.Camera\n")
+        PipeWireGraph.start().use { graph ->
+            val bus = PrivateBus.start() ?: return
+            bus.use {
+                FakePortal(bus.address) { File(graph.runtime, "pipewire-0") }.use { portal ->
+                    val system = LinuxSystem(root, portal = { CameraPortal.connect(bus.address) })
+                    val devices = PortalDeviceSource(
+                        GstDeviceSource(runtime, polling = false, system::facing)) {
+                        system.pipeWireRemote()
+                            ?.let { ProviderWatch.pipeWire(runtime, it, DBusBindings.get()) }
+                            ?.let { GstDeviceSource(runtime, polling = false, system::facing, watch = it) }
+                    }
+                    DesktopCameraProvider(system, devices, GstStreamFactory(runtime, devices)).use { provider ->
+                        val camera = graph.publish("Test YUY2 Camera", "cameraview-test-portal",
+                            "video/x-raw,format=YUY2,width=640,height=480,framerate=30/1")
+                        assertTrue(provider.cameras.value.isEmpty(), "no camera before the app asks")
+
+                        runBlocking { withTimeout(10_000) { provider.request(Permission.CAMERA) } }
+                        awaitTrue { provider.cameras.value.size == 1 }
+                        val info = provider.cameras.value.single()
+                        println("Through the portal: ${info.id} after ${portal.asked} question")
+
+                        val opened = LinkedBlockingQueue<Any>()
+                        provider.open(info, null, object : CameraCallback {
+                            override fun onOpened(
+                                camera: OpenedCamera,
+                                format: CameraFormat,
+                                capabilities: CameraCapabilities,
+                            ) {
+                                opened += camera
+                            }
+
+                            override fun onFailed(failure: CameraFailure) {
+                                opened += failure
+                            }
+
+                            override fun onCapabilitiesChanged(capabilities: CameraCapabilities) = Unit
+
+                            override fun onInterrupted(reason: InterruptionReason) = Unit
+
+                            override fun onInterruptionEnded() = Unit
+                        })
+                        val open = opened.poll(10, TimeUnit.SECONDS)
+                        assertIs<OpenedCamera>(open, "opened, not $open")
+                        try {
+                            val preview = assertIs<DesktopPreview>(open.preview)
+                            val start = System.nanoTime()
+                            awaitTrue { preview.frames.stats.received.get() >= 30 }
+                            println("30 frames through the portal's PipeWire in " +
+                                "${(System.nanoTime() - start) / 1_000_000} ms")
+
+                            camera.unplug()
+                            assertEquals(CameraFailure.Disconnected, opened.poll(10, TimeUnit.SECONDS))
+                            awaitTrue { provider.cameras.value.isEmpty() }
+                        } finally {
+                            open.close()
+                        }
+                    }
+                }
+            }
+        }
+        root.deleteRecursively()
+    }
+
+    /** Waits up to ten seconds for [condition]. */
+    private fun awaitTrue(condition: () -> Boolean) {
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (!condition()) {
+            assertTrue(System.nanoTime() < end, "timed out")
+            Thread.sleep(20)
+        }
+    }
+
     /** A D-Bus daemon of the test's own, which starts no services, and is stopped by [close]. */
     private class PrivateBus private constructor(
         /** The daemon. */
@@ -261,7 +353,11 @@ class CameraPortalTest {
      * out a connection to the machine's PipeWire, or one end of a socket pair where it isn't
      * running.
      */
-    private class FakePortal(address: String) : AutoCloseable {
+    private class FakePortal(
+        address: String,
+        /** PipeWire's socket, which OpenPipeWireRemote connects to where it exists. */
+        private val socket: () -> File? = ::pipeWireSocket,
+    ) : AutoCloseable {
         /** The functions of libgio a service needs. */
         private val server: GioServer =
             Native.load("libgio-2.0.so.0", GioServer::class.java, MediaRuntime.LIBRARY_OPTIONS)
@@ -289,7 +385,7 @@ class CameraPortalTest {
 
         /** Whether the machine runs PipeWire, whose connections the fake hands out. */
         val pipeWireRunning: Boolean
-            get() = pipeWireSocket()?.exists() == true
+            get() = socket()?.exists() == true
 
         /** The service's main context, which its calls are dispatched in. */
         private val context = dbus.glib.g_main_context_new()
@@ -409,7 +505,7 @@ class CameraPortalTest {
 
         /** Hands out a connection to PipeWire, or a socket pair's end where it isn't running. */
         private fun openPipeWireRemote(invocation: Pointer) {
-            val socket = pipeWireSocket()?.takeIf { it.exists() }
+            val socket = socket()?.takeIf { it.exists() }
             val fd = if (socket != null) {
                 connectTo(socket)
             } else {

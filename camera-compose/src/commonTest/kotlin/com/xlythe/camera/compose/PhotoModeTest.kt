@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorMatrix
 import com.xlythe.camera.compose.FakeCameraProvider.Companion.BACK
 import com.xlythe.camera.compose.FakeCameraProvider.Companion.PHONE_CAPABILITIES
@@ -269,11 +270,14 @@ class PhotoModeTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
         openWith(session, provider, capabilities = WITH_MODES.copy(
-            look = Capability.Supported(Unit), overlays = Capability.Supported(Unit)))
+            look = Capability.Supported(Unit), overlays = Capability.Supported(Unit),
+            background = Capability.Supported(Unit)))
         val look = Look(ColorMatrix().apply { setToSaturation(0f) })
         val overlays = listOf(CameraOverlay(ImageStub(4, 2)))
+        val background = CameraBackground.color(Color.Green)
         session.setLook(look)
         session.setOverlays(overlays)
+        session.setBackground(background)
         runCurrent()
 
         session.setPhotoMode(PhotoMode.HDR)
@@ -281,17 +285,22 @@ class PhotoModeTest {
         val combination = Capability.Unavailable(UnavailableReason.Combination)
         assertEquals(combination, session.capabilities().look)
         assertEquals(combination, session.capabilities().overlays)
+        assertEquals(combination, session.capabilities().background)
         assertEquals(listOf(look, null), provider.looks)
         assertEquals(listOf(overlays, emptyList()), provider.overlays)
+        assertEquals(listOf(background, null), provider.backgrounds)
         // Still set, for when the mode is off.
         assertEquals(look, session.look.value)
         assertEquals(overlays, session.overlays.value)
+        assertEquals(background, session.background.value)
 
         session.setPhotoMode(null)
 
         assertEquals(Capability.Supported(Unit), session.capabilities().look)
+        assertEquals(Capability.Supported(Unit), session.capabilities().background)
         assertEquals(listOf(look, null, look), provider.looks)
         assertEquals(listOf(overlays, emptyList(), overlays), provider.overlays)
+        assertEquals(listOf(background, null, background), provider.backgrounds)
 
         // A camera opens with no mode on, so it draws them again.
         session.setPhotoMode(PhotoMode.NIGHT)
