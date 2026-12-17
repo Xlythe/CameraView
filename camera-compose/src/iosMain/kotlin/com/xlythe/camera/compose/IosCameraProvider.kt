@@ -1,6 +1,9 @@
+@file:OptIn(ExperimentalForeignApi::class)
+
 package com.xlythe.camera.compose
 
 import kotlin.concurrent.Volatile
+import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -95,6 +98,23 @@ internal class IosCameraProvider(
     /** The opens whose cameras are configured and not yet released. The queue's. */
     private val live = mutableSetOf<Open>()
 
+    /** The inset the session last asked for, or null for none. Guarded by [effectsLock]. */
+    private var inset: RecordingInset? = null
+
+    /** The look and overlays as Core Image draws them, before any inset. The queue's. */
+    private var baseEffects: CoreImageEffects? = null
+
+    /** The inset's camera's latest frame, while an open camera streams it. Read on its queue. */
+    @Volatile
+    private var insetPictures: IosInsetPictures? = null
+
+    /** Keeps the interface's orientation read while an inset's drawn. The queue's. */
+    private var insetTurns: AutoCloseable? = null
+
+    /** The camera that opened last, whose session [setRecordingInset] asks about. */
+    @Volatile
+    private var newest: Open? = null
+
     init {
         refreshCameras()
     }
@@ -159,12 +179,69 @@ internal class IosCameraProvider(
             change()
             val drawn = if (CoreImageEffects.available) CoreImageEffects.of(look, overlays, background) else null
             queue.async {
-                effects = drawn
-                for (open in live) open.draw(drawn)
+                baseEffects = drawn
+                drawInset()
             }
         } finally {
             effectsLock.unlock()
         }
+    }
+
+    override fun setRecordingInset(inset: RecordingInset?): Boolean {
+        effectsLock.lock()
+        try {
+            this.inset = inset
+        } finally {
+            effectsLock.unlock()
+        }
+        queue.async { drawInset() }
+        // A second camera streams only in a session made for both, so one made without it
+        // opens again.
+        val open = newest ?: return false
+        val wanted = inset?.camera?.let { listed[it]?.device?.uniqueId } ?: return false
+        return wanted != open.sessionInset && wanted in open.partners
+    }
+
+    /** The unique id of the inset's camera, or null for none. */
+    private fun insetDevice(): String? {
+        effectsLock.lock()
+        try {
+            return inset?.camera?.let { listed[it]?.device?.uniqueId }
+        } finally {
+            effectsLock.unlock()
+        }
+    }
+
+    /**
+     * Has the camera whose session streams the inset's camera draw it, between the look and the
+     * overlays, and every camera draw the effects. On the queue.
+     */
+    private fun drawInset() {
+        effectsLock.lock()
+        val wanted = try {
+            inset
+        } finally {
+            effectsLock.unlock()
+        }
+        val device = insetDevice()
+        val streaming = live.firstOrNull { device != null && it.sessionInset == device }
+        val pictures = if (wanted != null && streaming != null) {
+            insetPictures?.takeIf { it.bounds == wanted.bounds } ?: IosInsetPictures(
+                wanted.bounds, listed[wanted.camera]?.device?.position == DevicePosition.FRONT,
+                interfaceOrientation)
+        } else {
+            null
+        }
+        // The interface's turns followed while an inset's drawn, which turns it upright.
+        if (pictures != null && insetTurns == null) insetTurns = interfaceOrientation.follow()
+        if (pictures == null) {
+            insetTurns?.close()
+            insetTurns = null
+        }
+        insetPictures = pictures
+        for (open in live) open.streamInset(open === streaming)
+        effects = if (pictures == null) baseEffects else (baseEffects ?: CoreImageEffects.none()).withInset(pictures)
+        for (open in live) open.draw(effects)
     }
 
     /** Lists the cameras again, leaving out [gone], which the system says has just gone. */
@@ -308,7 +385,11 @@ internal class IosCameraProvider(
                     return
                 }
             }
-            val control = system.newSession(camera.device.uniqueId, deviceFormat, this)
+            partners = system.insetPartners(camera.device.uniqueId)
+            // A session made for both cameras where the inset's camera can stream beside this.
+            val inset = insetDevice()?.takeIf { it in partners }
+            newest = this
+            val control = system.newSession(camera.device.uniqueId, deviceFormat, this, inset)
             if (control == null) {
                 fail(CameraFailure.Disconnected)
                 return
@@ -336,10 +417,22 @@ internal class IosCameraProvider(
                             } else {
                                 Capability.Unsupported
                             }
+                            val beside = listed.values.filter { camera -> camera.device.uniqueId in partners }
+                                .map { camera -> camera.info.id }
                             // Behind the people the platform's segmenter finds, where it can.
                             val behind = if (drawn is Capability.Supported) matteAvailability() else drawn
-                            it.copy(look = drawn, overlays = drawn, background = behind)
+                            it.copy(
+                                look = drawn,
+                                overlays = drawn,
+                                background = behind,
+                                recordingInset = if (beside.isEmpty()) {
+                                    Capability.Unsupported
+                                } else {
+                                    Capability.Supported(beside)
+                                },
+                            )
                         }
+                    sessionInset = inset.takeIf { control.insetFrames != null }
                     val preview = IosCameraPreview(
                         opened.resolution, camera.info.facing, control::previewLayer, main,
                         control.effectFrames, interfaceOrientation)
@@ -347,7 +440,7 @@ internal class IosCameraProvider(
                     captures = newCapture(control) { preview.captureView() }
                         .also { it.exposure = settings }
                     live += this
-                    draw(effects)
+                    drawInset()
                 }
             }
             if (givenUp) return release()
@@ -476,6 +569,28 @@ internal class IosCameraProvider(
             }
         }
 
+        /**
+         * The cameras, by unique id, a session can stream beside this one. Written on the queue
+         * as it starts.
+         */
+        @Volatile
+        var partners: List<String> = emptyList()
+
+        /** The unique id of the camera this session streams beside it, or null for none. */
+        @Volatile
+        var sessionInset: String? = null
+
+        /** Whether the second camera's frames go to the inset now. On the queue. */
+        private var insetStreaming = false
+
+        /** Starts or stops handing the second camera's frames to the inset. On the queue. */
+        fun streamInset(on: Boolean) {
+            val frames = control?.insetFrames ?: return
+            if (on == insetStreaming) return
+            insetStreaming = on
+            if (on) frames.start { pixels -> insetPictures?.offer(pixels) } else frames.stop()
+        }
+
         /** Draws [drawn] in the preview and every capture from now on, or none for null. On the queue. */
         fun draw(drawn: CoreImageEffects?) {
             captures?.effects = drawn
@@ -489,6 +604,9 @@ internal class IosCameraProvider(
             // A recording under way ends as a stop ends it, with what it has, before the camera
             // goes.
             captures?.close()
+            if (insetStreaming) control?.insetFrames?.stop()
+            insetStreaming = false
+            if (newest === this) newest = null
             control?.release()
             control = null
             viewfinderFrames?.release()

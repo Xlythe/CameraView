@@ -1014,6 +1014,8 @@ final class com.xlythe.camera.compose/CameraCapabilities { // com.xlythe.camera.
         final fun <get-photoModes>(): kotlin.collections/Map<com.xlythe.camera.compose/PhotoMode, com.xlythe.camera.compose/Capability<kotlin/Unit>> // com.xlythe.camera.compose/CameraCapabilities.photoModes.<get-photoModes>|<get-photoModes>(){}[0]
     final val pictureFormats // com.xlythe.camera.compose/CameraCapabilities.pictureFormats|{}pictureFormats[0]
         final fun <get-pictureFormats>(): kotlin.collections/Map<com.xlythe.camera.compose/PictureFormat, com.xlythe.camera.compose/Capability<kotlin/Unit>> // com.xlythe.camera.compose/CameraCapabilities.pictureFormats.<get-pictureFormats>|<get-pictureFormats>(){}[0]
+    final val recordingInset // com.xlythe.camera.compose/CameraCapabilities.recordingInset|{}recordingInset[0]
+        final fun <get-recordingInset>(): com.xlythe.camera.compose/Capability<kotlin.collections/List<com.xlythe.camera.compose/CameraId>> // com.xlythe.camera.compose/CameraCapabilities.recordingInset.<get-recordingInset>|<get-recordingInset>(){}[0]
     final val slowMotionFrameRates // com.xlythe.camera.compose/CameraCapabilities.slowMotionFrameRates|{}slowMotionFrameRates[0]
         final fun <get-slowMotionFrameRates>(): com.xlythe.camera.compose/Capability<kotlin.collections/List<kotlin/Int>> // com.xlythe.camera.compose/CameraCapabilities.slowMotionFrameRates.<get-slowMotionFrameRates>|<get-slowMotionFrameRates>(){}[0]
     final val snapshot // com.xlythe.camera.compose/CameraCapabilities.snapshot|{}snapshot[0]
@@ -1056,6 +1058,7 @@ final class com.xlythe.camera.compose/CameraCapabilities { // com.xlythe.camera.
     final fun component31(): com.xlythe.camera.compose/Capability<kotlin.collections/List<kotlin/Int>> // com.xlythe.camera.compose/CameraCapabilities.component31|component31(){}[0]
     final fun component32(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.component32|component32(){}[0]
     final fun component33(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.component33|component33(){}[0]
+    final fun component34(): com.xlythe.camera.compose/Capability<kotlin.collections/List<com.xlythe.camera.compose/CameraId>> // com.xlythe.camera.compose/CameraCapabilities.component34|component34(){}[0]
     final fun component4(): com.xlythe.camera.compose/Capability<com.xlythe.camera.compose/SupportedRange> // com.xlythe.camera.compose/CameraCapabilities.component4|component4(){}[0]
     final fun component5(): com.xlythe.camera.compose/Capability<com.xlythe.camera.compose/SupportedRange> // com.xlythe.camera.compose/CameraCapabilities.component5|component5(){}[0]
     final fun component6(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.component6|component6(){}[0]
@@ -1226,6 +1229,8 @@ final class com.xlythe.camera.compose/CameraSession { // com.xlythe.camera.compo
         final fun <get-look>(): kotlinx.coroutines.flow/StateFlow<com.xlythe.camera.compose/Look?> // com.xlythe.camera.compose/CameraSession.look.<get-look>|<get-look>(){}[0]
     final val overlays // com.xlythe.camera.compose/CameraSession.overlays|{}overlays[0]
         final fun <get-overlays>(): kotlinx.coroutines.flow/StateFlow<kotlin.collections/List<com.xlythe.camera.compose/CameraOverlay>> // com.xlythe.camera.compose/CameraSession.overlays.<get-overlays>|<get-overlays>(){}[0]
+    final val recordingInset // com.xlythe.camera.compose/CameraSession.recordingInset|{}recordingInset[0]
+        final fun <get-recordingInset>(): kotlinx.coroutines.flow/StateFlow<com.xlythe.camera.compose/RecordingInset?> // com.xlythe.camera.compose/CameraSession.recordingInset.<get-recordingInset>|<get-recordingInset>(){}[0]
     final val state // com.xlythe.camera.compose/CameraSession.state|{}state[0]
         final fun <get-state>(): kotlinx.coroutines.flow/StateFlow<com.xlythe.camera.compose/CameraSessionState> // com.xlythe.camera.compose/CameraSession.state.<get-state>|<get-state>(){}[0]
 
@@ -1233,6 +1238,7 @@ final class com.xlythe.camera.compose/CameraSession { // com.xlythe.camera.compo
     final fun setBackground(com.xlythe.camera.compose/CameraBackground?) // com.xlythe.camera.compose/CameraSession.setBackground|setBackground(com.xlythe.camera.compose.CameraBackground?){}[0]
     final fun setLook(com.xlythe.camera.compose/Look?) // com.xlythe.camera.compose/CameraSession.setLook|setLook(com.xlythe.camera.compose.Look?){}[0]
     final fun setOverlays(kotlin.collections/List<com.xlythe.camera.compose/CameraOverlay>) // com.xlythe.camera.compose/CameraSession.setOverlays|setOverlays(kotlin.collections.List<com.xlythe.camera.compose.CameraOverlay>){}[0]
+    final fun setRecordingInset(com.xlythe.camera.compose/RecordingInset?) // com.xlythe.camera.compose/CameraSession.setRecordingInset|setRecordingInset(com.xlythe.camera.compose.RecordingInset?){}[0]
     final fun takeBurst(kotlin/Int, kotlin/Function1<kotlin/Int, com.xlythe.camera.compose/MediaDestination>, com.xlythe.camera.compose/PictureOptions = ...): kotlinx.coroutines.flow/Flow<com.xlythe.camera.compose/Media> // com.xlythe.camera.compose/CameraSession.takeBurst|takeBurst(kotlin.Int;kotlin.Function1<kotlin.Int,com.xlythe.camera.compose.MediaDestination>;com.xlythe.camera.compose.PictureOptions){}[0]
     final fun takeExposureBracket(kotlin.collections/List<kotlin/Float>, kotlin/Function1<kotlin/Int, com.xlythe.camera.compose/MediaDestination>, com.xlythe.camera.compose/PictureOptions = ...): kotlinx.coroutines.flow/Flow<com.xlythe.camera.compose/Media> // com.xlythe.camera.compose/CameraSession.takeExposureBracket|takeExposureBracket(kotlin.collections.List<kotlin.Float>;kotlin.Function1<kotlin.Int,com.xlythe.camera.compose.MediaDestination>;com.xlythe.camera.compose.PictureOptions){}[0]
     final suspend fun focusAt(androidx.compose.ui.geometry/Offset): kotlin/Boolean // com.xlythe.camera.compose/CameraSession.focusAt|focusAt(androidx.compose.ui.geometry.Offset){}[0]
@@ -1668,6 +1674,22 @@ final class com.xlythe.camera.compose/Recording { // com.xlythe.camera.compose/R
     final suspend fun pause() // com.xlythe.camera.compose/Recording.pause|pause(){}[0]
     final suspend fun resume() // com.xlythe.camera.compose/Recording.resume|resume(){}[0]
     final suspend fun stop(): com.xlythe.camera.compose/Media // com.xlythe.camera.compose/Recording.stop|stop(){}[0]
+}
+
+final class com.xlythe.camera.compose/RecordingInset { // com.xlythe.camera.compose/RecordingInset|null[0]
+    constructor <init>(com.xlythe.camera.compose/CameraId, androidx.compose.ui.geometry/Rect) // com.xlythe.camera.compose/RecordingInset.<init>|<init>(com.xlythe.camera.compose.CameraId;androidx.compose.ui.geometry.Rect){}[0]
+
+    final val bounds // com.xlythe.camera.compose/RecordingInset.bounds|{}bounds[0]
+        final fun <get-bounds>(): androidx.compose.ui.geometry/Rect // com.xlythe.camera.compose/RecordingInset.bounds.<get-bounds>|<get-bounds>(){}[0]
+    final val camera // com.xlythe.camera.compose/RecordingInset.camera|{}camera[0]
+        final fun <get-camera>(): com.xlythe.camera.compose/CameraId // com.xlythe.camera.compose/RecordingInset.camera.<get-camera>|<get-camera>(){}[0]
+
+    final fun component1(): com.xlythe.camera.compose/CameraId // com.xlythe.camera.compose/RecordingInset.component1|component1(){}[0]
+    final fun component2(): androidx.compose.ui.geometry/Rect // com.xlythe.camera.compose/RecordingInset.component2|component2(){}[0]
+    final fun copy(com.xlythe.camera.compose/CameraId = ..., androidx.compose.ui.geometry/Rect = ...): com.xlythe.camera.compose/RecordingInset // com.xlythe.camera.compose/RecordingInset.copy|copy(com.xlythe.camera.compose.CameraId;androidx.compose.ui.geometry.Rect){}[0]
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/RecordingInset.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/RecordingInset.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/RecordingInset.toString|toString(){}[0]
 }
 
 final class com.xlythe.camera.compose/RecordingOptions { // com.xlythe.camera.compose/RecordingOptions|null[0]

@@ -160,6 +160,13 @@ public data class CameraCapabilities internal constructor(
      * unsupported where the device can't, and otherwise as [ar] is.
      */
     public val arDepth: Capability<Unit> = Capability.NotImplemented,
+    /**
+     * The cameras that can stream beside this one, to be drawn into its frames as a
+     * [RecordingInset], as [CameraSession.setRecordingInset] asks: those the device can run at
+     * the same time as this one while it records. Unsupported where there's none, as on a device
+     * that runs one camera at a time.
+     */
+    public val recordingInset: Capability<List<CameraId>> = Capability.NotImplemented,
 )
 
 /** The distances a lens can be told to focus at, from the farthest to the closest. */
@@ -302,6 +309,7 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         slowMotionFrameRates = slowMotionFrameRates.unavailableFor(reason),
         ar = ar.unavailableFor(reason),
         arDepth = arDepth.unavailableFor(reason),
+        recordingInset = recordingInset.unavailableFor(reason),
     )
 
 /** These capabilities while AR runs, which rules out everything else the camera does. */
@@ -311,8 +319,9 @@ internal fun CameraCapabilities.inAr(): CameraCapabilities =
 /**
  * These capabilities while a photo mode is on, which takes JPEGs and nothing else: video,
  * snapshot, pause, burst, exposure brackets, panoramas, flash, torch, the look, the overlays,
- * the background, motion photos, AR, every picture format but JPEG, and the exposure, focus and
- * white balance the app would set become unavailable for [UnavailableReason.Combination].
+ * the background, motion photos, AR, the recording inset, every picture format but JPEG, and the
+ * exposure, focus and white balance the app would set become unavailable for
+ * [UnavailableReason.Combination].
  */
 internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     video = video.unavailableFor(UnavailableReason.Combination),
@@ -334,6 +343,7 @@ internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     motionPhoto = motionPhoto.unavailableFor(UnavailableReason.Combination),
     ar = ar.unavailableFor(UnavailableReason.Combination),
     arDepth = arDepth.unavailableFor(UnavailableReason.Combination),
+    recordingInset = recordingInset.unavailableFor(UnavailableReason.Combination),
     pictureFormats = pictureFormats.mapValues { (format, capability) ->
         if (format == PictureFormat.JPEG) {
             capability

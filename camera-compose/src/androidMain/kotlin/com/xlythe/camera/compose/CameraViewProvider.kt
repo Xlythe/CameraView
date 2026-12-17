@@ -11,6 +11,8 @@ import android.hardware.camera2.CameraManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.annotation.MainThread
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -80,6 +82,15 @@ internal class CameraViewProvider(
      */
     private val effects = CameraViewEffects(view) { current?.let { open -> step(open) { report(open) } } }
 
+    /** The inset the session last asked for, or null for none. Main thread. */
+    private var inset: RecordingInset? = null
+
+    /**
+     * The view that streams the inset's camera, made the first time one is asked for. It sits
+     * behind [view], inside it, so it's on screen for its preview to stream, and hidden there.
+     */
+    private var insetView: BridgedCameraView? = null
+
     /** Turns the session's looks into camera-view's for [effects]. */
     private val looks = CameraViewLook(effects)
 
@@ -132,6 +143,12 @@ internal class CameraViewProvider(
      */
     private var arDepth: Boolean? = null
 
+    /**
+     * Whether the view is in AR, which streams no inset: AR takes the camera for its own, and a
+     * second camera beside it can cost ARCore its own. Main thread.
+     */
+    private var inAr = false
+
     /** Follows [lifecycle], from [start] to [release]. */
     private val lifecycleObserver = LifecycleEventObserver { _, event ->
         when (event) {
@@ -178,6 +195,9 @@ internal class CameraViewProvider(
             ?.unregisterAvailabilityCallback(availability)
         current = null
         closeView()
+        stopInset()
+        insetView?.let { view.removeView(it) }
+        insetView = null
         looks.release()
         effects.release()
     }
@@ -185,6 +205,50 @@ internal class CameraViewProvider(
     override fun setLook(look: Look?) = looks.set(look)
 
     override fun setOverlays(overlays: List<CameraOverlay>) = effects.setOverlays(overlays)
+
+    override fun setRecordingInset(inset: RecordingInset?): Boolean {
+        onMain {
+            this.inset = inset
+            current?.let { open -> step(open) { drawInset(open) } }
+        }
+        // A second camera-view streams it beside the open camera, as it is.
+        return false
+    }
+
+    /**
+     * Streams the inset's camera beside [open]'s and has the effects draw it, where [open]'s
+     * camera is open and lists it; and otherwise lets the second camera go.
+     */
+    @MainThread
+    private fun drawInset(open: Open) {
+        val wanted = inset
+        val facing = wanted?.camera?.let(::facingOf)
+        val listed = (open.capabilities?.recordingInset as? Capability.Supported)?.value
+        if (wanted == null || facing == null || listed == null || wanted.camera !in listed ||
+            !view.isOpen || inAr) {
+            stopInset()
+            return
+        }
+        val second = insetView ?: BridgedCameraView(context).also {
+            it.translationZ = -1f
+            view.addView(
+                it, 0,
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            insetView = it
+        }
+        if (second.lensFacing != facing) second.lensFacing = facing
+        if (!second.isOpen) second.open()
+        view.readRecordingInsetForLibrary(second, effects.insetPictures)
+        effects.setInset(wanted.bounds)
+    }
+
+    /** Takes the inset off and lets its camera go. */
+    @MainThread
+    private fun stopInset() {
+        view.readRecordingInsetForLibrary(null, null)
+        effects.setInset(null)
+        insetView?.close()
+    }
 
     override fun setBackground(background: CameraBackground?) = looks.setBackground(background)
 
@@ -341,12 +405,19 @@ internal class CameraViewProvider(
             PackageManager.PERMISSION_GRANTED) {
             return false
         }
+        inAr = true
+        stopInset()
         closingOnPurpose = true
-        try {
-            return view.enterAr(listener)
+        val entered = try {
+            view.enterAr(listener)
         } finally {
             closingOnPurpose = false
         }
+        if (!entered) {
+            inAr = false
+            current?.let { open -> step(open) { drawInset(open) } }
+        }
+        return entered
     }
 
     /** Takes the view out of AR, whose reopen of the camera is no news either. */
@@ -357,8 +428,14 @@ internal class CameraViewProvider(
             view.exitAr()
         } finally {
             closingOnPurpose = false
+            inAr = false
         }
-        current?.let { open -> step(open) { report(open) } }
+        current?.let { open ->
+            step(open) {
+                report(open)
+                drawInset(open)
+            }
+        }
     }
 
     /**
@@ -393,6 +470,7 @@ internal class CameraViewProvider(
     private fun closeView() {
         closingOnPurpose = true
         try {
+            insetView?.close()
             view.close()
         } finally {
             closingOnPurpose = false
@@ -424,6 +502,7 @@ internal class CameraViewProvider(
             open.reported = true
             open.capabilities = capabilities
             open.callback.onOpened(open, format, capabilities)
+            drawInset(open)
             return
         }
         val known = learned[facing]
@@ -439,6 +518,7 @@ internal class CameraViewProvider(
         if (capabilities != open.capabilities) {
             open.capabilities = capabilities
             open.callback.onCapabilitiesChanged(capabilities)
+            drawInset(open)
         }
     }
 
@@ -544,6 +624,11 @@ internal class CameraViewProvider(
             pictureFormats = pictureFormats(facing),
             // camera-view writes Google's motion photos on every backend.
             motionPhoto = supportedIf(view.isMotionPhotoSupported),
+            // Each camera, by its facing, that can preview while this one records.
+            recordingInset = CameraView.LensFacing.entries
+                .filter { view.hasCamera(it) && view.canInsetForLibrary(it) }
+                .map(::idOf)
+                .let { if (it.isEmpty()) Capability.Unsupported else Capability.Supported(it) },
             stabilization = view.supportedStabilizationModes.let { modes ->
                 Stabilization.entries.associateWith {
                     // camera-view lists OFF on every camera; it means something only beside a mode.

@@ -1,6 +1,10 @@
+@file:OptIn(ExperimentalForeignApi::class)
+
 package com.xlythe.camera.compose
 
+import kotlinx.cinterop.ExperimentalForeignApi
 import platform.AVFoundation.AVAuthorizationStatusAuthorized
+import platform.CoreVideo.CVPixelBufferRef
 
 /**
  * AVFoundation as a test wants it: cameras the test lists, authorization it sets, and sessions
@@ -59,10 +63,19 @@ internal class FakeCaptureSystem(
         }
     }
 
+    /**
+     * The cameras, by unique id, each camera can stream beside it in one session: none until a
+     * test says, as on a device that runs one camera at a time.
+     */
+    val partners = mutableMapOf<String, List<String>>()
+
+    override fun insetPartners(uniqueId: String): List<String> = partners[uniqueId].orEmpty()
+
     override fun newSession(
         uniqueId: String,
         format: DeviceFormat?,
         events: SessionEvents,
+        inset: String?,
     ): CaptureControl? {
         val device = devices.firstOrNull { it.uniqueId == uniqueId } ?: return null
         val configuration = nextConfiguration?.invoke(device, format)
@@ -73,7 +86,10 @@ internal class FakeCaptureSystem(
         return FakeControl(
             device, format, events, configuration, nextStart, hasMicrophone, nextVideo?.invoke(),
             angleOfView,
-        ).also { sessions += it }
+        ).also {
+            it.inset = inset?.let(::FakeInsetFrames)
+            sessions += it
+        }
     }
 }
 
@@ -160,6 +176,12 @@ internal class FakeControl(
 
     override val effectFrames: EffectFrames?
         get() = video
+
+    /** The second camera's frames, where the session was made for two. */
+    var inset: FakeInsetFrames? = null
+
+    override val insetFrames: InsetFrames?
+        get() = inset
 
     override fun recordingOutputs(audio: Boolean): RecordingOutputs? {
         val video = video ?: return null
@@ -319,4 +341,22 @@ internal object Devices {
         group("dual", DeviceKind.DUAL, listOf(wide, tele), listOf(3.0)),
         ultraWide, wide, tele, front,
     )
+}
+
+/** A second camera's frames, which a test hands over itself. */
+internal class FakeInsetFrames(
+    /** The second camera's unique id. */
+    val uniqueId: String,
+) : InsetFrames {
+    /** Who takes the frames now, if anyone. */
+    var listener: ((CVPixelBufferRef) -> Unit)? = null
+        private set
+
+    override fun start(listener: (CVPixelBufferRef) -> Unit) {
+        this.listener = listener
+    }
+
+    override fun stop() {
+        listener = null
+    }
 }

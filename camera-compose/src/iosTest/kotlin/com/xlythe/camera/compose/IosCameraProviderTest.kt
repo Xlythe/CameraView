@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose
 
+import androidx.compose.ui.geometry.Rect
 import com.xlythe.camera.compose.Devices.threeLensPhone
 import com.xlythe.camera.compose.Devices.usb
 import com.xlythe.camera.compose.RecordingCallback.Companion.INTERRUPTION_ENDED
@@ -23,6 +24,7 @@ import platform.AVFoundation.AVErrorDeviceWasDisconnected
 import platform.AVFoundation.AVErrorMediaServicesWereReset
 import platform.AVFoundation.AVErrorSessionHardwareCostOverage
 import platform.AVFoundation.AVErrorUnsupportedDeviceActiveFormat
+import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -38,6 +40,9 @@ import kotlin.test.assertTrue
  * resets and every way of letting a camera go.
  */
 class IosCameraProviderTest {
+    /** Where a test's inset goes. */
+    private val BOUNDS = Rect(0.55f, 0.6f, 0.95f, 0.9f)
+
     /** The stand-in for AVFoundation. */
     private val system = FakeCaptureSystem(threeLensPhone + usb)
 
@@ -77,6 +82,44 @@ class IosCameraProviderTest {
         system.sessions.last().zoomFactor = 2.0
         // tan(35°) / 2 is tan(19.29°).
         assertEquals(38.58f, assertNotNull(capture.frameFieldOfView()), 0.05f)
+    }
+
+    /**
+     * A device that runs two cameras at once lists, on each, the cameras it can stream beside it;
+     * one that runs a camera at a time lists none. An inset set while a camera streams alone asks
+     * for it to open again, in a session made for both, which streams the second camera's frames
+     * to the inset; taking the inset off stops them, and asks for nothing more.
+     */
+    @OptIn(ExperimentalForeignApi::class)
+    @Test
+    fun anInsetStreamsTheSecondCameraInASessionMadeForBoth() {
+        val single = openNow()
+        assertEquals(Capability.Unsupported, assertNotNull(single.capabilities).recordingInset)
+        assertNotNull(single.opened).close()
+        queue.runAll()
+        system.partners["triple"] = listOf("f")
+        system.partners["f"] = listOf("triple")
+
+        val alone = openNow("triple")
+        assertEquals(Capability.Supported(listOf(CameraId("f"))), assertNotNull(alone.capabilities).recordingInset)
+        assertNull(system.sessions.last().inset, "no second camera until one's asked for")
+        // Not listed: the camera itself, which streams on as it is.
+        assertFalse(provider.setRecordingInset(RecordingInset(CameraId("triple"), BOUNDS)))
+        queue.runAll()
+
+        assertTrue(provider.setRecordingInset(RecordingInset(CameraId("f"), BOUNDS)), "opens again")
+        queue.runAll()
+        assertNotNull(alone.opened).close()
+        queue.runAll()
+        openNow("triple")
+        val both = assertNotNull(system.sessions.last().inset)
+        assertEquals("f", both.uniqueId)
+        assertNotNull(both.listener, "the second camera's frames go to the inset")
+        assertFalse(provider.setRecordingInset(RecordingInset(CameraId("f"), BOUNDS)), "already streaming")
+
+        assertFalse(provider.setRecordingInset(null))
+        queue.runAll()
+        assertNull(both.listener)
     }
 
     @Test

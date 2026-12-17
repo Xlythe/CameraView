@@ -46,6 +46,17 @@ internal class FakeCameraProvider(
         looks += look
     }
 
+    /** Every inset the session handed the platform, in order. */
+    val insets = mutableListOf<RecordingInset?>()
+
+    /** Whether the platform asks for the open camera to open again for an inset. */
+    var reopensForInset = false
+
+    override fun setRecordingInset(inset: RecordingInset?): Boolean {
+        insets += inset
+        return reopensForInset && inset != null
+    }
+
     /** The microphone sound is streamed from, which a test sets; none by default. */
     override var microphone: MicrophoneSource? = null
 

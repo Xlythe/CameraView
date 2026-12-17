@@ -1,6 +1,7 @@
 package com.xlythe.camera.compose
 
 import android.graphics.Bitmap
+import android.graphics.RectF
 import android.opengl.GLES20
 import android.opengl.GLUtils
 import android.os.Handler
@@ -16,14 +17,15 @@ import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.gl.BackgroundReplacer
 import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.gl.GlFrame
+import com.xlythe.view.camera.gl.Look as GlLook
 import com.xlythe.view.camera.gl.LookFilter
+import com.xlythe.view.camera.gl.RecordingInset
 import com.xlythe.view.camera.gl.SegmentationMask
 import com.xlythe.view.camera.gl.StillAwaiting
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicReference
-import com.xlythe.view.camera.gl.Look as GlLook
 
 /**
  * What the session draws on [view]'s frames, through one renderer, since camera-view takes one:
@@ -51,6 +53,13 @@ internal class CameraViewEffects(
 
     /** Whether any overlay is drawn now. Main thread only. */
     private var overlaid = false
+
+    /** Whether a second camera's inset is drawn now. Main thread only. */
+    private var insetting = false
+
+    /** What the second camera's preview is read into, for the renderer to draw. */
+    val insetPictures: RecordingInset
+        get() = renderer.insetPictures
 
     /** The background the session wants drawn, or null. Main thread only. */
     private var background: DrawnBackground? = null
@@ -119,6 +128,18 @@ internal class CameraViewEffects(
             overlaid = overlays.isNotEmpty()
             install()
         }
+    }
+
+    /**
+     * Draws the second camera's pictures, as [insetPictures] takes them, into [bounds], fractions
+     * of what the viewfinder shows, from the next frame on; or none for null.
+     */
+    @MainThread
+    fun setInset(bounds: Rect?) {
+        if (released) return
+        renderer.insetBounds = bounds
+        insetting = bounds != null
+        install()
     }
 
     /** Draws [drawn] behind the people from the next frame on, or the camera's own for null. */
@@ -235,7 +256,7 @@ internal class CameraViewEffects(
     /** Puts the renderer on the view while it draws anything, and takes it off otherwise. */
     @MainThread
     private fun install() {
-        val wanted = if (grading || overlaid || replacer != null) renderer else null
+        val wanted = if (grading || overlaid || insetting || replacer != null) renderer else null
         if (view.frameRenderer !== wanted) view.setFrameRenderer(wanted)
         onChanged()
         // A device whose GL won't start says so only once the renderer has tried.
@@ -309,9 +330,10 @@ internal class DrawnOverlay(
 )
 
 /**
- * The background, the look over it, and then each overlay over both, into every frame. Every
- * method but [setReplacer], [awaitsAnalysisFor] and the setters of what it draws runs on
- * camera-view's render thread with its context current.
+ * The background, the look over it, then a second camera's inset, as
+ * [RecordingInset][com.xlythe.camera.compose.RecordingInset] orders them, and then each overlay
+ * over all of it, into every frame. Every method but [setReplacer], [awaitsAnalysisFor] and the
+ * setters of what it draws runs on camera-view's render thread with its context current.
  */
 internal class EffectsRenderer : FrameRenderer, StillAwaiting {
     /** Grades the frame while a look is set and no background is; draws nothing without one. */
@@ -322,6 +344,19 @@ internal class EffectsRenderer : FrameRenderer, StillAwaiting {
 
     /** Draws the overlays over the frame. */
     val overlays = OverlayDrawer()
+
+    /**
+     * The second camera's latest picture, which camera-view reads from its preview, drawn over
+     * the graded frame. Its own bounds go unused: it's drawn where [insetBounds] says.
+     */
+    val insetPictures = RecordingInset(RectF(0f, 0f, 1f, 1f))
+
+    /** Where the inset goes, as fractions of what the viewfinder shows, or null for nowhere. */
+    @Volatile
+    var insetBounds: Rect? = null
+
+    /** The inset's bounds in the frame, reused from frame to frame. */
+    private val insetInFrame = RectF()
 
     /**
      * The view's width over its height, which says what part of each output it shows, or 0
@@ -362,6 +397,15 @@ internal class EffectsRenderer : FrameRenderer, StillAwaiting {
                 if (!filter.onDrawFrame(frame)) frame.drawCameraFrame()
             }
         }
+        insetBounds?.let { bounds ->
+            // Placed in what the viewfinder shows, as the overlays are, so the preview and the
+            // recording show it at the same place.
+            val shown = shownPart(frame.width, frame.height, shape)
+            insetInFrame.set(
+                shown.left + bounds.left * shown.width, shown.top + bounds.top * shown.height,
+                shown.left + bounds.right * shown.width, shown.top + bounds.bottom * shown.height)
+            insetPictures.drawOver(frame.width, frame.height, insetInFrame)
+        }
         overlays.draw(frame.width, frame.height)
         return true
     }
@@ -370,6 +414,7 @@ internal class EffectsRenderer : FrameRenderer, StillAwaiting {
     override fun onRendererStarted() {
         running = true
         filter.onRendererStarted()
+        insetPictures.onRendererStarted()
         table.start()
         overlays.start()
         replacerNow()
@@ -381,6 +426,7 @@ internal class EffectsRenderer : FrameRenderer, StillAwaiting {
         started?.onRendererStopped()
         started = null
         filter.onRendererStopped()
+        insetPictures.onRendererStopped()
         table.stop()
         overlays.stop()
     }

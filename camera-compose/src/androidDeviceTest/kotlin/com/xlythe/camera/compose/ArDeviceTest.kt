@@ -9,6 +9,7 @@ import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.core.content.ContextCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -86,7 +87,7 @@ class ArDeviceTest {
                 }
                 val camera = session.cameras.value.first { it.facing == CameraFacing.BACK }
                 set { Scene.open(camera.id.value) }
-                assertIs<CameraSessionState.Open>(await("the back opens") { Scene.opened })
+                val back = assertIs<CameraSessionState.Open>(await("the back opens") { Scene.opened })
                 val view = await("the viewfinder shows the camera") { bridged(scenario) }
                 set {
                     view.setShutterSoundEnabled(false)
@@ -99,6 +100,11 @@ class ArDeviceTest {
                         ?.takeUnless { it == Capability.Unavailable(UnavailableReason.Pending) }
                 }
                 assumeTrue("ARCore runs here: $ar", ar is Capability.Supported)
+                // An inset asked for before AR stays off while AR runs, so its camera can't cost
+                // ARCore the back camera, and comes back after.
+                val inset = (back.capabilities.recordingInset as? Capability.Supported)?.value?.firstOrNull()
+                report("inset", "camera" to inset)
+                inset?.let { session.setRecordingInset(RecordingInset(it, INSET_BOUNDS)) }
                 // Measured first, and judged once AR has ended, so a phone that can't track
                 // still shows AR starting and the camera coming back.
                 val notTracked = runBlocking { measure(session) }
@@ -112,6 +118,7 @@ class ArDeviceTest {
                 assertTrue(!onMain { view.isInAr })
                 assertNull(notTracked, "AR tracks")
             } finally {
+                session.setRecordingInset(null)
                 set { Scene.camera = null }
             }
         }
@@ -288,6 +295,9 @@ class ArDeviceTest {
 
         /** How long AR gets to start tracking. */
         const val TRACKING_MILLIS = 30_000L
+
+        /** Where an inset is asked for, in frame fractions. */
+        val INSET_BOUNDS = Rect(0.55f, 0.6f, 0.95f, 0.9f)
 
         /** How long hit tests get to find a surface. */
         const val HIT_MILLIS = 20_000L
