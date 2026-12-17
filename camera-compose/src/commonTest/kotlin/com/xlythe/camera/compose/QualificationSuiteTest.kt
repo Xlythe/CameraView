@@ -57,6 +57,7 @@ class QualificationSuiteTest {
         assertEquals(30.0, report.measured("sustained-recording", "recordedFps"), 0.01)
         assertEquals(0.0, report.measured("sustained-recording", "lengthDriftMillis"), 1.0)
         assertEquals(0.0, report.measured("av-sync", "startSkewMillis"))
+        assertTrue("The sound and the video start together" in report.check("av-sync").observations)
         assertEquals(SOUND_LATE_MILLIS.toDouble(), report.measured("av-sync", "endSkewMillis"), 0.01)
         assertEquals(listOf("Before the $SUSTAINED recording: nominal", "After it: nominal"),
             report.check("thermals").observations)
@@ -69,6 +70,7 @@ class QualificationSuiteTest {
         val check = report.check("av-sync")
         assertEquals(CheckStatus.FAILED, check.status, report.toJson())
         assertEquals(200.0, report.measured("av-sync", "startSkewMillis"), 0.01)
+        assertTrue("The sound starts 200.0 ms after the video" in check.observations, check.observations.toString())
     }
 
     @Test
