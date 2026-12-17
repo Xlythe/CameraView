@@ -17,6 +17,7 @@ import platform.CoreFoundation.CFRelease
 import platform.CoreFoundation.CFRetain
 import platform.CoreFoundation.kCFAllocatorDefault
 import platform.CoreGraphics.CGAffineTransform
+import platform.CoreGraphics.CGAffineTransformConcat
 import platform.CoreGraphics.CGAffineTransformMake
 import platform.CoreGraphics.CGColorSpaceCreateWithName
 import platform.CoreGraphics.CGColorSpaceGetModel
@@ -69,7 +70,8 @@ import platform.Foundation.dataWithBytes
  * its samples as the table does. The table is read on the colours as they're stored, as
  * camera-view's shader reads them, so Core Image's colour management is off wherever effects are
  * drawn. Each overlay's picture goes over the graded picture, bottom first, where
- * [overlayPlacement] puts it, read between its pixels as a GPU reads a texture.
+ * [overlayPlacement] puts it, read between its pixels as a GPU reads a texture. A background goes
+ * behind the people first, so the look grades it with the rest, as on every platform.
  */
 internal class CoreImageEffects private constructor(
     /** The look, or null for none. */
@@ -83,6 +85,8 @@ internal class CoreImageEffects private constructor(
     val overlays: List<CameraOverlay>,
     /** Each overlay's picture, premultiplied at its strength, its top row at the top. */
     private val pictures: List<CIImage>,
+    /** The background drawn behind the people, or null for none. */
+    val background: CoreImageBackground?,
 ) {
     /** [image] graded by the look, [image] itself without one, or null where Core Image can't. */
     fun graded(image: CIImage): CIImage? {
@@ -138,7 +142,13 @@ internal class CoreImageEffects private constructor(
         val image = imageOf(source) ?: return null
         val width = CVPixelBufferGetWidth(source).toInt()
         val height = CVPixelBufferGetHeight(source).toInt()
-        val drawn = overlaid(graded(image) ?: return null, width, height, visible, 0, false)
+        val behind = background?.let { background ->
+            val matte = background.mattes.latestFor(width, height)
+            val toImage = matte?.let { CoreImageBackground.matteToFrame(it, width, height) }
+            if (matte == null || toImage == null) image
+            else background.behind(image, width, height, matte, toImage, visible, 0, false) ?: return null
+        } ?: image
+        val drawn = overlaid(graded(behind) ?: return null, width, height, visible, 0, false)
         val context = context ?: return null
         val target = pool.take(width, height, CVPixelBufferGetPixelFormatType(source)) ?: return null
         // Its colour space and matrix first, which Core Image writes its colours by.
@@ -161,14 +171,22 @@ internal class CoreImageEffects private constructor(
         pool: PixelPool,
     ): CVPixelBufferRef? {
         val image = imageOf(source) ?: return null
-        val graded = graded(image) ?: return null
         val width = CVPixelBufferGetWidth(source).toInt()
         val height = CVPixelBufferGetHeight(source).toInt()
         val turned = within360(turn)
         val (shownWidth, shownHeight) = if (turned % 180 == 0) width to height else height to width
-        var shown = graded.imageByApplyingTransform(turnTransform(turned, width, height))
+        var shown = image.imageByApplyingTransform(turnTransform(turned, width, height))
         if (mirror) shown = shown.imageByApplyingTransform(mirrorTransform(shownWidth))
-        shown = overlaid(shown, shownWidth, shownHeight, visible, 0, false)
+        val background = background
+        val matte = background?.mattes?.latestFor(width, height)
+        if (background != null && matte != null) {
+            // The matte turned and mirrored with the frame, so it lands on the people as shown.
+            var toShown = CGAffineTransformConcat(
+                CoreImageBackground.matteToFrame(matte, width, height), turnTransform(turned, width, height))
+            if (mirror) toShown = CGAffineTransformConcat(toShown, mirrorTransform(shownWidth))
+            shown = background.behind(shown, shownWidth, shownHeight, matte, toShown, visible, 0, false) ?: return null
+        }
+        shown = overlaid(graded(shown) ?: return null, shownWidth, shownHeight, visible, 0, false)
         val context = context ?: return null
         val target = pool.take(shownWidth, shownHeight, BGRA) ?: return null
         context.render(
@@ -186,7 +204,18 @@ internal class CoreImageEffects private constructor(
         val context = context ?: return null
         val source = CIImage.imageWithCGImage(image, mapOf<Any?, Any?>(kCIImageColorSpace to NSNull.`null`()))
         val (width, height) = source.extent.useContents { size.width.toInt() to size.height.toInt() }
-        val drawn = overlaid(graded(source) ?: return null, width, height, null, rotationDegrees, mirrored)
+        // A picture's people are found in the picture itself, as it was taken.
+        val behind = background?.let { background ->
+            val matte = background.matteOfStill(context, source, width, height, rotationDegrees, mirrored)
+            if (matte == null) {
+                source
+            } else {
+                background.behind(
+                    source, width, height, matte, CoreImageBackground.matteToFrame(matte, width, height), null,
+                    rotationDegrees, mirrored) ?: return null
+            }
+        } ?: source
+        val drawn = overlaid(graded(behind) ?: return null, width, height, null, rotationDegrees, mirrored)
         val extent = CGRectMake(0.0, 0.0, width.toDouble(), height.toDouble())
         val own = CGImageGetColorSpace(image)
         val space = if (own != null && CGColorSpaceGetModel(own) == kCGColorSpaceModelRGB) {
@@ -223,18 +252,41 @@ internal class CoreImageEffects private constructor(
             get() = context != null
 
         /**
-         * [look] and [overlays] as Core Image draws them, or null where there's no look or it
-         * grades nothing, and no overlay. Reads each overlay's picture.
+         * [look], [overlays] and [background] as Core Image draws them, or null where there's no
+         * look or it grades nothing, no overlay and no background. Reads each overlay's picture.
          */
-        fun of(look: Look?, overlays: List<CameraOverlay> = emptyList()): CoreImageEffects? {
+        fun of(
+            look: Look?,
+            overlays: List<CameraOverlay> = emptyList(),
+            background: CoreImageBackground? = null,
+        ): CoreImageEffects? {
             val table = LookTable.of(look)
-            if (table == null && overlays.isEmpty()) return null
+            if (table == null && overlays.isEmpty() && background == null) return null
             val cube = table?.let { cubeOf(it) }
-            return CoreImageEffects(look.takeIf { table != null }, cube, overlays, overlays.map(::pictureOf))
+            return CoreImageEffects(look.takeIf { table != null }, cube, overlays, overlays.map(::pictureOf), background)
         }
 
+        /**
+         * Offers [source], a frame the preview shows turned [turn] degrees clockwise, taken at
+         * [timestampNanos], to [effects]' background's segmenter, upright and small, where it's
+         * free for one.
+         */
+        fun offerToMattes(effects: CoreImageEffects, source: CVPixelBufferRef, turn: Int, timestampNanos: Long) {
+            val mattes = effects.background?.mattes ?: return
+            if (!mattes.wantsFrame) return
+            val context = context ?: return
+            val image = imageOf(source) ?: return
+            val width = CVPixelBufferGetWidth(source).toInt()
+            val height = CVPixelBufferGetHeight(source).toInt()
+            val upright = uprightSmallCopy(context, image, width, height, turn, SEGMENTED_SIDE) ?: return
+            mattes.offer(upright, within360(turn), timestampNanos, width, height)
+        }
+
+        /** The longer side a frame is copied at for the background's segmenter: more than it reads. */
+        private const val SEGMENTED_SIDE = 320
+
         /** [table]'s samples as a CIColorCube takes them. */
-        private fun cubeOf(table: LookTable): NSData {
+        internal fun cubeOf(table: LookTable): NSData {
             val samples = LookTable.SIZE * LookTable.SIZE * LookTable.SIZE
             val rgba = FloatArray(samples * 4)
             for (sample in 0 until samples) {

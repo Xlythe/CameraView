@@ -282,6 +282,10 @@ final enum class com.xlythe.camera.compose/VideoCodec : kotlin/Enum<com.xlythe.c
     final fun values(): kotlin/Array<com.xlythe.camera.compose/VideoCodec> // com.xlythe.camera.compose/VideoCodec.values|values#static(){}[0]
 }
 
+abstract fun interface com.xlythe.camera.compose/FrameTransport { // com.xlythe.camera.compose/FrameTransport|null[0]
+    abstract suspend fun send(com.xlythe.camera.compose/CameraFrame) // com.xlythe.camera.compose/FrameTransport.send|send(com.xlythe.camera.compose.CameraFrame){}[0]
+}
+
 abstract fun interface com.xlythe.camera.compose/MediaSink { // com.xlythe.camera.compose/MediaSink|null[0]
     abstract suspend fun write(kotlin/ByteArray) // com.xlythe.camera.compose/MediaSink.write|write(kotlin.ByteArray){}[0]
 }
@@ -758,9 +762,23 @@ final class com.xlythe.camera.compose/BarcodeScanner : kotlin/AutoCloseable { //
     }
 }
 
+final class com.xlythe.camera.compose/CameraBackground { // com.xlythe.camera.compose/CameraBackground|null[0]
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/CameraBackground.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/CameraBackground.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/CameraBackground.toString|toString(){}[0]
+
+    final object Companion { // com.xlythe.camera.compose/CameraBackground.Companion|null[0]
+        final fun color(androidx.compose.ui.graphics/Color): com.xlythe.camera.compose/CameraBackground // com.xlythe.camera.compose/CameraBackground.Companion.color|color(androidx.compose.ui.graphics.Color){}[0]
+        final fun image(androidx.compose.ui.graphics/ImageBitmap): com.xlythe.camera.compose/CameraBackground // com.xlythe.camera.compose/CameraBackground.Companion.image|image(androidx.compose.ui.graphics.ImageBitmap){}[0]
+        final fun look(com.xlythe.camera.compose/Look): com.xlythe.camera.compose/CameraBackground // com.xlythe.camera.compose/CameraBackground.Companion.look|look(com.xlythe.camera.compose.Look){}[0]
+    }
+}
+
 final class com.xlythe.camera.compose/CameraCapabilities { // com.xlythe.camera.compose/CameraCapabilities|null[0]
     final val audio // com.xlythe.camera.compose/CameraCapabilities.audio|{}audio[0]
         final fun <get-audio>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.audio.<get-audio>|<get-audio>(){}[0]
+    final val background // com.xlythe.camera.compose/CameraCapabilities.background|{}background[0]
+        final fun <get-background>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.background.<get-background>|<get-background>(){}[0]
     final val burst // com.xlythe.camera.compose/CameraCapabilities.burst|{}burst[0]
         final fun <get-burst>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.burst.<get-burst>|<get-burst>(){}[0]
     final val colorTemperature // com.xlythe.camera.compose/CameraCapabilities.colorTemperature|{}colorTemperature[0]
@@ -831,6 +849,7 @@ final class com.xlythe.camera.compose/CameraCapabilities { // com.xlythe.camera.
     final fun component24(): com.xlythe.camera.compose/Capability<com.xlythe.camera.compose/SupportedRange> // com.xlythe.camera.compose/CameraCapabilities.component24|component24(){}[0]
     final fun component25(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.component25|component25(){}[0]
     final fun component26(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.component26|component26(){}[0]
+    final fun component27(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.component27|component27(){}[0]
     final fun component3(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.component3|component3(){}[0]
     final fun component4(): com.xlythe.camera.compose/Capability<com.xlythe.camera.compose/SupportedRange> // com.xlythe.camera.compose/CameraCapabilities.component4|component4(){}[0]
     final fun component5(): com.xlythe.camera.compose/Capability<com.xlythe.camera.compose/SupportedRange> // com.xlythe.camera.compose/CameraCapabilities.component5|component5(){}[0]
@@ -980,6 +999,8 @@ final class com.xlythe.camera.compose/CameraOverlay { // com.xlythe.camera.compo
 }
 
 final class com.xlythe.camera.compose/CameraSession { // com.xlythe.camera.compose/CameraSession|null[0]
+    final val background // com.xlythe.camera.compose/CameraSession.background|{}background[0]
+        final fun <get-background>(): kotlinx.coroutines.flow/StateFlow<com.xlythe.camera.compose/CameraBackground?> // com.xlythe.camera.compose/CameraSession.background.<get-background>|<get-background>(){}[0]
     final val cameras // com.xlythe.camera.compose/CameraSession.cameras|{}cameras[0]
         final fun <get-cameras>(): kotlinx.coroutines.flow/StateFlow<kotlin.collections/List<com.xlythe.camera.compose/CameraInfo>> // com.xlythe.camera.compose/CameraSession.cameras.<get-cameras>|<get-cameras>(){}[0]
     final val controls // com.xlythe.camera.compose/CameraSession.controls|{}controls[0]
@@ -992,6 +1013,7 @@ final class com.xlythe.camera.compose/CameraSession { // com.xlythe.camera.compo
         final fun <get-state>(): kotlinx.coroutines.flow/StateFlow<com.xlythe.camera.compose/CameraSessionState> // com.xlythe.camera.compose/CameraSession.state.<get-state>|<get-state>(){}[0]
 
     final fun close() // com.xlythe.camera.compose/CameraSession.close|close(){}[0]
+    final fun setBackground(com.xlythe.camera.compose/CameraBackground?) // com.xlythe.camera.compose/CameraSession.setBackground|setBackground(com.xlythe.camera.compose.CameraBackground?){}[0]
     final fun setLook(com.xlythe.camera.compose/Look?) // com.xlythe.camera.compose/CameraSession.setLook|setLook(com.xlythe.camera.compose.Look?){}[0]
     final fun setOverlays(kotlin.collections/List<com.xlythe.camera.compose/CameraOverlay>) // com.xlythe.camera.compose/CameraSession.setOverlays|setOverlays(kotlin.collections.List<com.xlythe.camera.compose.CameraOverlay>){}[0]
     final fun takeBurst(kotlin/Int, kotlin/Function1<kotlin/Int, com.xlythe.camera.compose/MediaDestination>, com.xlythe.camera.compose/PictureOptions = ...): kotlinx.coroutines.flow/Flow<com.xlythe.camera.compose/Media> // com.xlythe.camera.compose/CameraSession.takeBurst|takeBurst(kotlin.Int;kotlin.Function1<kotlin.Int,com.xlythe.camera.compose.MediaDestination>;com.xlythe.camera.compose.PictureOptions){}[0]
@@ -1116,6 +1138,17 @@ final class com.xlythe.camera.compose/FocusDistances { // com.xlythe.camera.comp
     final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/FocusDistances.equals|equals(kotlin.Any?){}[0]
     final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/FocusDistances.hashCode|hashCode(){}[0]
     final fun toString(): kotlin/String // com.xlythe.camera.compose/FocusDistances.toString|toString(){}[0]
+}
+
+final class com.xlythe.camera.compose/FrameLoopback : com.xlythe.camera.compose/FrameTransport { // com.xlythe.camera.compose/FrameLoopback|null[0]
+    constructor <init>(kotlin/Long = ...) // com.xlythe.camera.compose/FrameLoopback.<init>|<init>(kotlin.Long){}[0]
+
+    final val delayMillis // com.xlythe.camera.compose/FrameLoopback.delayMillis|{}delayMillis[0]
+        final fun <get-delayMillis>(): kotlin/Long // com.xlythe.camera.compose/FrameLoopback.delayMillis.<get-delayMillis>|<get-delayMillis>(){}[0]
+    final val frame // com.xlythe.camera.compose/FrameLoopback.frame|{}frame[0]
+        final fun <get-frame>(): kotlinx.coroutines.flow/StateFlow<com.xlythe.camera.compose/CameraFrame?> // com.xlythe.camera.compose/FrameLoopback.frame.<get-frame>|<get-frame>(){}[0]
+
+    final suspend fun send(com.xlythe.camera.compose/CameraFrame) // com.xlythe.camera.compose/FrameLoopback.send|send(com.xlythe.camera.compose.CameraFrame){}[0]
 }
 
 final class com.xlythe.camera.compose/FrameOptions { // com.xlythe.camera.compose/FrameOptions|null[0]
@@ -1638,6 +1671,7 @@ final value class com.xlythe.camera.compose/MimeType { // com.xlythe.camera.comp
     }
 }
 
+final fun (com.xlythe.camera.compose/CameraFrame).com.xlythe.camera.compose/toImageBitmap(): androidx.compose.ui.graphics/ImageBitmap // com.xlythe.camera.compose/toImageBitmap|toImageBitmap@com.xlythe.camera.compose.CameraFrame(){}[0]
 final fun com.xlythe.camera.compose/EditedPicture(com.xlythe.camera.compose/Media, com.xlythe.camera.compose/PictureEdits, androidx.compose.ui/Modifier?, androidx.compose.ui.layout/ContentScale?, androidx.compose.ui/Alignment?, androidx.compose.runtime/Composer?, kotlin/Int, kotlin/Int) // com.xlythe.camera.compose/EditedPicture|EditedPicture(com.xlythe.camera.compose.Media;com.xlythe.camera.compose.PictureEdits;androidx.compose.ui.Modifier?;androidx.compose.ui.layout.ContentScale?;androidx.compose.ui.Alignment?;androidx.compose.runtime.Composer?;kotlin.Int;kotlin.Int){}[0]
 final fun com.xlythe.camera.compose/MediaThumbnail(com.xlythe.camera.compose/Media, androidx.compose.ui/Modifier?, kotlin.time/Duration, androidx.compose.ui.layout/ContentScale?, androidx.compose.ui/Alignment?, androidx.compose.runtime/Composer?, kotlin/Int, kotlin/Int) // com.xlythe.camera.compose/MediaThumbnail|MediaThumbnail(com.xlythe.camera.compose.Media;androidx.compose.ui.Modifier?;kotlin.time.Duration;androidx.compose.ui.layout.ContentScale?;androidx.compose.ui.Alignment?;androidx.compose.runtime.Composer?;kotlin.Int;kotlin.Int){}[0]
 final fun com.xlythe.camera.compose/MediaViewer(com.xlythe.camera.compose/Media, androidx.compose.ui/Modifier?, com.xlythe.camera.compose/PlaybackState?, androidx.compose.ui.layout/ContentScale?, androidx.compose.ui/Alignment?, androidx.compose.runtime/Composer?, kotlin/Int, kotlin/Int) // com.xlythe.camera.compose/MediaViewer|MediaViewer(com.xlythe.camera.compose.Media;androidx.compose.ui.Modifier?;com.xlythe.camera.compose.PlaybackState?;androidx.compose.ui.layout.ContentScale?;androidx.compose.ui.Alignment?;androidx.compose.runtime.Composer?;kotlin.Int;kotlin.Int){}[0]
@@ -1649,3 +1683,4 @@ final fun com.xlythe.camera.compose/rememberPictureExporter(androidx.compose.run
 final fun com.xlythe.camera.compose/rememberPlaybackState(kotlin/Boolean, kotlin/Boolean, kotlin/Float, androidx.compose.runtime/Composer?, kotlin/Int, kotlin/Int): com.xlythe.camera.compose/PlaybackState // com.xlythe.camera.compose/rememberPlaybackState|rememberPlaybackState(kotlin.Boolean;kotlin.Boolean;kotlin.Float;androidx.compose.runtime.Composer?;kotlin.Int;kotlin.Int){}[0]
 final fun com.xlythe.camera.compose/rememberVideoExporter(androidx.compose.runtime/Composer?, kotlin/Int): com.xlythe.camera.compose/VideoExporter // com.xlythe.camera.compose/rememberVideoExporter|rememberVideoExporter(androidx.compose.runtime.Composer?;kotlin.Int){}[0]
 final suspend fun (com.xlythe.camera.compose/CameraSession).com.xlythe.camera.compose/analyzeFrames(com.xlythe.camera.compose/FrameOptions = ..., kotlin/Function1<com.xlythe.camera.compose/CameraFrame, kotlin/Unit>): kotlin/Nothing // com.xlythe.camera.compose/analyzeFrames|analyzeFrames@com.xlythe.camera.compose.CameraSession(com.xlythe.camera.compose.FrameOptions;kotlin.Function1<com.xlythe.camera.compose.CameraFrame,kotlin.Unit>){}[0]
+final suspend fun (com.xlythe.camera.compose/CameraSession).com.xlythe.camera.compose/streamFrames(com.xlythe.camera.compose/FrameOptions = ..., com.xlythe.camera.compose/FrameTransport): kotlin/Nothing // com.xlythe.camera.compose/streamFrames|streamFrames@com.xlythe.camera.compose.CameraSession(com.xlythe.camera.compose.FrameOptions;com.xlythe.camera.compose.FrameTransport){}[0]
