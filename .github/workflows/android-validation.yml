@@ -120,10 +120,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/gstreamer-debs
-          # v2 names the package list below; change it when the list changes. An older list's
+          # v3 names the package list below; change it when the list changes. An older list's
           # packages still seed the folder, so apt fetches only the ones added.
-          key: gstreamer-debs-v2-${{ steps.image.outputs.name }}
+          key: gstreamer-debs-v3-${{ steps.image.outputs.name }}
           restore-keys: |
+            gstreamer-debs-v3-${{ steps.image.outputs.os }}-
             gstreamer-debs-v2-${{ steps.image.outputs.os }}-
             gstreamer-debs-v1-${{ steps.image.outputs.os }}-
       # camera-compose's desktop tests record through GStreamer, the desktop media runtime, which a
@@ -145,7 +146,7 @@ jobs:
             -o APT::Keep-Downloaded-Packages=true
             -o Dir::Cache::archives="$debs")
           packages=(gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-            gstreamer1.0-libav pulseaudio pulseaudio-utils)
+            gstreamer1.0-libav pulseaudio pulseaudio-utils xvfb)
           for attempt in 1 2 3; do
             if timeout 2m "${apt[@]}" update &&
               timeout 4m "${apt[@]}" install -y --no-install-recommends --download-only \
@@ -214,12 +215,13 @@ jobs:
       # the runner's own headless Chrome and Firefox with their fake cameras and microphones, and
       # the sample's web app. Firefox on Linux runs Web Audio only through a sound server: with
       # none, as the runner comes, an audio context stays suspended and a microphone's sound never
-      # arrives. PulseAudio, with no sound card, plays into a null sink.
+      # arrives. PulseAudio, with no sound card, plays into a null sink. Headless, it also finds no
+      # GL driver for WebGL, so it runs on Xvfb's display instead, drawing through Mesa.
       - name: Verify the browser target
         run: |
           pulseaudio --start --exit-idle-time=-1
           pactl info | grep -E 'Server Name|Default Sink'
-          gradle --no-daemon --stacktrace \
+          xvfb-run -a -s '-screen 0 1280x1024x24' gradle --no-daemon --stacktrace \
             :camera-compose:wasmJsBrowserTest \
             :samples:multiplatform:webApp:wasmJsBrowserDistribution
       # The module's published API against its dumps in camera-compose/api: the Android and
