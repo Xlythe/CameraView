@@ -73,7 +73,7 @@ class QualificationSuiteTest {
 
     @Test
     fun withoutTheMicrophoneTheSyncCheckIsSkipped() = runTest {
-        val report = qualify(Machine(listOf(BACK, FRONT), microphone = PermissionStatus.DENIED))
+        val report = qualify(Machine(listOf(BACK, FRONT), microphonePermission = PermissionStatus.DENIED))
 
         assertEquals(CheckStatus.SKIPPED, report.check("av-sync").status)
         assertEquals("the microphone permission is DENIED", report.check("av-sync").reason)
@@ -326,7 +326,7 @@ class QualificationSuiteTest {
         /** Whether the camera goes on recording while its frames are analyzed. */
         private val recordsWhileAnalyzing: Boolean = true,
         /** Where the microphone permission stands. */
-        private val microphone: PermissionStatus = PermissionStatus.GRANTED,
+        private val microphonePermission: PermissionStatus = PermissionStatus.GRANTED,
         /** How long after the video a recording's sound starts, as its edit list says. */
         private val soundStartsAfter: Duration = Duration.ZERO,
     ) : CameraProvider, QualificationHost {
@@ -336,7 +336,7 @@ class QualificationSuiteTest {
         /** Where each permission stands. */
         private val permissions = mapOf(
             Permission.CAMERA to MutableStateFlow(permission),
-            Permission.MICROPHONE to MutableStateFlow(microphone),
+            Permission.MICROPHONE to MutableStateFlow(microphonePermission),
         )
 
         /** Where the open camera's reports go. */
