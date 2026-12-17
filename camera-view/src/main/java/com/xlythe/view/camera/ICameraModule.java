@@ -3449,6 +3449,15 @@ public abstract class ICameraModule {
         return CameraView.StabilizationMode.OFF;
     }
 
+    /**
+     * Whether what's set now asks for a recording this backend can't make and the camera2 one
+     * can, from this camera: the view then hands the camera to that backend until it's set back.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public boolean wantsCamera2Route() {
+        return false;
+    }
+
     /** The stabilization modes this camera has, always with OFF. */
     @NonNull
     public Set<CameraView.StabilizationMode> getSupportedStabilizationModes() {
@@ -4525,6 +4534,9 @@ public abstract class ICameraModule {
             }
         }
         mStabilizationEnabled = other.mStabilizationEnabled;
+        mStabilizationMode = other.mStabilizationMode;
+        mVideoFrameRate = other.mVideoFrameRate;
+        mSlowMotionFrameRate = other.mSlowMotionFrameRate;
         mExposureCompensation = other.mExposureCompensation;
         mTorchEnabled = other.mTorchEnabled;
         mLowLightBoostEnabled = other.mLowLightBoostEnabled;

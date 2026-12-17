@@ -558,6 +558,7 @@ public class LegacyCameraModule extends ICameraModule {
             applyExposureLock(parameters);
             applyMetering(parameters);
             applyWhiteBalance(parameters);
+            applyStabilization(parameters);
             mCamera.setParameters(parameters);
             if (exposureCompensation != null) {
                 super.setExposureCompensation(exposureCompensation);
@@ -3305,6 +3306,77 @@ public class LegacyCameraModule extends ICameraModule {
             return;
         }
         super.setStabilizationEnabled(enabled);
+        updateStabilization();
+    }
+
+    @MainThread
+    @Override
+    public void setStabilizationMode(@NonNull CameraView.StabilizationMode mode) {
+        super.setStabilizationMode(mode);
+        updateStabilization();
+    }
+
+    /** Whether the open camera steadies its video, as its parameters say. */
+    @MainThread
+    @Override
+    public boolean isStabilizationSupported() {
+        if (mCamera == null || Build.VERSION.SDK_INT < 15) {
+            return false;
+        }
+        try {
+            return mCamera.getParameters().isVideoStabilizationSupported();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not tell whether the camera steadies its video", e);
+            return false;
+        }
+    }
+
+    /** OFF, and the standard mode where the camera steadies its video. */
+    @MainThread
+    @NonNull
+    @Override
+    public Set<CameraView.StabilizationMode> getSupportedStabilizationModes() {
+        if (!isStabilizationSupported()) {
+            return super.getSupportedStabilizationModes();
+        }
+        return EnumSet.of(CameraView.StabilizationMode.OFF, CameraView.StabilizationMode.STANDARD);
+    }
+
+    @NonNull
+    @Override
+    protected CameraView.StabilizationMode bestStabilizationMode() {
+        return isStabilizationSupported()
+                ? CameraView.StabilizationMode.STANDARD : CameraView.StabilizationMode.OFF;
+    }
+
+    /** Applies stabilization, as it now stands, to the open camera. */
+    @MainThread
+    private void updateStabilization() {
+        if (mCamera == null) {
+            return;
+        }
+        try {
+            Camera.Parameters parameters = mCamera.getParameters();
+            if (applyStabilization(parameters)) {
+                mCamera.setParameters(parameters);
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "The camera would not take the stabilization", e);
+        }
+    }
+
+    /**
+     * Writes video stabilization into a camera's parameters, on where any mode but OFF is set and
+     * the camera offers it. The old API has one kind, which steadies the recording.
+     *
+     * @return whether the camera offers it, so the parameters changed
+     */
+    private boolean applyStabilization(@NonNull Camera.Parameters parameters) {
+        if (Build.VERSION.SDK_INT < 15 || !parameters.isVideoStabilizationSupported()) {
+            return false;
+        }
+        parameters.setVideoStabilization(getStabilizationMode() != CameraView.StabilizationMode.OFF);
+        return true;
     }
 
     @Override

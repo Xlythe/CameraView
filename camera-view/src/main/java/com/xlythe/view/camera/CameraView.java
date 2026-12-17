@@ -1123,6 +1123,24 @@ public class CameraView extends FrameLayout {
     @Nullable
     private ICameraModule mModuleOutsideAr;
 
+    /**
+     * The module the app chose, set aside while the camera2 one makes a recording it can't, or
+     * null while none is.
+     */
+    @Nullable
+    private ICameraModule mModuleOutsideRoute;
+
+    /** Whether the camera is reopening on another module for a route, so a recording waits. */
+    private boolean mRouteOpening;
+
+    /** Where a recording asked for while the camera reopened for a route goes, or null. */
+    @Nullable
+    private File mRouteRecordingFile;
+
+    /** Who hears of the recording held for a route's reopen, or null for the view's listener. */
+    @Nullable
+    private OnCaptureResultListener mRouteRecordingListener;
+
     /** Told how AR is tracking, or null outside AR. */
     @Nullable
     private ArListener mArListener;
@@ -1990,6 +2008,14 @@ public class CameraView extends FrameLayout {
             if (mOnCameraStateChangedListener != null) {
                 mOnCameraStateChangedListener.onCameraOpened();
             }
+            mRouteOpening = false;
+            File held = mRouteRecordingFile;
+            if (held != null) {
+                OnCaptureResultListener listener = mRouteRecordingListener;
+                mRouteRecordingFile = null;
+                mRouteRecordingListener = null;
+                recordTo(held, listener);
+            }
         });
     }
 
@@ -2014,6 +2040,8 @@ public class CameraView extends FrameLayout {
         }
 
         mAfterRecordingLens = null;
+        mRouteOpening = false;
+        failRecordingAfterRoute();
         setStatus(Status.CLOSING);
         try {
             onClose();
@@ -3884,13 +3912,21 @@ public class CameraView extends FrameLayout {
         // Refused here for every backend alike: one would end the recording already running, and
         // another would start a second recorder over the first.
         String refusal = mBurst != null ? "Cannot record while a burst is running"
-                : isRecording() ? "Cannot record while a recording is running" : null;
+                : isRecording() || mRouteRecordingFile != null
+                        ? "Cannot record while a recording is running" : null;
         if (refusal != null) {
             Log.w(TAG, refusal);
             fail(new CaptureRequests.Request(file, listener), new CameraError.Cancelled(refusal));
             if (getOnVideoCapturedListener() != null) {
                 getOnVideoCapturedListener().onFailure();
             }
+            return;
+        }
+        if (mRouteOpening && getStatus() != Status.OPEN) {
+            // The camera is reopening on the backend that records what's set; the recording
+            // starts once it's open.
+            mRouteRecordingFile = file;
+            mRouteRecordingListener = listener;
             return;
         }
         // Not every camera can feed the tracker its frames while it also feeds an encoder, so a
@@ -3915,6 +3951,10 @@ public class CameraView extends FrameLayout {
     @MainThread
     public void stopRecording() {
         if (postedToMainThread("stopRecording", () -> stopRecording())) {
+            return;
+        }
+        if (mRouteRecordingFile != null) {
+            failRecordingAfterRoute();
             return;
         }
         if (mDelayedCapture != null && mDelayedCaptureIsVideo) {
@@ -5443,6 +5483,74 @@ public class CameraView extends FrameLayout {
         }
     }
 
+    /** Makes the camera2 module a recording is handed to, which a test replaces. */
+    @VisibleForTesting
+    static RouteModuleFactory sRouteModuleFactory = Camera2Module::new;
+
+    /** Makes the module a backend hands recordings it can't make to. */
+    @VisibleForTesting
+    interface RouteModuleFactory {
+        /** A camera2 module for [view]. */
+        @NonNull
+        ICameraModule create(@NonNull CameraView view);
+    }
+
+    /**
+     * Hands the camera to the camera2 backend while what's set asks for a recording the chosen
+     * backend can't make and camera2 can - slow motion or log on CameraX - carrying every setting
+     * across, and back once it's set back. The app sees one camera throughout.
+     */
+    @UiThread
+    private void updateCamera2Route() {
+        if (mModuleOutsideRoute == null) {
+            if (mModuleOutsideAr == null && Build.VERSION.SDK_INT >= 21
+                    && mCameraModule.wantsCamera2Route()) {
+                ICameraModule routed = sRouteModuleFactory.create(this);
+                routed.setLensFacing(mCameraModule.getLensFacing());
+                mModuleOutsideRoute = mCameraModule;
+                switchRoute(routed);
+            }
+            return;
+        }
+        if (mCameraModule.getSlowMotionFrameRate() > 0
+                || mCameraModule.getDynamicRange() == DynamicRange.LOG) {
+            return;
+        }
+        ICameraModule outside = mModuleOutsideRoute;
+        ICameraModule routed = mCameraModule;
+        mModuleOutsideRoute = null;
+        switchRoute(outside);
+        routed.release();
+    }
+
+    /**
+     * Switches modules for a route, noting a camera that reopens so that a recording asked for
+     * meanwhile starts once it's open rather than failing on a camera that isn't yet.
+     */
+    @UiThread
+    private void switchRoute(@NonNull ICameraModule next) {
+        switchModule(next);
+        Status status = getStatus();
+        mRouteOpening = status == Status.OPENING || status == Status.WAITING_FOR_SURFACE;
+    }
+
+    /** Fails the recording held for a route's reopen, if there is one. */
+    @UiThread
+    private void failRecordingAfterRoute() {
+        File held = mRouteRecordingFile;
+        if (held == null) {
+            return;
+        }
+        OnCaptureResultListener listener = mRouteRecordingListener;
+        mRouteRecordingFile = null;
+        mRouteRecordingListener = null;
+        fail(new CaptureRequests.Request(held, listener),
+                new CameraError.Cancelled("The camera closed before the recording could start"));
+        if (getOnVideoCapturedListener() != null) {
+            getOnVideoCapturedListener().onFailure();
+        }
+    }
+
     /** Ends AR and gives the camera back to the one the app chose, reopening it if it was open. */
     @MainThread
     public void exitAr() {
@@ -6288,6 +6396,7 @@ public class CameraView extends FrameLayout {
             return;
         }
         mCameraModule.setSlowMotionFrameRate(framesPerSecond);
+        updateCamera2Route();
     }
 
     /** Returns how many frames a second the next recording is taken at, or 0 for normally. */
@@ -7666,6 +7775,7 @@ public class CameraView extends FrameLayout {
             return;
         }
         mCameraModule.setDynamicRange(dynamicRange);
+        updateCamera2Route();
     }
 
     /** Returns the requested video dynamic range. */

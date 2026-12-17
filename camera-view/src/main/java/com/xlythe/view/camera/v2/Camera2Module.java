@@ -84,6 +84,7 @@ import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Callable;
 
@@ -4865,6 +4866,47 @@ public class Camera2Module extends ICameraModule {
                 characteristics.get(
                         CameraCharacteristics.STATISTICS_INFO_AVAILABLE_OIS_DATA_MODES),
                 CameraCharacteristics.STATISTICS_OIS_DATA_MODE_ON);
+    }
+
+    /**
+     * The frame rates a camera records slow motion at through this backend, slowest first, read
+     * from its characteristics alone: none for a front camera, as
+     * {@link #getSupportedSlowMotionFrameRates} lists none. Public for the CameraX backend, which
+     * hands such recordings to this one.
+     */
+    @NonNull
+    public static List<Integer> slowMotionFrameRates(
+            @Nullable CameraCharacteristics characteristics) {
+        if (Build.VERSION.SDK_INT < 23 || characteristics == null
+                || Objects.equals(characteristics.get(CameraCharacteristics.LENS_FACING),
+                        CameraCharacteristics.LENS_FACING_FRONT)
+                || !contains(characteristics.get(
+                        CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES),
+                        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO)) {
+            return Collections.emptyList();
+        }
+        StreamConfigurationMap map =
+                characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        return map == null ? Collections.emptyList()
+                : SlowMotion.frameRates(Arrays.asList(map.getHighSpeedVideoFpsRanges()));
+    }
+
+    /**
+     * Whether this backend records log from a camera, as far as its characteristics and the
+     * device's GL and encoders say, before any renderer of the app's. Public for the CameraX
+     * backend, which hands such recordings to this one.
+     */
+    public static boolean recordsLog(@Nullable CameraCharacteristics characteristics) {
+        if (Build.VERSION.SDK_INT < 34 || characteristics == null
+                || !HdrEglSurface.isSupported(HdrEglSurface.HLG)
+                || hdrProfile(characteristics) != DynamicRangeProfiles.HLG10) {
+            return false;
+        }
+        DynamicRangeProfiles profiles = characteristics.get(
+                CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES);
+        return profiles != null && streamsBeside(
+                profiles.getProfileCaptureRequestConstraints(DynamicRangeProfiles.HLG10))
+                && main10Level() > 0;
     }
 
     /** Whether a camera has a lens it can steady optically. Public for the CameraX backend. */
