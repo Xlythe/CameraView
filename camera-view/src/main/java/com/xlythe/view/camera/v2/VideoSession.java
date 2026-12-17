@@ -404,18 +404,37 @@ class VideoSession extends PictureSession {
         /** The size of the preview and the recording alike. */
         @NonNull
         final Size mSize;
-        /** The range the camera is asked to hold, ending at the frame rate recorded at. */
+        /**
+         * The range the camera is asked to hold: ending at the frame rate recorded at, or at a
+         * whole multiple of it for a recording that keeps one of the camera's frames in so many.
+         */
         @NonNull
         final Range<Integer> mFrameRateRange;
+        /** How many frames a second of capture the recording keeps. */
+        private final int mFrameRate;
 
         HighSpeed(@NonNull Size size, @NonNull Range<Integer> frameRateRange) {
-            mSize = size;
-            mFrameRateRange = frameRateRange;
+            this(size, frameRateRange, frameRateRange.getUpper());
         }
 
-        /** How many frames a second the camera takes. */
+        /**
+         * @param frameRate how many of the camera's frames a second the recording keeps, which
+         *     divides the range's upper end
+         */
+        HighSpeed(@NonNull Size size, @NonNull Range<Integer> frameRateRange, int frameRate) {
+            mSize = size;
+            mFrameRateRange = frameRateRange;
+            mFrameRate = frameRate;
+        }
+
+        /** How many frames a second of capture the recording keeps. */
         int getFrameRate() {
-            return mFrameRateRange.getUpper();
+            return mFrameRate;
+        }
+
+        /** Whether the camera runs faster than the recording keeps, so frames are dropped. */
+        boolean dropsFrames() {
+            return mFrameRateRange.getUpper() > mFrameRate;
         }
     }
 
@@ -1471,6 +1490,13 @@ class VideoSession extends PictureSession {
          */
         @Nullable
         private HlgRecorder mHlgRecorder;
+        /**
+         * Writes a slow-motion recording that keeps one of the camera's frames in so many, in
+         * {@link #mMediaRecorder}'s place, which cannot drop frames; null for every other
+         * recording.
+         */
+        @Nullable
+        private SlowMotionRecorder mSlowMotionRecorder;
 
         @NonNull
         private final File mFile;
@@ -1661,6 +1687,10 @@ class VideoSession extends PictureSession {
                 initializeHlgRecorder();
                 return;
             }
+            if (mHighSpeed != null && mHighSpeed.dropsFrames() && Build.VERSION.SDK_INT >= 29) {
+                initializeSlowMotionRecorder(mHighSpeed);
+                return;
+            }
             try {
                 mRecorderSurface = null;
                 boolean timeLapse = mTimeLapseSpeed > 1;
@@ -1829,6 +1859,51 @@ class VideoSession extends PictureSession {
                     ? profile.videoCodec : VideoFormats.mediaRecorderEncoder(codec));
             mMediaRecorder.setVideoFrameRate(SlowMotion.PLAYBACK_FRAME_RATE);
             mMediaRecorder.setCaptureRate(highSpeed.getFrameRate());
+        }
+
+        /**
+         * Sets up a {@link SlowMotionRecorder} in MediaRecorder's place, for slow motion that keeps
+         * one of the camera's frames in so many, with everything MediaRecorder would have been
+         * given: the codec, the bit rate for the size, the orientation, the location and the
+         * limits. It records no sound, as slow motion through MediaRecorder records none.
+         */
+        @RequiresApi(29)
+        private void initializeSlowMotionRecorder(@NonNull HighSpeed highSpeed) {
+            CamcorderProfile profile = chooseProfile(getIntCameraId(), getQuality());
+            CameraView.VideoCodec codec = videoCodec();
+            String mimeType = videoMimeType(codec == CameraView.VideoCodec.AUTO
+                    ? profile.videoCodec : VideoFormats.mediaRecorderEncoder(codec));
+            mFrameRate = 0;
+            cropToViewShape(mimeType);
+            mDisplayRotation = mCameraView.getDisplayRotation();
+            mOrientationHint = mCameraView.getRelativeCameraOrientation();
+            SlowMotionRecorder.Settings settings = new SlowMotionRecorder.Settings(mimeType,
+                    getRecordedSize(), highSpeed.getFrameRate(), videoBitRate(profile, codec),
+                    mOrientationHint, getLocation(), mCameraView.getMaxVideoDuration(),
+                    mCameraView.getMaxVideoSize());
+            SlowMotionRecorder recorder = new SlowMotionRecorder(mFile, settings,
+                    new SlowMotionRecorder.Listener() {
+                        @Override
+                        public void onLimitReached() {
+                            Log.w(TAG, "A limit for the recording was reached");
+                            finishLimitedRecording();
+                        }
+
+                        @Override
+                        public void onError() {
+                            // Stopped now rather than at the caller's stop, which then reports it.
+                            finishLimitedRecording();
+                        }
+                    });
+            try {
+                recorder.prepare();
+                mSlowMotionRecorder = recorder;
+                mRecorderSurface = recorder.getSurface();
+                mIsInitialized = true;
+            } catch (IOException e) {
+                Log.e(TAG, "Failed to initialize a slow-motion recording", e);
+                mInitError = e;
+            }
         }
 
         /**
@@ -2012,7 +2087,7 @@ class VideoSession extends PictureSession {
         }
 
         void startRecording() {
-            if (mMediaRecorder == null && mHlgRecorder == null) {
+            if (mMediaRecorder == null && mHlgRecorder == null && mSlowMotionRecorder == null) {
                 Log.w(TAG, "Cannot record. Failed to initialize.");
                 return;
             }
@@ -2075,6 +2150,8 @@ class VideoSession extends PictureSession {
             try {
                 if (mHlgRecorder != null && Build.VERSION.SDK_INT >= 34) {
                     mHlgRecorder.pause();
+                } else if (mSlowMotionRecorder != null && Build.VERSION.SDK_INT >= 29) {
+                    mSlowMotionRecorder.pause();
                 } else if (mTimeLapse != null) {
                     mTimeLapse.pause();
                 } else if (Build.VERSION.SDK_INT >= 24) {
@@ -2104,6 +2181,9 @@ class VideoSession extends PictureSession {
             try {
                 if (mHlgRecorder != null && Build.VERSION.SDK_INT >= 34) {
                     mHlgRecorder.resume();
+                    keptNs = 0;
+                } else if (mSlowMotionRecorder != null && Build.VERSION.SDK_INT >= 29) {
+                    mSlowMotionRecorder.resume();
                     keptNs = 0;
                 } else if (mTimeLapse != null) {
                     mTimeLapse.resume();
@@ -2136,6 +2216,8 @@ class VideoSession extends PictureSession {
             mCameraView.onRecorderStarted();
             if (mHlgRecorder != null && Build.VERSION.SDK_INT >= 34) {
                 mHlgRecorder.start();
+            } else if (mSlowMotionRecorder != null && Build.VERSION.SDK_INT >= 29) {
+                mSlowMotionRecorder.start();
             } else {
                 mMediaRecorder.start();
             }
@@ -2151,6 +2233,8 @@ class VideoSession extends PictureSession {
             mCameraView.onRecorderStopping();
             if (mHlgRecorder != null && Build.VERSION.SDK_INT >= 34) {
                 mHlgRecorder.stop();
+            } else if (mSlowMotionRecorder != null && Build.VERSION.SDK_INT >= 29) {
+                mSlowMotionRecorder.stop();
             } else {
                 mMediaRecorder.stop();
             }
@@ -2196,7 +2280,7 @@ class VideoSession extends PictureSession {
                     stopRecorder();
                     stopped = true;
                     mCameraView.onRecordingStopped();
-                    if (mHlgRecorder == null || Build.VERSION.SDK_INT < 34) {
+                    if (mMediaRecorder != null) {
                         mMediaRecorder.reset();
                     }
                     showVideoConfirmation(mFile);
@@ -2227,6 +2311,10 @@ class VideoSession extends PictureSession {
                 mHlgRecorder.release();
             }
             mHlgRecorder = null;
+            if (mSlowMotionRecorder != null && Build.VERSION.SDK_INT >= 29) {
+                mSlowMotionRecorder.release();
+            }
+            mSlowMotionRecorder = null;
         }
     }
 }
