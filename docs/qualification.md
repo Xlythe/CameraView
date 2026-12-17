@@ -31,8 +31,9 @@ The checks
 | av-sync | Where the sustained recording's sound and video tracks start and end on the file's timeline, after their edit lists | start 100 ms, end 130 ms apart |
 | thermals | The device's thermal state before and after the sustained recording, where the platform reports one | Reported, not budgeted |
 
-**What av-sync shows.** It compares the tracks as the file presents them. Sound that starts late is
-missing from the recording's first moments. Sound offset within the tracks needs a clap and a flash
+**What av-sync shows.** It compares the tracks as the file presents them, and says which one starts
+first. Sound that starts late is missing from the recording's first moments; video that starts late
+opens the recording on sound alone. Sound offset within the tracks needs a clap and a flash
 recorded together, which this suite doesn't stage.
 
 **The report.** A check that passes on a test pattern still names what a real camera must show
@@ -58,7 +59,7 @@ Runs of 2026-12-16 and 17. Each holds the suite's default configuration: 20 open
 | Platform | Machine | OS | Driver, backend, source | Result | Skips, and why |
 |---|---|---|---|---|---|
 | Android | Galaxy S25 Ultra (SM-S938U1) | Android 17, API 37 | camera-view CAMERA2 | Passed, 12 of 12 | None |
-| Android | Galaxy S25 Ultra | Android 17, API 37 | camera-view CAMERA_X | Failed: av-sync, sound starts 478.5 ms after video ([#822](https://github.com/Xlythe/CameraView/issues/822)) | None |
+| Android | Galaxy S25 Ultra | Android 17, API 37 | camera-view CAMERA_X | Passed, 12 of 12, from 2026-12-17 ([#822](https://github.com/Xlythe/CameraView/issues/822) fixed; video had started 478.5 ms after the sound) | None |
 | Android | Galaxy S25 Ultra | Android 17, API 37 | camera-view LEGACY | Passed, 12 of 12 | None |
 | Android | Emulator, `sdk_gphone64_arm64` on an Apple-silicon Mac | API 37, emulated cameras, headless | CAMERA2, CAMERA_X, LEGACY | Functional only (see below) | None |
 | iOS | Simulator (iPhone, iOS 27.1) on an Apple-silicon Mac | iOS 27.1 | AVFoundation, no camera | Passed: discovery, absent-camera | Every camera check: the simulator lists no camera |
@@ -108,7 +109,10 @@ The thermal status stayed `none` on every S25 run.
 
 Findings
 --------
-- [#822](https://github.com/Xlythe/CameraView/issues/822): through CameraX, the first half second of
-  a recording has no sound.
+- [#822](https://github.com/Xlythe/CameraView/issues/822), fixed: through CameraX, a recording drawn
+  into the library's own recorder opened on about half a second of sound alone. The recorder
+  started with the bind that brings the camera's frames to it; it now starts when the first frame
+  arrives. On the S25 the video now starts within 1 ms of the sound (CAMERA2 5.2 ms, LEGACY
+  13.7 ms), and a recording through CameraX's Recorder starts within 10.1 ms.
 - The Linux test host can't record: its GStreamer has no H.264 encoder. That is the host's
   configuration; CI's runners install one.

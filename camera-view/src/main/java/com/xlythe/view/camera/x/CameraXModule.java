@@ -5310,6 +5310,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mState = State.RECORDING;
         onRecordingStarting();
         onRecorderStarting();
+        if (timeLapse == null) {
+            // Its recorder starts once the camera's frames reach it, through the bind just
+            // asked for: started now, it would record sound alone until they did. See
+            // mOwnRecordingListener.
+            scheduleRecordingStartTimeout(operationId);
+            publishSnapshot();
+            recording.startOnFirstFrame();
+            return;
+        }
         try {
             recording.start();
         } catch (RuntimeException error) {
@@ -5328,9 +5337,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return;
         }
         // MediaRecorder has started by the time start() returns, unlike the Recorder.
+        onOwnRecorderStarted();
+    }
+
+    /** Carries on once {@link #mOwnRecording}'s recorder has started. */
+    @MainThread
+    private void onOwnRecorderStarted() {
+        cancelRecordingStartTimeout();
         onRecorderStarted();
         mVideoStarted = true;
-        scheduleDurationStop(operationId);
+        scheduleDurationStop(mVideoOperationId);
         publishSnapshot();
         copyStreamsUnderRecording();
     }
@@ -5384,6 +5400,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                     if (recording != mOwnRecording) return;
                     onRecorderStoppedItself();
                     stopRecordingOnMainThread();
+                }
+
+                @Override
+                public void onStarted(@NonNull OwnRecording recording) {
+                    if (recording != mOwnRecording) return;
+                    onOwnRecorderStarted();
                 }
 
                 @Override
@@ -5701,7 +5723,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private void scheduleRecordingStartTimeout(long operationId) {
         cancelRecordingStartTimeout();
         mRecordingStartTimeoutTask = () -> {
-            if (operationId != mVideoOperationId || mVideoRecording == null) return;
+            if (operationId != mVideoOperationId || !isRecordingUnderWay()) return;
             Log.e(TAG, "CameraX recording did not start before the timeout");
             stopRecordingOnMainThread();
         };

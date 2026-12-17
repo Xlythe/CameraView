@@ -47,6 +47,11 @@ import java.io.IOException;
  * <p>The frames are drawn upright, so the file is tagged with no turn, as the Recorder's was.
  * Started and stopped on the main thread. The recorder is stopped on a thread of its own, since
  * stopping waits for the encoder to drain and the file to be written.</p>
+ *
+ * <p>A recording at the camera's own pace starts its recorder once the camera's first frame
+ * reaches it, as Camera2 starts its recorder once its session streams. The recorder starts its
+ * sound at once, and the bind that brings the frames here takes about half a second on a Galaxy
+ * S25 Ultra, so a recorder started with the bind opened its movie on sound alone (#822).</p>
  */
 final class OwnRecording {
     /** Log tag shared with the camera modules. */
@@ -56,6 +61,12 @@ final class OwnRecording {
     interface Listener {
         /** The file has reached its size limit, so the recording is to be stopped. */
         void onLimitReached(@NonNull OwnRecording recording);
+
+        /**
+         * The recorder has started, once the camera's first frame reached it: see
+         * {@link #startOnFirstFrame}.
+         */
+        void onStarted(@NonNull OwnRecording recording);
 
         /**
          * The recorder has stopped and let go of the file.
@@ -97,6 +108,21 @@ final class OwnRecording {
 
     /** Whether the recorder has been started. Main thread only. */
     private boolean mStarted;
+
+    /**
+     * Whether the recorder is to start once the camera's first frame reaches it: see
+     * {@link #startOnFirstFrame}. Main thread only.
+     */
+    private boolean mStartsOnFirstFrame;
+
+    /** Whether the camera's first frame has reached the recorder. Main thread only. */
+    private boolean mFrameArrived;
+
+    /**
+     * Whether the recording was paused before its recorder started, which then starts paused.
+     * Main thread only.
+     */
+    private boolean mPausedBeforeStart;
 
     /** Whether the recorder is being stopped, or has been let go. Main thread only. */
     private boolean mStopping;
@@ -294,7 +320,61 @@ final class OwnRecording {
         }
         mRenderThread = renderThread;
         renderThread.addEncoderOutput(this, mSurface, mSize, transform, cameraRotation,
-                mirrored, HdrEglSurface.NONE, mTimeLapse);
+                mirrored, HdrEglSurface.NONE, mTimeLapse,
+                mFrameArrived ? null : () -> mMainHandler.post(this::onFrameArrived));
+    }
+
+    /**
+     * Starts the recorder once the camera's first frame reaches it, or now if one has, and tells
+     * the listener; for a recording at the camera's own pace. The frame that arrives is drawn
+     * before the recorder starts, so the recorder discards it, and takes the frames after it.
+     */
+    @MainThread
+    void startOnFirstFrame() {
+        if (mStopping || mStarted) {
+            return;
+        }
+        mStartsOnFirstFrame = true;
+        if (mFrameArrived) {
+            startForListener();
+        }
+    }
+
+    /** The camera's first frame has reached the recorder, which may now start. */
+    @MainThread
+    private void onFrameArrived() {
+        if (mFrameArrived) {
+            return;
+        }
+        mFrameArrived = true;
+        if (mStartsOnFirstFrame && !mStopping && !mStarted) {
+            startForListener();
+        }
+    }
+
+    /**
+     * Starts the recorder, paused where the recording was paused meanwhile, and tells the
+     * listener. A recorder that won't start is let go, with its file, as one stopped before it
+     * started is.
+     */
+    @MainThread
+    private void startForListener() {
+        try {
+            start();
+            if (mPausedBeforeStart) {
+                pause();
+            }
+        } catch (RuntimeException error) {
+            Log.e(TAG, "Unable to start the recording's recorder", error);
+            mStopping = true;
+            letGo();
+            if (!mFile.delete() && mFile.exists()) {
+                Log.w(TAG, "Unable to delete the unstarted recording's file");
+            }
+            mListener.onStopped(this, error);
+            return;
+        }
+        mListener.onStarted(this);
     }
 
     /** Starts the recorder, and the time-lapse's schedule once it has. */
@@ -311,10 +391,15 @@ final class OwnRecording {
 
     /**
      * Pauses the time-lapse's schedule, so it keeps no frame until {@link #resume}, as the
-     * recorder runs on: see {@link TimeLapse}. A recording at its own pace pauses the recorder.
+     * recorder runs on: see {@link TimeLapse}. A recording at its own pace pauses the recorder,
+     * or has it start paused where it hasn't started.
      */
     @MainThread
     void pause() {
+        if (mTimeLapse == null && !mStarted) {
+            mPausedBeforeStart = true;
+            return;
+        }
         if (mTimeLapse != null) {
             mTimeLapse.pause();
         } else if (mStarted && Build.VERSION.SDK_INT >= 24) {
@@ -329,6 +414,10 @@ final class OwnRecording {
     /** Carries the recording on, as though the pause had not happened. */
     @MainThread
     void resume() {
+        if (mTimeLapse == null && !mStarted) {
+            mPausedBeforeStart = false;
+            return;
+        }
         if (mTimeLapse != null) {
             mTimeLapse.resume();
         } else if (mStarted && Build.VERSION.SDK_INT >= 24) {

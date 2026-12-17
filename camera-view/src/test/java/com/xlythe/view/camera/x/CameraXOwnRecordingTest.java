@@ -52,6 +52,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowCamcorderProfile;
+import org.robolectric.shadows.ShadowMediaRecorder;
 import org.robolectric.util.ReflectionHelpers;
 
 import java.util.ArrayList;
@@ -163,6 +164,7 @@ public class CameraXOwnRecordingTest {
                 (int) ReflectionHelpers.getField(module, "mOwnRecordingFrameRate") > 0);
         assertNotNull("an effect on the preview draws it",
                 ReflectionHelpers.getField(module, "mFramesSource"));
+        startOursWithAFrame();
         assertTrue(view.isLensSwitchWhileRecordingSupported());
         Object backCamera = ReflectionHelpers.getField(module, "mActiveCamera");
 
@@ -201,6 +203,36 @@ public class CameraXOwnRecordingTest {
         assertTrue("ours", FakeCameraXHost.await(
                 () -> ReflectionHelpers.getField(module, "mOwnRecording") != null));
         assertNull(ReflectionHelpers.getField(module, "mVideoRecording"));
+        view.stopRecording();
+        assertTrue(FakeCameraXHost.await(() -> !view.isRecording()));
+    }
+
+    /**
+     * A recording of ours starts its recorder once the camera's frames reach it through the bind
+     * that brings them, as Camera2 starts its recorder once its session streams. Started with
+     * that bind, the recorder took sound for half a second before the first frame came, and the
+     * movie opened on sound alone (#822, Galaxy S25 Ultra).
+     */
+    @Test
+    public void ourRecorderStartsWhenTheCamerasFramesReachIt() throws Exception {
+        CameraXModule.sOwnRecordingForced = true;
+
+        view.startRecording(folder.newFile("a.mp4"));
+        assertTrue("ours", FakeCameraXHost.await(
+                () -> ReflectionHelpers.getField(module, "mOwnRecording") != null));
+        FakeCameraXHost.idle();
+        Object recording = ReflectionHelpers.getField(module, "mOwnRecording");
+        MediaRecorder recorder = ReflectionHelpers.getField(recording, "mRecorder");
+        assertTrue("the recording is under way", view.isRecording());
+        assertEquals("but its recorder waits for a frame", ShadowMediaRecorder.STATE_PREPARED,
+                shadowOf(recorder).getState());
+        assertFalse(ReflectionHelpers.<Boolean>getField(module, "mVideoStarted"));
+
+        startOursWithAFrame();
+
+        assertEquals("it starts once one arrives", ShadowMediaRecorder.STATE_RECORDING,
+                shadowOf(recorder).getState());
+        assertSame(recording, ReflectionHelpers.getField(module, "mOwnRecording"));
         view.stopRecording();
         assertTrue(FakeCameraXHost.await(() -> !view.isRecording()));
     }
@@ -284,6 +316,17 @@ public class CameraXOwnRecordingTest {
         FrameEffect host = ReflectionHelpers.getField(module, "mRecordingHost");
         assertNotNull("drawn by our host", host);
         return host;
+    }
+
+    /**
+     * Has the camera's frame reach the recording of ours under way, which starts its recorder,
+     * and waits for the module to hear it started.
+     */
+    private void startOursWithAFrame() {
+        FrameEffect source = ReflectionHelpers.getField(module, "mFramesSource");
+        ShadowFrameSurfaceTexture.deliverFrame(source.getRenderThread().getInputSurfaceTexture());
+        assertTrue("the recorder starts", FakeCameraXHost.await(
+                () -> ReflectionHelpers.<Boolean>getField(module, "mVideoStarted")));
     }
 
     /** Stops the recording, and waits for it to end. */
