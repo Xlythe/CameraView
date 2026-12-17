@@ -20,6 +20,7 @@ import com.xlythe.camera.compose.PlatformRecording
 import com.xlythe.camera.compose.RecordingOptions
 import com.xlythe.camera.compose.UnavailableReason
 import com.xlythe.camera.compose.extension
+import com.xlythe.camera.compose.photo.ArgbPicture
 import com.xlythe.camera.compose.platformFileSystem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -58,6 +59,8 @@ internal class WebCapture(
     private val rate: Double,
     /** The camera's controls, which step an exposure bracket, or null where it has none. */
     private val control: WebCameraControl?,
+    /** The session's effects, which pictures and recordings are drawn with, as the preview is. */
+    private val effects: WebEffects? = null,
 ) : CameraCapture {
     /** The container MediaRecorder writes here, or null where it writes none this can use. */
     private val recordable: String? = recordableType(RECORDABLE_TYPES).ifEmpty { null }
@@ -83,7 +86,7 @@ internal class WebCapture(
         if (closed) throw CaptureException(CaptureFailure.CameraClosed)
         val cut = cut(options.quality)
         val grabbed = grabFrame(
-            video, cut.x, cut.y, cut.width, cut.height, cut.outWidth, cut.outHeight,
+            source(), cut.x, cut.y, cut.width, cut.height, cut.outWidth, cut.outHeight,
             preview.mirrored, type.value, JPEG_QUALITY,
         ).await<BytesJs?>()?.toByteArray()
             ?: throw CaptureException(if (closed) CaptureFailure.CameraClosed else CaptureFailure.SystemError(0))
@@ -164,6 +167,7 @@ internal class WebCapture(
         recording.recorder = startRecorder(
             video, cut.x, cut.y, cut.width, cut.height, cut.outWidth, cut.outHeight, preview.mirrored,
             rate, audio, type, bitsPerSecond(cut.outWidth, cut.outHeight),
+            effects = { effects?.drawn() },
             data = recording::append,
             stopped = recording::stopped,
             failed = { recording.failed(CaptureFailure.SystemError(0)) },
@@ -171,6 +175,17 @@ internal class WebCapture(
         active = recording
         return recording
     }
+
+    /** A JPEG through Skia, tagged as the camera's pictures are: with the place, where there's one. */
+    override suspend fun writePanorama(picture: ArgbPicture, path: String, location: CaptureLocation) {
+        val jpeg = WebPictureProcessing.jpegOf(picture)
+        val place = placeOf(location)
+        val bytes = if (place == null) jpeg else ExifBlock.withExif(jpeg, ExifBlock.empty().located(place))
+        writing { platformFileSystem.write(path.toPath()) { write(bytes) } }
+    }
+
+    /** What a picture is drawn from now: the effects' canvas, drawn with this frame, or the video. */
+    private fun source(): JsAny = effects?.drawn() ?: video
 
     /** Ends any recording, keeping what it recorded, as closing the camera does. */
     fun close() {
