@@ -59,6 +59,19 @@ internal interface CameraProvider {
     fun setOverlays(overlays: List<CameraOverlay>) {}
 
     /**
+     * Streams [inset]'s camera beside the open camera, and every camera opened after that lists
+     * it in [CameraCapabilities.recordingInset], and draws it into their frames from the next
+     * frame on, over the look and under the overlays: in the preview and the captures alike, at
+     * the same place in each. Null takes it off and lets the second camera go. Called from the
+     * session's loop, with the inset the app last set; a platform that doesn't draw one yet
+     * ignores it.
+     *
+     * Says whether the open camera must open again to stream it, as on a platform that runs two
+     * cameras only in a session made for both; the session then opens it again.
+     */
+    fun setRecordingInset(inset: RecordingInset?): Boolean = false
+
+    /**
      * Draws [background] behind the people in the frames of the open camera, and of every camera
      * opened after, from the next frame on, or the camera's own background again for null: under
      * the look and the overlays, in the preview and the captures alike, never in analysis. Where
@@ -68,7 +81,8 @@ internal interface CameraProvider {
      * Every platform's renderer draws the session's effects in the same order, which is what
      * makes a capture match the preview on each: the background behind the people, by the
      * segmenter's matte, as [behindPerson] mixes a pixel; then the look over all of it, as
-     * [LookTable] grades a colour; then the overlays on top, where [overlayPlacement] puts them.
+     * [LookTable] grades a colour; then a [RecordingInset]'s camera, in its own colours; then the
+     * overlays on top, where [overlayPlacement] puts them.
      */
     fun setBackground(background: CameraBackground?) {}
 }

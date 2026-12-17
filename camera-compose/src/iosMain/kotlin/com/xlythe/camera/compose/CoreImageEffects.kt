@@ -19,6 +19,7 @@ import platform.CoreFoundation.kCFAllocatorDefault
 import platform.CoreGraphics.CGAffineTransform
 import platform.CoreGraphics.CGAffineTransformConcat
 import platform.CoreGraphics.CGAffineTransformMake
+import platform.CoreGraphics.CGAffineTransformMakeTranslation
 import platform.CoreGraphics.CGColorSpaceCreateWithName
 import platform.CoreGraphics.CGColorSpaceGetModel
 import platform.CoreGraphics.CGColorSpaceRelease
@@ -71,7 +72,8 @@ import platform.Foundation.dataWithBytes
  * camera-view's shader reads them, so Core Image's colour management is off wherever effects are
  * drawn. Each overlay's picture goes over the graded picture, bottom first, where
  * [overlayPlacement] puts it, read between its pixels as a GPU reads a texture. A background goes
- * behind the people first, so the look grades it with the rest, as on every platform.
+ * behind the people first, so the look grades it with the rest, and a second camera's inset goes
+ * over the graded picture and under the overlays, as on every platform.
  */
 internal class CoreImageEffects private constructor(
     /** The look, or null for none. */
@@ -87,7 +89,13 @@ internal class CoreImageEffects private constructor(
     private val pictures: List<CIImage>,
     /** The background drawn behind the people, or null for none. */
     val background: CoreImageBackground?,
+    /** A second camera's latest frame, drawn over the look and under the overlays, or null. */
+    private val inset: IosInsetPictures? = null,
 ) {
+    /** These effects with [inset] drawn between the look and the overlays. */
+    fun withInset(inset: IosInsetPictures?): CoreImageEffects =
+        CoreImageEffects(look, cube, overlays, pictures, background, inset)
+
     /** [image] graded by the look, [image] itself without one, or null where Core Image can't. */
     fun graded(image: CIImage): CIImage? {
         val cube = cube ?: return image
@@ -117,6 +125,10 @@ internal class CoreImageEffects private constructor(
         mirrored: Boolean,
     ): CIImage {
         var drawn = image
+        val inset = inset
+        inset?.latest()?.let { picture ->
+            drawn = insetOver(drawn, picture, inset.bounds, width, height, visible, rotationDegrees, mirrored)
+        }
         overlays.forEachIndexed { i, overlay ->
             val picture = pictures[i]
             val transform = pictureToImage(
@@ -255,6 +267,9 @@ internal class CoreImageEffects private constructor(
          * [look], [overlays] and [background] as Core Image draws them, or null where there's no
          * look or it grades nothing, no overlay and no background. Reads each overlay's picture.
          */
+        /** Nothing drawn, for an inset to go on. */
+        fun none(): CoreImageEffects = CoreImageEffects(null, null, emptyList(), emptyList(), null)
+
         fun of(
             look: Look?,
             overlays: List<CameraOverlay> = emptyList(),
@@ -333,9 +348,59 @@ internal class CoreImageEffects private constructor(
             placement: Affine,
             width: Int,
             height: Int,
+        ): CValue<CGAffineTransform> =
+            pictureToImage(overlay.image.width.toDouble(), overlay.image.height.toDouble(), placement, width, height)
+
+        /**
+         * [image] with [picture], a second camera's frame, drawn into [bounds] of what the
+         * viewfinder shows, as an overlay there would be: filling them, cut to their shape about
+         * its middle.
+         */
+        private fun insetOver(
+            image: CIImage,
+            picture: CIImage,
+            bounds: Rect,
+            width: Int,
+            height: Int,
+            visible: Rect?,
+            rotationDegrees: Int,
+            mirrored: Boolean,
+        ): CIImage {
+            val shown = visible ?: Rect(0f, 0f, 1f, 1f)
+            val turned = within360(rotationDegrees) % 180 != 0
+            // The inset's shape as it's seen, turned as the viewfinder turns the frame.
+            val seenWidth = if (turned) shown.height * height else shown.width * width
+            val seenHeight = if (turned) shown.width * width else shown.height * height
+            val shape = (bounds.width * seenWidth / (bounds.height * seenHeight)).toDouble()
+            val (x, y, pictureWidth, pictureHeight) = picture.extent.useContents {
+                listOf(origin.x, origin.y, size.width, size.height)
+            }
+            val cropWidth = if (pictureWidth / pictureHeight > shape) pictureHeight * shape else pictureWidth
+            val cropHeight = if (pictureWidth / pictureHeight > shape) pictureHeight else pictureWidth / shape
+            val left = x + (pictureWidth - cropWidth) / 2
+            val bottom = y + (pictureHeight - cropHeight) / 2
+            val cropped = picture.imageByCroppingToRect(CGRectMake(left, bottom, cropWidth, cropHeight))
+                .imageByApplyingTransform(CGAffineTransformMakeTranslation(-left, -bottom))
+            val transform = pictureToImage(
+                cropWidth, cropHeight, overlayPlacement(bounds, visible, rotationDegrees, mirrored), width, height)
+            val placed = cropped.imageByClampingToExtent()
+                .imageByApplyingTransform(transform)
+                .imageByCroppingToRect(CGRectApplyAffineTransform(cropped.extent, transform))
+            return placed.imageByCompositingOverImage(image)
+        }
+
+        /**
+         * The transform that puts a [pictureWidth] x [pictureHeight] picture, its top row at the
+         * top, where [placement] maps it on a [width] x [height] image, in Core Image's space.
+         */
+        private fun pictureToImage(
+            pictureWidth: Double,
+            pictureHeight: Double,
+            placement: Affine,
+            width: Int,
+            height: Int,
         ): CValue<CGAffineTransform> {
-            val toUnit = Affine(
-                1.0 / overlay.image.width, 0.0, 0.0, -1.0 / overlay.image.height, 0.0, 1.0)
+            val toUnit = Affine(1.0 / pictureWidth, 0.0, 0.0, -1.0 / pictureHeight, 0.0, 1.0)
             val toImage = Affine(width.toDouble(), 0.0, 0.0, -height.toDouble(), 0.0, height.toDouble())
             val whole = toUnit.then(placement).then(toImage)
             return CGAffineTransformMake(whole.a, whole.b, whole.c, whole.d, whole.tx, whole.ty)
@@ -435,5 +500,60 @@ internal class PixelPool : AutoCloseable {
 
         /** [key], a Core Foundation string, as a Kotlin map holds a key. */
         fun key(key: CFStringRef?): String = CFBridgingRelease(CFRetain(key)) as String
+    }
+}
+
+/**
+ * A second camera's latest frame, which [CoreImageEffects] draws into the open camera's frames
+ * at [bounds], fractions of what the viewfinder shows, over the look and under the overlays:
+ * turned and mirrored as the second camera's own preview would show it in the interface as it
+ * stands, so it's upright wherever the open camera's preview is, and in the pictures and
+ * recordings that show what that preview did. Frames come on the second camera's queue and are
+ * drawn on others'.
+ */
+internal class IosInsetPictures(
+    /** Where the inset goes, as fractions of what the viewfinder shows. */
+    val bounds: Rect,
+    /** Whether the second camera faces the user, whose preview is mirrored. */
+    private val front: Boolean,
+    /** How the interface stands, which the frames are turned upright for. */
+    private val orientation: InterfaceOrientation,
+) {
+    /** Guards [picture]. */
+    private val lock = NSLock()
+
+    /** The latest frame, or null before the first. */
+    private var picture: CIImage? = null
+
+    /**
+     * Takes [pixels], the second camera's newest frame as its sensor reads it, in place of the
+     * last, turned and mirrored as its preview would show it now.
+     */
+    fun offer(pixels: CVPixelBufferRef) {
+        val width = CVPixelBufferGetWidth(pixels).toInt()
+        val height = CVPixelBufferGetHeight(pixels).toInt()
+        val turn = iosFrameTurn(orientation.value, front)
+        var image = CIImage.imageWithCVPixelBuffer(pixels, mapOf<Any?, Any?>(kCIImageColorSpace to NSNull.`null`()))
+            .imageByApplyingTransform(CoreImageEffects.turnTransform(turn, width, height))
+        if (front) {
+            image = image.imageByApplyingTransform(
+                CoreImageEffects.mirrorTransform(if (turn % 180 == 0) width else height))
+        }
+        lock.lock()
+        try {
+            picture = image
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    /** The latest frame, or null before the first. */
+    fun latest(): CIImage? {
+        lock.lock()
+        try {
+            return picture
+        } finally {
+            lock.unlock()
+        }
     }
 }

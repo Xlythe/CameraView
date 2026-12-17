@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose
 
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorMatrix
 import com.xlythe.camera.compose.FakeCameraProvider.Companion.BACK
@@ -306,6 +307,56 @@ class PhotoModeTest {
         session.setPhotoMode(PhotoMode.NIGHT)
         openWith(session, provider)
         assertEquals(listOf(look, null, look, null, look), provider.looks)
+    }
+
+    @Test
+    fun theInsetIsDrawnOnlyWhileNoModeIsOnAndOnlyWhenItChanges() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        openWith(session, provider)
+        val inset = RecordingInset(CameraId("front"), Rect(0.6f, 0.6f, 0.95f, 0.9f))
+
+        session.setRecordingInset(inset)
+        session.setRecordingInset(inset)
+        runCurrent()
+        assertEquals(inset, session.recordingInset.value)
+        assertEquals(listOf<RecordingInset?>(inset), provider.insets)
+
+        session.setPhotoMode(PhotoMode.NIGHT)
+        assertEquals(listOf(inset, null), provider.insets)
+        // Still set, for when the mode is off.
+        assertEquals(inset, session.recordingInset.value)
+
+        session.setPhotoMode(null)
+        session.setRecordingInset(null)
+        runCurrent()
+        assertEquals(listOf(inset, null, inset, null), provider.insets)
+    }
+
+    /**
+     * A platform that streams a second camera only in a session made for both has the open camera
+     * opened again, once, for the inset.
+     */
+    @Test
+    fun anInsetThePlatformCanOnlyStreamAnewOpensTheCameraAgain() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        openWith(session, provider)
+        provider.reopensForInset = true
+        val opens = provider.opens.size
+
+        session.setRecordingInset(RecordingInset(CameraId("front"), Rect(0.6f, 0.6f, 0.95f, 0.9f)))
+        runCurrent()
+
+        assertEquals(opens + 1, provider.opens.size)
+        assertEquals(provider.opens[opens - 1].camera, provider.opens.last().camera)
+    }
+
+    @Test
+    fun anInsetMustLieInsideTheFrame() {
+        for (bounds in listOf(Rect(-0.1f, 0f, 0.5f, 0.5f), Rect(0.5f, 0.5f, 1.1f, 1f), Rect(0.5f, 0.5f, 0.5f, 0.9f))) {
+            assertFailsWith<IllegalArgumentException>("$bounds") { RecordingInset(CameraId("front"), bounds) }
+        }
     }
 
     @Test
