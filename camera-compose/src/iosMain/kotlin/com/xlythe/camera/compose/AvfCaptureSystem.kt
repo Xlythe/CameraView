@@ -14,7 +14,6 @@ import kotlinx.cinterop.value
 import platform.AVFoundation.AVCaptureDevice
 import platform.AVFoundation.AVCaptureMultiCamSession
 import platform.AVFoundation.isMultiCamSupported
-import platform.AVFoundation.supportedMultiCamDeviceSets
 import platform.AVFoundation.AVCaptureDeviceDiscoverySession
 import platform.AVFoundation.AVCaptureDeviceFormat
 import platform.AVFoundation.AVCaptureDeviceInput
@@ -117,7 +116,9 @@ internal object AvfCaptureSystem : CaptureSystem {
 
     override fun insetPartners(uniqueId: String): List<String> {
         if (!atLeastIos(13) || !AVCaptureMultiCamSession.isMultiCamSupported()) return emptyList()
-        return AVCaptureMultiCamSession.supportedMultiCamDeviceSets
+        return AVCaptureDeviceDiscoverySession.discoverySessionWithDeviceTypes(
+            deviceTypes(), AVMediaTypeVideo, AVCaptureDevicePositionUnspecified)
+            .supportedMultiCamDeviceSets
             .mapNotNull { set -> (set as? Set<*>)?.filterIsInstance<AVCaptureDevice>() }
             .filter { set -> set.any { it.uniqueID == uniqueId } }
             .flatMap { set -> set.map { it.uniqueID } }

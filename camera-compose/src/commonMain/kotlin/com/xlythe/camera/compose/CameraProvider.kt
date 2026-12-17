@@ -58,8 +58,11 @@ internal interface CameraProvider {
      * the same place in each. Null takes it off and lets the second camera go. Called from the
      * session's loop, with the inset the app last set; a platform that doesn't draw one yet
      * ignores it.
+     *
+     * Says whether the open camera must open again to stream it, as on a platform that runs two
+     * cameras only in a session made for both; the session then opens it again.
      */
-    fun setRecordingInset(inset: RecordingInset?) {}
+    fun setRecordingInset(inset: RecordingInset?): Boolean = false
 }
 
 /** An open that hasn't reported yet. */

@@ -184,9 +184,13 @@ internal class CameraViewProvider(
 
     override fun setOverlays(overlays: List<CameraOverlay>) = effects.setOverlays(overlays)
 
-    override fun setRecordingInset(inset: RecordingInset?) = onMain {
-        this.inset = inset
-        current?.let { open -> step(open) { drawInset(open) } }
+    override fun setRecordingInset(inset: RecordingInset?): Boolean {
+        onMain {
+            this.inset = inset
+            current?.let { open -> step(open) { drawInset(open) } }
+        }
+        // A second camera-view streams it beside the open camera, as it is.
+        return false
     }
 
     /**

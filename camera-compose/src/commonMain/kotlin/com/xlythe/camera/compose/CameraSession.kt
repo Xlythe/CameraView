@@ -1447,7 +1447,7 @@ public class CameraSession internal constructor(
         // A recording keeps its inset: a second camera coming or going reconfigures the first.
         if (inset != drawnInset && recording == null) {
             drawnInset = inset
-            provider.setRecordingInset(inset)
+            if (provider.setRecordingInset(inset)) current?.let { start(Attempt(it.cameraId, it.format)) }
         }
     }
 

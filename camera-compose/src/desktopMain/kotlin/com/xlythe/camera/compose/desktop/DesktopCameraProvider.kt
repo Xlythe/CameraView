@@ -169,11 +169,13 @@ internal class DesktopCameraProvider(
         }
     }
 
-    override fun setRecordingInset(inset: RecordingInset?) {
+    override fun setRecordingInset(inset: RecordingInset?): Boolean {
         post {
             this.inset = inset
             drawInset()
         }
+        // Each camera streams on its own, so the open one goes on as it is.
+        return false
     }
 
     /**

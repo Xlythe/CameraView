@@ -2,6 +2,7 @@
 
 package com.xlythe.camera.compose
 
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ColorMatrix
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCObjectVar
@@ -87,6 +88,55 @@ class IosLookTest {
             }
         }
     }
+
+    /**
+     * A second camera's frame goes over the look, as it is, into the inset's bounds of what the
+     * viewfinder shows, in the preview and in a recording's frame alike: a look that paints the
+     * frame red leaves the blue inset blue, at the lower right quarter, and nowhere else.
+     */
+    @Test
+    fun anInsetGoesOverTheLookWhereTheViewfinderShowsIt() {
+        if (!drawsHere("inset")) return
+        val red = Look(ColorMatrix(floatArrayOf(
+            0f, 0f, 0f, 0f, 255f,
+            0f, 0f, 0f, 0f, 0f,
+            0f, 0f, 0f, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f,
+        )))
+        val inset = IosInsetPictures(Rect(0.5f, 0.5f, 1f, 1f))
+        SampleBuffer.adopt(syntheticVideoBuffer(40, 30, 0, FRAME) { _, _ -> 0x0000FF }).use { second ->
+            inset.offer(assertNotNull(CMSampleBufferGetImageBuffer(second.ref)))
+            val drawn = assertNotNull(CoreImageEffects.of(red)).withInset(inset)
+            SampleBuffer.adopt(syntheticVideoBuffer(64, 48, 0, FRAME) { x, y -> quadrantColour(x, y, 64, 48) }).use { frame ->
+                val source = assertNotNull(CMSampleBufferGetImageBuffer(frame.ref))
+                val pool = PixelPool()
+                for ((what, output) in listOf(
+                    "preview" to drawn.drawnShown(source, 0, false, null, pool),
+                    "recording" to drawn.drawnPixels(source, null, pool),
+                )) {
+                    val buffer = assertNotNull(output, what)
+                    try {
+                        val pixels = pixelsOf(buffer)
+                        fun at(x: Int, y: Int) = pixels.argb[y * pixels.width + x] and 0xFFFFFF
+                        for ((x, y) in listOf(34 to 26, 56 to 40, 62 to 46)) {
+                            assertTrue(isBlue(at(x, y)), "$what inset at $x,$y: ${at(x, y).toString(16)}")
+                        }
+                        for ((x, y) in listOf(2 to 2, 29 to 40, 56 to 21, 30 to 22)) {
+                            assertTrue(isRed(at(x, y)), "$what look at $x,$y: ${at(x, y).toString(16)}")
+                        }
+                    } finally {
+                        CVPixelBufferRelease(buffer)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Whether [rgb] is all but pure blue. */
+    private fun isBlue(rgb: Int) = rgb shr 16 and 0xFF < 40 && rgb shr 8 and 0xFF < 40 && rgb and 0xFF > 215
+
+    /** Whether [rgb] is all but pure red. */
+    private fun isRed(rgb: Int) = rgb shr 16 and 0xFF > 215 && rgb shr 8 and 0xFF < 40 && rgb and 0xFF < 40
 
     @Test
     fun aShownFrameIsTurnedAndThenMirroredAsThePreviewIs() {
