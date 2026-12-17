@@ -105,47 +105,10 @@ same version, and its Android artifact depends on that camera-view, so an Androi
 the one camera-view's dependencies set: 24, for CameraX. Compose's runtime and foundation and
 kotlinx.coroutines are API dependencies, since the public signatures name their types.
 
-Only macOS builds the iOS artifacts, but every host writes the module metadata that names them,
-so camera-compose goes to Maven Central only from a Mac. A release takes two runs, each from a
-checkout with the owner's own `local.properties`, which holds the signing keys and the Central
-Portal token:
-
-```sh
-# On any host: camera-view, and camera-view-jxl where it builds. Off macOS, camera-compose is
-# skipped with a warning that says so.
-gradle publish
-# On a Mac, at the same commit: camera-compose for every target.
-gradle :camera-compose:publish
-```
-
-Releasing camera-compose therefore needs a Mac whose checkout has that `local.properties`. Setting
-one up, and when, is the owner's call; the build never copies the file or its keys anywhere.
-
-`consumer-fixture` is an app for each platform that depends on the published coordinates and
-nothing else, with the library resolved from Maven Local alone:
-
-- `android`, a plain Android app;
-- `desktop`, a plain JVM app, with a test that composes its screen off screen until the platform
-  answers the session's open and saves a picture of it;
-- `ios`, an Xcode project whose build phase runs the module's
-  `embedAndSignAppleFrameworkForXcode`, the integration Compose Multiplatform's own project
-  template uses. It needs no CocoaPods or Swift package, and Gradle resolves the library as it
-  does for the other two.
-
-It is its own Gradle build. To publish unsigned into a repository of your own and build the apps
-against it:
-
-```sh
-gradle --init-script consumer-fixture/publish-locally.gradle -Pcameraview.localVersion=0.0.0-local \
-    -Dmaven.repo.local="$PWD/build/m2" :camera-view:publishToMavenLocal :camera-compose:publishToMavenLocal
-gradle -p consumer-fixture -Pcameraview.version=0.0.0-local -Dmaven.repo.local="$PWD/build/m2" \
-    :android:assembleDebug :desktop:test
-```
-
-On a Mac, the iOS app builds with `xcodebuild` in `consumer-fixture/ios/xcode`, given
-`CAMERAVIEW_VERSION` and `MAVEN_REPO_LOCAL` as build settings, and `GRADLE` when Gradle isn't on
-Xcode's path. CI's multiplatform job publishes
-and builds the Android and desktop apps this way on each change.
+[Releasing CameraView](releasing.md) covers the rest: versioning, the checks a release passes
+before it is published (checksums, POMs, licence notices, binary compatibility, and an app built
+against the staged release on each platform from `consumer-fixture`), publishing from a Mac,
+migration, optional dependencies and per-platform limits.
 
 ### The desktop media runtime
 On macOS, Windows and Linux, the camera captures, converts, encodes and muxes through

@@ -445,6 +445,22 @@ if (!coreOnly) {
         // pick: the Kotlin that AGP puts on the root classpath, which compiles this module.
         add('bcv-rt-jvm-cp', 'org.jetbrains.kotlin:kotlin-metadata-jvm:2.2.10')
     }
+    // BCV leaves out a class marked @RestrictTo but keeps the public classes nested in it, which
+    // are as restricted as it is. So a nested class whose outer class isn't in the dump is left
+    // out too.
+    Closure leaveOutRestrictedNesting = { KotlinApiBuildTask task ->
+        File dump = task.outputApiFile.get().asFile
+        List<String> blocks = dump.getText('UTF-8').split('\n\n').findAll { !it.isBlank() }
+        Set<String> names = blocks.collect { (it =~ /class (\S+)/)[0][1] } as Set
+        Closure<Boolean> reachable
+        reachable = { String name ->
+            int nesting = name.lastIndexOf('$')
+            nesting < 0 || (name.substring(0, nesting) in names
+                    && reachable(name.substring(0, nesting)))
+        }
+        dump.setText(blocks.findAll { reachable((it =~ /class (\S+)/)[0][1]) }
+                .collect { it + '\n\n' }.join(''), 'UTF-8')
+    }
     def apiBuild = tasks.register('apiBuild', KotlinApiBuildTask) {
         description = 'Dumps the public API of the release build.'
         inputClassesDirs.from(
@@ -452,22 +468,7 @@ if (!coreOnly) {
                 { tasks.named('compileReleaseKotlin').flatMap { it.destinationDirectory } })
         outputApiFile.set(layout.buildDirectory.file("api/${project.name}.api"))
         runtimeClasspath.from(configurations.named('bcv-rt-jvm-cp-resolver'))
-        // BCV leaves out a class marked @RestrictTo but keeps the public classes nested in it,
-        // which are as restricted as it is. So a nested class whose outer class isn't in the dump
-        // is left out too.
-        doLast {
-            File dump = outputApiFile.get().asFile
-            List<String> blocks = dump.getText('UTF-8').split('\n\n').findAll { !it.isBlank() }
-            Set<String> names = blocks.collect { (it =~ /class (\S+)/)[0][1] } as Set
-            Closure<Boolean> reachable
-            reachable = { String name ->
-                int nesting = name.lastIndexOf('$')
-                nesting < 0 || (name.substring(0, nesting) in names
-                        && reachable(name.substring(0, nesting)))
-            }
-            dump.setText(blocks.findAll { reachable((it =~ /class (\S+)/)[0][1]) }
-                    .collect { it + '\n\n' }.join(''), 'UTF-8')
-        }
+        doLast(leaveOutRestrictedNesting)
     }
     def apiCheck = tasks.register('apiCheck', KotlinApiCompareTask) {
         group = 'verification'
@@ -481,6 +482,16 @@ if (!coreOnly) {
         into 'api'
     }
     tasks.named('check') { dependsOn apiCheck }
+
+    // The same API held to the release apps were built against, the version
+    // bintray.releasedVersion names: releasedApiCheck, which CI runs beside apiCheck. It is apart
+    // from check, since it fetches that release's AAR from Maven Central.
+    apply from: rootProject.file('gradle/released-api.gradle')
+    registerReleasedApiCheck((
+            "${projectProperties.getProperty('bintray.groupId')}:" +
+                    "${projectProperties.getProperty('bintray.artifact')}:" +
+                    projectProperties.getProperty('bintray.releasedVersion')).toString(),
+            apiBuild, KotlinApiBuildTask, leaveOutRestrictedNesting)
 }
 
 apply from: rootProject.file('gradle/coverage.gradle')
