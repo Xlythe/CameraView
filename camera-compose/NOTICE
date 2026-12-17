@@ -1,0 +1,51 @@
+CameraView Compose Multiplatform (com.xlythe:camera-compose)
+
+This library's own code is CameraView's, under the Apache License, Version 2.0:
+http://www.apache.org/licenses/LICENSE-2.0
+
+It bundles no third-party code and no native binaries of its own. An app that depends on it
+distributes the libraries below too. Each artifact's POM names the versions; each library's own
+artifact carries its licence.
+
+Every platform
+  The Kotlin standard library (org.jetbrains.kotlin), Apache-2.0
+    https://github.com/JetBrains/kotlin
+  Compose Multiplatform runtime and foundation (org.jetbrains.compose), Apache-2.0
+    https://github.com/JetBrains/compose-multiplatform
+    Skia, which Compose draws with off Android and links natively into the app, is BSD-3-Clause.
+  kotlinx.coroutines (org.jetbrains.kotlinx), Apache-2.0
+    https://github.com/Kotlin/kotlinx.coroutines
+  Okio (com.squareup.okio), Apache-2.0
+    https://github.com/square/okio
+
+Android (camera-compose-android)
+  CameraView (com.xlythe:camera-view), at the same version, Apache-2.0
+    https://github.com/Xlythe/CameraView
+    It brings CameraX, Media3 and AndroidX, Apache-2.0, and ML Kit's barcode scanning and selfie
+    segmentation, whose models and native libraries are under the ML Kit Terms of Service:
+    https://developers.google.com/ml-kit/terms
+  AndroidX App Startup (androidx.startup), Apache-2.0
+
+Desktop JVM (camera-compose-desktop)
+  JNA (net.java.dev.jna), Apache-2.0 or LGPL-2.1, at your choice
+    https://github.com/java-native-access/jna
+    Its jar carries its native library for each desktop OS and architecture.
+  ZXing core (com.google.zxing), Apache-2.0
+    https://github.com/zxing/zxing
+
+  Needed at run time and never bundled, so the app that ships them ships their licences:
+  GStreamer 1.24 or newer, LGPL-2.1-or-later, and the plugins the app chooses
+    https://gstreamer.freedesktop.org
+    The app provides it: the Linux distribution's or Flatpak runtime's, or GStreamer's own LGPL
+    build bundled into a macOS or Windows app. The codecs' patent licences are the app's to meet.
+  Optional, added by an app that uses them:
+    ONNX Runtime (com.microsoft.onnxruntime), MIT, with its natives, for faces, hands and people
+      https://github.com/microsoft/onnxruntime
+    Tesseract (org.bytedeco:tesseract), Apache-2.0, with Leptonica, BSD-2-Clause, and JavaCPP,
+    Apache-2.0, for text
+      https://github.com/bytedeco/javacpp-presets
+    The portrait models and Tesseract's language data, each under its publisher's licence.
+
+iOS (camera-compose-iosarm64, camera-compose-iossimulatorarm64)
+  Apple's system frameworks only, beyond the libraries every platform has, whose Kotlin/Native
+  builds are linked into the app's framework.
