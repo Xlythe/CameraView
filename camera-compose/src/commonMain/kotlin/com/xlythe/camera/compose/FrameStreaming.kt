@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 /**
@@ -53,20 +53,25 @@ public suspend fun CameraSession.streamFrames(
     options: FrameOptions = FrameOptions(),
     transport: FrameTransport,
 ): Nothing = coroutineScope {
-    // Frames replaced before they were sent, which the next one sent counts.
-    val skippedFrames = AtomicInt(0)
-    // The newest frame not yet sent: a slower peer replaces, never queues.
-    val newest = Channel<CameraFrame>(Channel.CONFLATED) { skipped ->
-        skippedFrames.addAndFetch(skipped.droppedFrames + 1)
-    }
+    // The newest frame not yet sent: a slower peer replaces it, never queues. A frame takes on
+    // the count of the one it replaces before anyone can take it, so none goes uncounted.
+    val newest = AtomicReference<CameraFrame?>(null)
+    // Says a frame is waiting in [newest].
+    val waiting = Channel<Unit>(Channel.CONFLATED)
     launch {
-        for (frame in newest) {
-            frame.droppedFrames += skippedFrames.exchange(0)
-            transport.send(frame)
+        while (true) {
+            waiting.receive()
+            newest.exchange(null)?.let { transport.send(it) }
         }
     }
     analyzeFrames(options) { frame ->
-        newest.trySend(frame.copy().also { it.droppedFrames = frame.droppedFrames })
+        val copy = frame.copy()
+        while (true) {
+            val replaced = newest.load()
+            copy.droppedFrames = frame.droppedFrames + (replaced?.let { it.droppedFrames + 1 } ?: 0)
+            if (newest.compareAndSet(replaced, copy)) break
+        }
+        waiting.trySend(Unit)
     }
 }
 
