@@ -7,13 +7,11 @@ import kotlinx.cinterop.ObjCSignatureOverride
 import platform.AVFoundation.AVCaptureConnection
 import platform.AVFoundation.AVCaptureDevice
 import platform.AVFoundation.AVCaptureDeviceInput
-import platform.AVFoundation.AVCaptureDevicePositionFront
 import platform.AVFoundation.AVCaptureInputPort
 import platform.AVFoundation.AVCaptureMultiCamSession
 import platform.AVFoundation.AVCaptureOutput
 import platform.AVFoundation.AVCaptureVideoDataOutput
 import platform.AVFoundation.AVCaptureVideoDataOutputSampleBufferDelegateProtocol
-import platform.AVFoundation.AVCaptureVideoOrientationPortrait
 import platform.AVFoundation.AVMediaTypeVideo
 import platform.AVFoundation.deviceType
 import platform.AVFoundation.position
@@ -30,8 +28,8 @@ import platform.darwin.dispatch_queue_create
 /**
  * A second camera in a multi-camera session: its input and a video data output of its own,
  * joined by a connection made by hand, as such a session asks, so neither camera's frames reach
- * the other's outputs. Its frames come BGRA, turned as a portrait screen shows them and mirrored
- * for a front camera, as its own preview would show it.
+ * the other's outputs. Its frames come BGRA, as its sensor reads them, unmirrored, as the open
+ * camera's frames come; [IosInsetPictures] turns them as the interface stands.
  */
 internal class AvfInsetOutput(
     /** The session both cameras stream in. */
@@ -74,12 +72,9 @@ internal class AvfInsetOutput(
                 return false
             }
             session.addConnection(connection)
-            if (connection.isVideoOrientationSupported()) {
-                connection.videoOrientation = AVCaptureVideoOrientationPortrait
-            }
             if (connection.isVideoMirroringSupported()) {
                 connection.automaticallyAdjustsVideoMirroring = false
-                connection.videoMirrored = device.position == AVCaptureDevicePositionFront
+                connection.videoMirrored = false
             }
             return true
         } finally {

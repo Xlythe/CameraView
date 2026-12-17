@@ -97,6 +97,9 @@ internal class IosCameraProvider(
     @Volatile
     private var insetPictures: IosInsetPictures? = null
 
+    /** Keeps the interface's orientation read while an inset's drawn. The queue's. */
+    private var insetTurns: AutoCloseable? = null
+
     /** The camera that opened last, whose session [setRecordingInset] asks about. */
     @Volatile
     private var newest: Open? = null
@@ -204,9 +207,17 @@ internal class IosCameraProvider(
         val device = insetDevice()
         val streaming = live.firstOrNull { device != null && it.sessionInset == device }
         val pictures = if (wanted != null && streaming != null) {
-            insetPictures?.takeIf { it.bounds == wanted.bounds } ?: IosInsetPictures(wanted.bounds)
+            insetPictures?.takeIf { it.bounds == wanted.bounds } ?: IosInsetPictures(
+                wanted.bounds, listed[wanted.camera]?.device?.position == DevicePosition.FRONT,
+                interfaceOrientation)
         } else {
             null
+        }
+        // The interface's turns followed while an inset's drawn, which turns it upright.
+        if (pictures != null && insetTurns == null) insetTurns = interfaceOrientation.follow()
+        if (pictures == null) {
+            insetTurns?.close()
+            insetTurns = null
         }
         insetPictures = pictures
         for (open in live) open.streamInset(open === streaming)

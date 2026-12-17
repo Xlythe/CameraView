@@ -103,7 +103,7 @@ class IosLookTest {
             0f, 0f, 0f, 0f, 0f,
             0f, 0f, 0f, 1f, 0f,
         )))
-        val inset = IosInsetPictures(Rect(0.5f, 0.5f, 1f, 1f))
+        val inset = IosInsetPictures(Rect(0.5f, 0.5f, 1f, 1f), front = false, orientation = standing(INTERFACE_LANDSCAPE_HOME_RIGHT))
         SampleBuffer.adopt(syntheticVideoBuffer(40, 30, 0, FRAME) { _, _ -> 0x0000FF }).use { second ->
             inset.offer(assertNotNull(CMSampleBufferGetImageBuffer(second.ref)))
             val drawn = assertNotNull(CoreImageEffects.of(red)).withInset(inset)
@@ -130,6 +130,56 @@ class IosLookTest {
                 }
             }
         }
+    }
+
+    /**
+     * In each of the four ways the interface stands, the inset shows the second camera as its own
+     * preview would, back or front: turned upright and, for the front camera, mirrored. Drawn to
+     * fill a frame of its upright shape, its corners are the second camera's preview's.
+     */
+    @Test
+    fun anInsetIsUprightInEachOrientationAsItsOwnPreviewWouldBe() {
+        if (!drawsHere("inset orientation")) return
+        for (orientation in listOf(
+            INTERFACE_PORTRAIT, INTERFACE_PORTRAIT_UPSIDE_DOWN,
+            INTERFACE_LANDSCAPE_HOME_RIGHT, INTERFACE_LANDSCAPE_HOME_LEFT,
+        )) {
+            for (front in listOf(false, true)) {
+                val turn = iosFrameTurn(orientation, front)
+                val (width, height) = if (turn % 180 == 0) 64 to 48 else 48 to 64
+                val inset = IosInsetPictures(Rect(0f, 0f, 1f, 1f), front, standing(orientation))
+                SampleBuffer.adopt(syntheticVideoBuffer(64, 48, 0, FRAME) { x, y -> quadrantColour(x, y, 64, 48) }).use { second ->
+                    val secondFrame = assertNotNull(CMSampleBufferGetImageBuffer(second.ref))
+                    inset.offer(secondFrame)
+                    val pool = PixelPool()
+                    val own = assertNotNull(CoreImageEffects.none().drawnShown(secondFrame, turn, front, null, pool))
+                    SampleBuffer.adopt(syntheticVideoBuffer(width, height, 0, FRAME) { _, _ -> 0x808080 }).use { open ->
+                        val openFrame = assertNotNull(CMSampleBufferGetImageBuffer(open.ref))
+                        val drawn = assertNotNull(
+                            CoreImageEffects.none().withInset(inset).drawnShown(openFrame, 0, false, null, pool))
+                        try {
+                            assertEquals(cornersOf(own), cornersOf(drawn), "orientation $orientation, front $front")
+                        } finally {
+                            CVPixelBufferRelease(drawn)
+                            CVPixelBufferRelease(own)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** The colours at [buffer]'s corners, as [corners] names them. */
+    private fun cornersOf(buffer: CVPixelBufferRef): List<String> {
+        val pixels = pixelsOf(buffer)
+        return corners(Array(pixels.height) { y -> IntArray(pixels.width) { x -> pixels.argb[y * pixels.width + x] and 0xFFFFFF } })
+    }
+
+    /** An interface that stands in [orientation], a UIInterfaceOrientation, and never turns. */
+    private fun standing(orientation: Long) = object : InterfaceOrientation {
+        override val value: Long = orientation
+
+        override fun follow() = AutoCloseable {}
     }
 
     /** Whether [rgb] is all but pure blue. */

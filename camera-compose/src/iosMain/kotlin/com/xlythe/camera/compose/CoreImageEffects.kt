@@ -452,12 +452,19 @@ internal class PixelPool : AutoCloseable {
 
 /**
  * A second camera's latest frame, which [CoreImageEffects] draws into the open camera's frames
- * at [bounds], fractions of what the viewfinder shows, over the look and under the overlays.
- * Frames come on the second camera's queue and are drawn on others'.
+ * at [bounds], fractions of what the viewfinder shows, over the look and under the overlays:
+ * turned and mirrored as the second camera's own preview would show it in the interface as it
+ * stands, so it's upright wherever the open camera's preview is, and in the pictures and
+ * recordings that show what that preview did. Frames come on the second camera's queue and are
+ * drawn on others'.
  */
 internal class IosInsetPictures(
     /** Where the inset goes, as fractions of what the viewfinder shows. */
     val bounds: Rect,
+    /** Whether the second camera faces the user, whose preview is mirrored. */
+    private val front: Boolean,
+    /** How the interface stands, which the frames are turned upright for. */
+    private val orientation: InterfaceOrientation,
 ) {
     /** Guards [picture]. */
     private val lock = NSLock()
@@ -465,9 +472,20 @@ internal class IosInsetPictures(
     /** The latest frame, or null before the first. */
     private var picture: CIImage? = null
 
-    /** Takes [pixels], the second camera's newest frame, in place of the last. */
+    /**
+     * Takes [pixels], the second camera's newest frame as its sensor reads it, in place of the
+     * last, turned and mirrored as its preview would show it now.
+     */
     fun offer(pixels: CVPixelBufferRef) {
-        val image = CIImage.imageWithCVPixelBuffer(pixels, mapOf<Any?, Any?>(kCIImageColorSpace to NSNull.`null`()))
+        val width = CVPixelBufferGetWidth(pixels).toInt()
+        val height = CVPixelBufferGetHeight(pixels).toInt()
+        val turn = iosFrameTurn(orientation.value, front)
+        var image = CIImage.imageWithCVPixelBuffer(pixels, mapOf<Any?, Any?>(kCIImageColorSpace to NSNull.`null`()))
+            .imageByApplyingTransform(CoreImageEffects.turnTransform(turn, width, height))
+        if (front) {
+            image = image.imageByApplyingTransform(
+                CoreImageEffects.mirrorTransform(if (turn % 180 == 0) width else height))
+        }
         lock.lock()
         try {
             picture = image

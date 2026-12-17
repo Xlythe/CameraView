@@ -51,8 +51,8 @@ internal interface CaptureSystem {
 /** A second camera's frames, streamed beside the open camera's in a multi-camera session. */
 internal interface InsetFrames {
     /**
-     * Starts handing [listener] the second camera's frames, BGRA, upright as a portrait screen
-     * shows them and mirrored for a front camera, on a queue of their own, until [stop].
+     * Starts handing [listener] the second camera's frames, BGRA, as its sensor reads them,
+     * unmirrored, as the open camera's come, on a queue of their own, until [stop].
      */
     fun start(listener: (CVPixelBufferRef) -> Unit)
 
