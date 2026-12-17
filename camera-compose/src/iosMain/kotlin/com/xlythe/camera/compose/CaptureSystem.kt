@@ -1,5 +1,9 @@
+@file:OptIn(ExperimentalForeignApi::class)
+
 package com.xlythe.camera.compose
 
+import kotlinx.cinterop.ExperimentalForeignApi
+import platform.CoreVideo.CVPixelBufferRef
 import kotlin.math.PI
 import kotlin.math.atan
 import kotlin.math.tan
@@ -25,10 +29,35 @@ internal interface CaptureSystem {
 
     /**
      * A capture session for the camera AVFoundation names [uniqueId], to stream [format] or, where
-     * that's null, the session's own choice, which reports to [events] until it's released. Null
-     * where AVFoundation has no such camera now. Called on the session queue only.
+     * that's null, the session's own choice, which reports to [events] until it's released; with
+     * [inset], a multi-camera session that streams that camera beside it too, as
+     * [CaptureControl.insetFrames] gives. Null where AVFoundation has no such camera now. Called
+     * on the session queue only.
      */
-    fun newSession(uniqueId: String, format: DeviceFormat?, events: SessionEvents): CaptureControl?
+    fun newSession(
+        uniqueId: String,
+        format: DeviceFormat?,
+        events: SessionEvents,
+        inset: String? = null,
+    ): CaptureControl?
+
+    /**
+     * The cameras, by unique id, that a multi-camera session can stream beside the camera
+     * [uniqueId] names: none where the device runs one camera at a time.
+     */
+    fun insetPartners(uniqueId: String): List<String> = emptyList()
+}
+
+/** A second camera's frames, streamed beside the open camera's in a multi-camera session. */
+internal interface InsetFrames {
+    /**
+     * Starts handing [listener] the second camera's frames, BGRA, as its sensor reads them,
+     * unmirrored, as the open camera's come, on a queue of their own, until [stop].
+     */
+    fun start(listener: (CVPixelBufferRef) -> Unit)
+
+    /** Stops handing frames over. */
+    fun stop()
 }
 
 /** What happens to the system's cameras and the app, as [CaptureSystem.watch] tells it. */
@@ -122,6 +151,10 @@ internal interface CaptureControl {
      * none, and so draws no look.
      */
     val effectFrames: EffectFrames?
+        get() = null
+
+    /** The second camera's frames where the session streams one beside this, or null. */
+    val insetFrames: InsetFrames?
         get() = null
 }
 

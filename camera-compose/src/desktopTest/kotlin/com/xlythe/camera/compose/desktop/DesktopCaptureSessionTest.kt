@@ -1,5 +1,11 @@
 package com.xlythe.camera.compose.desktop
 
+import kotlin.test.assertNull
+import androidx.compose.ui.geometry.Rect as ComposeRect
+import kotlin.math.abs
+import androidx.compose.ui.graphics.ColorMatrix
+import com.xlythe.camera.compose.Look
+import com.xlythe.camera.compose.RecordingInset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ImageComposeScene
@@ -331,6 +337,89 @@ class DesktopCaptureSessionTest {
     }
 
     /**
+     * Two test sources, a blue one opened and a red one beside it: the blue camera lists the red
+     * one for an inset and not itself; the inset shows red, over a look that greys the blue, at
+     * the same place in the viewfinder and in a picture; and asking for an unlisted camera, the
+     * open one, draws none and fails nothing.
+     */
+    @Test
+    fun anInsetShowsTheSecondCameraAtTheSamePlaceInThePreviewAndTheCaptures() = runBlocking {
+        val folder = Files.createTempDirectory("inset")
+        val os = runtime.platform.os
+        val caps = TestPatternDevices.rawCaps(640 to 480, format = "BGRA")
+        val main = TestPatternDevices.record(os, 1, caps, facing = CameraFacing.BACK)
+        val second = TestPatternDevices.record(os, 2, caps, facing = CameraFacing.FRONT)
+        val devices = TestPatternDevices(
+            runtime,
+            mapOf(
+                main to "videotestsrc is-live=true pattern=blue",
+                second to "videotestsrc is-live=true pattern=red"))
+        val io = MediaIo(temporaryDirectory = folder.toOkioPath())
+        val provider = DesktopCameraProvider(
+            GrantedSystem(os), devices, GstStreamFactory(runtime, devices),
+            captures = { preview -> DesktopCameraCapture(runtime, preview, { null }, io) },
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val session = CameraSession(provider, scope, io = io)
+        val scene = ImageComposeScene(320, 320, Density(1f)) { Viewfinder(session, Modifier.fillMaxSize()) }
+        try {
+            val cameras = provider.cameras.value
+            val blue = cameras.single { it.facing == CameraFacing.BACK }.id
+            val red = cameras.single { it.facing == CameraFacing.FRONT }.id
+            val open = assertIs<CameraSessionState.Open>(session.open(blue))
+            assertEquals(Capability.Supported(listOf(red)), open.capabilities.recordingInset)
+
+            session.setRecordingInset(RecordingInset(blue, INSET))
+            renderUntil(scene) { it.pixel(10, 60) != 0 }.close()
+            delay(500)
+            renderUntil(scene) { true }.use { assertNull(redBox(it.width, it.height, it::pixel), "unlisted") }
+
+            session.setLook(Look(ColorMatrix().apply { setToSaturation(0f) }))
+            session.setRecordingInset(RecordingInset(red, INSET))
+            val (preview, outside) = renderUntil(scene) { isRed(it.pixel(240, 240)) }.use {
+                redBox(it.width, it.height, it::pixel) to it.pixel(40, 40)
+            }
+            val path = folder.resolve("picture.jpg").toString()
+            session.takePicture(MediaDestination.File(path))
+            val picture = ImageIO.read(File(path))
+            val captured = redBox(picture.width, picture.height, picture::getRGB)
+            println("Inset asked=$INSET preview=$preview picture=$captured")
+            assertTrue(isGrey(outside), "the look greys the open camera: ${argb(outside)}")
+            for ((box, what) in listOf(preview to "preview", captured to "picture")) {
+                assertTrue(box != null, what)
+                for ((asked, seen) in listOf(
+                    INSET.left to box.left, INSET.top to box.top, INSET.right to box.right, INSET.bottom to box.bottom,
+                )) {
+                    assertTrue(abs(asked - seen) < 0.03f, "$what: $asked against $seen")
+                }
+            }
+        } finally {
+            scene.close()
+            session.close()
+            scope.cancel()
+            provider.close()
+            folder.toFile().deleteRecursively()
+        }
+    }
+
+    /** The red box in a [width] x [height] picture read by [pixel], as fractions of it. */
+    private fun redBox(width: Int, height: Int, pixel: (Int, Int) -> Int): ComposeRect? {
+        var left = width
+        var top = height
+        var right = -1
+        var bottom = -1
+        for (y in 0 until height step 2) for (x in 0 until width step 2) {
+            if (!isRed(pixel(x, y))) continue
+            left = minOf(left, x)
+            top = minOf(top, y)
+            right = maxOf(right, x + 2)
+            bottom = maxOf(bottom, y + 2)
+        }
+        if (right < 0) return null
+        return ComposeRect(left / width.toFloat(), top / height.toFloat(), right / width.toFloat(), bottom / height.toFloat())
+    }
+
+    /**
      * Opens a camera facing [facing], [size] in pixels, showing [source], SMPTE bars unless it
      * says otherwise, on a session in a square viewfinder, with [microphone] for sound, and runs
      * [test] once the viewfinder shows it.
@@ -393,6 +482,15 @@ class DesktopCaptureSessionTest {
         val TONE = AudioInput("audiotestsrc is-live=true wave=sine samplesperbuffer=480")
 
         /** Whether RGB [color] is SMPTE's white bar, 75% or full, give or take JPEG's loss. */
+        /** Where the inset goes: the lower right, off the middle, not square. */
+        val INSET = ComposeRect(0.55f, 0.6f, 0.95f, 0.9f)
+
+        fun isRed(color: Int): Boolean =
+            (color ushr 16 and 0xff) > 0xc0 && (color ushr 8 and 0xff) < 0x50 && (color and 0xff) < 0x50
+
+        fun isGrey(color: Int): Boolean = listOf(16, 8, 0).map { color ushr it and 0xff }
+            .let { it.max() - it.min() < 0x18 }
+
         fun isWhite(color: Int): Boolean = listOf(16, 8, 0).all { (color ushr it and 0xff) > 0xa0 }
 
         /** Whether RGB [color] is SMPTE's blue bar, give or take JPEG's loss. */

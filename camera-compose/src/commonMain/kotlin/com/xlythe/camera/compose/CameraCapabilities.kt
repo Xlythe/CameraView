@@ -145,6 +145,13 @@ public data class CameraCapabilities internal constructor(
      * are set.
      */
     public val slowMotionFrameRates: Capability<List<Int>> = Capability.NotImplemented,
+    /**
+     * The cameras that can stream beside this one, to be drawn into its frames as a
+     * [RecordingInset], as [CameraSession.setRecordingInset] asks: those the device can run at
+     * the same time as this one while it records. Unsupported where there's none, as on a device
+     * that runs one camera at a time.
+     */
+    public val recordingInset: Capability<List<CameraId>> = Capability.NotImplemented,
 )
 
 /** The distances a lens can be told to focus at, from the farthest to the closest. */
@@ -278,6 +285,7 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         dynamicRanges = dynamicRanges.mapValues { it.value.unavailableFor(reason) },
         videoFrameRates = videoFrameRates.unavailableFor(reason),
         slowMotionFrameRates = slowMotionFrameRates.unavailableFor(reason),
+        recordingInset = recordingInset.unavailableFor(reason),
     )
 
 /**
@@ -304,6 +312,7 @@ internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     exposureCompensation = exposureCompensation.unavailableFor(UnavailableReason.Combination),
     exposureBracket = exposureBracket.unavailableFor(UnavailableReason.Combination),
     motionPhoto = motionPhoto.unavailableFor(UnavailableReason.Combination),
+    recordingInset = recordingInset.unavailableFor(UnavailableReason.Combination),
     pictureFormats = pictureFormats.mapValues { (format, capability) ->
         if (format == PictureFormat.JPEG) {
             capability
