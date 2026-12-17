@@ -743,7 +743,9 @@ internal external interface ListeningJs : JsAny
 /**
  * Reads [stream]'s sound through Web Audio and hands [heard] each buffer of it: 16-bit
  * interleaved samples as bytes, the rate, the channels, and when its first sample was heard on
- * the page's clock in milliseconds. Nothing is played.
+ * the page's clock in milliseconds. Nothing is played, but the context still runs on the
+ * browser's audio output: Firefox on Linux with no sound server never starts it, and then
+ * nothing arrives.
  */
 internal fun listen(stream: MediaStreamJs, heard: (BytesJs, Int, Int, Double) -> Unit): ListeningJs = js("""
     (function () {
