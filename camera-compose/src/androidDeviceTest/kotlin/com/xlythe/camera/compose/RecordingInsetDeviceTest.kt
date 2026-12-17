@@ -31,13 +31,14 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
- * A second camera inset into the front camera's frames, with a look set, on the backend the run
- * names with `-e backend`: the front camera lists the back one, and the inset shows at the same
+ * The front camera inset into the back camera's frames, with a look set, on the backend the run
+ * names with `-e backend`: the back camera lists the front one, and the inset shows at the same
  * place in the preview, read from the screen, and in a recording, read from its middle frame. A
- * camera that isn't listed, the front camera itself, draws no inset and nothing fails.
+ * camera that isn't listed, the back camera itself, draws no inset and nothing fails.
  *
- * The inset is found by its brightness, as the run's two cameras see unlike scenes, and only
- * numbers are logged under [TAG]; no picture leaves the device. No sound is recorded and the
+ * The look paints the back camera red, whatever it faces, so the inset is found where the
+ * picture isn't red; only numbers are logged under [TAG], and no picture leaves the device. No
+ * sound is recorded and the
  * camera's sounds are silenced.
  */
 @RunWith(AndroidJUnit4::class)
@@ -80,24 +81,25 @@ class RecordingInsetDeviceTest {
         ActivityScenario.launch(ViewfinderActivity::class.java).use { scenario ->
             val session = await("the session") { Scene.session }
             await("cameras are listed") { session.cameras.value.takeIf { it.isNotEmpty() } }
-            set { Scene.open("FRONT") }
+            set { Scene.open("BACK") }
             val open = assertIs<CameraSessionState.Open>(await("the session opens") { Scene.opened })
             val view = await("the viewfinder shows the camera") { bridged(scenario) }
             set { view.setShutterSoundEnabled(false) }
             val listed = open.capabilities.recordingInset
             report("capability", "recordingInset" to listed)
-            assumeTrue("the front camera lists the back one", listed == Capability.Supported(listOf(CameraId("BACK"))))
+            assumeTrue("the back camera lists the front one", listed == Capability.Supported(listOf(CameraId("FRONT"))))
             try {
-                // The look greys the open camera, and the inset, drawn over it, keeps its colour.
-                session.setLook(Look(ColorMatrix().apply { setToSaturation(0f) }))
+                // A look that paints the back camera's frames red, whatever it sees; the inset,
+                // drawn over the look, shows the front camera as it is.
+                session.setLook(Look(PAINT_RED))
                 // Not listed: the camera itself. Nothing is drawn and nothing fails.
-                session.setRecordingInset(RecordingInset(CameraId("FRONT"), BOUNDS))
+                session.setRecordingInset(RecordingInset(CameraId("BACK"), BOUNDS))
                 Thread.sleep(SETTLE_MILLIS)
                 val unlisted = findBox("unlisted", screen(view))
                 report("unlisted", "box" to unlisted)
                 assertEquals(null, unlisted, "no inset for an unlisted camera")
 
-                session.setRecordingInset(RecordingInset(CameraId("BACK"), BOUNDS))
+                session.setRecordingInset(RecordingInset(CameraId("FRONT"), BOUNDS))
                 Thread.sleep(SETTLE_MILLIS)
                 val preview = findBox("preview", screen(view))
                 val recorded = findBox("recording", recordingFrame(session))
@@ -154,28 +156,31 @@ class RecordingInsetDeviceTest {
     }
 
     /**
-     * The box, as fractions of [picture], in colour: the rows and columns where many pixels have
-     * colour, where the look has taken it from the rest. Null where none do. Logs how coloured the
-     * picture is inside [BOUNDS] and out, as numbers.
+     * The box, as fractions of [picture], that isn't the look's red: the rows and columns where
+     * many pixels aren't. Null where none are. Logs how much isn't red inside [BOUNDS] and out.
      */
     private fun findBox(what: String, picture: Bitmap): Rect? {
         val w = picture.width
         val h = picture.height
-        fun chroma(x: Int, y: Int): Int = picture.getPixel(x, y).let {
-            maxOf(Color.red(it), Color.green(it), Color.blue(it)) -
-                minOf(Color.red(it), Color.green(it), Color.blue(it))
+        fun inInset(x: Int, y: Int) = picture.getPixel(x, y).let {
+            Color.red(it) < MIN_RED || Color.green(it) > MAX_OTHER || Color.blue(it) > MAX_OTHER
         }
-        fun inInset(x: Int, y: Int) = chroma(x, y) > MIN_CHROMA
-        val inside = mutableListOf<Int>()
-        val outside = mutableListOf<Int>()
+        var inside = 0
+        var insideInset = 0
+        var outside = 0
+        var outsideInset = 0
         for (y in 0 until h step 16) for (x in 0 until w step 16) {
-            (if (BOUNDS.contains(Offset(x / w.toFloat(), y / h.toFloat()))) inside else outside) +=
-                chroma(x, y)
+            val inset = inInset(x, y)
+            if (BOUNDS.contains(Offset(x / w.toFloat(), y / h.toFloat()))) {
+                inside++
+                if (inset) insideInset++
+            } else {
+                outside++
+                if (inset) outsideInset++
+            }
         }
-        report("colour", "of" to what, "size" to "${w}x$h", "insideMean" to inside.average().toInt(),
-            "outsideMean" to outside.average().toInt(),
-            "insideColoured" to inside.count { it > MIN_CHROMA } * 100 / inside.size.coerceAtLeast(1),
-            "outsideColoured" to outside.count { it > MIN_CHROMA } * 100 / outside.size.coerceAtLeast(1))
+        report("notRed", "of" to what, "size" to "${w}x$h", "inside%" to insideInset * 100 / inside,
+            "outside%" to outsideInset * 100 / outside)
         val step = 4
         // A row through the inset is a good part inset, where stray pixels are few.
         val rows = (0 until h step step).filter { y ->
@@ -260,8 +265,19 @@ class RecordingInsetDeviceTest {
         /** The share of a row or column that's inset for it to count as crossing the inset. */
         const val MIN_SHARE = 0.15f
 
-        /** How far apart, from 0 to 255, a pixel's colours are for it to count as in colour. */
-        const val MIN_CHROMA = 12
+        /** Paints every pixel red: no colour in, all red out. */
+        val PAINT_RED = ColorMatrix(floatArrayOf(
+            0f, 0f, 0f, 0f, 255f,
+            0f, 0f, 0f, 0f, 0f,
+            0f, 0f, 0f, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f,
+        ))
+
+        /** The least red, from 0 to 255, a pixel of the look's red has after encoding. */
+        const val MIN_RED = 180
+
+        /** The most green or blue a pixel of the look's red has after encoding. */
+        const val MAX_OTHER = 80
 
         /** How long a wait may take: opening a camera. */
         const val TIMEOUT_MILLIS = 15_000L
