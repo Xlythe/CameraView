@@ -1,8 +1,7 @@
 package com.xlythe.camera.compose
 
-import android.graphics.RectF
-import com.xlythe.view.camera.gl.RecordingInset
 import android.graphics.Bitmap
+import android.graphics.RectF
 import android.opengl.GLES20
 import android.opengl.GLUtils
 import android.os.Handler
@@ -16,12 +15,13 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import com.xlythe.view.camera.CameraView
 import com.xlythe.view.camera.gl.FrameRenderer
 import com.xlythe.view.camera.gl.GlFrame
+import com.xlythe.view.camera.gl.Look as GlLook
 import com.xlythe.view.camera.gl.LookFilter
+import com.xlythe.view.camera.gl.RecordingInset
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.atomic.AtomicReference
-import com.xlythe.view.camera.gl.Look as GlLook
 
 /**
  * What the session draws on [view]'s frames, through one renderer, since camera-view takes one:

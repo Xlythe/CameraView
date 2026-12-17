@@ -4,8 +4,8 @@ import androidx.compose.ui.geometry.Rect
 
 /**
  * A second camera drawn into a part of the open camera's frames, picture in picture, as phones'
- * dual video modes draw it: in the preview and at the same place in every recording, as
- * [CameraSession.setRecordingInset] sets it. Pictures are of the open camera alone.
+ * dual video modes draw it: in the preview and at the same place in every recording and picture,
+ * as [CameraSession.setRecordingInset] sets it.
  *
  * The open camera's frames are drawn first, behind the people where a [CameraSession] background
  * is set, then graded by its look; the inset goes over that, as the second camera shows it, with

@@ -46,6 +46,13 @@ internal class FakeCameraProvider(
         looks += look
     }
 
+    /** Every inset the session handed the platform, in order. */
+    val insets = mutableListOf<RecordingInset?>()
+
+    override fun setRecordingInset(inset: RecordingInset?) {
+        insets += inset
+    }
+
     override fun permissionStatus(permission: Permission): StateFlow<PermissionStatus> =
         permissions.getValue(permission)
 

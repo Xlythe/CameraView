@@ -10,6 +10,7 @@ import android.os.Build
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.core.content.ContextCompat
@@ -87,17 +88,19 @@ class RecordingInsetDeviceTest {
             report("capability", "recordingInset" to listed)
             assumeTrue("the front camera lists the back one", listed == Capability.Supported(listOf(CameraId("BACK"))))
             try {
+                // The look greys the open camera, and the inset, drawn over it, keeps its colour.
+                session.setLook(Look(ColorMatrix().apply { setToSaturation(0f) }))
                 // Not listed: the camera itself. Nothing is drawn and nothing fails.
                 session.setRecordingInset(RecordingInset(CameraId("FRONT"), BOUNDS))
                 Thread.sleep(SETTLE_MILLIS)
-                val unlisted = findBox(screen(view))
+                val unlisted = findBox("unlisted", screen(view))
                 report("unlisted", "box" to unlisted)
+                assertEquals(null, unlisted, "no inset for an unlisted camera")
 
-                session.setLook(Look(ColorMatrix().apply { setToSaturation(0f) }))
                 session.setRecordingInset(RecordingInset(CameraId("BACK"), BOUNDS))
                 Thread.sleep(SETTLE_MILLIS)
-                val preview = findBox(screen(view))
-                val recorded = findBox(recordingFrame(session))
+                val preview = findBox("preview", screen(view))
+                val recorded = findBox("recording", recordingFrame(session))
                 report("inset", "bounds" to BOUNDS, "preview" to preview, "recording" to recorded)
                 assertTrue(preview != null && recorded != null, "the inset shows in both")
                 for ((asked, seen) in listOf(
@@ -122,9 +125,12 @@ class RecordingInsetDeviceTest {
         val location = IntArray(2)
         set { view.getLocationOnScreen(location) }
         val shot = instrumentation.uiAutomation.takeScreenshot()
+        // Copied, as the screenshot may be in GPU memory, which can't be read pixel by pixel.
+        val readable = shot.copy(Bitmap.Config.ARGB_8888, false)
+        shot.recycle()
         val width = onMain { view.width }
         val height = onMain { view.height }
-        return Bitmap.createBitmap(shot, location[0], location[1], width, height).also { shot.recycle() }
+        return Bitmap.createBitmap(readable, location[0], location[1], width, height)
     }
 
     /** Records a second without sound, and returns its middle frame, deleting the file. */
@@ -148,22 +154,28 @@ class RecordingInsetDeviceTest {
     }
 
     /**
-     * The box, as fractions of [picture], whose brightness sets it apart from the rest: the rows
-     * and columns where most pixels are on the inset's side of halfway between the brightness at
-     * [BOUNDS]' middle and at the picture's opposite corner. Null where they're alike.
+     * The box, as fractions of [picture], in colour: the rows and columns where many pixels have
+     * colour, where the look has taken it from the rest. Null where none do. Logs how coloured the
+     * picture is inside [BOUNDS] and out, as numbers.
      */
-    private fun findBox(picture: Bitmap): Rect? {
+    private fun findBox(what: String, picture: Bitmap): Rect? {
         val w = picture.width
         val h = picture.height
-        fun luma(x: Int, y: Int): Int = picture.getPixel(x, y).let {
-            (Color.red(it) * 299 + Color.green(it) * 587 + Color.blue(it) * 114) / 1000
+        fun chroma(x: Int, y: Int): Int = picture.getPixel(x, y).let {
+            maxOf(Color.red(it), Color.green(it), Color.blue(it)) -
+                minOf(Color.red(it), Color.green(it), Color.blue(it))
         }
-        val inside = luma((BOUNDS.center.x * w).toInt(), (BOUNDS.center.y * h).toInt())
-        val outside = luma(w / 8, h / 8)
-        if (abs(inside - outside) < MIN_CONTRAST) return null
-        val threshold = (inside + outside) / 2
-        val insideBrighter = inside > outside
-        fun inInset(x: Int, y: Int) = (luma(x, y) > threshold) == insideBrighter
+        fun inInset(x: Int, y: Int) = chroma(x, y) > MIN_CHROMA
+        val inside = mutableListOf<Int>()
+        val outside = mutableListOf<Int>()
+        for (y in 0 until h step 16) for (x in 0 until w step 16) {
+            (if (BOUNDS.contains(Offset(x / w.toFloat(), y / h.toFloat()))) inside else outside) +=
+                chroma(x, y)
+        }
+        report("colour", "of" to what, "size" to "${w}x$h", "insideMean" to inside.average().toInt(),
+            "outsideMean" to outside.average().toInt(),
+            "insideColoured" to inside.count { it > MIN_CHROMA } * 100 / inside.size.coerceAtLeast(1),
+            "outsideColoured" to outside.count { it > MIN_CHROMA } * 100 / outside.size.coerceAtLeast(1))
         val step = 4
         // A row through the inset is a good part inset, where stray pixels are few.
         val rows = (0 until h step step).filter { y ->
@@ -248,8 +260,8 @@ class RecordingInsetDeviceTest {
         /** The share of a row or column that's inset for it to count as crossing the inset. */
         const val MIN_SHARE = 0.15f
 
-        /** How unlike, in brightness from 0 to 255, the two cameras' scenes must be. */
-        const val MIN_CONTRAST = 24
+        /** How far apart, from 0 to 255, a pixel's colours are for it to count as in colour. */
+        const val MIN_CHROMA = 12
 
         /** How long a wait may take: opening a camera. */
         const val TIMEOUT_MILLIS = 15_000L

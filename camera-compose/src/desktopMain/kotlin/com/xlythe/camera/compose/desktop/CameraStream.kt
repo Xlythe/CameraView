@@ -270,7 +270,11 @@ internal class GstStreamFactory(
                     // capture is what the preview shows; analysis reads the camera's own frame.
                     val grading = System.nanoTime()
                     val grade = grader.gradeFor(preview.look)
-                    val overlays = preview.overlays.map { prepared ->
+                    // The inset goes under the overlays, over the look.
+                    val visible = preview.visibleFrame
+                    val inset = preview.inset?.overlay(
+                        (visible?.width ?: 1f) * width, (visible?.height ?: 1f) * height)
+                    val overlays = (listOfNotNull(inset) + preview.overlays).map { prepared ->
                         prepared to placed(prepared.overlay, width, height)
                     }
                     if (grade != null || overlays.isNotEmpty()) {
@@ -289,6 +293,7 @@ internal class GstStreamFactory(
                     }
                     preview.frames.stats.copied(System.nanoTime() - began)
                     preview.sized(width, height)
+                    preview.insetOf?.offer(frame.image)
                     preview.frames.offer(frame)
                     // Captures take their own reference first, as analysis may close the sample.
                     preview.captures?.deliver(pipeline, shown)

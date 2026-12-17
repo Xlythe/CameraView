@@ -1046,8 +1046,9 @@ public class CameraSession internal constructor(
     /**
      * Streams [inset]'s camera beside the open one and draws it into a part of its frames, picture
      * in picture, from the next frame on: in the preview, and at the same place in every
-     * recording, with the open camera's sound, as phones' dual video modes do; or with null takes
-     * it off and lets the second camera go. Pictures are of the open camera alone. The inset goes
+     * recording, with the open camera's sound, as phones' dual video modes do, and in every
+     * picture, which shows what the preview did; or with null takes it off and lets the second
+     * camera go. The inset goes
      * over the look and under the overlays, as [RecordingInset] says, and [recordingInset] says
      * which it is.
      *
