@@ -170,12 +170,13 @@ class FrameStreamingTest : PlatformTest() {
         val started = source.starts.single()
 
         // Each frame waits until the analyzer, on a thread of its own, has had the one before.
+        // The peer takes frame 1 before the next one arrives, then stays held by its gate.
         for (frame in 1L..5L) {
             started.offer(fakeFrame(frame, sequence = frame))
             waitFor { frame in analyzed.value }
+            if (frame == 1L) waitFor { peer.frames.isNotEmpty() }
         }
         wanted.await()
-        waitFor { peer.frames.isNotEmpty() }
 
         assertEquals(listOf(1L, 2L, 3L, 4L, 5L), analyzed.value)
         assertEquals(listOf(1L), peer.frames.map { it.timestampNanos }, "the peer still takes frame 1")
