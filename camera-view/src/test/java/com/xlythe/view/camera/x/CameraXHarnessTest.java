@@ -538,16 +538,16 @@ public class CameraXHarnessTest {
         module.setTimeLapseSpeed(1);
         MediaRecorder encoder = mock(MediaRecorder.class);
         TimeLapse schedule = new TimeLapse(10, 30);
-        Object timeLapse = ReflectionHelpers.callConstructor(TimeLapseRecording.class,
+        Object timeLapse = ReflectionHelpers.callConstructor(OwnRecording.class,
                 ReflectionHelpers.ClassParameter.from(MediaRecorder.class, encoder),
                 ReflectionHelpers.ClassParameter.from(Surface.class, mock(Surface.class)),
                 ReflectionHelpers.ClassParameter.from(File.class, new File("a.mp4")),
                 ReflectionHelpers.ClassParameter.from(Size.class, new Size(1080, 1920)),
                 ReflectionHelpers.ClassParameter.from(TimeLapse.class, schedule),
                 ReflectionHelpers.ClassParameter.from(int.class, 10),
-                ReflectionHelpers.ClassParameter.from(TimeLapseRecording.Listener.class,
-                        mock(TimeLapseRecording.Listener.class)));
-        ReflectionHelpers.setField(module, "mOwnTimeLapse", timeLapse);
+                ReflectionHelpers.ClassParameter.from(OwnRecording.Listener.class,
+                        mock(OwnRecording.Listener.class)));
+        ReflectionHelpers.setField(module, "mOwnRecording", timeLapse);
         ReflectionHelpers.setField(module, "mTimeLapse", schedule);
         try {
             assertTrue(module.isRecordingPauseSupported());
@@ -561,7 +561,7 @@ public class CameraXHarnessTest {
             assertFalse(module.isRecordingPaused());
             assertFalse(ReflectionHelpers.<Boolean>getField(schedule, "mPaused"));
         } finally {
-            ReflectionHelpers.setField(module, "mOwnTimeLapse", null);
+            ReflectionHelpers.setField(module, "mOwnRecording", null);
             ReflectionHelpers.setField(module, "mTimeLapse", null);
             ReflectionHelpers.callInstanceMethod(module, "publishSnapshot");
         }
