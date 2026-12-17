@@ -83,7 +83,7 @@ class DesktopLookContractTest : LookContract() {
                 override fun picturePixels(path: String): Pixels =
                     Image.makeFromEncoded(File(path).readBytes()).use(::pixelsOf)
 
-                override fun recordingPixels(path: String): Pixels = middleFrame(File(path))
+                override suspend fun recordingPixels(path: String): Pixels = middleFrame(File(path))
 
                 override fun findPersonOnTheLeft() {
                     person = PersonOnTheLeft()
