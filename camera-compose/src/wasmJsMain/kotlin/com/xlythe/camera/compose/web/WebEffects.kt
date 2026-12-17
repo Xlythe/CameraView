@@ -64,12 +64,21 @@ internal class WebEffects(
     /** Draws the preview with each new frame, while there's an effect. */
     private var drawing: Job? = null
 
+    /** The second camera's video, drawn into the frames as the session's inset, or null. */
+    private var inset: VideoJs? = null
+
+    /** Where the inset goes, as fractions of what the viewfinder shows. */
+    private var insetBounds: Rect? = null
+
+    /** Whether the inset's camera shows mirrored in its own preview, and so in the inset. */
+    private var insetMirrored = false
+
     /** When the camera opened, which the segmenter's frames are stamped from. */
     private val opened = TimeSource.Monotonic.markNow()
 
     /** Whether any effect is set. */
     val active: Boolean
-        get() = graded || overlays.isNotEmpty() || background != null
+        get() = graded || overlays.isNotEmpty() || background != null || inset != null
 
     /** The canvas the effects are drawn on, once there is one. */
     val canvas: CanvasJs?
@@ -131,6 +140,21 @@ internal class WebEffects(
             else -> effectsBehind(renderer, CAMERA, 0.0, 0.0, 0.0)
         }
         if (finding == null) finding = FrameMattes(mattes)
+        changed()
+    }
+
+    /**
+     * Draws [video], a second camera's, into [bounds] of what the viewfinder shows, over the look
+     * and under the overlays, mirrored where [mirrored] says its own preview is, filling them and
+     * cut about its middle; or no inset for null.
+     */
+    fun setInset(video: VideoJs?, bounds: Rect?, mirrored: Boolean) {
+        val shown = video?.takeIf { bounds != null }
+        inset = shown
+        insetBounds = bounds
+        insetMirrored = mirrored
+        val renderer = if (shown == null) renderer else renderer()
+        renderer?.let { effectsInset(it, shown) }
         changed()
     }
 
@@ -211,11 +235,39 @@ internal class WebEffects(
                 effectsPlaceOverlay(renderer, index, 0.0, 0.0, 0.0, 0.0, OUTSIDE, OUTSIDE)
             }
         }
-        val (pictureWidth, pictureHeight) = pictureSize ?: return
         val shown = visible ?: Rect(0f, 0f, 1f, 1f)
+        placeInset(renderer, width, height, shown, pixels)
+        val (pictureWidth, pictureHeight) = pictureSize ?: return
         val bounds = backgroundBounds(pictureWidth, pictureHeight, shown.width * width, shown.height * height)
         val inverse = overlayPlacement(bounds, visible, 0, mirrored).then(pixels).inverse() ?: return
         effectsPicturePlace(renderer, inverse.a, inverse.b, inverse.c, inverse.d, inverse.tx, inverse.ty)
+    }
+
+    /**
+     * Sets where the inset lands on a [width] x [height] frame whose shown part is [shown], and
+     * what of the second camera's frame fills it: as much as keeps the bounds' shape, about its
+     * middle, as every platform cuts it.
+     */
+    private fun placeInset(renderer: EffectsJs, width: Int, height: Int, shown: Rect, pixels: Affine) {
+        val video = inset ?: return
+        val bounds = insetBounds ?: return
+        val insetWidth = videoWidth(video)
+        val insetHeight = videoHeight(video)
+        if (insetWidth <= 0 || insetHeight <= 0) return
+        val onBounds = overlayPlacement(bounds, preview.visibleFrame, 0, preview.mirrored).then(pixels).inverse()
+            ?: return
+        val shape = bounds.width * shown.width * width / (bounds.height * shown.height * height)
+        val pictureShape = insetWidth / insetHeight.toFloat()
+        val cutWidth = if (pictureShape > shape) insetHeight * shape else insetWidth.toFloat()
+        val cutHeight = if (pictureShape > shape) insetHeight.toFloat() else insetWidth / shape
+        val left = (insetWidth - cutWidth) / 2.0
+        val top = (insetHeight - cutHeight) / 2.0
+        // A mirrored inset reads its picture from the right.
+        val across = if (insetMirrored) -cutWidth.toDouble() else cutWidth.toDouble()
+        val from = if (insetMirrored) left + cutWidth else left
+        effectsPlaceInset(
+            renderer, onBounds.a, onBounds.b, onBounds.c, onBounds.d, onBounds.tx, onBounds.ty,
+            across, 0.0, 0.0, cutHeight.toDouble(), from, top)
     }
 
     /**

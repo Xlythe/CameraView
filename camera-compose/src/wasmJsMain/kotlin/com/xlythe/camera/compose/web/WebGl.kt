@@ -84,6 +84,8 @@ internal fun newEffects(): EffectsJs? = js("""
             'uniform vec3 pictureY;\n' +
             'uniform vec3 insetX;\n' +
             'uniform vec3 insetY;\n' +
+            'uniform vec3 insetTexX;\n' +
+            'uniform vec3 insetTexY;\n' +
             'void main() {\n' +
             '    ivec2 pixel = ivec2(int(gl_FragCoord.x), int(size.y - gl_FragCoord.y));\n' +
             '    vec3 centre = vec3(vec2(pixel) + 0.5, 1.0);\n' +
@@ -106,7 +108,8 @@ internal fun newEffects(): EffectsJs? = js("""
             '    if (insetShown == 1) {\n' +
             '        vec2 uv = vec2(dot(insetX, centre), dot(insetY, centre));\n' +
             '        if (uv.x >= 0.0 && uv.x < 1.0 && uv.y >= 0.0 && uv.y < 1.0) {\n' +
-            '            c = between(inset, uv * vec2(textureSize(inset, 0)) - 0.5).rgb;\n' +
+            '            vec3 st = vec3(uv, 1.0);\n' +
+            '            c = between(inset, vec2(dot(insetTexX, st), dot(insetTexY, st)) - 0.5).rgb;\n' +
             '        }\n' +
             '    }\n' +
             '    result = vec4(c, 1.0);\n' +
@@ -154,12 +157,14 @@ internal fun newEffects(): EffectsJs? = js("""
             var e = {
                 canvas: canvas, gl: gl,
                 frame: link(frame, ['size', 'camera', 'lut', 'own', 'picture', 'matte', 'inset', 'graded',
-                    'behind', 'matted', 'insetShown', 'colour', 'pictureX', 'pictureY', 'insetX', 'insetY']),
+                    'behind', 'matted', 'insetShown', 'colour', 'pictureX', 'pictureY', 'insetX', 'insetY',
+                    'insetTexX', 'insetTexY']),
                 overlay: link(overlay, ['size', 'image', 'placeX', 'placeY', 'alpha']),
                 camera: texture(gl.TEXTURE_2D), lut: texture(gl.TEXTURE_3D), own: texture(gl.TEXTURE_3D),
                 picture: texture(gl.TEXTURE_2D), matte: texture(gl.TEXTURE_2D), inset: texture(gl.TEXTURE_2D),
                 graded: 0, behind: 0, matted: 0, insetShown: 0, colour: [0, 0, 0],
                 pictureX: [0, 0, 0], pictureY: [0, 0, 0], insetX: [0, 0, 0], insetY: [0, 0, 0],
+                insetTexX: [0, 0, 0], insetTexY: [0, 0, 0],
                 overlays: [],
             };
             // Each sampler unit holds one table or picture, the shaders' own.
@@ -253,17 +258,23 @@ internal fun effectsMatte(effects: EffectsJs, floats: BytesJs?, width: Int, heig
     })()
 """)
 
+/** Sets the inset's camera: [source], the video showing it, or none for null. */
+internal fun effectsInset(effects: EffectsJs, source: VideoJs?): Unit = js("effects.insetSource = source")
+
 /**
- * Sets the inset: [source], a video or canvas showing the second camera as it's drawn, and the
- * map from a frame pixel's middle to a point of it; or none where [source] is null.
+ * Sets where the inset lands: the map (a, b, c, d, tx, ty) from a frame pixel's middle to a point
+ * of the inset's bounds, (0, 0) at their top left to (1, 1) at their bottom right, and the map
+ * (ta, tb, tc, td, ttx, tty) from that point to the second camera's frame, in its pixels.
  */
-internal fun effectsInset(
-    effects: EffectsJs, source: JsAny?, a: Double, b: Double, c: Double, d: Double, tx: Double, ty: Double,
+internal fun effectsPlaceInset(
+    effects: EffectsJs, a: Double, b: Double, c: Double, d: Double, tx: Double, ty: Double,
+    ta: Double, tb: Double, tc: Double, td: Double, ttx: Double, tty: Double,
 ): Unit = js("""
     (function () {
-        effects.insetSource = source;
         effects.insetX = [a, c, tx];
         effects.insetY = [b, d, ty];
+        effects.insetTexX = [ta, tc, ttx];
+        effects.insetTexY = [tb, td, tty];
     })()
 """)
 
@@ -319,7 +330,7 @@ internal fun effectsDraw(effects: EffectsJs, source: JsAny, width: Int, height: 
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, source);
         var shown = 0;
         var inset = effects.insetSource;
-        if (inset && (inset.videoWidth > 0 || (inset.width > 0 && inset.videoWidth === undefined))) {
+        if (inset && inset.videoWidth > 0 && inset.readyState >= 2) {
             gl.activeTexture(gl.TEXTURE5);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, inset);
             shown = 1;
@@ -337,6 +348,8 @@ internal fun effectsDraw(effects: EffectsJs, source: JsAny, width: Int, height: 
         gl.uniform3fv(f.pictureY, effects.pictureY);
         gl.uniform3fv(f.insetX, effects.insetX);
         gl.uniform3fv(f.insetY, effects.insetY);
+        gl.uniform3fv(f.insetTexX, effects.insetTexX);
+        gl.uniform3fv(f.insetTexY, effects.insetTexY);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
         if (effects.overlays.length) {
             var o = effects.overlay;
@@ -391,6 +404,22 @@ internal fun browserHasWebGl2(): Boolean = js("""
             }
         }
         return globalThis.cameraWebGl2;
+    })()
+""")
+
+/**
+ * Whether this browser can stream two cameras at once: a computer's can, each camera its own
+ * device, while a phone's or tablet's browser gives a page one camera at a time, and opening a
+ * second ends the first.
+ */
+internal fun runsTwoCameras(): Boolean = js("""
+    (function () {
+        var data = navigator.userAgentData;
+        if (data && typeof data.mobile === 'boolean') return !data.mobile;
+        var agent = navigator.userAgent || '';
+        if (/Android|iPhone|iPad|iPod|Mobile/.test(agent)) return false;
+        // An iPad's Safari names itself a Mac, but a Mac has no touch screen.
+        return !(/Macintosh/.test(agent) && navigator.maxTouchPoints > 1);
     })()
 """)
 

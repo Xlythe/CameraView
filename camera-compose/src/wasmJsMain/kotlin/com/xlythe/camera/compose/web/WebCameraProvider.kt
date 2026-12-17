@@ -27,6 +27,7 @@ import com.xlythe.camera.compose.PendingOpen
 import com.xlythe.camera.compose.Permission
 import com.xlythe.camera.compose.PermissionStatus
 import com.xlythe.camera.compose.PictureFormat
+import com.xlythe.camera.compose.RecordingInset
 import com.xlythe.camera.compose.Resolution
 import com.xlythe.camera.compose.Stabilization
 import com.xlythe.camera.compose.mirrorsPreview
@@ -94,6 +95,12 @@ internal class WebCameraProvider(
     /** The background the session last set. */
     private var background: CameraBackground? = null
 
+    /** The inset the session last asked for, or null for none. */
+    private var inset: RecordingInset? = null
+
+    /** The inset's camera, while it streams or opens. */
+    private var insetCamera: InsetCamera? = null
+
     override val library: MediaLibrary = DownloadsLibrary()
 
     override val microphone: MicrophoneSource? = if (hasMediaDevices()) WebMicrophone(scope) else null
@@ -150,6 +157,61 @@ internal class WebCameraProvider(
     override fun setBackground(background: CameraBackground?) {
         this.background = background
         for (open in live) open.effects?.setBackground(background)
+    }
+
+    override fun setRecordingInset(inset: RecordingInset?): Boolean {
+        this.inset = inset
+        drawInset()
+        // Each camera streams on its own, so the open one goes on as it is.
+        return false
+    }
+
+    /**
+     * Opens the inset's camera beside the open one, and has the open one draw it, where the open
+     * camera lists it; and otherwise lets the second camera go.
+     */
+    private fun drawInset() {
+        val main = live.firstOrNull { it.reported && it.effects != null }
+        val wanted = inset
+        val device = wanted?.let { devices[it.camera] }
+        if (main == null || wanted == null || device == null || wanted.camera == main.camera.id || !runsTwoCameras()) {
+            stopInset()
+            return
+        }
+        val second = insetCamera?.takeIf { it.camera.id == wanted.camera }
+        if (second == null) {
+            stopInset()
+            val opening = InsetCamera(device.info)
+            insetCamera = opening
+            opening.job = scope.launch {
+                // As small as an inset needs, as the other platforms read theirs.
+                val stream = userMedia(true, device.deviceId, INSET_WIDTH, INSET_HEIGHT, 0.0)
+                    .await<UserMediaJs>().stream ?: return@launch
+                val video = videoOf(stream)
+                opening.stream = stream
+                opening.video = video
+                if (insetCamera !== opening || !started(video, START_TIMEOUT_MILLIS).await<JsBoolean>().toBoolean()) {
+                    if (insetCamera === opening) stopInset() else opening.release()
+                    return@launch
+                }
+                val facing = facingOf(settingsOf(firstTrack(stream)).facing) ?: device.info.facing
+                opening.mirrored = mirrorsPreview(facing)
+                opening.shown = true
+                drawInset()
+            }
+            return
+        }
+        if (!second.shown) return
+        for (open in live) {
+            open.effects?.setInset(if (open === main) second.video else null, wanted.bounds, second.mirrored)
+        }
+    }
+
+    /** Takes the inset off every open camera and lets its camera go. */
+    private fun stopInset() {
+        for (open in live) open.effects?.setInset(null, null, false)
+        insetCamera?.release()
+        insetCamera = null
     }
 
     override fun open(camera: CameraInfo, format: CameraFormat?, callback: CameraCallback): PendingOpen {
@@ -262,14 +324,21 @@ internal class WebCameraProvider(
             listOf(settings.rate.toFloat().let { if (it > 0f) it..it else DEFAULT_RATE..DEFAULT_RATE }),
         )
         open.reported = true
-        open.callback.onOpened(open, opened, capabilities(capture, controls, effects != null))
+        open.callback.onOpened(open, opened, capabilities(open.camera, capture, controls, effects != null))
+        // A camera opened after the inset was set draws it too.
+        drawInset()
     }
 
     /**
      * What a browser camera can do: pictures and recordings drawn from its stream, and the
      * controls its track's capabilities list.
      */
-    private fun capabilities(capture: WebCapture?, controls: WebControls, draws: Boolean): CameraCapabilities {
+    private fun capabilities(
+        camera: CameraInfo,
+        capture: WebCapture?,
+        controls: WebControls,
+        draws: Boolean,
+    ): CameraCapabilities {
         val captures = if (capture == null) Capability.NotImplemented else Capability.Supported(Unit)
         val records = if (capture?.recordedType == null) Capability.Unsupported else captures
         val capabilities = controls.applyTo(
@@ -309,6 +378,10 @@ internal class WebCameraProvider(
                 overlays = if (draws) captures else Capability.Unsupported,
                 // Behind the people the browser's segmenter finds, where the page has one.
                 background = if (draws) matteAvailability() else Capability.Unsupported,
+                // Every other camera the browser lists, each streaming on its own, where it
+                // runs two at once.
+                recordingInset = mutableCameras.value.map { it.id }.filter { it != camera.id }
+                    .let { if (it.isEmpty() || !draws || !runsTwoCameras()) Capability.Unsupported else Capability.Supported(it) },
             ),
         )
         // A bracket steps the exposure compensation, from picture to picture.
@@ -385,6 +458,7 @@ internal class WebCameraProvider(
             if (done) return
             done = true
             live -= this
+            if (reported) drawInset()
             job?.cancel()
             (capture as? WebCapture)?.close()
             effects?.close()
@@ -394,7 +468,41 @@ internal class WebCameraProvider(
         }
     }
 
+    /** The second camera of an inset, opened beside the one the session has open. */
+    private class InsetCamera(
+        /** The camera. */
+        val camera: CameraInfo,
+    ) {
+        /** The work of opening it. */
+        var job: Job? = null
+
+        /** Its stream, once it has one. */
+        var stream: MediaStreamJs? = null
+
+        /** The video element playing the stream. */
+        var video: VideoJs? = null
+
+        /** Whether its own preview is mirrored, as a front camera's is, and so the inset. */
+        var mirrored = false
+
+        /** Whether it streams, so the open camera can draw it. */
+        var shown = false
+
+        /** Lets the camera go. */
+        fun release() {
+            job?.cancel()
+            video?.let(::releaseVideo)
+            stream?.let(::stopStream)
+        }
+    }
+
     private companion object {
+        /** The width an inset's camera opens at: as large as an inset needs. */
+        const val INSET_WIDTH = 640
+
+        /** The height an inset's camera opens at. */
+        const val INSET_HEIGHT = 480
+
         /** The width a camera opens at where no format is asked for: 1080p where it has it. */
         const val DEFAULT_WIDTH = 1920
 
