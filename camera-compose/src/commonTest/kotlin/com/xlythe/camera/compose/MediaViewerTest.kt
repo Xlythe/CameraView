@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.IntRect
@@ -22,6 +23,8 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
+import kotlinx.coroutines.withContext
 
 /**
  * The viewer and the thumbnail composed as an app composes them, over a fake platform: what each
@@ -158,13 +161,13 @@ class MediaViewerTest : PlatformTest() {
             }
         }
         // Copied off the main thread.
-        waitUntil(timeoutMillis = 5_000) { platform.players.isNotEmpty() }
+        awaitUntil { platform.players.isNotEmpty() }
         val player = platform.players.single()
         assertEquals(1, platformFileSystem.list(folder).size, "copied to a file to play")
         assertTrue(player.path.startsWith(folder.toString()))
 
         shown = false
-        waitForIdle()
+        awaitUntil { platformFileSystem.list(folder).isEmpty() }
         assertTrue(player.closed)
         assertEquals(emptyList(), platformFileSystem.list(folder), "the copy is deleted")
         player.say(VideoEvent.Ready(2.seconds, IntSize(320, 240)))
@@ -235,6 +238,21 @@ class MediaViewerTest : PlatformTest() {
 
     /** A video file at [path]. */
     private fun video(path: String) = Media(MediaSource.File(path), MimeType.MP4, MediaOrientation.NORMAL, null)
+
+    /**
+     * Waits for [condition] as [ComposeUiTest.waitUntil] does, but suspends between checks, so
+     * work the code under test sent off the test's thread can run. In a browser that work waits
+     * for the page's one thread, which waitUntil's loop holds until it times out.
+     */
+    private suspend fun ComposeUiTest.awaitUntil(condition: () -> Boolean) {
+        val start = TimeSource.Monotonic.markNow()
+        while (!condition()) {
+            check(start.elapsedNow() < 5.seconds) { "timed out" }
+            awaitIdle()
+            // An empty hop through the IO dispatcher lets everything already queued there run.
+            withContext(ioDispatcher) {}
+        }
+    }
 
     /** Shows [content] over the fake platform. */
     @Composable
