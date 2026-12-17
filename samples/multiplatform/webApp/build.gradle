@@ -1,0 +1,30 @@
+plugins {
+    // On the root classpath with AGP, as camera-compose takes them.
+    id 'org.jetbrains.kotlin.multiplatform'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.3.21'
+    id 'org.jetbrains.compose' version '1.10.3'
+}
+
+// The web app: the shared screen in a browser page, through Kotlin/Wasm.
+// wasmJsBrowserDevelopmentRun serves it; wasmJsBrowserDistribution writes the page to
+// build/dist/wasmJs/productionExecutable, to serve from any https:// or localhost address.
+kotlin {
+    wasmJs {
+        outputModuleName.set('cameraApp')
+        browser {
+            commonWebpackConfig {
+                outputFileName = 'cameraApp.js'
+            }
+        }
+        binaries.executable()
+    }
+
+    sourceSets {
+        wasmJsMain {
+            dependencies {
+                implementation project(':samples:multiplatform:shared')
+                implementation 'org.jetbrains.compose.ui:ui:1.10.3'
+            }
+        }
+    }
+}

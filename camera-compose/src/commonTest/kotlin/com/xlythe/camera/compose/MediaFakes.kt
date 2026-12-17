@@ -1,12 +1,10 @@
 package com.xlythe.camera.compose
 
 import okio.Buffer
-import okio.FileSystem
 import okio.ForwardingFileSystem
 import okio.IOException
 import okio.Path
 import okio.Path.Companion.toPath
-import okio.SYSTEM
 import okio.Sink
 import okio.Timeout
 
@@ -17,7 +15,7 @@ internal class FakeMediaLibrary : MediaLibrary {
 
     override suspend fun add(path: String, mimeType: MimeType): LibraryReference {
         val reference = LibraryReference("fake://${items.size}")
-        items[reference] = mimeType to FileSystem.SYSTEM.read(path.toPath()) { readByteArray() }
+        items[reference] = mimeType to platformFileSystem.read(path.toPath()) { readByteArray() }
         return reference
     }
 
@@ -34,7 +32,7 @@ internal class FakeMediaLibrary : MediaLibrary {
 internal class FullDiskFileSystem(
     /** The bytes there's room for, across every file. */
     private val capacity: Long,
-) : ForwardingFileSystem(FileSystem.SYSTEM) {
+) : ForwardingFileSystem(platformFileSystem) {
     /** The bytes written so far. */
     private var used = 0L
 

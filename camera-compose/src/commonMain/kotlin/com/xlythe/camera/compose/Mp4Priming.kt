@@ -3,7 +3,6 @@ package com.xlythe.camera.compose
 import okio.Buffer
 import okio.FileSystem
 import okio.Path.Companion.toPath
-import okio.SYSTEM
 import okio.buffer
 import okio.use
 
@@ -23,7 +22,7 @@ internal object Mp4Priming {
      *
      * @throws okio.IOException where the file can't be read or written, or isn't an MP4
      */
-    fun mark(path: String, primingSamples: Long, lengthUs: Long? = null, fileSystem: FileSystem = FileSystem.SYSTEM) {
+    fun mark(path: String, primingSamples: Long, lengthUs: Long? = null, fileSystem: FileSystem = platformFileSystem) {
         require(primingSamples >= 0) { "Priming can't be negative" }
         val file = path.toPath()
         val (moovAt, moovSize, fileSize) = fileSystem.openReadOnly(file).use { handle ->

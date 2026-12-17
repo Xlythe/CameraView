@@ -6,7 +6,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withTimeout
-import okio.FileSystem
 import okio.Path.Companion.toPath
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -99,7 +98,7 @@ abstract class CaptureContract {
         assertEquals(bytes.size - clip.mp4.size, clip.cutAt, "the clip ends the file")
         assertEquals(0xD9, bytes[clip.cutAt - 1].toInt() and 0xFF, "the JPEG ends where the clip starts")
         val movie = file("motion-clip.mp4")
-        FileSystem.SYSTEM.write(movie.toPath()) { write(clip.mp4) }
+        platformFileSystem.write(movie.toPath()) { write(clip.mp4) }
         assertMovie(movie)
         val info = assertNotNull(Mp4Info.read(movie), "an MP4")
         val video = assertNotNull(info.video, "a video track")
@@ -369,10 +368,10 @@ abstract class CaptureContract {
         val LIMIT_TIMEOUT = 10.seconds
 
         /** Whether there's a file at [path]. */
-        fun exists(path: String): Boolean = FileSystem.SYSTEM.exists(path.toPath())
+        fun exists(path: String): Boolean = platformFileSystem.exists(path.toPath())
 
         /** The bytes of the file at [path]. */
-        fun read(path: String): ByteArray = FileSystem.SYSTEM.read(path.toPath()) { readByteArray() }
+        fun read(path: String): ByteArray = platformFileSystem.read(path.toPath()) { readByteArray() }
 
         /** Says the file at [path] is a whole ISO movie, MP4 or QuickTime, that says its type. */
         fun assertMovie(path: String) {

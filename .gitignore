@@ -16,3 +16,6 @@
 /gradle/wrapper/
 *.apk
 .vscode/settings.json
+
+# macOS AppleDouble files that copies from a Mac leave behind.
+._*

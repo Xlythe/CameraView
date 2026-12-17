@@ -13,7 +13,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okio.FileSystem
 import okio.Path
-import okio.SYSTEM
 import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -30,8 +29,8 @@ import kotlin.test.assertTrue
 class SyntheticCamerasTest {
     /** Where the tests' files go. */
     private val folder: Path =
-        (FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "camera-compose-test-${Random.nextLong().toULong()}")
-            .also { FileSystem.SYSTEM.createDirectories(it) }
+        (platformTemporaryDirectory / "camera-compose-test-${Random.nextLong().toULong()}")
+            .also { platformFileSystem.createDirectories(it) }
 
     /** The encoders, which keep what they're given. */
     private val media = RecordingMedia()
@@ -42,7 +41,7 @@ class SyntheticCamerasTest {
     @AfterTest
     fun cleanUp() {
         provider.close()
-        FileSystem.SYSTEM.deleteRecursively(folder)
+        platformFileSystem.deleteRecursively(folder)
     }
 
     /** Opens [camera] and returns it once opened. */
@@ -119,7 +118,7 @@ class SyntheticCamerasTest {
         // 360x480 of the 640x480 frame: its middle 3:4.
         assertEquals(360, picture.width)
         assertEquals(480, picture.height)
-        assertTrue(FileSystem.SYSTEM.exists(folder / "picture.jpg"))
+        assertTrue(platformFileSystem.exists(folder / "picture.jpg"))
         // Mirrored: some frame's shown region, its columns reversed, and not as it was.
         val region = IntRegion.of(shown, TestPattern.WIDTH, TestPattern.HEIGHT)
         val frame = (0L..300L).firstOrNull {

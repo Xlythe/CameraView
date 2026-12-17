@@ -56,12 +56,14 @@ jobs:
           :camera-view:assembleRelease
           :app:assembleDebug
           :app-compose:assembleDebug
-      # The library's public API against its baseline in camera-view/api, and the Compose callers
-      # in compat-fixture, which must keep compiling against it unchanged.
+      # The library's public API against its baseline in camera-view/api and against the last
+      # release's classes on Maven Central, and the Compose callers in compat-fixture, which must
+      # keep compiling against it unchanged.
       - name: Verify API compatibility
         run: >-
           gradle --no-daemon --stacktrace
           :camera-view:apiCheck
+          :camera-view:releasedApiCheck
           :compat-fixture:compileReleaseKotlin
       # The core build is held at its minSdk by lint for its own code and by verifyCoreMinSdk for
       # what it depends on.
@@ -81,12 +83,13 @@ jobs:
             **/build/reports/tests/**
             camera-view/build/reports/jacoco/**
 
-  # camera-compose's common, Android and desktop targets, and the multiplatform sample's Android
-  # app and desktop tests, beside verify rather than after it. The iOS targets build only on
-  # macOS, which CI doesn't run, so a change builds and tests them on a Mac and says so in its PR.
+  # camera-compose's common, Android, desktop and browser targets, and the multiplatform sample's
+  # Android app, desktop tests and web app, beside verify rather than after it. The iOS targets
+  # build only on macOS, which CI doesn't run, so a change builds and tests them on a Mac and says
+  # so in its PR.
   multiplatform:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -203,23 +206,37 @@ jobs:
           :camera-compose:desktopTest
           :samples:multiplatform:androidApp:assembleDebug
           :samples:multiplatform:desktopApp:test
+      # The module's browser target: the whole common suite and the web provider's own tests, in
+      # the runner's own headless Chrome and Firefox with their fake cameras and microphones, and
+      # the sample's web app.
+      - name: Verify the browser target
+        run: >-
+          gradle --no-daemon --stacktrace
+          :camera-compose:wasmJsBrowserTest
+          :samples:multiplatform:webApp:wasmJsBrowserDistribution
       # The module's published API against its dumps in camera-compose/api: the Android and
       # desktop classes, and the iOS klibs, which Kotlin compiles off a Mac only when asked to.
       - name: Verify the multiplatform API
         run: >-
           gradle --no-daemon --stacktrace -Pkotlin.native.enableKlibsCrossCompilation=true
           :camera-compose:apiCheck
-      # The module as an app gets it: published unsigned into a Maven repository of its own, then
-      # resolved from there alone by consumer-fixture's Android and desktop apps, which build and
-      # show a session. The fixture's iOS app builds only on macOS.
+      # The module as an app gets it: published unsigned into a repository folder, as a release
+      # stages it, with the iOS klibs cross-compiled. A copy of consumer-fixture outside the
+      # checkout checks the files' checksums, the POMs, the platforms and the notices, then its
+      # Android and desktop apps resolve the library from there alone, build and show a session.
+      # The fixture's iOS app builds only on macOS (docs/releasing.md).
       - name: Verify the publications resolve
         run: |
-          repo="$RUNNER_TEMP/m2"
+          repo="$RUNNER_TEMP/staging"
+          consumer="$RUNNER_TEMP/consumer"
           gradle --no-daemon --stacktrace --init-script consumer-fixture/publish-locally.gradle \
-            -Pcameraview.localVersion=0.0.0-ci -Dmaven.repo.local="$repo" \
-            :camera-view:publishToMavenLocal :camera-compose:publishToMavenLocal
-          gradle --no-daemon --stacktrace -p consumer-fixture -Pcameraview.version=0.0.0-ci \
-            -Dmaven.repo.local="$repo" :android:assembleDebug :desktop:test
+            -Pkotlin.native.enableKlibsCrossCompilation=true \
+            -Pcameraview.localVersion=0.0.0-ci -Pcameraview.localRepo="$repo" \
+            :camera-view:publishAllPublicationsToLocalRepository \
+            :camera-compose:publishAllPublicationsToLocalRepository
+          cp -R consumer-fixture "$consumer"
+          gradle --no-daemon --stacktrace -p "$consumer" -Pcameraview.version=0.0.0-ci \
+            -Pcameraview.repo="$repo" checkRepository :android:assembleDebug :desktop:test
       - name: Upload verification reports
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

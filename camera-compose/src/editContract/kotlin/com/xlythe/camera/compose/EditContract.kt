@@ -12,10 +12,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
-import okio.SYSTEM
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.random.Random
@@ -203,8 +201,8 @@ abstract class EditContract {
             }
             // An export that finished before it was cancelled wrote its picture whole.
             if (finished) {
-                assertTrue(FileSystem.SYSTEM.exists(target.toPath()), "$after ms: finished, but $target isn't there")
-                FileSystem.SYSTEM.delete(target.toPath())
+                assertTrue(platformFileSystem.exists(target.toPath()), "$after ms: finished, but $target isn't there")
+                platformFileSystem.delete(target.toPath())
             } else {
                 cancelled += after
             }
@@ -215,7 +213,7 @@ abstract class EditContract {
         // Whatever the platform's encoder was doing when it was cancelled, it leaves nothing later.
         delay(LATE_WRITE_MILLIS)
         for (after in CANCEL_AFTER_MILLIS) assertNothingWritten(file("cancelled-$after.jpg"))
-        val left = FileSystem.SYSTEM.list(temporary)
+        val left = platformFileSystem.list(temporary)
         assertTrue(left.isEmpty(), "$left were left in the temporary folder")
     }
 
@@ -337,8 +335,8 @@ abstract class EditContract {
     /** Checks nothing is at [path], nor a part of it beside it. */
     private fun EditScene.assertNothingWritten(path: String) {
         val target = path.toPath()
-        assertTrue(!FileSystem.SYSTEM.exists(target), "$path was written")
-        val leftovers = FileSystem.SYSTEM.list(target.parent!!).filter { it.name.startsWith(target.name) && it != target }
+        assertTrue(!platformFileSystem.exists(target), "$path was written")
+        val leftovers = platformFileSystem.list(target.parent!!).filter { it.name.startsWith(target.name) && it != target }
         assertTrue(leftovers.isEmpty(), "$leftovers were left")
     }
 
@@ -495,12 +493,12 @@ internal interface EditScene {
     /** Writes [bytes] to a file called [name] in the test's folder, and returns its path. */
     fun write(name: String, bytes: ByteArray): String {
         val path = folder / name
-        FileSystem.SYSTEM.write(path) { write(bytes) }
+        platformFileSystem.write(path) { write(bytes) }
         return path.toString()
     }
 
     /** The file at [path], whole. */
-    fun read(path: String): ByteArray = FileSystem.SYSTEM.read(path.toPath()) { readByteArray() }
+    fun read(path: String): ByteArray = platformFileSystem.read(path.toPath()) { readByteArray() }
 
     /** A picture's [Media], as a capture returns it, for the file at [path]. */
     fun media(path: String, mimeType: MimeType, orientation: MediaOrientation = MediaOrientation.NORMAL): Media =
@@ -742,10 +740,10 @@ internal class TestEditScene(
     /** Where the platform's test run shows a measurement. */
     private val reporter: (String) -> Unit,
 ) : EditScene {
-    override val folder: Path = (FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "edit-contract-${Random.nextLong().toULong()}")
-        .also { FileSystem.SYSTEM.createDirectories(it) }
+    override val folder: Path = (platformTemporaryDirectory / "edit-contract-${Random.nextLong().toULong()}")
+        .also { platformFileSystem.createDirectories(it) }
 
-    override val temporary: Path = (folder / "temporary").also { FileSystem.SYSTEM.createDirectories(it) }
+    override val temporary: Path = (folder / "temporary").also { platformFileSystem.createDirectories(it) }
 
     override val platform: PicturePlatform = platformFor(MediaIo(temporaryDirectory = temporary))
 
@@ -756,10 +754,10 @@ internal class TestEditScene(
      * the temporary folder, which keeps every test's files to read with other tools.
      */
     fun close() {
-        if (FileSystem.SYSTEM.exists(FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "edit-contract-keep")) {
+        if (platformFileSystem.exists(platformTemporaryDirectory / "edit-contract-keep")) {
             reporter("EditContract: kept $folder")
         } else {
-            FileSystem.SYSTEM.deleteRecursively(folder)
+            platformFileSystem.deleteRecursively(folder)
         }
     }
 }

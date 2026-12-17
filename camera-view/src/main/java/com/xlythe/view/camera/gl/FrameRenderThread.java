@@ -232,6 +232,11 @@ public final class FrameRenderThread {
         /** Which frames this output keeps and when they play, or null to keep them all as taken. */
         @Nullable private final TimeLapse mTimeLapse;
         /**
+         * Called on the render thread when the first frame reaches this encoder output, and then
+         * let go; null once called, or where nobody asked. Render thread.
+         */
+        @Nullable private Runnable mOnFirstFrame;
+        /**
          * Whether this output is drawn the camera's frame alone, which nothing the renderer draws
          * lands in: a copy for something that reads the camera's frames, as analysis does.
          */
@@ -1223,12 +1228,32 @@ public final class FrameRenderThread {
             @NonNull Size size, @NonNull TextureTransform transform,
             @GlMath.Rotation int rotationDegrees, boolean mirrored,
             @HdrEglSurface.ColorSpace int colorSpace, @Nullable TimeLapse timeLapse) {
+        addEncoderOutput(key, surface, size, transform, rotationDegrees, mirrored, colorSpace,
+                timeLapse, null);
+    }
+
+    /**
+     * {@link #addEncoderOutput} with a time-lapse, which also says when the camera's first frame
+     * reaches the encoder: an encoder that started before then would record sound alone until
+     * it did.
+     *
+     * @param onFirstFrame called once on the render thread, as the first frame is drawn into the
+     *     encoder, or null
+     * @throws IllegalArgumentException for a colour space other than SDR's or HLG
+     */
+    public void addEncoderOutput(@NonNull Object key, @NonNull Surface surface,
+            @NonNull Size size, @NonNull TextureTransform transform,
+            @GlMath.Rotation int rotationDegrees, boolean mirrored,
+            @HdrEglSurface.ColorSpace int colorSpace, @Nullable TimeLapse timeLapse,
+            @Nullable Runnable onFirstFrame) {
         if (colorSpace == HdrEglSurface.PQ) {
             throw new IllegalArgumentException("An output is SDR or HLG");
         }
-        putOutput(key, new Output(surface, size, size, GlMath.ScaleType.FILL_CENTER, transform,
+        Output output = new Output(surface, size, size, GlMath.ScaleType.FILL_CENTER, transform,
                 true, new Shown(rotationDegrees, mirrored),
-                colorSpace == HdrEglSurface.HLG && mHlgOutputReady, null, timeLapse));
+                colorSpace == HdrEglSurface.HLG && mHlgOutputReady, null, timeLapse);
+        output.mOnFirstFrame = onFirstFrame;
+        putOutput(key, output);
     }
 
     /**
@@ -1896,6 +1921,11 @@ public final class FrameRenderThread {
                 return;
             }
             output.mLastPresentationNanos = presentationNanos;
+            Runnable onFirstFrame = output.mOnFirstFrame;
+            if (onFirstFrame != null) {
+                output.mOnFirstFrame = null;
+                onFirstFrame.run();
+            }
         }
         try {
             boolean created = false;

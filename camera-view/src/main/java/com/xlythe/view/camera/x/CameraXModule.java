@@ -27,6 +27,8 @@ import android.graphics.SurfaceTexture;
 import android.hardware.display.DisplayManager;
 import android.location.Location;
 import android.media.CamcorderProfile;
+import android.media.EncoderProfiles;
+import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.os.AsyncTask;
 import android.os.Build;
@@ -180,6 +182,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -617,6 +620,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      */
     @VisibleForTesting
     static boolean sOwnRecordingForced;
+
+    /**
+     * The cameras, qualities and shapes (see {@link #sharingKey}) a recording drawn through
+     * {@link #mRecordingHost} was last found to share one stream with the preview in, in this
+     * process. CameraX draws such a recording twice: its sharing node draws it, then our host
+     * does. So later ones are drawn into an encoder of ours from the preview's stream, once. Kept
+     * in memory alone, and forgotten when such a recording is found not to share. Guarded by
+     * itself.
+     */
+    private static final Set<String> sSharedStreams = new HashSet<>();
 
     /**
      * The time-lapse being recorded, into an encoder of ours rather than CameraX's Recorder; null
@@ -2026,6 +2039,77 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     /**
+     * Whether a recording of this quality and shape, started now at the camera's own pace, is
+     * drawn into an encoder of ours because CameraX was found to share one stream between the
+     * preview and such a recording on this camera: see {@link #sSharedStreams}. Only for one it
+     * would draw through {@link #mRecordingHost}, with nothing pinning the bind and no renderer of
+     * the caller's.
+     */
+    @MainThread
+    private boolean sharesStreamFor(@NonNull CameraView.Quality quality,
+            @NonNull CameraView.AspectRatio aspectRatio) {
+        Camera camera = mActiveCamera;
+        if (camera == null || !canRecordOwn() || mBesideOthers || getTimeLapseSpeed() > 1
+                || getLens() != null || isPhotoModeOn() || isDrawingFrames()
+                || !(mFrontFacing || hasViewPort())) return false;
+        String key = sharingKey(camera.getCameraInfo(), quality, aspectRatio);
+        synchronized (sSharedStreams) {
+            return key != null && sSharedStreams.contains(key);
+        }
+    }
+
+    /**
+     * Notes whether the recording just started through {@link #mRecordingHost} shares one stream
+     * with the preview, from whether the frames CameraX gives the host carry the camera's
+     * transform: those its sharing node drew don't. See {@link #sSharedStreams}.
+     */
+    @MainThread
+    private void noteStreamSharing() {
+        FrameEffect host = mRecordingHost;
+        Camera camera = mActiveCamera;
+        Boolean fromCamera = host == null ? null : host.isInputFromCamera();
+        if (fromCamera == null || camera == null || mRecordingQuality == null
+                || mRecordingAspectRatio == null || !routesRecordingThroughHost()) return;
+        String key = sharingKey(camera.getCameraInfo(), mRecordingQuality,
+                mRecordingAspectRatio);
+        if (key == null) return;
+        synchronized (sSharedStreams) {
+            if (fromCamera) {
+                sSharedStreams.remove(key);
+            } else if (sSharedStreams.add(key)) {
+                Log.i(TAG, "CameraX shares one stream for recordings on camera " + key
+                        + "; later ones are drawn once, into an encoder of ours");
+            }
+        }
+    }
+
+    /**
+     * What {@link #sSharedStreams} knows a recording by: its camera, quality and shape, and
+     * whether it is steadied, which is what makes CameraX share on the phones seen to; or null
+     * where the camera can't be named.
+     */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @Nullable
+    private String sharingKey(@NonNull CameraInfo info, @NonNull CameraView.Quality quality,
+            @NonNull CameraView.AspectRatio aspectRatio) {
+        try {
+            boolean steadied = wantsPreviewStabilization(info) || wantsVideoStabilization(info);
+            return CameraInfoAnswers.camera2(info).getCameraId() + "/" + quality + "/"
+                    + aspectRatio + (steadied ? "/steadied" : "");
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    /** Forgets every stream CameraX was found to share, for tests. */
+    @VisibleForTesting
+    public static void resetSharedStreamsForTesting() {
+        synchronized (sSharedStreams) {
+            sSharedStreams.clear();
+        }
+    }
+
+    /**
      * The range a stream is held to for a recording at this rate: the rate fixed, where the
      * camera holds it; else the steadiest range that reaches it, the one whose floor is highest;
      * else null, leaving the camera its own.
@@ -2900,8 +2984,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (dynamicRange == getDynamicRange()) return;
         if (dynamicRange == CameraView.DynamicRange.LOG) {
             // Log is encoded from HLG frames the library draws itself, and CameraX's effects
-            // hand the library SDR frames.
-            Log.w(TAG, "Ignoring a log request, which CameraX cannot record");
+            // hand the library SDR frames, so the camera2 backend records it, as the view hands
+            // the camera over once this is set.
+            if (!isDynamicRangeSupported(dynamicRange)) {
+                Log.w(TAG, "Ignoring a log request, which this camera cannot record");
+                return;
+            }
+            super.setDynamicRange(dynamicRange);
             return;
         }
         if (dynamicRange == CameraView.DynamicRange.HDR && mActiveCamera != null
@@ -2919,7 +3008,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Override public boolean isDynamicRangeSupported(CameraView.DynamicRange dynamicRange) {
         if (dynamicRange == null) return false;
         if (dynamicRange == CameraView.DynamicRange.SDR) return true;
-        if (dynamicRange == CameraView.DynamicRange.LOG) return false;
+        if (dynamicRange == CameraView.DynamicRange.LOG) return recordsLogThroughCamera2();
         synchronized (mSnapshotLock) {
             return mSnapshotHdrSupported;
         }
@@ -4910,7 +4999,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             startOwnRecording(file, timeLapseSpeed);
             return;
         }
-        if (slowMotion == null && recordsOwnFor(getQuality(), getAspectRatio())) {
+        if (slowMotion == null && (recordsOwnFor(getQuality(), getAspectRatio())
+                || sharesStreamFor(getQuality(), getAspectRatio()))) {
             startOwnRecording(file, 1);
             return;
         }
@@ -5018,6 +5108,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             // a moment or more later.
             onRecorderStarted();
             mVideoStarted = true;
+            noteStreamSharing();
             cancelRecordingStartTimeout();
             mState = State.RECORDING;
             publishSnapshot();
@@ -5172,7 +5263,9 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             } else if (Build.VERSION.SDK_INT >= 24) {
                 recording = OwnRecording.prepareRealTime(file, profile, size, encoder,
                         realTimeBitRate(profile, size, codec, getVideoBitRate()), fileLimit,
-                        getLocation(), recordsSound() && !ownSound, mOwnRecordingListener);
+                        getLocation(), recordsSound() && !ownSound
+                                ? recorderSound(info, quality, profile) : null,
+                        mOwnRecordingListener);
             } else {
                 throw new IOException("A recording of ours at its own pace needs API 24");
             }
@@ -5217,6 +5310,15 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mState = State.RECORDING;
         onRecordingStarting();
         onRecorderStarting();
+        if (timeLapse == null) {
+            // Its recorder starts once the camera's frames reach it, through the bind just
+            // asked for: started now, it would record sound alone until they did. See
+            // mOwnRecordingListener.
+            scheduleRecordingStartTimeout(operationId);
+            publishSnapshot();
+            recording.startOnFirstFrame();
+            return;
+        }
         try {
             recording.start();
         } catch (RuntimeException error) {
@@ -5235,9 +5337,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
             return;
         }
         // MediaRecorder has started by the time start() returns, unlike the Recorder.
+        onOwnRecorderStarted();
+    }
+
+    /** Carries on once {@link #mOwnRecording}'s recorder has started. */
+    @MainThread
+    private void onOwnRecorderStarted() {
+        cancelRecordingStartTimeout();
         onRecorderStarted();
         mVideoStarted = true;
-        scheduleDurationStop(operationId);
+        scheduleDurationStop(mVideoOperationId);
         publishSnapshot();
         copyStreamsUnderRecording();
     }
@@ -5294,6 +5403,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 }
 
                 @Override
+                public void onStarted(@NonNull OwnRecording recording) {
+                    if (recording != mOwnRecording) return;
+                    onOwnRecorderStarted();
+                }
+
+                @Override
                 public void onStopped(@NonNull OwnRecording recording,
                         @Nullable Exception error) {
                     if (recording != mOwnRecording) return;
@@ -5347,6 +5462,62 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                 / ((double) profile.videoFrameWidth * profile.videoFrameHeight)
                 * TIME_LAPSE_FRAME_RATE / Math.max(1, profile.videoFrameRate);
         return (int) Math.max(1, Math.round(profile.videoBitRate * scale));
+    }
+
+    /**
+     * The sound CameraX's Recorder would record for this quality, which a recording of ours
+     * records too, so that it sounds as the Recorder's would. The Recorder is asked for AAC where
+     * the device encodes it (see {@link #newRecorderBuilder}), and takes its channels, rate and
+     * bit rate from the camera's first AAC-LC profile for the quality; without one, it records
+     * mono at 44.1 kHz, its bit rate scaled from 156 kb/s for stereo at 48 kHz (CameraX 1.7.0's
+     * AudioConfigUtil and its resolvers). Before API 31, which lists no profiles, the camcorder
+     * profile's settings are taken.
+     */
+    @OptIn(markerClass = {ExperimentalCamera2Interop.class, ExperimentalMimeTypeApi.class})
+    @NonNull
+    private static OwnRecording.Sound recorderSound(@NonNull CameraInfo info,
+            @NonNull Quality quality, @NonNull CamcorderProfile profile) {
+        if (Build.VERSION.SDK_INT < 31) {
+            return new OwnRecording.Sound(profile.audioChannels, profile.audioSampleRate,
+                    profile.audioBitRate);
+        }
+        List<EncoderProfiles.AudioProfile> listed = Collections.emptyList();
+        try {
+            EncoderProfiles profiles = CamcorderProfile.getAll(
+                    CameraInfoAnswers.camera2(info).getCameraId(), camcorderQuality(quality));
+            if (profiles != null) listed = profiles.getAudioProfiles();
+        } catch (RuntimeException unavailable) {
+            Log.w(TAG, "Unable to read the camera's sound profiles", unavailable);
+        }
+        boolean aac;
+        try {
+            aac = Recorder.getSupportedAudioMimeTypes().contains(MediaFormat.MIMETYPE_AUDIO_AAC);
+        } catch (RuntimeException unavailable) {
+            aac = false;
+        }
+        return recorderSound(listed, aac);
+    }
+
+    /**
+     * {@link #recorderSound(CameraInfo, Quality, CamcorderProfile)} from the camera's sound
+     * profiles for the quality, and whether the Recorder asks for AAC.
+     */
+    @RequiresApi(31)
+    @VisibleForTesting
+    @NonNull
+    static OwnRecording.Sound recorderSound(@NonNull List<EncoderProfiles.AudioProfile> listed,
+            boolean aacAsked) {
+        for (EncoderProfiles.AudioProfile audio : listed) {
+            if (!aacAsked || (MediaFormat.MIMETYPE_AUDIO_AAC.equals(audio.getMediaType())
+                    && audio.getProfile() == MediaCodecInfo.CodecProfileLevel.AACObjectLC)) {
+                return new OwnRecording.Sound(audio.getChannels(), audio.getSampleRate(),
+                        audio.getBitrate());
+            }
+        }
+        int channels = 1;
+        int sampleRate = 44_100;
+        return new OwnRecording.Sound(channels, sampleRate,
+                (int) (156_000.0 * channels / 2 * sampleRate / 48_000));
     }
 
     /**
@@ -5552,7 +5723,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private void scheduleRecordingStartTimeout(long operationId) {
         cancelRecordingStartTimeout();
         mRecordingStartTimeoutTask = () -> {
-            if (operationId != mVideoOperationId || mVideoRecording == null) return;
+            if (operationId != mVideoOperationId || !isRecordingUnderWay()) return;
             Log.e(TAG, "CameraX recording did not start before the timeout");
             stopRecordingOnMainThread();
         };
@@ -6401,10 +6572,61 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return VideoFormats.fixedFrameRates(bounds);
     }
 
+    /**
+     * The rates CameraX records slow motion at, and those the camera2 backend does from this
+     * camera, which the view hands it for such a recording.
+     */
     @NonNull @Override public List<Integer> getSupportedSlowMotionFrameRates() {
+        Set<Integer> rates = new TreeSet<>(ownSlowMotionFrameRates());
+        rates.addAll(Camera2Module.slowMotionFrameRates(activeCharacteristics()));
+        return new ArrayList<>(rates);
+    }
+
+    /** The rates CameraX itself records slow motion at on the active camera. */
+    @NonNull private List<Integer> ownSlowMotionFrameRates() {
         Map<Quality, Set<Range<Integer>>> ranges = slowMotionRanges();
         return ranges.isEmpty() || Build.VERSION.SDK_INT < 23
                 ? Collections.emptyList() : CameraXSlowMotion.frameRates(ranges);
+    }
+
+    /** The active camera's characteristics, or null where none is bound or they aren't in. */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @Nullable private CameraCharacteristics activeCharacteristics() {
+        Camera camera = mActiveCamera;
+        if (camera == null) {
+            return null;
+        }
+        try {
+            return characteristicsOf(CameraInfoAnswers.camera2(camera.getCameraInfo()).getCameraId());
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Whether the camera2 backend records log from the active camera, with nothing of the app's
+     * drawing the frames: CameraX can't, as its effects hand the library SDR frames.
+     */
+    private boolean recordsLogThroughCamera2() {
+        FrameRenderer renderer = getFrameRenderer();
+        return (renderer == null || renderer instanceof HdrFrameRenderer)
+                && getCameraTextureProvider() == null && !mGlUnavailable
+                && Camera2Module.recordsLog(activeCharacteristics());
+    }
+
+    /**
+     * Slow motion at a rate CameraX doesn't record on this camera and the camera2 backend does,
+     * or log: the view hands the camera to that backend for them.
+     */
+    @MainThread
+    @Override
+    public boolean wantsCamera2Route() {
+        int slowMotion = getSlowMotionFrameRate();
+        if (slowMotion > 0) {
+            return !ownSlowMotionFrameRates().contains(slowMotion)
+                    && Camera2Module.slowMotionFrameRates(activeCharacteristics()).contains(slowMotion);
+        }
+        return getDynamicRange() == CameraView.DynamicRange.LOG && recordsLogThroughCamera2();
     }
 
     /**

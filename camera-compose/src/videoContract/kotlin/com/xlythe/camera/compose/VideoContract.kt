@@ -5,10 +5,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.flowOf
-import okio.FileSystem
 import okio.IOException
 import okio.Path.Companion.toPath
-import okio.SYSTEM
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -282,7 +280,7 @@ abstract class VideoContract {
             val took = started.elapsedNow()
             media.close()
             report("export $name: ${took.inWholeMilliseconds} ms ($platformName)")
-            FileSystem.SYSTEM.delete(pathOf("timed.mp4").toPath())
+            platformFileSystem.delete(pathOf("timed.mp4").toPath())
         }
     }
 
@@ -673,12 +671,12 @@ internal abstract class VideoScene {
 
     fun write(name: String, bytes: ByteArray): String {
         val path = pathOf(name)
-        FileSystem.SYSTEM.write(path.toPath()) { write(bytes) }
+        platformFileSystem.write(path.toPath()) { write(bytes) }
         return path
     }
 
-    fun exists(path: String): Boolean = FileSystem.SYSTEM.exists(path.toPath())
+    fun exists(path: String): Boolean = platformFileSystem.exists(path.toPath())
 
     /** The files in the folder, by name, in order. */
-    fun names(): List<String> = FileSystem.SYSTEM.list(folder.toPath()).map { it.name }.sorted()
+    fun names(): List<String> = platformFileSystem.list(folder.toPath()).map { it.name }.sorted()
 }

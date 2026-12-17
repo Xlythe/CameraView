@@ -618,6 +618,31 @@ public class FrameRenderThreadTest {
     }
 
     /**
+     * An encoder output hears once, on the render thread, when the camera's first frame reaches
+     * it, so a recorder can start with the picture rather than ahead of it (#822).
+     */
+    @Test
+    public void anEncoderHearsOfItsFirstFrameOnce() {
+        FrameRenderThread thread = started(new RecordingRenderer());
+        List<String> heard = new CopyOnWriteArrayList<>();
+        thread.addEncoderOutput("recording", newSurface(), LANDSCAPE, copying(CAMERA_FLIP),
+                0, false, HdrEglSurface.NONE, null,
+                () -> heard.add(Thread.currentThread().getName()));
+        ShadowFrameSurfaceTexture.setFrameTimestamp(1_000L);
+        thread.addOutput("preview", newSurface(), LANDSCAPE, LANDSCAPE,
+                GlMath.ScaleType.FILL_CENTER, copying(CAMERA_FLIP));
+        assertTrue("nothing before a frame", heard.isEmpty());
+
+        ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+        ShadowFrameSurfaceTexture.setFrameTimestamp(2_000L);
+        ShadowFrameSurfaceTexture.deliverFrame(thread.getInputSurfaceTexture());
+
+        assertEquals("once, on the render thread", Collections.singletonList(THREAD_NAME), heard);
+        assertEquals("both frames drawn into both", 4,
+                ShadowRecordingEglExt.presentationTimes().size());
+    }
+
+    /**
      * A recording carried on to another camera keeps its surface and size, and draws that
      * camera's frames through the transform and turn it was handed.
      */

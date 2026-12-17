@@ -19,10 +19,8 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
-import okio.SYSTEM
 import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -40,7 +38,7 @@ import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CaptureTest {
-    private val files = FileSystem.SYSTEM
+    private val files = platformFileSystem
 
     /** A folder of the test's own, for the files it names. */
     private val folder: Path = newFolder()
@@ -57,8 +55,8 @@ class CaptureTest {
     }
 
     private fun newFolder(): Path =
-        (FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "camera-compose-test-${Random.nextLong().toULong()}")
-            .also { FileSystem.SYSTEM.createDirectories(it, mustCreate = true) }
+        (platformTemporaryDirectory / "camera-compose-test-${Random.nextLong().toULong()}")
+            .also { platformFileSystem.createDirectories(it, mustCreate = true) }
 
     /**
      * A session whose recordings count time on the test's clock and whose files are written on

@@ -8,7 +8,7 @@ plugins {
     id 'org.jetbrains.compose' version '1.10.3'
 }
 
-// The sample's one screen, shared by its Android, iOS and desktop apps, on camera-compose's
+// The sample's one screen, shared by its Android, iOS, desktop and web apps, on camera-compose's
 // public API alone.
 kotlin {
     androidLibrary {
@@ -30,6 +30,10 @@ kotlin {
         compilerOptions {
             jvmTarget = JvmTarget.JVM_17
         }
+    }
+    // The library the web app links.
+    wasmJs {
+        browser()
     }
 
     sourceSets {

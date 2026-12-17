@@ -7,6 +7,7 @@ import android.view.Surface;
 
 import androidx.annotation.Nullable;
 
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.RealObject;
@@ -47,6 +48,12 @@ public class ShadowInjectableImageReader extends ShadowImageReader {
      * apart readers of the same size and format. Guarded by {@link #sReaders}.
      */
     @Nullable private String mOrigin;
+    /**
+     * The application of the test the reader was made in. A reader made in an earlier test whose
+     * camera that test never let go of may still be handed out by that test's threads, and is
+     * never taken for a later test's latest reader.
+     */
+    private final Object mTest = RuntimeEnvironment.getApplication();
 
     /** The most recently created reader that registered a listener, or null if there is none. */
     @Nullable
@@ -139,6 +146,9 @@ public class ShadowInjectableImageReader extends ShadowImageReader {
     }
 
     private void register() {
+        if (mTest != RuntimeEnvironment.getApplication()) {
+            return;
+        }
         synchronized (sReaders) {
             if (mOrigin == null) {
                 mOrigin = origin();

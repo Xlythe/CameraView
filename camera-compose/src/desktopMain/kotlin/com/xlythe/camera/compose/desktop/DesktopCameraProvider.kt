@@ -19,6 +19,7 @@ import com.xlythe.camera.compose.InterruptionReason
 import com.xlythe.camera.compose.Look
 import com.xlythe.camera.compose.MatteEngine
 import com.xlythe.camera.compose.MediaLibrary
+import com.xlythe.camera.compose.MicrophoneSource
 import com.xlythe.camera.compose.OpenedCamera
 import com.xlythe.camera.compose.PendingOpen
 import com.xlythe.camera.compose.Permission
@@ -81,6 +82,8 @@ internal class DesktopCameraProvider(
      * captures, so every capture is [Capability.NotImplemented].
      */
     private val captures: ((DesktopPreview) -> DesktopCameraCapture)? = null,
+    /** The microphone sound is streamed from, or null for none. */
+    override val microphone: MicrophoneSource? = null,
     /** Makes the segmenter that finds the people for a background, or null where there's none. */
     private val mattes: () -> MatteEngine? = ::platformMatteEngine,
     /** Whether [mattes] has a segmenter to give, as [com.xlythe.camera.compose.PersonSegmenter.availability] says. */

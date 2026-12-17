@@ -5,7 +5,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
-import okio.FileSystem
 import okio.Path
 import kotlin.time.Duration
 
@@ -15,7 +14,7 @@ import kotlin.time.Duration
  */
 internal class FakeMediaPlatform(
     /** Where temporary copies go. */
-    temporaryDirectory: Path = FileSystem.SYSTEM_TEMPORARY_DIRECTORY,
+    temporaryDirectory: Path = platformTemporaryDirectory,
 ) : MediaPlatform {
     /** Copies what isn't a file into [temporaryDirectory]. */
     override val io = MediaIo(temporaryDirectory = temporaryDirectory)

@@ -1,0 +1,118 @@
+Qualifying a platform
+=====================
+
+The qualification suite runs the multiplatform session on a real machine and writes one JSON
+report: what each check measured, against which budget, what it skipped and why, and what only a
+real camera can still show. Its checks are in `camera-compose/src/qualification/kotlin`, shared by
+every platform; each platform has a thin runner. This file lists the checks, how to run them, the
+machines they have run on and the budgets those runs set.
+
+- [The checks](#the-checks)
+- [Running it](#running-it)
+- [The matrix](#the-matrix)
+- [Budgets](#budgets)
+- [Findings](#findings)
+
+
+The checks
+----------
+| Check | What it does | Budget (worst case) |
+|---|---|---|
+| discovery | Waits for cameras; each has a lens and its own ID, and a frame rate on every format it lists | |
+| absent-camera | Opens an ID no platform names: NotFound with the permission, PermissionDenied without, never a hang | 1000 ms |
+| open-close | 20 opens and closes (`cycles=N` for more): open, first-frame and close latency, which together are startup | open 1000, first frame 1500, close 250 ms |
+| switching | Moves to the next camera 6 times | 1000 ms; first frame 1500 ms |
+| interruption | Interrupts the camera as the platform does, 3 times, and waits for it to come back | resume 1000 ms; first frame 1500 ms |
+| frame-rate | Counts preview frames for 5 s after 2 s of warm-up: frame loss | 80% of the frames the camera made, where its timestamps show them; else 80% of the format's rate, up to 30 |
+| resources | CPU and memory while previewing, and memory growth per open and close | 1 core, 192 MB, 2 MB a cycle |
+| recording-analysis | Records while a slow analyzer reads the frames and is cancelled, 3 times | 80% of the preview's frames shown; 2 MB a round |
+| capture | 5 pictures, flash off, each timed from the call until its file is written | 2000 ms |
+| sustained-recording | One 60 s recording (`sustained=S` for longer), with sound where the microphone is allowed. Checks the file's length against the time it ran, its frame rate over the whole length, and the process's memory before and after | drift 350 ms; 80% of the format's rate, up to 30; 48 MB |
+| av-sync | Where the sustained recording's sound and video tracks start and end on the file's timeline, after their edit lists | start 100 ms, end 130 ms apart |
+| thermals | The device's thermal state before and after the sustained recording, where the platform reports one | Reported, not budgeted |
+
+**What av-sync shows.** It compares the tracks as the file presents them, and says which one starts
+first. Sound that starts late is missing from the recording's first moments; video that starts late
+opens the recording on sound alone. Sound offset within the tracks needs a clap and a flash
+recorded together, which this suite doesn't stage.
+
+**The report.** A check that passes on a test pattern still names what a real camera must show
+(`needsRealCamera`). A check a platform can't run is skipped with the reason.
+
+
+Running it
+----------
+| Platform | Runner | Command |
+|---|---|---|
+| Android | `QualificationDeviceTest` | `adb shell am instrument -w -e qualify true -e backend CAMERA2\|CAMERA_X\|LEGACY [-e cycles N] [-e sustained S] -e class com.xlythe.camera.compose.QualificationDeviceTest com.xlythe.camera.compose.test/androidx.test.runner.AndroidJUnitRunner`, with the test APK from `:camera-compose:assembleAndroidDeviceTest` installed and the camera and microphone granted. The report is the test package's `files/qualification/report.json` |
+| iOS | `QualificationIosTest` | `:camera-compose:iosSimulatorArm64Test --tests '*QualificationIosTest*'`; it always runs, and prints the report in the test output |
+| Desktop | `QualificationDesktopTest` | `:camera-compose:desktopTest --tests '*QualificationDesktopTest*' -Pcameraview.desktop.qualify=camera\|test-pattern [-Pcameraview.desktop.qualify.cycles=N] [-Pcameraview.desktop.qualify.sustained=S]`, with `-Pcameraview.gstreamer.root` where GStreamer isn't where apps look. The report goes to `camera-compose/build/reports/qualification` |
+
+The reports hold numbers only: no picture or sound of what the camera saw leaves the device.
+
+
+The matrix
+----------
+Runs of 2026-12-16 and 17. Each holds the suite's default configuration: 20 open and close cycles,
+6 switches, 3 interruptions, 5 pictures and a 60 s recording.
+
+| Platform | Machine | OS | Driver, backend, source | Result | Skips, and why |
+|---|---|---|---|---|---|
+| Android | Galaxy S25 Ultra (SM-S938U1) | Android 17, API 37 | camera-view CAMERA2 | Passed, 12 of 12 | None |
+| Android | Galaxy S25 Ultra | Android 17, API 37 | camera-view CAMERA_X | Passed, 12 of 12, from 2026-12-17 ([#822](https://github.com/Xlythe/CameraView/issues/822) fixed; video had started 478.5 ms after the sound) | None |
+| Android | Galaxy S25 Ultra | Android 17, API 37 | camera-view LEGACY | Passed, 12 of 12 | None |
+| Android | Emulator, `sdk_gphone64_arm64` on an Apple-silicon Mac | API 37, emulated cameras, headless | CAMERA2, CAMERA_X, LEGACY | Functional only (see below) | None |
+| iOS | Simulator (iPhone, iOS 27.1) on an Apple-silicon Mac | iOS 27.1 | AVFoundation, no camera | Passed: discovery, absent-camera | Every camera check: the simulator lists no camera |
+| macOS | Mac mini, Apple silicon, 18 cores | macOS 27.0, JDK 21, GStreamer 1.28.9 | GStreamer test pattern, 1280x720 at 30 fps | Passed | interruption: a test pattern can't be taken by another app. av-sync: the test pattern records no sound. thermals: the desktop reports no thermal state |
+| Linux | VM, x86_64, 20 cores | Ubuntu, kernel 7.0, JDK 21, GStreamer 1.24.2 | GStreamer test pattern, 1280x720 at 30 fps | Passed except recording-analysis and sustained-recording: `Unsupported`, the host's GStreamer has no H.264 encoder (neither `x264enc` nor `openh264enc`) | interruption, av-sync, thermals as macOS. v4l2loopback: no `/dev/video4*` on the host, so no loopback camera |
+| Windows | | | | Not run | The Windows build host has no GStreamer runtime, and installing one is a system change |
+
+**Needs real hardware, still to run:**
+- An iPhone, for every camera check on iOS. The simulator lists no camera, and the runner can't
+  open one from the test's main thread on a device: it has to run in an app.
+- A webcam on macOS, Windows and Linux, for interruption, sound and a sensor's frame rate.
+- A camera in good light. The S25 ran face down in the dark, at 0 lux: its sensor slowed the
+  preview to 15 fps to expose, which frame-rate reports and allows.
+
+**The emulator.** It completes every flow on every backend: opens, switches, interruptions,
+pictures, a 60 s recording with sound, and thermals. It isn't held to the budgets. Its rendering
+and software encoder on this host show 37–49% of the preview's frames and record 7–9 fps, at more
+than a core. Its microphone writes far more sound than the time recorded, 10–19 s past the video's
+end. Those are the emulator's, not the library's.
+
+
+Budgets
+-------
+Each budget for the new checks is about twice the worst of the passing runs above, so a slower
+device has room and a regression doesn't. The earlier checks' budgets are unchanged, and every run
+here kept to them except the emulator.
+
+| Budget | Worst measured | Where | Set to |
+|---|---|---|---|
+| Picture | 1039 ms | S25, LEGACY | 2000 ms |
+| Recording length drift | 164 ms | S25, CAMERA2 | 350 ms |
+| Recorded frame rate | 29.66 fps of 30 | S25, CAMERA_X | 80% of 30 |
+| Memory over the recording | 21 MB | S25, LEGACY | 48 MB |
+| Sound and video start apart | 10.4 ms where passing | S25, LEGACY | 100 ms: kept under the lead a viewer notices, not doubled |
+| Sound and video end apart | 64 ms | S25, CAMERA2 | 130 ms |
+
+Measured on the S25:
+
+| Backend | Open, worst | First frame, worst | Picture, median / worst | Drift | Recorded fps | Memory | Thermal headroom before / after |
+|---|---|---|---|---|---|---|---|
+| CAMERA2 | 421 ms | 693 ms | 541 / 599 ms | 164 ms | 29.91 | 4.7 MB | 0.46 / 0.49 |
+| CAMERA_X | 105 ms | 468 ms | 536 / 982 ms | 94 ms | 29.66 | 10.1 MB | 0.52 / 0.53 |
+| LEGACY | 414 ms | 561 ms | 604 / 1039 ms | 86 ms | 29.88 | 21.1 MB | 0.55 / 0.56 |
+
+The thermal status stayed `none` on every S25 run.
+
+
+Findings
+--------
+- [#822](https://github.com/Xlythe/CameraView/issues/822), fixed: through CameraX, a recording drawn
+  into the library's own recorder opened on about half a second of sound alone. The recorder
+  started with the bind that brings the camera's frames to it; it now starts when the first frame
+  arrives. On the S25 the video now starts within 1 ms of the sound (CAMERA2 5.2 ms, LEGACY
+  13.7 ms), and a recording through CameraX's Recorder starts within 10.1 ms.
+- The Linux test host can't record: its GStreamer has no H.264 encoder. That is the host's
+  configuration; CI's runners install one.

@@ -57,6 +57,9 @@ internal class FakeCameraProvider(
         return reopensForInset && inset != null
     }
 
+    /** The microphone sound is streamed from, which a test sets; none by default. */
+    override var microphone: MicrophoneSource? = null
+
     /** Every background the session handed the platform, in order. */
     val backgrounds = mutableListOf<CameraBackground?>()
 

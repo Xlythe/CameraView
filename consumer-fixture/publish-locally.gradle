@@ -1,24 +1,38 @@
 // An init script for the library's build, not this one's: it publishes camera-view and
 // camera-compose unsigned, at the version -Pcameraview.localVersion names, for this fixture to
-// resolve from Maven Local. Every task that would upload to Maven Central is off, and it reads no
-// credentials.
+// resolve. Every task that would upload to Maven Central is off, and it reads no credentials.
 //
+// Into Maven Local:
 //   gradle --init-script consumer-fixture/publish-locally.gradle -Pcameraview.localVersion=V \
 //       -Dmaven.repo.local=DIR :camera-view:publishToMavenLocal :camera-compose:publishToMavenLocal
+//
+// Or, as a release stages it, into a Maven repository in a folder, with each file's MD5, SHA-1,
+// SHA-256 and SHA-512 beside it and the repository's metadata, which Maven Local leaves out:
+//   gradle --init-script consumer-fixture/publish-locally.gradle -Pcameraview.localVersion=V \
+//       -Pcameraview.localRepo=DIR :camera-view:publishAllPublicationsToLocalRepository \
+//       :camera-compose:publishAllPublicationsToLocalRepository
 gradle.projectsEvaluated {
     def localVersion = gradle.startParameter.projectProperties['cameraview.localVersion']
     if (localVersion == null) {
         throw new GradleException('publish-locally.gradle needs -Pcameraview.localVersion')
     }
+    def localRepo = gradle.startParameter.projectProperties['cameraview.localRepo']
     gradle.rootProject.allprojects { p ->
         p.plugins.withId('signing') {
             // With no keys, an optional signature is skipped rather than failing the build.
             p.extensions.getByName('signing').required = false
         }
         p.plugins.withId('maven-publish') {
-            p.extensions.getByName('publishing').publications
+            def publishing = p.extensions.getByName('publishing')
+            publishing.publications
                     .withType(org.gradle.api.publish.maven.MavenPublication).configureEach {
                 version = localVersion
+            }
+            if (localRepo != null) {
+                publishing.repositories.maven {
+                    name = 'local'
+                    url = gradle.rootProject.file(localRepo).toURI()
+                }
             }
         }
         p.tasks.configureEach { t ->

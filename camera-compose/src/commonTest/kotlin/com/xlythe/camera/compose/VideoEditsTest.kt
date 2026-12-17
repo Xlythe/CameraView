@@ -2,10 +2,8 @@ package com.xlythe.camera.compose
 
 import androidx.compose.ui.geometry.Rect
 import kotlinx.coroutines.test.runTest
-import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
-import okio.SYSTEM
 import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -23,12 +21,12 @@ import kotlin.time.Duration.Companion.seconds
  */
 class VideoEditsTest {
     /** A folder of the test's own. */
-    private val folder: Path = (FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "video-edits-test-${Random.nextLong().toULong()}")
-        .also { FileSystem.SYSTEM.createDirectories(it, mustCreate = true) }
+    private val folder: Path = (platformTemporaryDirectory / "video-edits-test-${Random.nextLong().toULong()}")
+        .also { platformFileSystem.createDirectories(it, mustCreate = true) }
 
     @AfterTest
     fun deleteFolder() {
-        FileSystem.SYSTEM.deleteRecursively(folder)
+        platformFileSystem.deleteRecursively(folder)
     }
 
     // Edits.
@@ -176,7 +174,7 @@ class VideoEditsTest {
         }
         assertEquals(MediaFailure.NotImplemented, failure.failure)
         assertNull(platform.job, "The platform isn't asked")
-        assertFalse(FileSystem.SYSTEM.exists(folder / "edited.mp4"))
+        assertFalse(platformFileSystem.exists(folder / "edited.mp4"))
     }
 
     @Test
@@ -241,7 +239,7 @@ class VideoEditsTest {
             VideoExporter(RecordingVideos(writes = false)).export(recording(), VideoEdits(), destination())
         }
         assertEquals(MediaFailure.IoError, failure.failure)
-        assertEquals(listOf("source.mp4"), FileSystem.SYSTEM.list(folder).map { it.name })
+        assertEquals(listOf("source.mp4"), platformFileSystem.list(folder).map { it.name })
     }
 
     // Helpers.
@@ -262,7 +260,7 @@ class VideoEditsTest {
     /** A file in the folder, as a capture would return it; its bytes don't matter to a fake platform. */
     private fun recording(name: String = "source.mp4"): Media {
         val path = folder / name
-        FileSystem.SYSTEM.write(path) { writeUtf8(name) }
+        platformFileSystem.write(path) { writeUtf8(name) }
         return Media(MediaSource.File(path.toString()), MimeType.MP4, MediaOrientation.NORMAL, null)
     }
 
@@ -288,7 +286,7 @@ class VideoEditsTest {
             this.job = job
             reports.forEach(progress)
             if (!writes) throw MediaException(MediaFailure.IoError)
-            FileSystem.SYSTEM.write(path.toPath()) { writeUtf8("edited") }
+            platformFileSystem.write(path.toPath()) { writeUtf8("edited") }
             return MediaOrientation.ROTATE_90
         }
     }
