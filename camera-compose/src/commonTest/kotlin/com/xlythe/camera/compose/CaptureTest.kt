@@ -999,6 +999,64 @@ class CaptureTest {
         return started.getCompleted()
     }
 
+    // Video modes
+
+    @Test
+    fun aRecordingIsTakenInTheVideoModesSet() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val capture = FakeCapture()
+        val opening = async { session.open(BACK.id) }
+        runCurrent()
+        provider.opens.last()
+            .succeed(capabilities = VIDEO_MODES, capture = capture, control = FakeCameraControl())
+        runCurrent()
+        assertIs<CameraSessionState.Open>(opening.getCompleted())
+        session.setVideoFrameRate(24)
+        session.setDynamicRange(DynamicRange.HDR)
+
+        record(session, capture, file("a.mp4")).stop()
+        runCurrent()
+
+        assertEquals(VideoMode(24, null, DynamicRange.HDR), capture.modes.single())
+    }
+
+    @Test
+    fun aSlowMotionRecordingNeedsNoMicrophoneAndRulesOutAPictureBesideIt() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val capture = FakeCapture()
+        openWith(session, provider, capture, VIDEO_MODES.copy(audio = Capability.Unsupported))
+        session.setSlowMotionFrameRate(240)
+
+        record(session, capture, file("a.mp4"))
+        val picture = assertFailsWith<CaptureException> { session.takePicture(file("b.jpg")) }
+
+        assertEquals(VideoMode(null, 240), capture.modes.single())
+        assertEquals(8.0, capture.modes.single().slowdown)
+        assertEquals(CaptureFailure.Unavailable(UnavailableReason.Combination), picture.failure)
+        assertEquals(
+            ControlFailure.Unavailable(UnavailableReason.Combination),
+            assertFailsWith<ControlException> { session.setDynamicRange(DynamicRange.SDR) }.failure)
+    }
+
+    @Test
+    fun slowMotionThatBecameUnavailableRefusesTheRecording() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val capture = FakeCapture()
+        openWith(session, provider, capture, VIDEO_MODES)
+        session.setSlowMotionFrameRate(120)
+        provider.opens.last().callback.onCapabilitiesChanged(
+            VIDEO_MODES.copy(slowMotionFrameRates = Capability.Unavailable(UnavailableReason.Combination)))
+        runCurrent()
+
+        val refused = assertFailsWith<CaptureException> { session.startRecording(file("a.mp4")) }
+
+        assertEquals(CaptureFailure.Unavailable(UnavailableReason.Combination), refused.failure)
+        assertTrue(capture.recordings.isEmpty())
+    }
+
     // Exposure brackets
 
     @Test
@@ -1353,6 +1411,13 @@ class CaptureTest {
             pause = Capability.Supported(Unit),
             burst = Capability.Supported(Unit),
             flash = Capability.Supported(Unit),
+        )
+
+        /** [EVERYTHING], with HDR, steady rates and slow motion. */
+        val VIDEO_MODES = EVERYTHING.copy(
+            dynamicRanges = DynamicRange.entries.associateWith { Capability.Supported(Unit) },
+            videoFrameRates = Capability.Supported(listOf(24, 30)),
+            slowMotionFrameRates = Capability.Supported(listOf(120, 240)),
         )
 
         /** [EVERYTHING], in every picture format. */

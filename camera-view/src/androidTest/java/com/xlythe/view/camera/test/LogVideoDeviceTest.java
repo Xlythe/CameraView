@@ -33,10 +33,14 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TestRule;
+import org.junit.runner.RunWith;
+import org.junit.runners.Parameterized;
 
 import java.io.File;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -50,8 +54,23 @@ import java.util.concurrent.atomic.AtomicReference;
  * <p>The greys are concentric rectangles, ring k at {@link #LEVELS}[k], so they read the same
  * however the recording is turned or mirrored: along the middle row, from the centre out. Only
  * numbers are kept, no pictures.</p>
+ *
+ * <p>On camera2 and on CameraX, which hands the camera to camera2 for log.</p>
  */
+@RunWith(Parameterized.class)
 public final class LogVideoDeviceTest {
+    @Parameterized.Parameters(name = "{0}")
+    public static Collection<CameraView.Backend> backends() {
+        return Arrays.asList(CameraView.Backend.CAMERA2, CameraView.Backend.CAMERA_X);
+    }
+
+    /** The backend the app chose. */
+    private final CameraView.Backend backend;
+
+    public LogVideoDeviceTest(CameraView.Backend backend) {
+        this.backend = backend;
+    }
+
     /** Where the numbers go: {@code adb logcat -s LogVideo}. */
     private static final String TAG = "LogVideo";
 
@@ -77,9 +96,9 @@ public final class LogVideoDeviceTest {
     public final TestRule cameraHal = DeviceState.skipWhenTheEmulatorCameraHalStalls();
 
     @Before
-    public void useCamera2() {
+    public void chooseTheBackend() {
         DeviceState.assumeATestableCamera();
-        CameraView.setDefaultBackend(CameraView.Backend.CAMERA2);
+        CameraView.setDefaultBackend(backend);
     }
 
     @After
@@ -226,7 +245,7 @@ public final class LogVideoDeviceTest {
         }
         assertTrue("a video track", video >= 0);
         MediaFormat format = extractor.getTrackFormat(video);
-        Log.i(TAG, "recorded format: " + format);
+        Log.i(TAG, backend + " recorded format: " + format);
         if (format.containsKey(MediaFormat.KEY_COLOR_STANDARD)) {
             assertEquals(MediaFormat.COLOR_STANDARD_BT2020,
                     format.getInteger(MediaFormat.KEY_COLOR_STANDARD));

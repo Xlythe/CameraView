@@ -86,6 +86,18 @@ internal class FakeCapture(
         FileSystem.SYSTEM.write(path.toPath()) { write(byteArrayOf(-1, -40, -1, -39)) }
     }
 
+    /** How each recording was asked to be taken, in order. */
+    val modes = mutableListOf<VideoMode>()
+
+    override suspend fun startRecording(
+        path: String,
+        options: RecordingOptions,
+        mode: VideoMode,
+    ): PlatformRecording {
+        modes += mode
+        return startRecording(path, options)
+    }
+
     override suspend fun startRecording(path: String, options: RecordingOptions): PlatformRecording {
         val recording = FakeRecording(path, options).also { recordings += it }
         try {

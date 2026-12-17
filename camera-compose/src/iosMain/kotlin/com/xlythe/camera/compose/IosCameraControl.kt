@@ -89,6 +89,26 @@ internal interface DeviceSettings {
     /** How long it exposes a frame for now, in seconds, as [currentIso] says. */
     val currentExposureDuration: Double
 
+    /**
+     * The kinds of stabilization the camera's format takes, [Stabilization.OFF] among them
+     * wherever there's another.
+     */
+    val stabilizations: Set<Stabilization>
+        get() = emptySet()
+
+    /** Steadies the session's video as [mode] does, or with null as AVFoundation does by default. */
+    fun setStabilization(mode: Stabilization?) {}
+
+    /** The dynamic ranges the camera's format records in, [DynamicRange.SDR] always among them. */
+    val dynamicRanges: Set<DynamicRange>
+        get() = setOf(DynamicRange.SDR)
+
+    /** Has the camera stream in [range]'s colour space. */
+    fun setDynamicRange(range: DynamicRange) {}
+
+    /** Holds the camera to [framesPerSecond], or with null lets it run at its format's own rates. */
+    fun setFrameRate(framesPerSecond: Int?) {}
+
     /** Exposes at [iso] for [seconds], each within its range, until [setAutoExposure]. */
     fun setCustomExposure(iso: Float, seconds: Double)
 
@@ -197,6 +217,14 @@ internal class IosCameraControl(
 
     override suspend fun setMotionPhoto(enabled: Boolean) = motionPhotos(enabled)
 
+    override suspend fun setStabilization(mode: Stabilization?) = settings.setStabilization(mode)
+
+    override suspend fun setDynamicRange(range: DynamicRange) = settings.setDynamicRange(range)
+
+    // The recorder stamps the frames itself; the camera runs at the rate so they're all there.
+    override suspend fun setFrameRates(steady: Int?, slowMotion: Int?) =
+        settings.setFrameRate(slowMotion ?: steady)
+
     /** Puts the camera's manual settings back to automatic, as every camera opens. */
     fun reset() = settings.resetManualSettings()
 }
@@ -248,6 +276,12 @@ internal fun CameraCapabilities.withControlsOf(settings: DeviceSettings): Camera
             Capability.Supported(SupportedRange(MIN_KELVIN..MAX_KELVIN, 0f))
         } else {
             Capability.Unsupported
+        },
+        stabilization = Stabilization.entries.associateWith {
+            supportedIf(it in settings.stabilizations)
+        },
+        dynamicRanges = DynamicRange.entries.associateWith {
+            supportedIf(it in settings.dynamicRanges)
         },
     )
 }

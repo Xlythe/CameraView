@@ -506,7 +506,9 @@ public class CameraSession internal constructor(
             val outcome = try {
                 val media = writing {
                     io.writeFile(destination, capture.videoType) { path ->
-                        val platform = guarded(request) { capture.startRecording(path, options) }
+                        val platform = guarded(request) {
+                            capture.startRecording(path, options, request.mode)
+                        }
                         control.started(platform, path, this@launch)
                         deliver(Event.CaptureStarted(request, platform))
                         coroutineScope {
@@ -824,6 +826,111 @@ public class CameraSession internal constructor(
             Applied(Unit) { it.copy(motionPhoto = enabled) }
         }
     }
+
+    /**
+     * Steadies the camera's frames as [mode] does, as [CameraCapabilities.stabilization] allows,
+     * or with null as the camera does by default. Changing it may reconfigure the camera, so its
+     * preview can pause for a moment; a mode that crops the frames to steady them narrows the
+     * preview and the captures alike. Each camera opens with null.
+     *
+     * @throws ControlException where the camera can't steady as [mode] does, as
+     *  [CameraCapabilities.stabilization] says; while a recording runs, as
+     *  [ControlFailure.Unavailable] for [UnavailableReason.Combination]; or where the camera closes
+     *  or is interrupted first.
+     */
+    public suspend fun setStabilization(mode: Stabilization?) {
+        val needs = { capabilities: CameraCapabilities ->
+            (if (mode == null) null else capabilities.stabilization.failureFor(mode))
+                ?: busyRecording()
+        }
+        setting(needs, sessionsOwn = { true }) { platform, _, _ ->
+            platform.setStabilization(mode)
+            Applied(Unit) { it.copy(stabilization = mode) }
+        }
+    }
+
+    /**
+     * Takes recordings in [range] from the next one on, as [CameraCapabilities.dynamicRanges]
+     * allows: [DynamicRange.HDR] and [DynamicRange.LOG] are recorded in 10-bit HEVC. The preview
+     * shows the range as the screen can, and pictures are taken as they are in SDR. Changing it
+     * may reconfigure the camera, so its preview can pause for a moment. Each camera opens in SDR.
+     *
+     * @throws ControlException where the camera can't record in [range], as
+     *  [CameraCapabilities.dynamicRanges] says; while a recording runs, as
+     *  [ControlFailure.Unavailable] for [UnavailableReason.Combination]; or where the camera closes
+     *  or is interrupted first.
+     */
+    public suspend fun setDynamicRange(range: DynamicRange) {
+        val needs = { capabilities: CameraCapabilities ->
+            (if (range == DynamicRange.SDR) null else capabilities.dynamicRanges.failureFor(range))
+                ?: busyRecording()
+        }
+        setting(needs, sessionsOwn = { true }) { platform, _, _ ->
+            platform.setDynamicRange(range)
+            Applied(Unit) { it.copy(dynamicRange = range) }
+        }
+    }
+
+    /**
+     * Takes recordings at a steady [framesPerSecond] from the next one on, one of
+     * [CameraCapabilities.videoFrameRates], such as 24 for a film's look or 60 for smooth motion,
+     * or with null at the camera's own rate, which can slow in the dark to let in more light. The
+     * preview may run at it too. A slow-motion rate, while one is set, takes over from it. Each
+     * camera opens with null.
+     *
+     * @throws IllegalArgumentException where [framesPerSecond] isn't above 0.
+     * @throws ControlException where the camera doesn't record at [framesPerSecond], as
+     *  [CameraCapabilities.videoFrameRates] says, or where it closes or is interrupted first.
+     */
+    public suspend fun setVideoFrameRate(framesPerSecond: Int?) {
+        require(framesPerSecond == null || framesPerSecond > 0) { "A frame rate is above 0" }
+        val needs = { capabilities: CameraCapabilities ->
+            if (framesPerSecond == null) null
+            else capabilities.videoFrameRates.failureFor(framesPerSecond)
+        }
+        setting(needs, sessionsOwn = { true }) { platform, _, _ ->
+            platform.setFrameRates(framesPerSecond, controls.value.slowMotionFrameRate)
+            Applied(Unit) { it.copy(videoFrameRate = framesPerSecond) }
+        }
+    }
+
+    /**
+     * Takes recordings in slow motion from the next one on, at [framesPerSecond], one of
+     * [CameraCapabilities.slowMotionFrameRates], or with null takes them as they happen again.
+     *
+     * A slow-motion recording plays back at 30 frames a second, so one taken at 120 plays four
+     * times slower than it happened, and one at 240 eight times. It has no sound, since sound
+     * slowed that far is noise, so it needs no microphone; a maximum duration is the length of the
+     * video, not the time it took. The preview may run at the rate too. While one runs,
+     * [takePicture] fails as [CameraCapabilities.snapshot] being unavailable does. Each camera
+     * opens with null.
+     *
+     * @throws IllegalArgumentException where [framesPerSecond] isn't above 0.
+     * @throws ControlException where the camera doesn't record slow motion at [framesPerSecond],
+     *  as [CameraCapabilities.slowMotionFrameRates] says; while a recording runs, as
+     *  [ControlFailure.Unavailable] for [UnavailableReason.Combination]; or where the camera closes
+     *  or is interrupted first.
+     */
+    public suspend fun setSlowMotionFrameRate(framesPerSecond: Int?) {
+        require(framesPerSecond == null || framesPerSecond > 0) { "A frame rate is above 0" }
+        val needs = { capabilities: CameraCapabilities ->
+            (if (framesPerSecond == null) null
+            else capabilities.slowMotionFrameRates.failureFor(framesPerSecond))
+                ?: busyRecording()
+        }
+        setting(needs, sessionsOwn = { true }) { platform, _, _ ->
+            platform.setFrameRates(controls.value.videoFrameRate, framesPerSecond)
+            Applied(Unit) { it.copy(slowMotionFrameRate = framesPerSecond) }
+        }
+    }
+
+    /** Why a mode can't change now: a recording is under way or waiting. The loop's alone. */
+    private fun busyRecording(): ControlFailure? =
+        if ((listOfNotNull(recording) + waiting).any { it.kind == CaptureKind.RECORDING }) {
+            ControlFailure.Unavailable(UnavailableReason.Combination)
+        } else {
+            null
+        }
 
     /**
      * Takes pictures in [mode] from now on, or with null takes the camera's ordinary pictures
@@ -1422,6 +1529,9 @@ public class CameraSession internal constructor(
                     val beside = recording
                     if (beside != null && beside.camera === current?.opened) {
                         add(capabilities.snapshot)
+                        if (beside.mode.slowMotionFrameRate != null) {
+                            add(Capability.Unavailable(UnavailableReason.Combination))
+                        }
                     }
                 }
                 CaptureKind.BURST -> {
@@ -1445,7 +1555,18 @@ public class CameraSession internal constructor(
                 }
                 CaptureKind.RECORDING -> {
                     add(capabilities.video)
-                    if (request.audio) add(capabilities.audio)
+                    val chosen = mutableControls.value
+                    val slowMotion = chosen.slowMotionFrameRate
+                    request.mode = VideoMode(chosen.videoFrameRate, slowMotion, chosen.dynamicRange)
+                    // A look or overlays set since can rule slow motion out; it records no sound.
+                    if (slowMotion != null) {
+                        add(capabilities.slowMotionFrameRates)
+                    } else if (request.audio) {
+                        add(capabilities.audio)
+                    }
+                    if (chosen.dynamicRange != DynamicRange.SDR) {
+                        add(capabilities.dynamicRanges[chosen.dynamicRange] ?: Capability.NotImplemented)
+                    }
                 }
             }
             // Automatic flash on a camera without one takes the picture without it.
@@ -1826,6 +1947,12 @@ public class CameraSession internal constructor(
          * to. Written by the loop before the capture starts, and read by it after.
          */
         var capabilities: CameraCapabilities? = null
+
+        /**
+         * How a recording is taken, from the controls as the loop let it go ahead. Written by the
+         * loop before the recording starts.
+         */
+        var mode: VideoMode = VideoMode()
 
         /** Answers that it may not run, for [failure]. */
         fun refuse(failure: CaptureFailure) {

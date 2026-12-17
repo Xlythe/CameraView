@@ -47,8 +47,15 @@ internal class MovieRequest(
     val audio: AudioTrackFormat? = null,
     /** The frames' bit rate, or null for one that suits their size. */
     val bitRate: Int? = null,
-    /** The frame rate the camera streams at. */
+    /** The frame rate the camera streams at, or the steady rate the frames are stamped at. */
     val frameRate: Double = 30.0,
+    /**
+     * How many times slower than it happened the video plays: above 1 for slow motion, whose
+     * frames are spread out that much and which has no sound.
+     */
+    val slowdown: Double = 1.0,
+    /** The steady rate the frames are stamped at, or null to stamp each when it was captured. */
+    val steadyRate: Int? = null,
     /** How long the video may run, not counting pauses, or null for no limit. */
     val maxDurationNanos: Long? = null,
     /** How large its file may grow, or null for no limit. */
@@ -402,7 +409,7 @@ internal class IosRecording internal constructor(
     private suspend fun record(path: String) {
         locked {
             this.path = path
-            timeline = RecordingTimeline(clock.nowNanos())
+            timeline = RecordingTimeline(clock.nowNanos(), request.slowdown, request.steadyRate)
             accepting = true
         }
         try {
