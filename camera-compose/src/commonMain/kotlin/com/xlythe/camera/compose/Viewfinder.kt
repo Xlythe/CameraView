@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.LayoutScopeMarker
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -37,9 +38,15 @@ import androidx.compose.ui.platform.LocalLayoutDirection
  * @param modifier Modifier for layout. The viewfinder has no size of its own, so it's sized here.
  * @param contentScale How the camera's frames are scaled to the viewfinder.
  * @param alignment Where the scaled frames sit in the viewfinder.
+ * @param tapToFocus Whether a tap or a click focuses and meters where it lands, as
+ *  [CameraSession.focusAt] does, where the camera can. So do Enter and the space bar, at the
+ *  middle of the viewfinder, while it has the keyboard's focus, and a screen reader's activate.
+ * @param pinchToZoom Whether pinching zooms, as [CameraSession.setZoomRatio] does, where the
+ *  camera can. So do a mouse's wheel, the plus and minus keys while the viewfinder has the
+ *  keyboard's focus, and a screen reader's adjust, which reads the zoom as a value in its range.
  * @param overlay Laid over the frames, filling the viewfinder, with [ViewfinderScope] to place
  *  what the camera reports on the part of the scene it means and to turn a tap into a point to
- *  focus on.
+ *  focus on. What it handles itself, as a button does a tap, never reaches the viewfinder.
  */
 @Composable
 public fun Viewfinder(
@@ -47,11 +54,18 @@ public fun Viewfinder(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
     alignment: Alignment = Alignment.Center,
+    tapToFocus: Boolean = true,
+    pinchToZoom: Boolean = true,
     overlay: @Composable ViewfinderScope.() -> Unit = {},
 ) {
     val preview by session.preview.collectAsState()
     val layoutDirection = LocalLayoutDirection.current
-    BoxWithConstraints(modifier.clipToBounds()) {
+    // The transform as it stands, which the gestures read as they land.
+    val current = remember { TransformHolder() }
+    BoxWithConstraints(
+        modifier.viewfinderGestures(session, { current.transform }, tapToFocus, pinchToZoom)
+            .clipToBounds(),
+    ) {
         val width = if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth
         val height =
             if (constraints.hasBoundedHeight) constraints.maxHeight else constraints.minHeight
@@ -70,9 +84,37 @@ public fun Viewfinder(
                 }.also { camera.Content(it, Modifier.fillMaxSize()) }
             }
         }
+        SideEffect { current.transform = transform }
         val scope = remember(this, transform) { MappedViewfinderScope(this, transform) }
         scope.overlay()
     }
+}
+
+/**
+ * The viewfinder as it was before it took gestures: it shows the camera and takes no tap, pinch,
+ * key or screen reader action, as `tapToFocus` and `pinchToZoom` both false do now.
+ */
+@Deprecated(
+    "Kept for binary compatibility: the viewfinder now takes tap to focus and pinch to zoom.",
+    level = DeprecationLevel.HIDDEN,
+)
+@Composable
+public fun Viewfinder(
+    session: CameraSession,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+    alignment: Alignment = Alignment.Center,
+    overlay: @Composable ViewfinderScope.() -> Unit = {},
+) {
+    Viewfinder(
+        session, modifier, contentScale, alignment, tapToFocus = false, pinchToZoom = false,
+        overlay = overlay)
+}
+
+/** The viewfinder's transform, as the last composition placed the frames. */
+private class TransformHolder {
+    /** Null while nothing shows. Written by composition, read by gestures, on the main thread. */
+    var transform: PreviewTransform? = null
 }
 
 /**
