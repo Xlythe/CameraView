@@ -706,7 +706,9 @@ internal class CameraViewProvider(
         }
 
         override fun onClosed() {
-            if (closingOnPurpose || released) return
+            // A close that hands the camera to another of camera-view's backends, as AR takes it
+            // over or gives it back, opens it again by itself.
+            if (closingOnPurpose || released || view.isSwitchingCameraModules) return
             val open = current ?: return
             // camera-view closes its camera as its surface goes, when no viewfinder shows it
             // any longer, and opens it again once one does.

@@ -4534,6 +4534,24 @@ public abstract class ICameraModule {
     }
 
     /**
+     * Runs {@code then} on the main thread once the camera this module asked to open has opened
+     * or failed to, or at once where no open is on its way. Only a backend that opens cameras on
+     * a queue of its own can still have one on its way, and that open goes ahead even after the
+     * module has let the camera go, taking the camera from whichever module was handed it
+     * meanwhile.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void whenCameraSettled(@NonNull Runnable then) {
+        then.run();
+    }
+
+    /** Takes back a {@code then} handed to {@link #whenCameraSettled} that hasn't run. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void cancelWhenCameraSettled(@NonNull Runnable then) {}
+
+    /**
      * Lets go of whatever outlives a close, for a camera the view is done with. Called once the
      * camera is closed.
      */

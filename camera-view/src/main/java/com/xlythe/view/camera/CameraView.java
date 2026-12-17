@@ -1125,6 +1125,23 @@ public class CameraView extends FrameLayout {
     private ICameraModule mModuleOutsideAr;
 
     /**
+     * AR's camera while it waits to take over from the camera the app chose, whose open is still
+     * on its way; null once it has taken over, and outside AR. Main thread.
+     */
+    @Nullable
+    private ICameraModule mArModuleWaiting;
+
+    /** What hands the camera to {@link #mArModuleWaiting} once it may, or null. Main thread. */
+    @Nullable
+    private Runnable mArTakeover;
+
+    /**
+     * Whether the camera is being handed from one module to another, so the close and open it
+     * takes are one change of hands. Main thread.
+     */
+    private boolean mSwitchingModules;
+
+    /**
      * The module the app chose, set aside while the camera2 one makes a recording it can't, or
      * null while none is.
      */
@@ -5456,8 +5473,30 @@ public class CameraView extends FrameLayout {
         mArTracking = ArTracking.INITIALIZING;
         mModuleOutsideAr = mCameraModule;
         ar.setArFrameListener(mArFrameListener);
-        switchModule(ar);
+        // Not while the camera the app chose is still opening: that open would go ahead after
+        // AR had opened the camera, and take it back from AR.
+        mArModuleWaiting = ar;
+        Runnable takeover = new Runnable() {
+            @Override
+            public void run() {
+                if (mArTakeover != this) {
+                    return;
+                }
+                mArTakeover = null;
+                mArModuleWaiting = null;
+                switchModule(ar);
+            }
+        };
+        mArTakeover = takeover;
+        mCameraModule.whenCameraSettled(takeover);
         return true;
+    }
+
+    /** AR's camera, whether it has taken over yet or not. Main thread, in AR only. */
+    @NonNull
+    private ICameraModule arModule() {
+        ICameraModule waiting = mArModuleWaiting;
+        return waiting != null ? waiting : mCameraModule;
     }
 
     /** Makes the camera module AR runs on. */
@@ -5571,10 +5610,23 @@ public class CameraView extends FrameLayout {
         if (outside == null) {
             return;
         }
-        ICameraModule ar = mCameraModule;
+        ICameraModule waiting = mArModuleWaiting;
+        Runnable takeover = mArTakeover;
         mModuleOutsideAr = null;
+        mArModuleWaiting = null;
+        mArTakeover = null;
         mArListener = null;
         mArTracking = null;
+        if (waiting != null) {
+            // AR never took the camera over, so the camera the app chose still has it.
+            if (takeover != null) {
+                outside.cancelWhenCameraSettled(takeover);
+            }
+            waiting.setArFrameListener(null);
+            waiting.release();
+            return;
+        }
+        ICameraModule ar = mCameraModule;
         ar.setArFrameListener(null);
         switchModule(outside);
         ar.release();
@@ -5602,7 +5654,7 @@ public class CameraView extends FrameLayout {
      */
     @MainThread
     public boolean isArDepthSupported() {
-        return mCameraModule.isArDepthSupported();
+        return mModuleOutsideAr != null && arModule().isArDepthSupported();
     }
 
     /**
@@ -5632,8 +5684,20 @@ public class CameraView extends FrameLayout {
     public void setArFrameListener(@Nullable ArFrameData.Listener listener) {
         mArFrameListener = listener;
         if (mModuleOutsideAr != null) {
-            mCameraModule.setArFrameListener(listener);
+            arModule().setArFrameListener(listener);
         }
+    }
+
+    /**
+     * Whether the camera is being handed from one backend's camera to another's, as AR takes it
+     * over or gives it back, so a close heard now is part of the change of hands and the camera
+     * opens again by itself: for the shared Compose API's session, which takes any other close
+     * for an interruption.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    public boolean isSwitchingCameraModules() {
+        return mSwitchingModules;
     }
 
     /**
@@ -5673,13 +5737,19 @@ public class CameraView extends FrameLayout {
         Status status = getStatus();
         boolean open = status == Status.OPEN || status == Status.OPENING
                 || status == Status.WAITING_FOR_SURFACE;
-        if (open) {
-            closeOnMainThread();
-        }
-        next.copySettingsFrom(mCameraModule);
-        mCameraModule = next;
-        if (open) {
-            openOnMainThread();
+        boolean switching = mSwitchingModules;
+        mSwitchingModules = true;
+        try {
+            if (open) {
+                closeOnMainThread();
+            }
+            next.copySettingsFrom(mCameraModule);
+            mCameraModule = next;
+            if (open) {
+                openOnMainThread();
+            }
+        } finally {
+            mSwitchingModules = switching;
         }
     }
 
