@@ -164,11 +164,11 @@ final class OwnRecording {
     /**
      * Sets a recorder up for a recording at the camera's own pace and prepares it, as Camera2
      * sets one up for a recording its renderer draws: from the profile, with the size, bit rate
-     * and encoder the recording asks for in the profile's place, and the profile's sound from
-     * the camcorder microphone where it records sound.
+     * and encoder the recording asks for in the profile's place, and the sound from the camcorder
+     * microphone where it records sound, as AAC in the settings given.
      *
-     * @param sound whether the recorder records the sound, which a recording whose sound is
-     *     recorded apart, or has none, leaves out
+     * @param sound the sound's settings, or null for none: a recording whose sound is recorded
+     *     apart, or has none, leaves it out
      * @see #prepare
      */
     @RequiresApi(24)
@@ -176,22 +176,22 @@ final class OwnRecording {
     @NonNull
     static OwnRecording prepareRealTime(@NonNull File file, @NonNull CamcorderProfile profile,
             @NonNull Size size, int videoEncoder, int bitRate, long maxFileSize,
-            @Nullable Location location, boolean sound, @NonNull Listener listener)
+            @Nullable Location location, @Nullable Sound sound, @NonNull Listener listener)
             throws IOException {
         MediaRecorder recorder = new MediaRecorder();
         try {
-            if (sound) {
-                // CAMCORDER, as Camera2's recorder uses: the microphone facing the camera's
-                // way, tuned for a camera rather than a call.
+            if (sound != null) {
+                // CAMCORDER, as Camera2's recorder and CameraX's use: the microphone facing the
+                // camera's way, tuned for a camera rather than a call.
                 recorder.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
             }
             recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
             TimeLapse.setUpRecorder(recorder, profile, 1, videoEncoder);
-            if (sound) {
-                recorder.setAudioEncodingBitRate(profile.audioBitRate);
-                recorder.setAudioChannels(profile.audioChannels);
-                recorder.setAudioSamplingRate(profile.audioSampleRate);
-                recorder.setAudioEncoder(profile.audioCodec);
+            if (sound != null) {
+                recorder.setAudioEncodingBitRate(sound.bitRate);
+                recorder.setAudioChannels(sound.channels);
+                recorder.setAudioSamplingRate(sound.sampleRate);
+                recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
             }
             return finish(recorder, file, size, bitRate, maxFileSize, location, null, 1,
                     listener);
@@ -199,6 +199,28 @@ final class OwnRecording {
             recorder.release();
             throw error instanceof IOException ? (IOException) error
                     : new IOException("The recorder could not be set up", error);
+        }
+    }
+
+    /** How a recording's sound is encoded, as AAC. */
+    static final class Sound {
+        /** How many channels it has. */
+        final int channels;
+        /** How many samples a second each channel has. */
+        final int sampleRate;
+        /** The bit rate it is encoded at, in bits a second. */
+        final int bitRate;
+
+        Sound(int channels, int sampleRate, int bitRate) {
+            this.channels = channels;
+            this.sampleRate = sampleRate;
+            this.bitRate = bitRate;
+        }
+
+        @NonNull
+        @Override
+        public String toString() {
+            return channels + "ch/" + sampleRate + "Hz/" + bitRate + "bps";
         }
     }
 
