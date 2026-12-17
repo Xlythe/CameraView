@@ -10,11 +10,9 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import okio.Buffer
 import okio.FileNotFoundException
-import okio.FileSystem
 import okio.IOException
 import okio.Path
 import okio.Path.Companion.toPath
-import okio.SYSTEM
 import okio.buffer
 import okio.use
 import kotlin.random.Random
@@ -30,7 +28,7 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class MediaIoTest {
-    private val files = FileSystem.SYSTEM
+    private val files = platformFileSystem
 
     /** A folder of the test's own, for the files it names. */
     private val folder: Path = newFolder()
@@ -49,8 +47,8 @@ class MediaIoTest {
     }
 
     private fun newFolder(): Path =
-        (FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "camera-compose-test-${Random.nextLong().toULong()}")
-            .also { FileSystem.SYSTEM.createDirectories(it, mustCreate = true) }
+        (platformTemporaryDirectory / "camera-compose-test-${Random.nextLong().toULong()}")
+            .also { platformFileSystem.createDirectories(it, mustCreate = true) }
 
     /** Whether the tests run on Windows, whose files differ from the others' when they're open. */
     private val isWindows = Path.DIRECTORY_SEPARATOR == "\\"

@@ -1,8 +1,6 @@
 package com.xlythe.camera.compose
 
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.IO
 import kotlinx.coroutines.withContext
 import okio.Buffer
 import okio.BufferedSink
@@ -11,7 +9,6 @@ import okio.FileSystem
 import okio.IOException
 import okio.Path
 import okio.Path.Companion.toPath
-import okio.SYSTEM
 import okio.buffer
 import kotlin.random.Random
 
@@ -25,13 +22,13 @@ import kotlin.random.Random
  */
 internal class MediaIo(
     /** The file system files are written to and read from: the platform's, except in tests. */
-    private val fileSystem: FileSystem = FileSystem.SYSTEM,
+    private val fileSystem: FileSystem = platformFileSystem,
     /** Where temporary files go. */
-    private val temporaryDirectory: Path = FileSystem.SYSTEM_TEMPORARY_DIRECTORY,
+    private val temporaryDirectory: Path = platformTemporaryDirectory,
     /** The platform's shared library, or null where the library doesn't reach it yet. */
     private val library: MediaLibrary? = null,
     /** Where blocking file calls run. */
-    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val io: CoroutineDispatcher = ioDispatcher,
 ) {
     /**
      * Writes the bytes [produce] hands its writer to [destination], for an encoder that makes

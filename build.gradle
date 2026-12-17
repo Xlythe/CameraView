@@ -36,6 +36,9 @@ plugins {
     id 'com.gradleup.nmcp' version '1.5.0' apply false
 }
 
+// The libraries Kotlin/Wasm links only in its compiler's own version.
+def WASM_LIBRARIES = ['kotlin-stdlib', 'kotlin-stdlib-wasm-js', 'kotlin-test', 'kotlin-test-wasm-js']
+
 allprojects {
     repositories {
         google {
@@ -56,6 +59,38 @@ allprojects {
             content {
                 excludeGroupByRegex 'androidx\\..*'
                 excludeGroupByRegex 'com\\.android(\\..*)?'
+            }
+        }
+    }
+
+    // Kotlin/Wasm links only against the standard library of its own compiler, the one AGP runs,
+    // so the browser targets keep that version, where Compose Multiplatform would bring a newer one.
+    plugins.withId('org.jetbrains.kotlin.multiplatform') {
+        def compiler = null
+        def compilerVersion = {
+            if (compiler == null) {
+                compiler = configurations.getByName('kotlinCompilerClasspath').incoming.resolutionResult
+                        .allComponents.collect { it.moduleVersion }
+                        .find { it?.group == 'org.jetbrains.kotlin' && it.name == 'kotlin-compiler-embeddable' }
+                        ?.version
+            }
+            compiler
+        }
+        // The plugin's development builds ask the compiler for devtools formatters that this
+        // compiler doesn't have, so they link as production builds do, which ask for none.
+        afterEvaluate {
+            tasks.withType(org.jetbrains.kotlin.gradle.targets.js.ir.KotlinJsIrLink).configureEach { link ->
+                link.'modeProperty$kotlin_gradle_plugin_common'.set(
+                        org.jetbrains.kotlin.gradle.targets.js.dsl.KotlinJsBinaryMode.PRODUCTION)
+            }
+        }
+        configurations.matching { it.name.startsWith('wasmJs') }.configureEach {
+            resolutionStrategy.eachDependency { details ->
+                if (details.requested.group == 'org.jetbrains.kotlin' &&
+                        details.requested.name in WASM_LIBRARIES &&
+                        compilerVersion()) {
+                    details.useVersion(compilerVersion())
+                }
             }
         }
     }

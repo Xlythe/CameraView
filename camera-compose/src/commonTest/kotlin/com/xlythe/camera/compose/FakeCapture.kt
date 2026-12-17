@@ -6,9 +6,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
-import okio.FileSystem
 import okio.Path.Companion.toPath
-import okio.SYSTEM
 import okio.buffer
 import okio.use
 
@@ -83,7 +81,7 @@ internal class FakeCapture(
 
     override suspend fun writePanorama(picture: ArgbPicture, path: String, location: CaptureLocation) {
         panoramas += Triple(path, picture.width to picture.height, location)
-        FileSystem.SYSTEM.write(path.toPath()) { write(byteArrayOf(-1, -40, -1, -39)) }
+        platformFileSystem.write(path.toPath()) { write(byteArrayOf(-1, -40, -1, -39)) }
     }
 
     /** How each recording was asked to be taken, in order. */
@@ -112,7 +110,7 @@ internal class FakeCapture(
 
 /** Writes [bytes] to the end of the file at [path], making it where there's none. */
 private fun append(path: String, bytes: ByteArray) {
-    FileSystem.SYSTEM.appendingSink(path.toPath()).buffer().use { it.write(bytes) }
+    platformFileSystem.appendingSink(path.toPath()).buffer().use { it.write(bytes) }
 }
 
 /** One picture the session asked for. */
@@ -140,7 +138,7 @@ internal class FakePicture(
         bytes: ByteArray = MediaFixtures.JPEG,
         orientation: MediaOrientation = MediaOrientation.ROTATE_90,
     ) {
-        FileSystem.SYSTEM.write(path.toPath()) { write(bytes) }
+        platformFileSystem.write(path.toPath()) { write(bytes) }
         result.complete(orientation)
     }
 
@@ -173,7 +171,7 @@ internal class FakeBurst(
     /** Takes the next picture, as [bytes], and returns its file's path. */
     fun take(bytes: ByteArray = MediaFixtures.JPEG): String {
         val path = "$directory/burst-${index++}.jpg"
-        FileSystem.SYSTEM.write(path.toPath()) { write(bytes) }
+        platformFileSystem.write(path.toPath()) { write(bytes) }
         taken.trySend(BurstPicture(path, MediaOrientation.ROTATE_90))
         return path
     }

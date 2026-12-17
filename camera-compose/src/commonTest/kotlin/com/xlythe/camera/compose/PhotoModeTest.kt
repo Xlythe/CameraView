@@ -13,10 +13,8 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
-import okio.SYSTEM
 import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -31,7 +29,7 @@ import kotlin.test.assertTrue
 /** What [CameraSession.setPhotoMode] turns on, and the pictures a mode takes. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PhotoModeTest {
-    private val files = FileSystem.SYSTEM
+    private val files = platformFileSystem
 
     /** A folder of the test's own, for the files it names. */
     private val folder: Path = newFolder()
@@ -46,8 +44,8 @@ class PhotoModeTest {
     }
 
     private fun newFolder(): Path =
-        (FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "camera-compose-test-${Random.nextLong().toULong()}")
-            .also { FileSystem.SYSTEM.createDirectories(it, mustCreate = true) }
+        (platformTemporaryDirectory / "camera-compose-test-${Random.nextLong().toULong()}")
+            .also { platformFileSystem.createDirectories(it, mustCreate = true) }
 
     /** A session whose files are written and pictures processed on the test's dispatcher. */
     private fun TestScope.sessionOn(provider: FakeCameraProvider): CameraSession {
@@ -428,7 +426,7 @@ class PhotoModeTest {
         override val faces: FaceFinder? = faces?.let { find -> FaceFinder { find(it) } }
 
         override suspend fun decode(path: String): DecodedPicture {
-            assertTrue(FileSystem.SYSTEM.exists(path.toPath()), "$path was taken")
+            assertTrue(platformFileSystem.exists(path.toPath()), "$path was taken")
             val width = 96
             val height = 72
             return DecodedPicture(
@@ -442,7 +440,7 @@ class PhotoModeTest {
 
         override suspend fun encode(picture: ArgbPicture, path: String, source: String, look: PhotoMode?) {
             written += Written(source, look, picture.pixels.maxOf { (it shr 16) and 0xFF })
-            FileSystem.SYSTEM.write(path.toPath()) { write(ENCODED) }
+            platformFileSystem.write(path.toPath()) { write(ENCODED) }
         }
 
         companion object {

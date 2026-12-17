@@ -1,0 +1,394 @@
+package com.xlythe.camera.compose.web
+
+import com.xlythe.camera.compose.CameraCallback
+import com.xlythe.camera.compose.CameraCapabilities
+import com.xlythe.camera.compose.CameraCapture
+import com.xlythe.camera.compose.CameraFacing
+import com.xlythe.camera.compose.CameraFailure
+import com.xlythe.camera.compose.CameraFormat
+import com.xlythe.camera.compose.CameraId
+import com.xlythe.camera.compose.CameraInfo
+import com.xlythe.camera.compose.CameraLens
+import com.xlythe.camera.compose.CameraPreview
+import com.xlythe.camera.compose.CameraProvider
+import com.xlythe.camera.compose.Capability
+import com.xlythe.camera.compose.InterruptionReason
+import com.xlythe.camera.compose.MediaLibrary
+import com.xlythe.camera.compose.OpenedCamera
+import com.xlythe.camera.compose.PendingOpen
+import com.xlythe.camera.compose.Permission
+import com.xlythe.camera.compose.PermissionStatus
+import com.xlythe.camera.compose.PictureFormat
+import com.xlythe.camera.compose.Resolution
+import com.xlythe.camera.compose.mirrorsPreview
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.await
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/**
+ * The browser's cameras, through the Media Capture API: the cameras enumerateDevices lists,
+ * the Permissions API's word on the camera and microphone, and a camera's stream from
+ * getUserMedia, shown in a video element and captured from it.
+ *
+ * A browser names its cameras only once the page may use them, so until then each is listed
+ * by its place, and the list is read again once the permission is granted. Everything runs on
+ * the page's one thread.
+ */
+internal class WebCameraProvider(
+    /** Where the provider's own work runs, for as long as it's in use. */
+    private val scope: CoroutineScope,
+) : CameraProvider {
+    /** The cameras, as last listed. */
+    private val mutableCameras = MutableStateFlow<List<CameraInfo>>(emptyList())
+
+    override val cameras: StateFlow<List<CameraInfo>> = mutableCameras.asStateFlow()
+
+    /** Each permission's status, as last read. */
+    private val permissions = Permission.entries.associateWith {
+        MutableStateFlow(if (hasMediaDevices()) PermissionStatus.REQUESTABLE else PermissionStatus.RESTRICTED)
+    }
+
+    /**
+     * The permissions a stream has been granted for on this page, which a browser without the
+     * Permissions API's word on them shows only that way.
+     */
+    private val granted = mutableSetOf<Permission>()
+
+    /** Each listed camera's device, by its id. */
+    private var devices: Map<CameraId, WebDevice> = emptyMap()
+
+    /** Whether a stream was asked for to show the cameras' ids, which happens at most once. */
+    private var revealed = false
+
+    /** The listing under way, which a refresh waits for rather than starting another. */
+    private var listing: Job? = null
+
+    override val library: MediaLibrary = DownloadsLibrary()
+
+    init {
+        if (hasMediaDevices()) {
+            onDeviceChange { scope.launch { refresh() } }
+            // The cameras are listed once the permissions are read, so that a camera the page
+            // may already use is listed by its own id from the start.
+            scope.launch {
+                for (permission in Permission.entries) {
+                    val state = queryPermission(permission.queryName) { changed ->
+                        update(permission, changed)
+                        scope.launch { refresh() }
+                    }.await<JsString>().toString()
+                    update(permission, state)
+                }
+                refresh()
+            }
+        }
+    }
+
+    override fun permissionStatus(permission: Permission): StateFlow<PermissionStatus> =
+        permissions.getValue(permission).asStateFlow()
+
+    /**
+     * Asks for [permission] the one way a browser can: by asking for a stream, which shows its
+     * prompt where it still may. The stream stops at once, and the cameras are listed again.
+     */
+    suspend fun request(permission: Permission) {
+        if (!hasMediaDevices()) return
+        val answer = userMedia(permission == Permission.CAMERA, "", 0, 0, 0.0).await<UserMediaJs>()
+        val stream = answer.stream
+        if (stream != null) {
+            stopStream(stream)
+            granted += permission
+            permissions.getValue(permission).value = PermissionStatus.GRANTED
+        } else if (answer.error == "NotAllowedError" || answer.error == "SecurityError") {
+            permissions.getValue(permission).value = PermissionStatus.DENIED
+        }
+        refresh()
+    }
+
+    override fun open(camera: CameraInfo, format: CameraFormat?, callback: CameraCallback): PendingOpen {
+        val open = WebOpen(camera, format, callback)
+        open.job = scope.launch { start(open) }
+        return open
+    }
+
+    /**
+     * Lists the cameras again, and reads the permissions they show where nothing else says. A
+     * listing already under way finishes first and then runs again, since it may have started
+     * before a grant that names the cameras.
+     */
+    suspend fun refresh() {
+        listing?.let { if (it.isActive) it.join() }
+        val job = scope.launch {
+            var listed = listDevices("videoinput").await<JsArray<DeviceJs>>().toList()
+            // A browser may say the camera is granted yet keep its cameras' ids from a page
+            // that hasn't had a stream, as Chrome does with a grant it didn't prompt for. A
+            // stream, stopped at once, shows them, so the cameras keep the ids they're opened by.
+            if (!revealed && listed.any { it.id.isEmpty() } &&
+                permissions.getValue(Permission.CAMERA).value == PermissionStatus.GRANTED
+            ) {
+                revealed = true
+                userMedia(true, "", 0, 0, 0.0).await<UserMediaJs>().stream?.let { stream ->
+                    stopStream(stream)
+                    listed = listDevices("videoinput").await<JsArray<DeviceJs>>().toList()
+                }
+            }
+            val microphones = listDevices("audioinput").await<JsArray<DeviceJs>>().toList()
+            // A label shows only once the page may use the device, so labels say what an
+            // unanswered Permissions API doesn't.
+            if (listed.any { it.label.isNotEmpty() }) inferGranted(Permission.CAMERA)
+            if (microphones.any { it.label.isNotEmpty() }) inferGranted(Permission.MICROPHONE)
+            val found = listed.mapIndexed { index, device -> WebDevice.of(device, index) }
+            devices = found.associateBy { it.info.id }
+            mutableCameras.value = found.map { it.info }
+        }
+        listing = job
+        job.join()
+    }
+
+    /** Opens [open]'s camera, and says how that went. */
+    private suspend fun start(open: WebOpen) {
+        if (permissions.getValue(Permission.CAMERA).value != PermissionStatus.GRANTED) refresh()
+        val permission = permissions.getValue(Permission.CAMERA).value
+        if (permission != PermissionStatus.GRANTED) return open.fail(CameraFailure.PermissionDenied(permission))
+        val device = devices[open.camera.id] ?: return open.fail(CameraFailure.NotFound)
+        val format = open.format
+        val answer = userMedia(
+            true, device.deviceId,
+            format?.resolution?.width ?: DEFAULT_WIDTH,
+            format?.resolution?.height ?: DEFAULT_HEIGHT,
+            format?.frameRates?.maxOfOrNull { it.endInclusive }?.toDouble() ?: 0.0,
+        ).await<UserMediaJs>()
+        val stream = answer.stream ?: return open.fail(failureOf(answer.error))
+        if (open.done) return stopStream(stream)
+        val track = firstTrack(stream)
+        val video = videoOf(stream)
+        open.stream = stream
+        open.video = video
+        if (!started(video, START_TIMEOUT_MILLIS).await<JsBoolean>().toBoolean() || open.done) {
+            open.release()
+            return open.fail(CameraFailure.SystemError(0))
+        }
+        val settings = settingsOf(track)
+        // A camera that says which way it faces once open, as a phone's does, is mirrored as
+        // that says, as every other platform mirrors a front camera.
+        val facing = facingOf(settings.facing) ?: open.camera.facing
+        val preview = WebPreview(video, mirrorsPreview(facing))
+        open.preview = preview
+        val capture = WebCapture(video, preview, settings.rate)
+        open.capture = capture
+        onResize(video) { width, height -> preview.sized(width, height) }
+        onTrackEvents(
+            track,
+            ended = { open.fail(CameraFailure.Disconnected) },
+            muted = { muted ->
+                if (!open.done) {
+                    if (muted) {
+                        open.callback.onInterrupted(
+                            if (pageHidden()) InterruptionReason.BACKGROUND else InterruptionReason.OTHER)
+                    } else {
+                        open.callback.onInterruptionEnded()
+                    }
+                }
+            },
+        )
+        // A browser grants the camera through the stream, which a page without the
+        // Permissions API's word only learns this way.
+        if (granted.add(Permission.CAMERA)) {
+            permissions.getValue(Permission.CAMERA).value = PermissionStatus.GRANTED
+        }
+        val opened = CameraFormat(
+            Resolution(videoWidth(video), videoHeight(video)),
+            listOf(settings.rate.toFloat().let { if (it > 0f) it..it else DEFAULT_RATE..DEFAULT_RATE }),
+        )
+        open.reported = true
+        open.callback.onOpened(open, opened, capabilities(capture))
+    }
+
+    /** What a browser camera can do, as far as this provider reaches yet. */
+    private fun capabilities(capture: WebCapture?): CameraCapabilities {
+        val captures = if (capture == null) Capability.NotImplemented else Capability.Supported(Unit)
+        return CameraCapabilities(
+            photo = captures,
+            video = if (capture?.recordedType == null) Capability.Unsupported else captures,
+            audio = captures,
+            zoomRatio = Capability.NotImplemented,
+            exposureCompensation = Capability.NotImplemented,
+            snapshot = Capability.NotImplemented,
+            pause = if (capture?.recordedType == null) Capability.Unsupported else captures,
+            pictureFormats = PictureFormat.entries.associateWith {
+                when (it) {
+                    PictureFormat.JPEG, PictureFormat.PNG -> captures
+                    // A browser's canvas encodes neither, and the camera's own data never
+                    // reaches the page.
+                    PictureFormat.HEIF, PictureFormat.RAW, PictureFormat.ULTRA_HDR -> Capability.Unsupported
+                }
+            },
+        )
+    }
+
+    /** Takes [state] from the Permissions API for [permission]. */
+    private fun update(permission: Permission, state: String) {
+        val status = when (state) {
+            "granted" -> PermissionStatus.GRANTED
+            "denied" -> PermissionStatus.DENIED
+            "prompt" -> if (permission in granted) PermissionStatus.GRANTED else PermissionStatus.REQUESTABLE
+            else -> return
+        }
+        permissions.getValue(permission).value = status
+    }
+
+    /** Marks [permission] granted where only the devices' labels say so. */
+    private fun inferGranted(permission: Permission) {
+        val flow = permissions.getValue(permission)
+        if (flow.value == PermissionStatus.REQUESTABLE) flow.value = PermissionStatus.GRANTED
+    }
+
+    /** One open: the session's handle on it, and what the camera holds once it's open. */
+    private inner class WebOpen(
+        /** The camera to open. */
+        val camera: CameraInfo,
+        /** The format asked for, or null for the provider's own. */
+        val format: CameraFormat?,
+        /** Where the open reports. */
+        val callback: CameraCallback,
+    ) : PendingOpen, OpenedCamera {
+        /** The work of opening. */
+        var job: Job? = null
+
+        /** Whether the open was given up, failed or closed. */
+        var done = false
+
+        /** Whether the session has heard that it opened. */
+        var reported = false
+
+        /** The camera's stream, once it has one. */
+        var stream: MediaStreamJs? = null
+
+        /** The video element showing the stream. */
+        var video: VideoJs? = null
+
+        override var preview: CameraPreview? = null
+
+        override var capture: CameraCapture? = null
+
+        override fun cancel() = release()
+
+        override fun close() = release()
+
+        /** Says the open failed, or that the open camera stopped, once. */
+        fun fail(failure: CameraFailure) {
+            if (done) return
+            release()
+            callback.onFailed(failure)
+        }
+
+        /** Lets the camera go. */
+        fun release() {
+            if (done) return
+            done = true
+            job?.cancel()
+            (capture as? WebCapture)?.close()
+            video?.let(::releaseVideo)
+            stream?.let(::stopStream)
+        }
+    }
+
+    private companion object {
+        /** The width a camera opens at where no format is asked for: 1080p where it has it. */
+        const val DEFAULT_WIDTH = 1920
+
+        /** The height a camera opens at where no format is asked for. */
+        const val DEFAULT_HEIGHT = 1080
+
+        /** The frame rate reported where the browser doesn't say. */
+        const val DEFAULT_RATE = 30f
+
+        /** How long a stream has to show its first frame. */
+        const val START_TIMEOUT_MILLIS = 10_000
+
+        /** What a getUserMedia error's name means. */
+        fun failureOf(error: String): CameraFailure = when (error) {
+            "NotAllowedError", "SecurityError" -> CameraFailure.PermissionDenied(PermissionStatus.DENIED)
+            "NotFoundError" -> CameraFailure.NotFound
+            "OverconstrainedError" -> CameraFailure.UnsupportedFormat
+            "NotReadableError", "AbortError" -> CameraFailure.InUse
+            else -> CameraFailure.SystemError(0)
+        }
+
+        /** The Permissions API's name for a permission. */
+        val Permission.queryName: String
+            get() = when (this) {
+                Permission.CAMERA -> "camera"
+                Permission.MICROPHONE -> "microphone"
+            }
+    }
+}
+
+/** A camera as the browser lists it. */
+internal class WebDevice(
+    /** Its deviceId, empty until the page may use it. */
+    val deviceId: String,
+    /** The camera, as the session sees it. */
+    val info: CameraInfo,
+) {
+    companion object {
+        /** The sizes a camera is offered at, where its largest allows. */
+        private val SIZES = listOf(
+            3840 to 2160, 2560 to 1440, 1920 to 1080, 1280 to 720, 960 to 540, 640 to 480, 320 to 240)
+
+        /** The camera [device] is, listed [index]th. */
+        fun of(device: DeviceJs, index: Int): WebDevice {
+            val id = device.id.ifEmpty { "camera-$index" }
+            val facing = facingOf(device.facing) ?: facingOfLabel(device.label)
+            val rates = if (device.maxRate > 0) {
+                listOf(maxOf(device.minRate, 1.0).toFloat()..device.maxRate.toFloat())
+            } else {
+                emptyList()
+            }
+            // A browser crops and scales a camera's frames to any size up to its largest, so
+            // each common size up to that is a format, where the browser says what's largest.
+            val formats = if (device.maxWidth > 0 && device.maxHeight > 0 && rates.isNotEmpty()) {
+                SIZES.filter { (width, height) -> width <= device.maxWidth && height <= device.maxHeight }
+                    .map { (width, height) -> CameraFormat(Resolution(width, height), rates) }
+            } else {
+                emptyList()
+            }
+            return WebDevice(
+                device.id,
+                CameraInfo(
+                    id = CameraId(id),
+                    facing = facing,
+                    name = device.label.ifEmpty { null },
+                    lenses = listOf(CameraLens(1f)),
+                    formats = formats,
+                ),
+            )
+        }
+    }
+}
+
+/** What a facingMode says, or null where it says nothing. */
+internal fun facingOf(facingMode: String): CameraFacing? = when (facingMode) {
+    "user" -> CameraFacing.FRONT
+    "environment" -> CameraFacing.BACK
+    else -> null
+}
+
+/**
+ * What a camera's label says of where it faces, as phones' browsers name their cameras, such as
+ * "camera2 1, facing front"; external where it says nothing.
+ */
+internal fun facingOfLabel(label: String): CameraFacing {
+    val lower = label.lowercase()
+    return when {
+        "front" in lower || "user" in lower || "selfie" in lower -> CameraFacing.FRONT
+        "back" in lower || "rear" in lower || "environment" in lower -> CameraFacing.BACK
+        else -> CameraFacing.EXTERNAL
+    }
+}
+
+/** The elements of a JS array, as a list. */
+private fun <T : JsAny?> JsArray<T>.toList(): List<T> = List(length) { get(it)!! }

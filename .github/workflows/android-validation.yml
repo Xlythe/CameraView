@@ -83,12 +83,13 @@ jobs:
             **/build/reports/tests/**
             camera-view/build/reports/jacoco/**
 
-  # camera-compose's common, Android and desktop targets, and the multiplatform sample's Android
-  # app and desktop tests, beside verify rather than after it. The iOS targets build only on
-  # macOS, which CI doesn't run, so a change builds and tests them on a Mac and says so in its PR.
+  # camera-compose's common, Android, desktop and browser targets, and the multiplatform sample's
+  # Android app, desktop tests and web app, beside verify rather than after it. The iOS targets
+  # build only on macOS, which CI doesn't run, so a change builds and tests them on a Mac and says
+  # so in its PR.
   multiplatform:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -205,6 +206,13 @@ jobs:
           :camera-compose:desktopTest
           :samples:multiplatform:androidApp:assembleDebug
           :samples:multiplatform:desktopApp:test
+      # The module's browser target, in the runner's own headless Chrome and Firefox with their
+      # fake cameras and microphones, and the sample's web app.
+      - name: Verify the browser target
+        run: >-
+          gradle --no-daemon --stacktrace
+          :camera-compose:wasmJsBrowserTest --tests com.xlythe.camera.compose.WebCameraSessionTest
+          :samples:multiplatform:webApp:wasmJsBrowserDistribution
       # The module's published API against its dumps in camera-compose/api: the Android and
       # desktop classes, and the iOS klibs, which Kotlin compiles off a Mac only when asked to.
       - name: Verify the multiplatform API

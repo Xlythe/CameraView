@@ -6,6 +6,8 @@ import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.addressOf
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.usePinned
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.runBlocking
 import platform.CoreFoundation.CFDataCreate
 import platform.CoreFoundation.CFRelease
 import platform.CoreFoundation.kCFAllocatorDefault
@@ -31,6 +33,8 @@ import platform.ImageIO.CGImageSourceCreateWithData
  * Vision gives for the same pictures where its models run.
  */
 class IosPortraitContractTest : PortraitContract() {
+    override fun blocking(block: suspend CoroutineScope.() -> Unit) = runBlocking(block = block)
+
     override fun decode(jpeg: ByteArray): Picture {
         val image = jpeg.usePinned { pinned ->
             val data = CFDataCreate(

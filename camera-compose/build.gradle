@@ -100,6 +100,28 @@ kotlin {
             jvmTarget = JvmTarget.JVM_17
         }
     }
+    // The browser, through Kotlin/Wasm: Chrome, Firefox and Safari. Kotlin/JS is left out: on this
+    // Kotlin, JS and Wasm share no interop types, so it would be a second copy of the web code.
+    wasmJs {
+        // Kotlin/Wasm drops array bounds checks by default, so an index past the end traps
+        // instead of throwing; common code that reads damaged data expects the exception the
+        // other platforms throw.
+        compilerOptions {
+            freeCompilerArgs.add('-Xwasm-enable-array-range-checks')
+        }
+        browser {
+            testTask {
+                // Headless Chrome and Firefox, each with a fake camera and microphone that it
+                // grants without asking; see karma.config.d. Each is found where it's installed
+                // as usual, else where Karma's CHROME_BIN or FIREFOX_BIN says.
+                useKarma {
+                    useConfigDirectory(file('karma.config.d'))
+                    useChromeHeadless()
+                    useFirefoxHeadless()
+                }
+            }
+        }
+    }
 
     compilerOptions {
         // The tests' runner differs by platform, which an expected class is the way to say.
@@ -212,6 +234,13 @@ kotlin {
                 compileOnly 'org.bytedeco:tesseract:5.5.3-1.5.14'
             }
         }
+        wasmJsMain {
+            dependencies {
+                // The files media is written to in the browser, which has no file system an app
+                // can write to: okio's in-memory one, the same okio's.
+                implementation 'com.squareup.okio:okio-fakefilesystem:3.18.2'
+            }
+        }
         desktopTest {
             dependencies {
                 // Skia's native library for the machine running the tests.
@@ -266,7 +295,21 @@ tasks.matching { it.name in ['klibApiMerge', 'klibApiMergeInferred'] }.configure
             if (line.isBlank() && kept && kept.last().isBlank()) return
             kept << line
         }
-        dump.setText(kept.collect { it + '\n' }.join(''), 'UTF-8')
+        // A target group that held only markers goes too: its header and the blank line after.
+        List<String> grouped = []
+        kept.eachWithIndex { line, i ->
+            boolean emptyGroup = line.startsWith('// Targets: [') && i > 0 &&
+                    (i + 1 == kept.size() || kept[i + 1].isBlank())
+            if (emptyGroup) return
+            if (line.isBlank() && grouped && grouped.last().isBlank()) return
+            grouped << line
+        }
+        // As BCV writes a dump: an alias only where a group still names it, and no blank line
+        // at the end.
+        boolean groups = grouped.drop(2).any { it.startsWith('// Targets: [') }
+        if (!groups) grouped.removeAll { it.startsWith('// Alias: ') }
+        while (grouped && grouped.last().isBlank()) grouped.remove(grouped.size() - 1)
+        dump.setText(grouped.collect { it + '\n' }.join(''), 'UTF-8')
     }
 }
 
