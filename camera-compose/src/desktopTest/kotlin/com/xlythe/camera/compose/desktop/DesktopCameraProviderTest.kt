@@ -136,6 +136,8 @@ class DesktopCameraProviderTest {
                 pictureFormats = PictureFormat.entries.associateWith { Capability.NotImplemented },
                 // Drawn wherever the segmenter's model is.
                 background = platformMatteAvailability(),
+                // The desktop's only camera, so there's no other to inset.
+                recordingInset = Capability.Unsupported,
             ),
             opened.capabilities)
         val start = streams.started.single()

@@ -25,6 +25,7 @@ import com.xlythe.camera.compose.PendingOpen
 import com.xlythe.camera.compose.Permission
 import com.xlythe.camera.compose.PermissionStatus
 import com.xlythe.camera.compose.PictureFormat
+import com.xlythe.camera.compose.RecordingInset
 import com.xlythe.camera.compose.Stabilization
 import com.xlythe.camera.compose.frameRateCapabilities
 import com.xlythe.camera.compose.PictureProcessing
@@ -120,6 +121,15 @@ internal class DesktopCameraProvider(
     /** The overlays every stream draws over its frames, bottom first. [worker]'s. */
     private var overlays: List<PreparedOverlay> = emptyList()
 
+    /** The inset the session last asked for, or null for none. On [worker]. */
+    private var inset: RecordingInset? = null
+
+    /** The open of the inset's camera, while one streams. On [worker]. */
+    private var insetOpen: Open? = null
+
+    /** The inset's pictures, as the open camera draws them. On [worker]. */
+    private var insetPictures: InsetPictures? = null
+
     /** The background every stream draws behind the people, or null for none. [worker]'s. */
     private var background: PreparedBackground? = null
 
@@ -170,8 +180,75 @@ internal class DesktopCameraProvider(
     override fun setLook(look: Look?) {
         post {
             this.look = look
-            for (open in live) open.desktopPreview?.look = look
+            for (open in live) if (open !== insetOpen) open.desktopPreview?.look = look
         }
+    }
+
+    override fun setRecordingInset(inset: RecordingInset?): Boolean {
+        post {
+            this.inset = inset
+            drawInset()
+        }
+        // Each camera streams on its own, so the open one goes on as it is.
+        return false
+    }
+
+    /**
+     * Opens the inset's camera beside the open one, and has the open one draw it, where the open
+     * camera lists it; and otherwise lets the second camera go. On [worker].
+     */
+    private fun drawInset() {
+        val main = live.firstOrNull { it !== insetOpen && it.reported && it.desktopPreview != null }
+        val wanted = inset
+        // What the open camera lists: every other camera the desktop has.
+        val camera = wanted?.let { asked -> selection.firstOrNull { it.info.id == asked.camera }?.info }
+        if (main == null || wanted == null || camera == null || camera.id == main.camera.id) {
+            stopInset()
+            return
+        }
+        val second = insetOpen?.takeIf { it.camera.id == camera.id && !it.done }
+        if (second == null) {
+            stopInset()
+            insetOpen = open(camera, null, InsetCallback) as Open
+            return
+        }
+        val preview = second.desktopPreview ?: return
+        // The inset shows the second camera as it is: no look, overlays or background.
+        preview.look = null
+        preview.overlays = emptyList()
+        preview.background = null
+        val pictures = insetPictures?.takeIf { it.bounds == wanted.bounds }
+            ?: InsetPictures(wanted.bounds, preview.mirrored)
+        insetPictures = pictures
+        preview.insetOf = pictures
+        main.desktopPreview?.inset = pictures
+    }
+
+    /** Takes the inset off every open camera and lets its camera go. On [worker]. */
+    private fun stopInset() {
+        for (open in live) open.desktopPreview?.inset = null
+        insetPictures = null
+        val second = insetOpen ?: return
+        insetOpen = null
+        second.desktopPreview?.insetOf = null
+        second.close()
+    }
+
+    /** Hears the inset's camera, which no session sees: it opening has the inset drawn. */
+    private val InsetCallback = object : CameraCallback {
+        override fun onOpened(opened: OpenedCamera, format: CameraFormat, capabilities: CameraCapabilities) {
+            post { drawInset() }
+        }
+
+        override fun onFailed(failure: CameraFailure) {
+            post { if (insetOpen?.done != false) insetOpen = null }
+        }
+
+        override fun onInterrupted(reason: InterruptionReason) {}
+
+        override fun onInterruptionEnded() {}
+
+        override fun onCapabilitiesChanged(capabilities: CameraCapabilities) {}
     }
 
     override fun setBackground(background: CameraBackground?) {
@@ -179,7 +256,7 @@ internal class DesktopCameraProvider(
         val prepared = background?.let(::PreparedBackground)
         post {
             this.background = prepared
-            for (open in live) open.desktopPreview?.background = prepared
+            for (open in live) if (open !== insetOpen) open.desktopPreview?.background = prepared
         }
     }
 
@@ -188,7 +265,7 @@ internal class DesktopCameraProvider(
         val prepared = overlays.map(::PreparedOverlay)
         post {
             this.overlays = prepared
-            for (open in live) open.desktopPreview?.overlays = prepared
+            for (open in live) if (open !== insetOpen) open.desktopPreview?.overlays = prepared
         }
     }
 
@@ -261,7 +338,7 @@ internal class DesktopCameraProvider(
                 open.cameraControl = open.capturing?.let { DesktopCameraControl(v4l2 ?: NoControls, it) } ?: v4l2
                 open.capturing?.exposureSteps = v4l2?.let { it::exposureSteps }
                 open.reported = true
-                val capabilities = capabilities(open.capturing, format, open.camera.formats)
+                val capabilities = capabilities(open.capturing, format, open.camera)
                 open.callback.onOpened(
                     open, format,
                     controls?.let(capabilities::withV4l2Controls)
@@ -270,6 +347,7 @@ internal class DesktopCameraProvider(
                         } else {
                             capabilities
                         })
+                if (open !== insetOpen) drawInset()
             }
             else -> open.fail(started)
         }
@@ -313,14 +391,14 @@ internal class DesktopCameraProvider(
     private fun capabilities(
         capture: DesktopCameraCapture?,
         format: CameraFormat,
-        formats: List<CameraFormat>,
+        camera: CameraInfo,
     ): CameraCapabilities {
         val captures = if (capture == null) Capability.NotImplemented else Capability.Supported(Unit)
         // The recorder stamps the stream's frames at a steady rate, leaving out those that come
         // too soon, or spreads them out for slow motion, so the rates are those up to the open
         // format's fastest.
         val (steady, slowMotion) = frameRateCapabilities(
-            format.frameRates, formats.flatMap { it.frameRates }, dropsFrames = true)
+            format.frameRates, camera.formats.flatMap { it.frameRates }, dropsFrames = true)
         return CameraCapabilities(
             photo = captures,
             video = captures,
@@ -363,6 +441,9 @@ internal class DesktopCameraProvider(
             },
             videoFrameRates = if (capture == null) Capability.NotImplemented else steady,
             slowMotionFrameRates = if (capture == null) Capability.NotImplemented else slowMotion,
+            // Every other camera the desktop has, each streaming on its own.
+            recordingInset = selection.map { it.info.id }.filter { it != camera.id }
+                .let { if (it.isEmpty()) Capability.Unsupported else Capability.Supported(it) },
         )
     }
 
@@ -552,6 +633,8 @@ internal class DesktopCameraProvider(
         /** Stops the stream and the preview. On [worker]. */
         fun stop() {
             live -= this
+            // The inset goes with the camera it's drawn on.
+            if (this !== insetOpen && insetOpen != null) drawInset()
             // A recording under way ends as a stop ends it, with what it has.
             capturing?.close()
             stream?.close()

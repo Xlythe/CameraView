@@ -225,6 +225,20 @@ internal class DesktopPreview(
     var overlays: List<PreparedOverlay> = emptyList()
 
     /**
+     * A second camera's pictures the stream draws over each frame it shows, under [overlays], as
+     * the session's inset; or null for none. Set from any thread; the next frame takes it.
+     */
+    @Volatile
+    var inset: InsetPictures? = null
+
+    /**
+     * Where this camera's frames go as it shows them, while it's a second camera another camera's
+     * inset draws; or null. Set from any thread.
+     */
+    @Volatile
+    var insetOf: InsetPictures? = null
+
+    /**
      * The background the stream draws behind the people in each frame it shows and hands to
      * [captures], under the look, or null for the camera's own. Analysis takes the camera's own
      * frames either way. Set from any thread; the next frame takes it.
