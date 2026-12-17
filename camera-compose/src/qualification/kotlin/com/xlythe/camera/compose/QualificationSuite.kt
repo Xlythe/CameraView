@@ -799,7 +799,8 @@ internal class QualificationSuite(
                         "Compared as the file presents them: where each track starts and ends on " +
                             "the movie's timeline, after its edit list. Sound that starts late is " +
                             "missing from the first moments; an offset within the tracks needs a " +
-                            "clap and a flash recorded together to show"),
+                            "clap and a flash recorded together to show",
+                        startOrder(a.first - v.first)),
                 )
             }
         }
@@ -811,6 +812,16 @@ internal class QualificationSuite(
                 listOf("Before the ${config.sustained} recording: $thermalBefore", "After it: $thermalAfter"))
         }
         return listOf(sustained, avSync, thermals)
+    }
+
+    /** Which track starts first, [soundAfterVideo] seconds apart, as the report says it. */
+    private fun startOrder(soundAfterVideo: Double): String {
+        val millis = format(abs(soundAfterVideo) * 1_000.0)
+        return when {
+            soundAfterVideo > 0 -> "The sound starts $millis ms after the video"
+            soundAfterVideo < 0 -> "The video starts $millis ms after the sound"
+            else -> "The sound and the video start together"
+        }
     }
 
     /**
