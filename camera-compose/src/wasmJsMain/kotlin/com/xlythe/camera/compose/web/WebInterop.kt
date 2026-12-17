@@ -776,8 +776,12 @@ internal fun listen(stream: MediaStreamJs, heard: (BytesJs, Int, Int, Double) ->
         source.connect(processor);
         processor.connect(silent);
         silent.connect(context.destination);
-        if (context.resume) context.resume();
-        return { context: context, source: source, processor: processor, stream: stream };
+        // A browser may hold a page's audio until the page is touched, and then let it run.
+        var wake = function () { if (context.state === 'suspended') context.resume(); };
+        wake();
+        document.addEventListener('pointerdown', wake, true);
+        document.addEventListener('keydown', wake, true);
+        return { context: context, source: source, processor: processor, stream: stream, wake: wake };
     })()
 """)
 
@@ -785,6 +789,8 @@ internal fun listen(stream: MediaStreamJs, heard: (BytesJs, Int, Int, Double) ->
 internal fun stopListening(listening: ListeningJs): Unit = js("""
     (function () {
         listening.processor.onaudioprocess = null;
+        document.removeEventListener('pointerdown', listening.wake, true);
+        document.removeEventListener('keydown', listening.wake, true);
         try { listening.source.disconnect(); listening.processor.disconnect(); } catch (e) {}
         listening.stream.getTracks().forEach(function (t) { t.stop(); });
         if (listening.context.close) listening.context.close();
