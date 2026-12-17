@@ -58,6 +58,9 @@ internal class CameraViewProvider(
 
     override val library: MediaLibrary = MediaStoreLibrary(context)
 
+    /** The microphone sound is streamed from. */
+    override val microphone: MicrophoneSource = AndroidMicrophone(context)
+
     /** What [view] streams, for a viewfinder to show. */
     private val preview = ViewPreview(view)
 
