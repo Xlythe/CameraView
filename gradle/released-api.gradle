@@ -1,0 +1,121 @@
+// Holds an Android artifact's binary API to its last release on Maven Central. apiCheck holds the
+// API to the dump committed in api/, which a change may rewrite in review; this holds it to the
+// classes apps were built against. Every class and member public in the released AAR must still
+// be in this build, linkable as it was, or an app built against the release stops linking:
+// releasedApiCheck fails and names each one. Additions pass, and so does a member that Kotlin now
+// hides from source but keeps in the class.
+//
+// A module applies this script, then calls registerReleasedApiCheck with the released artifact's
+// coordinates, the task that dumps its own API, and BCV's task class, which the module's plugins
+// load and a script like this one can't name.
+
+/** The class name a block of a dump declares, from its first line. */
+static String declaredClass(String header) {
+    (header =~ /class (\S+)/)[0][1]
+}
+
+/** A dump's blocks, by the class each declares: its header line, then its members. */
+static Map<String, List<String>> readDump(File dump) {
+    dump.getText('UTF-8').split('\n\n').findAll { !it.isBlank() }.collectEntries { String block ->
+        List<String> lines = block.readLines().findAll { it.trim() && it.trim() != '}' }
+        [(declaredClass(lines[0])): lines]
+    }
+}
+
+/**
+ * A member's line without the modifiers the JVM doesn't link by: synthetic, which Kotlin sets on a
+ * declaration it hides from source (the deprecated, hidden overload that keeps an old signature),
+ * and final, which callers don't see and a member may drop.
+ */
+static String linkKey(String member) {
+    member.trim().tokenize(' ').findAll { !(it in ['synthetic', 'final']) }.join(' ')
+}
+
+/**
+ * Whether a class's header may change from released to current without breaking a caller: it
+ * keeps its kind, visibility and supertypes, and is no more final or abstract than it was.
+ */
+static boolean headerCompatible(String released, String current) {
+    Closure<Map> parse = { String header ->
+        String head = header.replaceAll(/\s*\{\s*$/, '')
+        int colon = head.indexOf(' : ')
+        List<String> words = (colon < 0 ? head : head.substring(0, colon)).tokenize(' ')
+        [modifiers: words.subList(0, words.indexOf('class')) as Set,
+         supertypes: colon < 0 ? [] as Set : head.substring(colon + 3).tokenize(', ') as Set]
+    }
+    Map before = parse(released)
+    Map after = parse(current)
+    Set<String> relaxed = ['final', 'abstract'] as Set
+    boolean interfaceKind = 'interface' in before.modifiers
+    return (before.modifiers - relaxed) == (after.modifiers - relaxed)
+            && (!('final' in after.modifiers) || 'final' in before.modifiers)
+            && (interfaceKind || !('abstract' in after.modifiers) || 'abstract' in before.modifiers)
+            && after.supertypes.containsAll(before.supertypes)
+}
+
+/**
+ * Registers releasedApiCheck, which compares the public API of the AAR at {@code coordinates}
+ * with the dump {@code currentApi} writes, dumping the AAR with a task of {@code apiBuildType}.
+ * {@code filter}, when given, runs on the released dump as it runs on the current one, so the two
+ * leave out the same classes.
+ */
+ext.registerReleasedApiCheck = { String coordinates, TaskProvider currentApi, Class apiBuildType,
+                                 Closure filter = null ->
+    // Detached, so its root isn't this module: a configuration of the module's own resolves its
+    // own coordinates to the module itself, at any version, and so would find no released AAR.
+    def released = configurations.detachedConfiguration(dependencies.create("${coordinates}@aar"))
+    released.transitive = false
+    def classes = tasks.register('releasedApiClasses', Sync) {
+        description = "Unpacks the classes of ${coordinates}."
+        from({ zipTree(zipTree(released.singleFile).matching { include 'classes.jar' }.singleFile) })
+        into layout.buildDirectory.dir('api/released/classes')
+    }
+    def releasedApi = tasks.register('releasedApiBuild', apiBuildType) {
+        description = "Dumps the public API of ${coordinates}."
+        inputClassesDirs.from(classes)
+        outputApiFile.set(layout.buildDirectory.file("api/released/${project.name}.api"))
+        runtimeClasspath.from(configurations.named('bcv-rt-jvm-cp-resolver'))
+        if (filter != null) {
+            doLast(filter)
+        }
+    }
+    tasks.register('releasedApiCheck') {
+        group = 'verification'
+        description = "Fails if this build drops or changes public API that ${coordinates} has."
+        def releasedFile = releasedApi.flatMap { it.outputApiFile }
+        def currentFile = currentApi.flatMap { it.outputApiFile }
+        inputs.file(releasedFile)
+        inputs.file(currentFile)
+        doLast {
+            Map<String, List<String>> before = readDump(releasedFile.get().asFile)
+            Map<String, List<String>> after = readDump(currentFile.get().asFile)
+            List<String> problems = []
+            before.each { String name, List<String> lines ->
+                List<String> now = after[name]
+                if (now == null) {
+                    problems << "removed ${lines[0].trim()}"
+                    return
+                }
+                if (!headerCompatible(lines[0], now[0])) {
+                    problems << "changed ${lines[0].trim()} to ${now[0].trim()}"
+                }
+                Map<String, String> members = now.drop(1).collectEntries { [(linkKey(it)): it.trim()] }
+                lines.drop(1).each { String member ->
+                    String kept = members[linkKey(member)]
+                    if (kept == null) {
+                        problems << "removed from ${name}: ${member.trim()}"
+                    } else if ('final' in kept.tokenize(' ') && !('final' in member.trim().tokenize(' '))) {
+                        problems << "made final in ${name}: ${member.trim()}"
+                    }
+                }
+            }
+            if (problems) {
+                throw new GradleException("This build breaks apps built against ${coordinates}:\n  "
+                        + problems.join('\n  ')
+                        + '\nDeprecate a replaced declaration instead of removing or changing it.')
+            }
+            logger.lifecycle("Binary compatible with ${coordinates}: " +
+                    "${before.size()} released classes kept, ${after.size() - before.size()} added.")
+        }
+    }
+}

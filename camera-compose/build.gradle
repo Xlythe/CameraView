@@ -369,8 +369,42 @@ publishing {
                 developerConnection = providers.gradleProperty('bintray.gitUrl')
                 url = providers.gradleProperty('bintray.siteUrl')
             }
+            issueManagement {
+                system = 'GitHub'
+                url = providers.gradleProperty('bintray.siteUrl').map { "${it}/issues" }
+            }
         }
     }
+}
+
+// The NOTICE, which names the licences of what an app gets with each artifact, goes in every jar
+// the publications carry: the desktop jar and the Android AAR as a Java resource, and each target's
+// sources jar, the one place the iOS klibs' publications have for it. It sits under
+// META-INF/camera-compose, a path no other library's notices take, so an app's packaging keeps it.
+def copyNotice = tasks.register('copyNotice', Copy) {
+    description = 'Copies the NOTICE into the Java resources of the desktop and Android targets.'
+    from 'NOTICE'
+    into layout.buildDirectory.dir('generated/notice/META-INF/camera-compose')
+}
+kotlin.sourceSets.matching { it.name in ['desktopMain', 'androidMain'] }.configureEach {
+    resources.srcDir(copyNotice.map { layout.buildDirectory.dir('generated/notice').get() })
+}
+tasks.matching { it.name.toLowerCase().endsWith('processresources') }.configureEach {
+    dependsOn copyNotice
+}
+tasks.withType(Jar).matching { it.name.toLowerCase().endsWith('sourcesjar') }.configureEach {
+    from('NOTICE') {
+        into 'META-INF/camera-compose'
+    }
+}
+
+// The Android target's binary API held to its last release, as camera-view's is, once
+// bintray.composeReleasedVersion names one: camera-compose has none yet.
+def composeReleasedVersion = providers.gradleProperty('bintray.composeReleasedVersion')
+if (composeReleasedVersion.isPresent()) {
+    apply from: rootProject.file('gradle/released-api.gradle')
+    registerReleasedApiCheck("${group}:camera-compose-android:${composeReleasedVersion.get()}"
+            .toString(), androidApiBuild, KotlinApiBuildTask)
 }
 
 nmcp {

@@ -14,3 +14,180 @@ subprojects {
                 throw new GradleException('Name the published version with -Pcameraview.version')
             })
 }
+
+// Checks a release's files before anything resolves them, in the repository folder that
+// -Pcameraview.repo names, as Maven Central will ask and an app will need:
+// - every file has its MD5, SHA-1, SHA-256 and SHA-512 beside it, each matching its bytes;
+// - every POM has the name, description, URL, licence, developer and source control Maven
+//   Central asks for;
+// - camera-compose's module metadata sends each platform to an artifact that is there, with its
+//   files: Android, desktop, both iOS targets, and any platform a later release adds;
+// - camera-compose's desktop jar and Android AAR, and each of its sources jars, carry its NOTICE,
+//   and the NOTICE names every library each artifact's POM depends on.
+// Signatures are made and checked by the release itself, which this unsigned copy can't stand in
+// for.
+tasks.register('checkRepository') {
+    group = 'verification'
+    description = 'Checks the checksums, POMs, platforms and notices of the release in -Pcameraview.repo.'
+    def repoPath = providers.gradleProperty('cameraview.repo')
+    def versionName = providers.gradleProperty('cameraview.version')
+    doLast {
+        if (!repoPath.isPresent() || !versionName.isPresent()) {
+            throw new GradleException('checkRepository needs -Pcameraview.repo and -Pcameraview.version')
+        }
+        File repo = file(repoPath.get())
+        String version = versionName.get()
+        File group = new File(repo, 'com/xlythe')
+        List<String> problems = []
+        Map<String, String> algorithms = [md5: 'MD5', sha1: 'SHA-1', sha256: 'SHA-256', sha512: 'SHA-512']
+        Closure<String> digest = { File f, String algorithm ->
+            def md = java.security.MessageDigest.getInstance(algorithm)
+            f.withInputStream { input ->
+                byte[] buffer = new byte[1 << 16]
+                int n
+                while ((n = input.read(buffer)) > 0) {
+                    md.update(buffer, 0, n)
+                }
+            }
+            md.digest().encodeHex().toString()
+        }
+        List<File> modules = (group.listFiles() ?: []).findAll { new File(it, version).isDirectory() }
+                .sort { it.name }
+        if (!modules.any { it.name == 'camera-compose' }) {
+            throw new GradleException("No com.xlythe:camera-compose:${version} in ${repo}")
+        }
+
+        // Each file's checksums, the repository's metadata included.
+        int checked = 0
+        modules.each { File module ->
+            List<File> files = new File(module, version).listFiles().toList()
+            files += module.listFiles().findAll { it.name.startsWith('maven-metadata.xml') }
+            files.findAll { f -> !algorithms.keySet().any { f.name.endsWith(".${it}") } }.each { File f ->
+                algorithms.each { String extension, String algorithm ->
+                    File sum = new File(f.path + '.' + extension)
+                    if (!sum.isFile()) {
+                        problems << "${f.name} has no .${extension}"
+                    } else if (sum.text.trim().tokenize()[0].toLowerCase() != digest(f, algorithm)) {
+                        problems << "${f.name}.${extension} doesn't match the file"
+                    }
+                }
+                checked++
+            }
+        }
+
+        // Maven Central's POM requirements, and the dependencies each artifact brings.
+        Map<String, List<String>> dependenciesByArtifact = [:]
+        modules.each { File module ->
+            File pomFile = new File(module, "${version}/${module.name}-${version}.pom")
+            if (!pomFile.isFile()) {
+                problems << "${module.name} has no POM"
+                return
+            }
+            def pom = new groovy.xml.XmlSlurper().parse(pomFile)
+            ['name', 'description', 'url', 'licenses.license.name', 'licenses.license.url',
+             'developers.developer.name', 'scm.url', 'scm.connection'].each { String path ->
+                def node = path.tokenize('.').inject(pom) { n, part -> n."${part}" }
+                if (node.text().trim().isEmpty()) {
+                    problems << "${module.name}'s POM has no ${path}"
+                }
+            }
+            dependenciesByArtifact[module.name] = pom.dependencies.dependency
+                    .findAll { it.scope.text() in ['', 'compile', 'runtime'] }
+                    .collect { "${it.groupId.text()}:${it.artifactId.text()}".toString() }
+        }
+
+        // The platforms camera-compose's module metadata sends a consumer to.
+        File root = new File(group, "camera-compose/${version}/camera-compose-${version}.module")
+        def metadata = new groovy.json.JsonSlurper().parse(root)
+        Set<String> platforms = metadata.variants.findAll { it.'available-at' }
+                .collect { it.'available-at'.module } as Set
+        ['camera-compose-android', 'camera-compose-desktop', 'camera-compose-iosarm64',
+         'camera-compose-iossimulatorarm64'].findAll { !(it in platforms) }.each {
+            problems << "camera-compose's module metadata names no ${it}"
+        }
+        platforms.each { String platform ->
+            File platformModule = new File(group, "${platform}/${version}/${platform}-${version}.module")
+            if (!platformModule.isFile()) {
+                problems << "camera-compose names ${platform}, which isn't in the repository"
+                return
+            }
+            new groovy.json.JsonSlurper().parse(platformModule).variants.each { variant ->
+                variant.files?.each { file ->
+                    if (!new File(platformModule.parentFile, file.url).isFile()) {
+                        problems << "${platform}'s ${variant.name} names ${file.url}, which is missing"
+                    }
+                }
+            }
+        }
+
+        // The NOTICE, in every jar that carries one, and the libraries it names. An AAR keeps its
+        // Java resources in its classes.jar.
+        String noticePath = 'META-INF/camera-compose/NOTICE'
+        Closure<String> noticeIn = { File archive ->
+            def zip = new java.util.zip.ZipFile(archive)
+            try {
+                def entry = zip.getEntry(noticePath)
+                if (entry != null) {
+                    return zip.getInputStream(entry).getText('UTF-8')
+                }
+                def classes = zip.getEntry('classes.jar')
+                if (classes == null) {
+                    return null
+                }
+                def inner = new java.util.zip.ZipInputStream(zip.getInputStream(classes))
+                for (def e = inner.nextEntry; e != null; e = inner.nextEntry) {
+                    if (e.name == noticePath) {
+                        return inner.getText('UTF-8')
+                    }
+                }
+                return null
+            } finally {
+                zip.close()
+            }
+        }
+        String notice = null
+        int notices = 0
+        modules.findAll { it.name.startsWith('camera-compose') }.each { File module ->
+            List<File> carriers = new File(module, version).listFiles().findAll {
+                it.name == "${module.name}-${version}-sources.jar".toString() ||
+                        it.name == "${module.name}-${version}.aar".toString() ||
+                        (module.name == 'camera-compose-desktop' &&
+                                it.name == "${module.name}-${version}.jar".toString())
+            }
+            if (!carriers.any { it.name.endsWith('-sources.jar') }) {
+                problems << "${module.name} has no sources jar"
+            }
+            carriers.each { File archive ->
+                String text = noticeIn(archive)
+                if (text == null) {
+                    problems << "${archive.name} has no ${noticePath}"
+                } else {
+                    notice = notice ?: text
+                    notices++
+                }
+            }
+        }
+        if (notice != null) {
+            // What the NOTICE names in parentheses: a group, which covers its subgroups, or one
+            // group:artifact.
+            List<String> named = (notice =~ /\(([a-z][\w.-]*(?::[\w.-]+)?)\)/).collect { it[1] }
+            dependenciesByArtifact.findAll { it.key.startsWith('camera-compose') }
+                    .each { String artifact, List<String> dependencies ->
+                dependencies.findAll { String dependency ->
+                    String dependencyGroup = dependency.tokenize(':')[0]
+                    !named.any { String n ->
+                        n.contains(':') ? n == dependency
+                                : dependencyGroup == n || dependencyGroup.startsWith(n + '.')
+                    }
+                }.each { problems << "${artifact} depends on ${it}, which the NOTICE doesn't name" }
+            }
+        }
+
+        if (problems) {
+            throw new GradleException("The release in ${repo} isn't ready:\n  " + problems.join('\n  '))
+        }
+        logger.lifecycle("${modules.size()} artifacts at ${version}: ${checked} files and their " +
+                "checksums, the POMs, ${platforms.size()} platforms (${platforms.sort().join(', ')}) " +
+                "and ${notices} notices check out.")
+    }
+}
