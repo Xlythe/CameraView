@@ -58,6 +58,8 @@ internal class IosCameraProvider(
     private val mattes: () -> MatteEngine? = ::platformMatteEngine,
     /** Whether [mattes] has a segmenter to give, as [PersonSegmenter.availability] says. */
     private val matteAvailability: () -> Capability<Unit> = ::platformMatteAvailability,
+    /** ARKit's world tracking, which AR runs on, or a test's stand-in. */
+    private val world: WorldTracking = ArKitWorld,
 ) : CameraProvider {
     /** The cameras as last listed, by identifier, for an open to find its device. */
     @Volatile
@@ -272,6 +274,18 @@ internal class IosCameraProvider(
         /** How the session processes its photo modes' pictures. */
         private val processing = IosPictureProcessing()
 
+        /**
+         * AR on the camera, through ARKit, which takes the camera from the session while it runs.
+         * Its capabilities say where it can run.
+         */
+        override val ar: PlatformAr = IosAr(
+            world, queue,
+            aspectRatio = { format?.resolution?.let { it.width.toFloat() / it.height } ?: (4f / 3f) },
+            pauseCamera = ::pauseForAr,
+            resumeCamera = ::resumeAfterAr,
+            viewfinder = { viewfinderFrames },
+        )
+
         override val pictureProcessing: PictureProcessing?
             get() = if (captures != null) processing else null
 
@@ -313,7 +327,7 @@ internal class IosCameraProvider(
                     capabilities = capabilitiesOf(
                         configuration, camera.mainZoomFactor, camera.device.formats)
                         .withControlsOf(settings)
-                        .withArOf(camera.info.facing)
+                        .withArOf(camera.info.facing, world)
                         // Drawn by Core Image from the session's frames, which every camera
                         // gives, wherever there's a GPU for it to draw with.
                         .let {
@@ -375,6 +389,20 @@ internal class IosCameraProvider(
             format = now
             viewfinderFrames?.resize(now.resolution)
             callback.onFormatChanged(now)
+        }
+
+        /** Stops the camera's session for AR to take the camera; false where it has closed. On the queue. */
+        private fun pauseForAr(): Boolean {
+            val control = control
+            if (stage != Stage.OPEN || givenUp || control == null) return false
+            control.stopRunning()
+            return true
+        }
+
+        /** Starts the camera's session again once AR has let the camera go. On the queue. */
+        private fun resumeAfterAr() {
+            if (stage != Stage.OPEN || givenUp) return
+            step { control?.startRunning() }
         }
 
         /** Reports the camera open. */

@@ -287,6 +287,8 @@ private class AvfCaptureControl(
 
     override fun startRunning() = session.startRunning()
 
+    override fun stopRunning() = session.stopRunning()
+
     override val isRunning: Boolean
         get() = session.isRunning()
 

@@ -63,6 +63,12 @@ internal interface CaptureControl {
     /** Starts the session running, and returns once it runs or has failed to. */
     fun startRunning()
 
+    /**
+     * Stops the session running, keeping it as it's configured, so another session can take the
+     * camera, as AR's does, and returns once it has stopped.
+     */
+    fun stopRunning()
+
     /** Whether the session is running. */
     val isRunning: Boolean
 

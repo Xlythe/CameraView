@@ -131,6 +131,15 @@ internal class FakeControl(
         if (start == null) isRunning = true else start(this)
     }
 
+    /** How many times it was stopped while configured. */
+    var stops = 0
+        private set
+
+    override fun stopRunning() {
+        stops++
+        isRunning = false
+    }
+
     /** Every preview layer made of it, in order. */
     val layers = mutableListOf<FakePreviewLayer>()
 
