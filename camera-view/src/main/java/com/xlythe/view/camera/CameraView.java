@@ -5485,13 +5485,19 @@ public class CameraView extends FrameLayout {
 
     /** Makes the camera2 module a recording is handed to, which a test replaces. */
     @VisibleForTesting
-    static RouteModuleFactory sRouteModuleFactory = Camera2Module::new;
+    static RouteModuleFactory sRouteModuleFactory = CameraView::createRouteModule;
+
+    /** A camera2 module, or null below API 21, where there's none. */
+    @Nullable
+    private static ICameraModule createRouteModule(@NonNull CameraView view) {
+        return Build.VERSION.SDK_INT >= 21 ? new Camera2Module(view) : null;
+    }
 
     /** Makes the module a backend hands recordings it can't make to. */
     @VisibleForTesting
     interface RouteModuleFactory {
-        /** A camera2 module for [view]. */
-        @NonNull
+        /** A camera2 module for [view], or null where there's none. */
+        @Nullable
         ICameraModule create(@NonNull CameraView view);
     }
 
@@ -5503,9 +5509,9 @@ public class CameraView extends FrameLayout {
     @UiThread
     private void updateCamera2Route() {
         if (mModuleOutsideRoute == null) {
-            if (mModuleOutsideAr == null && Build.VERSION.SDK_INT >= 21
-                    && mCameraModule.wantsCamera2Route()) {
-                ICameraModule routed = sRouteModuleFactory.create(this);
+            ICameraModule routed = mModuleOutsideAr == null && mCameraModule.wantsCamera2Route()
+                    ? sRouteModuleFactory.create(this) : null;
+            if (routed != null) {
                 routed.setLensFacing(mCameraModule.getLensFacing());
                 mModuleOutsideRoute = mCameraModule;
                 switchRoute(routed);
