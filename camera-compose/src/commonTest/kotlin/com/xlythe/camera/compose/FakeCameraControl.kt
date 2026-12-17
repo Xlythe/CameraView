@@ -82,6 +82,13 @@ internal class FakeCameraControl : CameraControl {
 
     override suspend fun setMotionPhoto(enabled: Boolean) = set("motion photo $enabled")
 
+    override suspend fun setStabilization(mode: Stabilization?) = set("stabilization $mode")
+
+    override suspend fun setDynamicRange(range: DynamicRange) = set("dynamic range $range")
+
+    override suspend fun setFrameRates(steady: Int?, slowMotion: Int?) =
+        set("frame rates $steady $slowMotion")
+
     /** Lets every held setter return. */
     fun release() {
         held.forEach { it.complete(Unit) }

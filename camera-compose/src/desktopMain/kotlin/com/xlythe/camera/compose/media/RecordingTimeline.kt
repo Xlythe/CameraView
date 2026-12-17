@@ -26,7 +26,24 @@ internal data class AudioPiece(
 internal class RecordingTimeline(
     /** When the recording was asked to start: frames captured before then aren't in it. */
     private val requestedAt: Long,
+    /**
+     * How many times slower than it happened the video plays: above 1 for slow motion, whose
+     * frames are spread out that much. Sound isn't slowed; a slowed recording has none.
+     */
+    private val slowdown: Double = 1.0,
+    /**
+     * The steady rate the video's frames are stamped at, or null to stamp each when it was
+     * captured. Each frame then takes the next whole frame's time it's nearest, and one that
+     * would take a time already taken is left out, so a faster camera is held to the rate.
+     */
+    frameRate: Int? = null,
 ) {
+    /** How far apart the frames are stamped, or 0 where each is stamped when captured. */
+    private val frameInterval: Long = frameRate?.let { NANOS_PER_SECOND / it } ?: 0
+
+    /** The last frame's place in the steady rate's run of frames, or -1 before the first. */
+    private var lastSlot = -1L
+
     /** When the first frame in the recording was captured, which is its zero; -1 until then. */
     var startedAt: Long = -1
         private set
@@ -95,7 +112,13 @@ internal class RecordingTimeline(
             return null
         }
         if (startedAt < 0) startedAt = captureNanos
-        val timestamp = captureNanos - startedAt - pausedBefore(captureNanos)
+        var timestamp = ((captureNanos - startedAt - pausedBefore(captureNanos)) * slowdown).toLong()
+        if (frameInterval > 0) {
+            val slot = (timestamp + frameInterval / 2) / frameInterval
+            if (slot <= lastSlot) return null
+            lastSlot = slot
+            timestamp = slot * frameInterval
+        }
         if (timestamp <= lastVideo) return null
         lastVideo = timestamp
         return timestamp

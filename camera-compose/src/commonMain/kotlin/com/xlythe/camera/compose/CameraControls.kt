@@ -46,6 +46,17 @@ public data class CameraControls internal constructor(
     public val photoMode: PhotoMode? = null,
     /** Whether each picture is a motion photo, with a clip of the moments around it. */
     public val motionPhoto: Boolean = false,
+    /** How the camera steadies its frames, or null where it does as it does by default. */
+    public val stabilization: Stabilization? = null,
+    /** The dynamic range recordings are taken in. */
+    public val dynamicRange: DynamicRange = DynamicRange.SDR,
+    /** The steady frame rate recordings are taken at, or null for the camera's own. */
+    public val videoFrameRate: Int? = null,
+    /**
+     * The frame rate recordings are taken at to play back in slow motion, or null for recordings
+     * that play back as they happened.
+     */
+    public val slowMotionFrameRate: Int? = null,
 )
 
 /** A control that failed, for [failure]. */
@@ -83,6 +94,18 @@ public sealed interface ControlFailure {
      */
     public data object CameraClosed : ControlFailure
 }
+
+/** Why [key] can't be set, as this map of a capability for each says, or null where it can. */
+internal fun <K> Map<K, Capability<Unit>>.failureFor(key: K): ControlFailure? =
+    (this[key] ?: Capability.NotImplemented).controlFailure()
+
+/** Why [value] can't be set, as this capability's list of values says, or null where it can. */
+internal fun <T> Capability<List<T>>.failureFor(value: T): ControlFailure? =
+    controlFailure() ?: if (value in (this as Capability.Supported).value) {
+        null
+    } else {
+        ControlFailure.Unsupported
+    }
 
 /** What a capability that isn't [Capability.Supported] means for a control that needs it. */
 internal fun Capability<*>.controlFailure(): ControlFailure? = when (this) {
@@ -175,6 +198,34 @@ internal interface CameraControl {
     suspend fun setMotionPhoto(enabled: Boolean) {
         if (enabled) throw ControlException(ControlFailure.NotImplemented)
     }
+
+    /**
+     * Steadies the frames as [mode] does, one [CameraCapabilities.stabilization] supports, or with
+     * null as the camera does by default. Never called while a recording runs. A platform whose
+     * cameras can't steady takes null and [Stabilization.OFF] as they are.
+     */
+    suspend fun setStabilization(mode: Stabilization?) {
+        if (mode != null && mode != Stabilization.OFF) {
+            throw ControlException(ControlFailure.NotImplemented)
+        }
+    }
+
+    /**
+     * Records in [range] from the next recording on, one [CameraCapabilities.dynamicRanges]
+     * supports, which may reconfigure the camera so its preview shows it. Never called while a
+     * recording runs. A platform that records SDR alone takes [DynamicRange.SDR] as it is.
+     */
+    suspend fun setDynamicRange(range: DynamicRange) {
+        if (range != DynamicRange.SDR) throw ControlException(ControlFailure.NotImplemented)
+    }
+
+    /**
+     * Runs the camera at [steady] frames a second, or with null at its own, and at [slowMotion]
+     * for slow motion, which takes over from [steady], or with null as it ran: each one the
+     * camera's capabilities list. The session passes both to each recording as it starts too, so
+     * a platform that picks a recording's frames itself has nothing to set here.
+     */
+    suspend fun setFrameRates(steady: Int?, slowMotion: Int?) {}
 }
 
 /**

@@ -70,6 +70,13 @@ internal data class RecordingRequest(
      * record until it's stopped.
      */
     val untilNanos: Long? = null,
+    /**
+     * How many times slower than it happened the video plays: above 1 for slow motion, whose
+     * frames are spread out that much and which has no sound.
+     */
+    val slowdown: Double = 1.0,
+    /** The steady rate the video's frames are stamped at, or null for the camera's own. */
+    val frameRate: Int? = null,
 )
 
 /** Where a recording's sound stands. */
@@ -282,7 +289,7 @@ internal class Recording(
     private val lock = Any()
 
     /** Turns capture times into the file's timestamps. */
-    private val timeline = RecordingTimeline(requestedAt)
+    private val timeline = RecordingTimeline(requestedAt, request.slowdown, request.frameRate)
 
     /** The muxing pipeline, once it's built, until it's closed. */
     private var muxer: MediaPipeline? = null
@@ -312,6 +319,9 @@ internal class Recording(
 
     /** The caps of the first frame, which every frame recorded has. */
     private var caps: String? = null
+
+    /** [caps] at the rate the frames are stamped at, which the encoder is told. */
+    private var stampedCaps: String? = null
 
     /** The camera's frame rate. */
     private var fps = DEFAULT_FPS
@@ -524,9 +534,15 @@ internal class Recording(
         val geometry = request.geometry
         val crop = geometry.cropIn(format.width, format.height, even = true)
         size = geometry.upright(geometry.scaledSize(crop, even = true))
-        fps = format.framesPerSecond ?: DEFAULT_FPS
+        val steady = request.frameRate
+        fps = steady?.toDouble() ?: format.framesPerSecond ?: DEFAULT_FPS
         frameNanos = (NANOS_PER_SECOND / fps).roundToLong()
-        synchronized(lock) { this.caps = caps }
+        // The encoder's caps say the rate the frames are stamped at, not the camera's.
+        val stamped = if (steady == null) caps else caps.replace(FRAMERATE, "framerate=$steady/1")
+        synchronized(lock) {
+            this.caps = caps
+            stampedCaps = stamped
+        }
     }
 
     /** The muxing pipeline: the encoders' video, and sound encoded here, into an MP4 file. */
@@ -630,7 +646,7 @@ internal class Recording(
         val description = encodingDescription(choice, video.format, faults.failAt(choice.element, attempt))
         val pipeline = runtime.pipeline(description)
         try {
-            pipeline.set("video", "caps", synchronized(lock) { caps }.orEmpty())
+            pipeline.set("video", "caps", synchronized(lock) { stampedCaps }.orEmpty())
             val (width, height) = size
             val bitRate = request.bitRate ?: defaultBitRate(width, height, fps, choice.codec)
             encoderSettings(choice.element, bitRate, fps).forEach { (name, value) ->
@@ -1083,3 +1099,6 @@ internal class Recording(
         }
     }
 }
+
+/** A framerate field in GStreamer caps, typed or not. */
+private val FRAMERATE = Regex("""framerate=(\(fraction\))?\d+/\d+""")

@@ -69,6 +69,96 @@ class ControlTest {
     }
 
     @Test
+    fun videoModesReachTheCameraAndShowInTheControls() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val control = FakeCameraControl()
+        openWith(session, provider, control, VIDEO_MODES)
+
+        session.setStabilization(Stabilization.PREVIEW)
+        session.setDynamicRange(DynamicRange.HDR)
+        session.setVideoFrameRate(24)
+        session.setSlowMotionFrameRate(240)
+        session.setStabilization(null)
+
+        assertEquals(
+            listOf("stabilization PREVIEW", "dynamic range HDR", "frame rates 24 null",
+                "frame rates 24 240", "stabilization null"),
+            control.calls)
+        assertEquals(
+            CameraControls(
+                dynamicRange = DynamicRange.HDR, videoFrameRate = 24, slowMotionFrameRate = 240),
+            session.controls.value)
+    }
+
+    @Test
+    fun aVideoModeTheCameraLacksIsRefusedAndChangesNothing() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val control = FakeCameraControl()
+        openWith(session, provider, control, VIDEO_MODES)
+
+        assertEquals(ControlFailure.Unsupported, failureOf { session.setStabilization(Stabilization.OPTICAL) })
+        assertEquals(ControlFailure.Unsupported, failureOf { session.setDynamicRange(DynamicRange.LOG) })
+        // A rate the camera doesn't list, though it lists others.
+        assertEquals(ControlFailure.Unsupported, failureOf { session.setVideoFrameRate(25) })
+        assertEquals(ControlFailure.Unsupported, failureOf { session.setSlowMotionFrameRate(960) })
+        assertFailsWith<IllegalArgumentException> { session.setVideoFrameRate(0) }
+        // Off and the camera's own are always taken.
+        session.setDynamicRange(DynamicRange.SDR)
+        session.setVideoFrameRate(null)
+
+        assertEquals(listOf("dynamic range SDR", "frame rates null null"), control.calls)
+        assertEquals(CameraControls(), session.controls.value)
+    }
+
+    @Test
+    fun videoModesFollowTheirCapabilitiesReasons() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        openWith(
+            session, provider, FakeCameraControl(),
+            VIDEO_MODES.copy(
+                stabilization = NO_STABILIZATION,
+                slowMotionFrameRates = Capability.Unavailable(UnavailableReason.Combination)))
+
+        assertEquals(
+            ControlFailure.NotImplemented, failureOf { session.setStabilization(Stabilization.OFF) })
+        assertEquals(
+            ControlFailure.Unavailable(UnavailableReason.Combination),
+            failureOf { session.setSlowMotionFrameRate(120) })
+    }
+
+    @Test
+    fun aCameraOpensAtTheDefaultVideoModes() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        openWith(session, provider, FakeCameraControl(), VIDEO_MODES)
+        session.setDynamicRange(DynamicRange.HDR)
+        session.setSlowMotionFrameRate(120)
+
+        openWith(session, provider, FakeCameraControl(), VIDEO_MODES, camera = FRONT)
+
+        assertEquals(CameraControls(), session.controls.value)
+    }
+
+    @Test
+    fun frameRatesAreTheOfferedOnesTheFormatRuns() {
+        val (steady, slow) = frameRateCapabilities(listOf(15f..30f, 59.94f..59.94f))
+        assertEquals(Capability.Supported(listOf(24, 25, 30, 60)), steady)
+        assertEquals(Capability.Unsupported, slow)
+
+        val (_, elsewhere) = frameRateCapabilities(listOf(30f..30f), listOf(30f..30f, 240f..240f))
+        assertEquals(Capability.Unavailable(UnavailableReason.Combination), elsewhere)
+
+        val (fast, fastSlow) = frameRateCapabilities(listOf(1f..240f))
+        assertEquals(Capability.Supported(STEADY_FRAME_RATES), fast)
+        assertEquals(Capability.Supported(listOf(120, 240)), fastSlow)
+
+        assertEquals(Capability.Unsupported, frameRateCapabilities(emptyList()).first)
+    }
+
+    @Test
     fun aZoomIsHeldToTheCameraRange() = runTest {
         val provider = FakeCameraProvider()
         val session = sessionOn(provider)
@@ -421,6 +511,18 @@ class ControlTest {
 
     companion object {
         /** Everything a phone's back camera can do, with every control. */
+        /** A camera with some of each video mode. */
+        val VIDEO_MODES = PHONE_CAPABILITIES.copy(
+            stabilization = Stabilization.entries.associateWith {
+                if (it == Stabilization.OPTICAL) Capability.Unsupported else Capability.Supported(Unit)
+            },
+            dynamicRanges = DynamicRange.entries.associateWith {
+                if (it == DynamicRange.LOG) Capability.Unsupported else Capability.Supported(Unit)
+            },
+            videoFrameRates = Capability.Supported(listOf(24, 30, 60)),
+            slowMotionFrameRates = Capability.Supported(listOf(120, 240)),
+        )
+
         val EVERYTHING = PHONE_CAPABILITIES.copy(
             focusPoint = Capability.Supported(Unit),
             meteringPoint = Capability.Supported(Unit),

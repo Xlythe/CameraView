@@ -1,8 +1,9 @@
 // A consumer of the published library and nothing else: an Android app, a desktop app and an iOS
-// app, each resolving com.xlythe:camera-compose from Maven Local as an app resolves it from Maven
-// Central. It isn't part of the library's build. Publish into a Maven Local of your own with
-// publish-locally.gradle first, then build this with the same -Dmaven.repo.local and the version
-// as -Pcameraview.version.
+// app, each resolving com.xlythe:camera-compose as an app resolves it from Maven Central. It isn't
+// part of the library's build, and builds as well from a copy of this folder anywhere else.
+// Publish with publish-locally.gradle first, then build this with the version as
+// -Pcameraview.version and the repository it went to: -Pcameraview.repo=DIR for a repository in
+// a folder, or else Maven Local, with the same -Dmaven.repo.local.
 pluginManagement {
     repositories {
         google {
@@ -19,10 +20,21 @@ pluginManagement {
 
 dependencyResolutionManagement {
     repositories {
-        // The library under test, from Maven Local alone, so no other repository can stand in.
-        mavenLocal {
-            content {
-                includeModuleByRegex 'com\\.xlythe', 'camera-.*'
+        // The library under test, from its repository alone, so no other can stand in.
+        def libraryRepo = providers.gradleProperty('cameraview.repo')
+        if (libraryRepo.isPresent()) {
+            maven {
+                name = 'cameraview'
+                url = settingsDir.toPath().resolve(libraryRepo.get()).toUri()
+                content {
+                    includeModuleByRegex 'com\\.xlythe', 'camera-.*'
+                }
+            }
+        } else {
+            mavenLocal {
+                content {
+                    includeModuleByRegex 'com\\.xlythe', 'camera-.*'
+                }
             }
         }
         google {

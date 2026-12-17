@@ -10,6 +10,22 @@ import kotlin.test.assertTrue
 /** What recording decides without the media runtime: timestamps, pauses and the sound's controls. */
 class RecordingLogicTest {
     @Test
+    fun slowMotionSpreadsTheFramesOutAndASteadyRateHoldsThemToIt() {
+        val ms = 1_000_000L
+        // 240 frames a second, slowed eight times and stamped at 30.
+        val slow = RecordingTimeline(requestedAt = 0, slowdown = 8.0, frameRate = 30)
+        val slowed = (0 until 5).map { slow.video(1_000 + it * 1_000_000_000L / 240) }
+        assertEquals(listOf(0L, 33_333_333L, 66_666_666L, 99_999_999L, 133_333_332L), slowed)
+
+        // 30 frames a second held to 24: one in five is left out, the rest on 24's beat.
+        val steady = RecordingTimeline(requestedAt = 0, frameRate = 24)
+        val kept = (0 until 10).mapNotNull { steady.video(it * 33 * ms + it % 3 * ms) }
+        assertEquals(8, kept.size)
+        assertTrue(kept.zipWithNext().all { (a, b) -> (b - a) % 41_666_666L == 0L })
+        assertEquals(0L, kept.first())
+    }
+
+    @Test
     fun theTimelineStartsAtTheFirstFrameAfterTheRequestAndCutsPausesOutToTheSample() {
         // A sample a nanosecond, so sample frames and nanoseconds read the same.
         val timeline = RecordingTimeline(requestedAt = 1_000)
