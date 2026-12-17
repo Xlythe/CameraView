@@ -1,6 +1,7 @@
 package com.xlythe.view.camera.gl;
 
 import android.graphics.Bitmap;
+import android.opengl.Matrix;
 import android.opengl.GLES11Ext;
 import android.opengl.GLES20;
 import android.opengl.GLUtils;
@@ -330,6 +331,11 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
     private final float[] mBackgroundColor = {0f, 0f, 0f, 1f};
     /** The look the camera's own background is drawn through, or null for the colour or image. */
     @Nullable private volatile Look mBackgroundLook;
+    /**
+     * The shape, width over height, of the part of each output the view shows, which the image
+     * fills, or 0 to fill each output whole.
+     */
+    private volatile float mShownShape;
 
     /** The program for an SDR frame, or null before the renderer starts. */
     @Nullable private Program mProgram;
@@ -410,6 +416,31 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
     @Nullable
     public Look getBackgroundLook() {
         return mBackgroundLook;
+    }
+
+    /**
+     * Has the image fill the middle of each output cut to {@code shape}, width over height,
+     * which is the part of it a view of that shape shows, rather than each output whole: so
+     * where an output is larger than what the view shows, as a preview can be, the image lands
+     * where it does in a capture cut to the view. 0 fills each output whole again. From any
+     * thread.
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public void setShownShape(float shape) {
+        mShownShape = shape > 0f && !Float.isInfinite(shape) ? shape : 0f;
+    }
+
+    /**
+     * Whether a still taken at a time waits still for a mask made at its own moment, as the
+     * render thread waits for one for this replacer, for a renderer that draws with this one.
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    public boolean awaitsMaskFor(long timestampNanos) {
+        return !hasMaskFor(timestampNanos);
     }
 
     /** The newest mask, from any thread. It replaces any mask not yet drawn. */
@@ -538,8 +569,8 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
         GLES20.glUniformMatrix4fv(program.maskMatrix, 1, false, maskMatrix(frame), 0);
         // Never mirrored: a background shows the way it was given, whichever lens is in use.
         GLES20.glUniformMatrix4fv(program.backgroundMatrix, 1, false,
-                backgroundMatrix(frame.getWidth(), frame.getHeight(), mBackgroundWidth,
-                        mBackgroundHeight), 0);
+                shownBackgroundMatrix(frame.getWidth(), frame.getHeight(), mBackgroundWidth,
+                        mBackgroundHeight, mShownShape), 0);
         GLES20.glUniform4fv(program.backgroundColor, 1, color, 0);
         GLES20.glUniform1f(program.hasBackgroundImage, mHasBackgroundImage ? 1f : 0f);
         GLES20.glUniform1f(program.hasMask, mMaskWidth > 0 ? 1f : 0f);
@@ -754,6 +785,35 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
         mHasBackgroundImage = true;
         mBackgroundWidth = background.getWidth();
         mBackgroundHeight = background.getHeight();
+    }
+
+    /**
+     * Where each point of a frame reads the background image, as {@link #backgroundMatrix}
+     * reads it, but filling only the middle of the frame cut to {@code shownShape}, width over
+     * height, the part a view of that shape shows; or the whole frame for a shape of 0.
+     */
+    @VisibleForTesting
+    @NonNull
+    static float[] shownBackgroundMatrix(int frameWidth, int frameHeight, int imageWidth,
+            int imageHeight, float shownShape) {
+        if (shownShape <= 0f || frameWidth <= 0 || frameHeight <= 0) {
+            return backgroundMatrix(frameWidth, frameHeight, imageWidth, imageHeight);
+        }
+        float frameShape = (float) frameWidth / frameHeight;
+        // The share of the frame's width and height the view shows, about its centre.
+        float across = Math.min(1f, shownShape / frameShape);
+        float down = Math.min(1f, frameShape / shownShape);
+        float[] cropped = backgroundMatrix(Math.round(frameWidth * across),
+                Math.round(frameHeight * down), imageWidth, imageHeight);
+        // A point of the frame onto the shown part, about the same centre, then onto the image.
+        float[] toShown = GlMath.identity();
+        toShown[0] = 1f / across;
+        toShown[5] = 1f / down;
+        toShown[12] = 0.5f - 0.5f / across;
+        toShown[13] = 0.5f - 0.5f / down;
+        float[] matrix = new float[16];
+        Matrix.multiplyMM(matrix, 0, cropped, 0, toShown, 0);
+        return matrix;
     }
 
     /**

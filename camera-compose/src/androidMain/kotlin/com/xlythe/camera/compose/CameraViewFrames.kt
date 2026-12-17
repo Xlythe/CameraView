@@ -37,6 +37,11 @@ internal class CameraViewFrames(
     private val view: CameraView,
     /** The size of the preview's frames now, or null before they're known. From any thread. */
     private val previewBuffer: () -> Resolution?,
+    /**
+     * Told on the main thread as analysis takes the camera's frames, before it starts, and as it
+     * gives them back, after it stops: camera-view hands them to one reader at a time.
+     */
+    private val onTaken: (Boolean) -> Unit,
 ) : FrameSource {
     /** The main thread, where camera-view is driven. */
     private val main = Handler(Looper.getMainLooper())
@@ -58,6 +63,8 @@ internal class CameraViewFrames(
             PackageManager.PERMISSION_GRANTED || !view.isOpen) {
             return
         }
+        // Given back by end, or straight away where camera-view won't start.
+        onTaken(true)
         val params = FrameStream.Params().setImageFormat(ImageFormat.YUV_420_888)
         analysis.options.maxDimension?.let { params.setMaxSize(Size(it, it)) }
         val started = try {
@@ -71,6 +78,7 @@ internal class CameraViewFrames(
             if (analysis.options.motion) analysis.moving = startMotion(analysis)
         } else {
             Log.w(TAG, "This camera streams no frames to analyze now")
+            onTaken(false)
         }
     }
 
@@ -95,6 +103,7 @@ internal class CameraViewFrames(
         if (analysis.moving) view.stopMotionStream()
         analysis.moving = false
         view.stopFrameAnalysis()
+        onTaken(false)
     }
 
     /** Runs [action] on the main thread: now, from there, or posted, from elsewhere. */
