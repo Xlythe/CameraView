@@ -10,6 +10,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.math.abs
 import kotlin.math.min
 import kotlin.time.ComparableTimeMark
 import kotlin.time.Duration
@@ -42,6 +43,10 @@ internal class QualificationConfig(
     val analysisRounds: Int = 3,
     /** How long the slow analyzer takes over each frame. */
     val slowAnalyzer: Duration = 300.milliseconds,
+    /** How many pictures are taken, each timed from the call to its file. */
+    val pictures: Int = 5,
+    /** How long the sustained recording runs, with sound where the microphone is allowed. */
+    val sustained: Duration = 60.seconds,
 )
 
 /**
@@ -80,13 +85,36 @@ internal class QualificationBudgets(
     val framesShownWhileAnalyzing: Double = 0.8,
     /** The most the process's memory may grow with each analysis started and cancelled, in megabytes. */
     val memoryPerAnalysisMb: Double = 2.0,
+    /** The slowest a picture may take, from the call to its file, in milliseconds; 1,039 so far. */
+    val captureMillis: Double = 2_000.0,
+    /**
+     * The most a sustained recording's video may differ in length from the time between its
+     * start and its stop, in milliseconds; 164 so far.
+     */
+    val recordingDriftMillis: Double = 350.0,
+    /**
+     * The share of the format's rate, up to 30 frames a second, a sustained recording's video
+     * must hold over its whole length; 98.9% at worst so far.
+     */
+    val recordedFrameShare: Double = 0.8,
+    /** The most the process's memory may grow over the sustained recording, in megabytes; 21 so far. */
+    val sustainedMemoryMb: Double = 48.0,
+    /**
+     * The most a recording's sound and video may start apart, in milliseconds: 10 so far where
+     * they pass, held to 100, under the lead a viewer notices sound taking over the picture,
+     * rather than to twice that.
+     */
+    val avStartSkewMillis: Double = 100.0,
+    /** The most a recording's sound and video may end apart, in milliseconds; 64 so far. */
+    val avEndSkewMillis: Double = 130.0,
 )
 
 /**
  * Qualifies the multiplatform session on the machine [host] runs on: discovery, an absent
  * camera, open and close cycles, switching, interruptions, the preview's frame rate and first-frame
- * latency, what the process costs, and recordings while a slow analyzer reads the frames and is
- * cancelled. Every platform runs the same checks through its own
+ * latency, what the process costs, recordings while a slow analyzer reads the frames and is
+ * cancelled, pictures, and a sustained recording with its sound against its video and the device's
+ * thermal state around it. Every platform runs the same checks through its own
  * provider; what a platform can't do, it skips with the host's reason, and the report says what a
  * real camera would still have to show.
  */
@@ -140,6 +168,8 @@ internal class QualificationSuite(
             checks += preview.result
             checks += resources(baseline, preview, cycles)
             checks += recordingAnalysis(first)
+            checks += capture(first)
+            checks += sustainedRecording(first)
         }
         closeAndWait()
         return QualificationReport(
@@ -603,6 +633,199 @@ internal class QualificationSuite(
         return result
     }
 
+    /**
+     * Pictures, each timed from the call until its file is written: what a user waits through
+     * after the shutter. The flash stays off.
+     */
+    private suspend fun capture(camera: CameraInfo): CheckResult {
+        val opened = timedOpen(camera.id)
+        val open = opened.state as? CameraSessionState.Open
+        if (open == null) {
+            closeAndWait()
+            return CheckResult.ran(CAPTURE, emptyList(), opened.problems("the open", camera.id), null)
+        }
+        if (open.capabilities.photo !is Capability.Supported) {
+            closeAndWait()
+            return CheckResult.skipped(
+                CAPTURE, "the camera takes no pictures: ${open.capabilities.photo}", "a camera that takes pictures")
+        }
+        delay(config.warm)
+        host.silence()
+        val problems = mutableListOf<String>()
+        val durations = mutableListOf<Duration>()
+        repeat(config.pictures) { index ->
+            val mark = clock.markNow()
+            try {
+                val media = withTimeoutOrNull(config.timeout) {
+                    session.takePicture(MediaDestination.Temporary, PictureOptions(flash = FlashMode.OFF))
+                }
+                if (media == null) {
+                    problems += "picture ${index + 1} didn't finish within ${config.timeout}"
+                } else {
+                    durations += mark.elapsedNow()
+                    media.close()
+                }
+            } catch (e: CaptureException) {
+                problems += "picture ${index + 1} failed: ${e.failure}"
+            }
+        }
+        closeAndWait()
+        return CheckResult.ran(
+            CAPTURE, latencies("picture", durations, budgets.captureMillis), problems,
+            testPatternNeeds("a sensor's exposure and the platform's processing, which a test pattern skips"))
+    }
+
+    /**
+     * One recording of [QualificationConfig.sustained], with sound where the microphone is
+     * allowed: its file's length and frame rate, the memory it cost, its sound against its video,
+     * and the device's thermal state before and after, where the platform reports one.
+     */
+    private suspend fun sustainedRecording(camera: CameraInfo): List<CheckResult> {
+        val opened = timedOpen(camera.id)
+        val open = opened.state as? CameraSessionState.Open
+        if (open == null || open.capabilities.video !is Capability.Supported) {
+            closeAndWait()
+            val first = if (open == null) {
+                CheckResult.ran(SUSTAINED, emptyList(), opened.problems("the open", camera.id), null)
+            } else {
+                CheckResult.skipped(
+                    SUSTAINED, "the camera doesn't record: ${open.capabilities.video}", "a camera that records")
+            }
+            return listOf(first) + listOf(AV_SYNC, THERMALS).map {
+                CheckResult.skipped(it, "the sustained recording didn't run", "a camera that records")
+            }
+        }
+        delay(config.warm)
+        host.silence()
+        val microphone = session.provider.permissionStatus(Permission.MICROPHONE).value
+        val noSound = when {
+            microphone != PermissionStatus.GRANTED -> "the microphone permission is ${microphone.name}"
+            open.capabilities.audio !is Capability.Supported -> "the camera records no sound: ${open.capabilities.audio}"
+            else -> null
+        }
+        val sound = noSound == null
+        val problems = mutableListOf<String>()
+        val thermalBefore = host.thermal()
+        host.collectGarbage()
+        val before = host.resources()
+        val count = host.countFrames(clock)
+        val recording = try {
+            withTimeoutOrNull(config.timeout) {
+                session.startRecording(MediaDestination.Temporary, RecordingOptions(audio = sound))
+            }.also { if (it == null) problems += "the recording didn't start within ${config.timeout}" }
+        } catch (e: CaptureException) {
+            problems += "the recording didn't start: ${e.failure}"
+            null
+        }
+        val started = clock.markNow()
+        var info: Mp4Info? = null
+        var recorded: Duration? = null
+        if (recording != null) {
+            delay(config.sustained)
+            recorded = started.elapsedNow()
+            try {
+                val media = withTimeoutOrNull(config.timeout) { recording.stop() }
+                if (media == null) {
+                    problems += "the recording didn't finish within ${config.timeout}"
+                } else {
+                    val path = (media.source as? MediaSource.File)?.path
+                    info = path?.let { Mp4Info.read(it) }
+                    if (info == null) problems += "the recording's file couldn't be read as an MP4"
+                    media.close()
+                }
+            } catch (e: CaptureException) {
+                problems += "the recording failed: ${e.failure}"
+            }
+        }
+        val shown = count?.frames
+        count?.stop()
+        host.collectGarbage()
+        val after = host.resources()
+        val thermalAfter = host.thermal()
+        closeAndWait()
+
+        val measurements = mutableListOf<Measurement>()
+        val video = info?.video
+        if (info != null && video == null) problems += "the recording has no video track"
+        if (video != null && recorded != null) {
+            val listed = open.format.frameRates.maxOfOrNull { it.endInclusive.toDouble() } ?: PREVIEW_RATE
+            val rate = minOf(listed, PREVIEW_RATE)
+            measurements += Measurement("recordedSeconds", video.durationUs / MICROS, "s")
+            measurements += Measurement(
+                "lengthDriftMillis", abs(video.durationUs / 1_000.0 - recorded.millis), "ms",
+                Budget.atMost(budgets.recordingDriftMillis))
+            measurements += Measurement(
+                "recordedFps", video.framesPerSecond, "fps", Budget.atLeast(budgets.recordedFrameShare * rate))
+            measurements += Measurement("recordedFrames", video.sampleCount.toDouble(), "frames")
+        }
+        if (shown != null && recorded != null) {
+            measurements += Measurement(
+                "previewFpsWhileRecording", shown / recorded.toDouble(DurationUnit.SECONDS), "fps")
+        }
+        val grownFrom = before.memoryBytes
+        val grownTo = after.memoryBytes
+        if (grownFrom != null && grownTo != null) {
+            measurements += Measurement(
+                "memoryGrowthMb", (grownTo - grownFrom) / BYTES_PER_MB, "MB",
+                Budget.atMost(budgets.sustainedMemoryMb))
+        }
+        val sustained = CheckResult.ran(
+            SUSTAINED, measurements, problems,
+            testPatternNeeds("a sensor's frames and a real encoder's load over time"))
+
+        val audio = info?.audio
+        val read = info
+        val avSync = when {
+            noSound != null -> CheckResult.skipped(AV_SYNC, noSound, "a recording with sound")
+            video == null || read == null -> CheckResult.skipped(
+                AV_SYNC, "the sustained recording left no video to compare", "a recording with sound")
+            audio == null -> CheckResult.ran(AV_SYNC, emptyList(), listOf("the recording has no sound track"), null)
+            else -> {
+                val v = presentation(read, video)
+                val a = presentation(read, audio)
+                CheckResult.ran(
+                    AV_SYNC,
+                    listOf(
+                        Measurement(
+                            "startSkewMillis", abs(a.first - v.first) * 1_000.0, "ms",
+                            Budget.atMost(budgets.avStartSkewMillis)),
+                        Measurement(
+                            "endSkewMillis", abs(a.second - v.second) * 1_000.0, "ms",
+                            Budget.atMost(budgets.avEndSkewMillis)),
+                    ),
+                    emptyList(),
+                    testPatternNeeds("sound and frames from a real microphone and sensor"),
+                    listOf(
+                        "Compared as the file presents them: where each track starts and ends on " +
+                            "the movie's timeline, after its edit list. Sound that starts late is " +
+                            "missing from the first moments; an offset within the tracks needs a " +
+                            "clap and a flash recorded together to show"),
+                )
+            }
+        }
+        val thermals = if (thermalBefore == null) {
+            CheckResult.skipped(THERMALS, host.noThermal, null)
+        } else {
+            CheckResult.ran(
+                THERMALS, emptyList(), emptyList(), null,
+                listOf("Before the ${config.sustained} recording: $thermalBefore", "After it: $thermalAfter"))
+        }
+        return listOf(sustained, avSync, thermals)
+    }
+
+    /**
+     * Where [track] starts and ends on [info]'s timeline, in seconds: after the gaps its edit
+     * list opens with, for as long as its edits show, or its whole length without any.
+     */
+    private fun presentation(info: Mp4Info, track: Mp4Info.Track): Pair<Double, Double> {
+        val length = track.durationUs / MICROS
+        val scale = info.timescale.toDouble()
+        if (scale <= 0) return 0.0 to length
+        val start = track.edits.takeWhile { it.mediaTime < 0 }.sumOf { it.duration } / scale
+        val shown = track.edits.filter { it.mediaTime >= 0 }.sumOf { it.duration } / scale
+        return start to start + (if (shown > 0) shown else length)
+    }
+
     /** What [recordingAnalysis] measured, held to its budgets. */
     private fun recordingAnalysisMeasurements(
         alone: RecordingWindow,
@@ -831,7 +1054,20 @@ internal class QualificationSuite(
 
         /** The checks that need a camera the app may open. */
         val CAMERA_CHECKS = listOf(
-            "open-close", "switching", "interruption", "frame-rate", "resources", RECORDING_ANALYSIS)
+            "open-close", "switching", "interruption", "frame-rate", "resources", RECORDING_ANALYSIS,
+            CAPTURE, SUSTAINED, AV_SYNC, THERMALS)
+
+        /** The check that times pictures. */
+        const val CAPTURE = "capture"
+
+        /** The check that records for a while. */
+        const val SUSTAINED = "sustained-recording"
+
+        /** The check that compares a recording's sound and video. */
+        const val AV_SYNC = "av-sync"
+
+        /** The check that reads the device's thermal state around the sustained recording. */
+        const val THERMALS = "thermals"
 
         /** The longest side of the frames analyzed, as a detector asks for. */
         const val ANALYSIS_SIZE = 640
@@ -856,6 +1092,9 @@ internal class QualificationSuite(
 
         /** Bytes in a megabyte. */
         const val BYTES_PER_MB = 1024.0 * 1024.0
+
+        /** Microseconds in a second. */
+        const val MICROS = 1_000_000.0
     }
 }
 

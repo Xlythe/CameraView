@@ -15,6 +15,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import platform.Foundation.NSProcessInfo
+import platform.Foundation.NSProcessInfoThermalState
+import platform.Foundation.thermalState
 import platform.Foundation.NSThread
 import platform.UIKit.UIDevice
 import platform.darwin.KERN_SUCCESS
@@ -61,7 +63,7 @@ class QualificationIosTest : PlatformTest() {
                 assertEquals(
                     listOf(
                         "open-close", "switching", "interruption", "frame-rate", "resources",
-                        "recording-analysis"),
+                        "recording-analysis", "capture", "sustained-recording", "av-sync", "thermals"),
                     report.checks.filter { it.status == CheckStatus.SKIPPED }.map { it.name })
             }
         } finally {
@@ -97,6 +99,14 @@ class QualificationIosTest : PlatformTest() {
                 "test can cause"
 
         override val processors = NSProcessInfo.processInfo.activeProcessorCount.toInt()
+
+        override fun thermal(): String = when (val state = NSProcessInfo.processInfo.thermalState) {
+            NSProcessInfoThermalState.NSProcessInfoThermalStateNominal -> "nominal"
+            NSProcessInfoThermalState.NSProcessInfoThermalStateFair -> "fair"
+            NSProcessInfoThermalState.NSProcessInfoThermalStateSerious -> "serious"
+            NSProcessInfoThermalState.NSProcessInfoThermalStateCritical -> "critical"
+            else -> "state $state"
+        }
 
         override val memoryMeasure = "physical footprint"
 

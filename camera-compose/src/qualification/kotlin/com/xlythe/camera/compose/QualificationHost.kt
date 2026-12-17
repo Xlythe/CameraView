@@ -70,6 +70,16 @@ internal interface QualificationHost {
 
     /** What else the report should say about this run, such as what its numbers leave out. */
     val notes: List<String>
+
+    /**
+     * The device's thermal state now, as the platform words it, or null where it tells an app
+     * nothing of its temperature.
+     */
+    fun thermal(): String? = null
+
+    /** Why [thermal] reads nothing here. */
+    val noThermal: String
+        get() = "the platform tells an app nothing of the device's temperature"
 }
 
 /** What a qualification run's frames come from. */
