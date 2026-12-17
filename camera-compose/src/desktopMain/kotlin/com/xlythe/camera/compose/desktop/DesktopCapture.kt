@@ -22,6 +22,8 @@ import com.xlythe.camera.compose.PictureFormat
 import com.xlythe.camera.compose.PictureOptions
 import com.xlythe.camera.compose.PlatformRecording
 import com.xlythe.camera.compose.RecordingOptions
+import com.xlythe.camera.compose.SLOW_MOTION_PLAYBACK_RATE
+import com.xlythe.camera.compose.VideoMode
 import com.xlythe.camera.compose.media.AudioInput
 import com.xlythe.camera.compose.media.CaptureGeometry
 import com.xlythe.camera.compose.media.CaptureUnsupportedException
@@ -231,11 +233,17 @@ internal class DesktopCameraCapture(
             .catch { throw shared(it) }
     }
 
+    override suspend fun startRecording(path: String, options: RecordingOptions): PlatformRecording =
+        startRecording(path, options, VideoMode())
+
     override suspend fun startRecording(
         path: String,
         options: RecordingOptions,
+        mode: VideoMode,
     ): PlatformRecording {
-        val audio = if (options.audio) {
+        val slowMotion = mode.slowMotionFrameRate != null
+        // A slowed recording has no sound, which would play as noise.
+        val audio = if (options.audio && !slowMotion) {
             microphone() ?: throw CaptureException(CaptureFailure.Unsupported)
         } else {
             null
@@ -246,6 +254,8 @@ internal class DesktopCameraCapture(
             maxDurationNanos = options.maxDuration?.inWholeNanoseconds,
             maxBytes = options.maxBytes,
             location = placeOf(options.location),
+            slowdown = mode.slowdown,
+            frameRate = if (slowMotion) SLOW_MOTION_PLAYBACK_RATE else mode.frameRate,
         )
         val recording = captureFailures { recorder.record(path, request, recordings) }
         try {

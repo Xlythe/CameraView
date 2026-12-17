@@ -3,6 +3,7 @@ package com.xlythe.view.camera;
 import android.app.Application;
 
 import com.xlythe.view.camera.legacy.LegacyCameraCloser;
+import com.xlythe.view.camera.shadow.TestShadows;
 import com.xlythe.view.camera.x.CameraXModule;
 
 /**
@@ -22,6 +23,10 @@ public class CameraTestApplication extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        // Robolectric makes an application for each test and calls none of our shadows'
+        // resetters: without this, a test starts with whatever the last test on its SDK left in
+        // them, whichever class that was.
+        TestShadows.resetAll();
         OpenCameras.resetForTesting();
         // What CameraX was found to share lives for the process, which is the sandbox here.
         CameraXModule.resetSharedStreamsForTesting();

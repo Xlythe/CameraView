@@ -121,6 +121,30 @@ public data class CameraCapabilities internal constructor(
      * [UnavailableReason.Combination]; and while a photo mode is on, everywhere.
      */
     public val background: Capability<Unit> = Capability.NotImplemented,
+    /**
+     * Steadying the camera's frames in each [Stabilization], as [CameraSession.setStabilization]
+     * picks one. Every kind is listed; [Stabilization.OFF] is supported wherever the camera can
+     * steady at all.
+     */
+    public val stabilization: Map<Stabilization, Capability<Unit>> = NO_STABILIZATION,
+    /**
+     * Recording in each [DynamicRange], as [CameraSession.setDynamicRange] picks one. Every range
+     * is listed; [DynamicRange.SDR] is supported wherever the camera records.
+     */
+    public val dynamicRanges: Map<DynamicRange, Capability<Unit>> = NO_DYNAMIC_RANGES,
+    /**
+     * The steady frame rates the camera records at, slowest first, such as 24, 30 and 60, as
+     * [CameraSession.setVideoFrameRate] picks one.
+     */
+    public val videoFrameRates: Capability<List<Int>> = Capability.NotImplemented,
+    /**
+     * The frame rates the camera records slow motion at, slowest first, such as 120 and 240, as
+     * [CameraSession.setSlowMotionFrameRate] picks one. Unavailable for
+     * [UnavailableReason.Combination] where only another of the camera's formats runs them, and
+     * on a platform that can't draw onto frames that fast, while a look, overlays or a background
+     * are set.
+     */
+    public val slowMotionFrameRates: Capability<List<Int>> = Capability.NotImplemented,
 )
 
 /** The distances a lens can be told to focus at, from the farthest to the closest. */
@@ -250,6 +274,10 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         motionPhoto = motionPhoto.unavailableFor(reason),
         panorama = panorama.unavailableFor(reason),
         background = background.unavailableFor(reason),
+        stabilization = stabilization.mapValues { it.value.unavailableFor(reason) },
+        dynamicRanges = dynamicRanges.mapValues { it.value.unavailableFor(reason) },
+        videoFrameRates = videoFrameRates.unavailableFor(reason),
+        slowMotionFrameRates = slowMotionFrameRates.unavailableFor(reason),
     )
 
 /**

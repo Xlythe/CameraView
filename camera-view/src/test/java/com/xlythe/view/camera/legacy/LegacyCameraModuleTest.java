@@ -207,6 +207,35 @@ public class LegacyCameraModuleTest {
         assertFalse(module.isUsingFrontFacingCamera());
     }
 
+    /**
+     * A camera whose parameters offer video stabilization lists the standard mode, and turning
+     * stabilization on or off, or picking a mode, reaches its parameters.
+     */
+    @Test
+    public void videoStabilizationReachesACameraThatOffersIt() throws Exception {
+        Camera camera = Camera.open(0);
+        Camera.Parameters parameters = camera.getParameters();
+        parameters.set("video-stabilization-supported", "true");
+        camera.setParameters(parameters);
+        camera.release();
+
+        module.open();
+        assertTrue(module.isStabilizationSupported());
+        assertEquals(EnumSet.of(CameraView.StabilizationMode.OFF, CameraView.StabilizationMode.STANDARD),
+                module.getSupportedStabilizationModes());
+
+        module.setStabilizationEnabled(true);
+        assertTrue(module.isStabilizationEnabled());
+        assertEquals(CameraView.StabilizationMode.STANDARD, module.getStabilizationMode());
+        assertTrue(openCamera().getParameters().getVideoStabilization());
+
+        module.setStabilizationMode(CameraView.StabilizationMode.OFF);
+        assertFalse(openCamera().getParameters().getVideoStabilization());
+
+        module.setStabilizationMode(CameraView.StabilizationMode.STANDARD);
+        assertTrue(openCamera().getParameters().getVideoStabilization());
+    }
+
     /** A request outside the range must not reach the camera, which would reject it. */
     @Test
     public void zoomIsClampedToTheSupportedRange() {
