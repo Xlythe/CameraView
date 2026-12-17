@@ -12,6 +12,8 @@ import static org.robolectric.Shadows.shadowOf;
 
 import android.Manifest;
 import android.media.CamcorderProfile;
+import android.media.EncoderProfiles;
+import android.media.MediaCodecInfo;
 import android.media.MediaRecorder;
 import android.util.Range;
 import android.util.Size;
@@ -54,6 +56,7 @@ import org.robolectric.util.ReflectionHelpers;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -200,6 +203,138 @@ public class CameraXOwnRecordingTest {
         assertNull(ReflectionHelpers.getField(module, "mVideoRecording"));
         view.stopRecording();
         assertTrue(FakeCameraXHost.await(() -> !view.isRecording()));
+    }
+
+    /**
+     * A recording our host draws is told whether CameraX gave the host the camera's frames, as
+     * it does where it shares no stream (#525), and nothing is learned from that.
+     */
+    @Test
+    public void ourHostKnowsItsFramesAreTheCameras() throws Exception {
+        FrameEffect host = startRoutedRecording("a.mp4");
+
+        assertTrue("CameraX says where the frames come from",
+                FakeCameraXHost.await(() -> host.isInputFromCamera() != null));
+        assertEquals("the camera's own frames", Boolean.TRUE, host.isInputFromCamera());
+        stop();
+        startRoutedRecording("b.mp4");
+        assertNull("the next one is the Recorder's too",
+                ReflectionHelpers.getField(module, "mOwnRecording"));
+        stop();
+    }
+
+    /**
+     * Where CameraX shares one stream between the preview and a recording our host draws, that
+     * recording is drawn twice, so the next one like it is drawn into an encoder of ours from the
+     * preview's stream, once, at its own size (#525).
+     */
+    @Test
+    public void aRecordingFoundSharingAStreamIsDrawnOnceNextTime() throws Exception {
+        FrameEffect host = startRoutedRecording("a.mp4");
+        Size size = module.getVideoSize(view.getQuality());
+
+        tellTheHostItsFramesAreShared(host, true);
+        stop();
+        view.startRecording(folder.newFile("b.mp4"));
+
+        assertTrue("ours", FakeCameraXHost.await(
+                () -> ReflectionHelpers.getField(module, "mOwnRecording") != null));
+        assertNull(ReflectionHelpers.getField(module, "mVideoRecording"));
+        assertEquals("at the recording's size",
+                size, ReflectionHelpers.getField(module, "mOwnRecordingSize"));
+        assertEquals(size, boundSizeOf(module));
+        stop();
+    }
+
+    /** A camera later found not to share is forgotten, and records through the Recorder again. */
+    @Test
+    public void aStreamFoundNoLongerSharedIsForgotten() throws Exception {
+        FrameEffect host = startRoutedRecording("a.mp4");
+        tellTheHostItsFramesAreShared(host, true);
+        tellTheHostItsFramesAreShared(host, false);
+        stop();
+
+        startRoutedRecording("b.mp4");
+        assertNull(ReflectionHelpers.getField(module, "mOwnRecording"));
+        stop();
+    }
+
+    /** What is learned is per quality: another quality records through the Recorder. */
+    @Test
+    public void whatIsLearnedIsForOneQuality() throws Exception {
+        FrameEffect host = startRoutedRecording("a.mp4");
+        tellTheHostItsFramesAreShared(host, true);
+        stop();
+        view.setQuality(view.getQuality() == CameraView.Quality.LOW
+                ? CameraView.Quality.MAX : CameraView.Quality.LOW);
+        FakeCameraXHost.idle();
+
+        startRoutedRecording("b.mp4");
+        assertNull(ReflectionHelpers.getField(module, "mOwnRecording"));
+        stop();
+    }
+
+    /** Starts a recording through CameraX's Recorder that our host draws, and returns the host. */
+    private FrameEffect startRoutedRecording(@NonNull String name) throws Exception {
+        view.startRecording(folder.newFile(name));
+        assertTrue("the recording starts", FakeCameraXHost.await(
+                () -> ReflectionHelpers.getField(module, "mVideoRecording") != null));
+        // The fake camera's frames never reach the encoder, so CameraX never says it started.
+        ReflectionHelpers.setField(module, "mVideoStarted", true);
+        FrameEffect host = ReflectionHelpers.getField(module, "mRecordingHost");
+        assertNotNull("drawn by our host", host);
+        return host;
+    }
+
+    /** Stops the recording, and waits for it to end. */
+    private void stop() {
+        view.stopRecording();
+        assertTrue("the recording ends", FakeCameraXHost.await(() -> !view.isRecording()));
+    }
+
+    /**
+     * Has the host's input say whether CameraX's sharing node drew it, as a phone that shares
+     * would, and has the module look, as it does when the recording starts.
+     */
+    private void tellTheHostItsFramesAreShared(@NonNull FrameEffect host, boolean shared) {
+        Object processor = ReflectionHelpers.getField(host, "mProcessor");
+        ReflectionHelpers.setField(processor, "mInputFromCamera", !shared);
+        ReflectionHelpers.callInstanceMethod(module, "noteStreamSharing");
+    }
+
+    /**
+     * A recording of ours records the sound CameraX's Recorder would: the first AAC-LC profile's
+     * where the camera lists one, else mono at 44.1 kHz and 71.6 kb/s, as the Recorder falls
+     * back to (CameraX 1.7.0).
+     */
+    @Test
+    @Config(sdk = 37)
+    public void ourSoundIsTheRecordersSound() {
+        assertEquals("1ch/44100Hz/71662bps",
+                CameraXModule.recorderSound(Collections.emptyList(), true).toString());
+        List<EncoderProfiles.AudioProfile> listed = Collections.singletonList(
+                audioProfile(MediaRecorder.AudioEncoder.AAC, 128_000));
+        if (listed.get(0).getProfile() == MediaCodecInfo.CodecProfileLevel.AACObjectLC) {
+            assertEquals("the AAC-LC one", "2ch/48000Hz/128000bps",
+                    CameraXModule.recorderSound(listed, true).toString());
+        } else {
+            // As on a Galaxy S25 Ultra, whose AAC profile isn't marked LC.
+            assertEquals("no AAC-LC one, so the fallback", "1ch/44100Hz/71662bps",
+                    CameraXModule.recorderSound(listed, true).toString());
+        }
+        assertEquals("the first, where AAC isn't asked for", "2ch/48000Hz/128000bps",
+                CameraXModule.recorderSound(listed, false).toString());
+    }
+
+    /** A stereo 48 kHz AAC sound profile, as a camera lists one. */
+    private static EncoderProfiles.AudioProfile audioProfile(int codec, int bitRate) {
+        return ReflectionHelpers.callConstructor(EncoderProfiles.AudioProfile.class,
+                ReflectionHelpers.ClassParameter.from(int.class, codec),
+                ReflectionHelpers.ClassParameter.from(int.class, 2),
+                ReflectionHelpers.ClassParameter.from(int.class, 48_000),
+                ReflectionHelpers.ClassParameter.from(int.class, bitRate),
+                ReflectionHelpers.ClassParameter.from(int.class,
+                        MediaCodecInfo.CodecProfileLevel.AACObjectLC));
     }
 
     /** A recording of ours is encoded at the profile's rate, scaled to its size. */
