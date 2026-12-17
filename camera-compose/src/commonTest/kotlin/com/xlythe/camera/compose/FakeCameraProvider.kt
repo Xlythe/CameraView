@@ -46,6 +46,9 @@ internal class FakeCameraProvider(
         looks += look
     }
 
+    /** The microphone sound is streamed from, which a test sets; none by default. */
+    override var microphone: MicrophoneSource? = null
+
     override fun permissionStatus(permission: Permission): StateFlow<PermissionStatus> =
         permissions.getValue(permission)
 
