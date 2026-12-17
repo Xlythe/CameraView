@@ -251,9 +251,12 @@ internal class WebCameraProvider(
                 dynamicRanges = DynamicRange.entries.associateWith {
                     if (it == DynamicRange.SDR) records else Capability.Unsupported
                 },
-                // A browser without WebXR has no AR runtime to follow the camera through the room.
-                ar = if (hasWebXr()) Capability.NotImplemented else Capability.Unsupported,
-                arDepth = if (hasWebXr()) Capability.NotImplemented else Capability.Unsupported,
+                // A page can't run AR on its camera. WebXR, the only AR a browser offers, runs
+                // only immersive: the browser takes the whole screen and the camera with it,
+                // drawing the camera itself rather than handing the page its frames, so there's
+                // no viewfinder for AR to show in, nor a frame to place anchors and depth in.
+                ar = Capability.Unsupported,
+                arDepth = Capability.Unsupported,
             ),
         )
         // A bracket steps the exposure compensation, from picture to picture.
@@ -427,6 +430,3 @@ internal fun facingOfLabel(label: String): CameraFacing {
 
 /** The elements of a JS array, as a list. */
 private fun <T : JsAny?> JsArray<T>.toList(): List<T> = List(length) { get(it)!! }
-
-/** Whether the browser has WebXR, the only AR runtime a page can reach. */
-private fun hasWebXr(): Boolean = js("!!(globalThis.navigator && globalThis.navigator.xr)")
