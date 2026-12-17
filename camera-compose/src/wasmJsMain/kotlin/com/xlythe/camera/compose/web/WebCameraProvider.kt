@@ -114,9 +114,13 @@ internal class WebCameraProvider(
         return open
     }
 
-    /** Lists the cameras again, and reads the permissions they show where nothing else says. */
+    /**
+     * Lists the cameras again, and reads the permissions they show where nothing else says. A
+     * listing already under way finishes first and then runs again, since it may have started
+     * before a grant that names the cameras.
+     */
     suspend fun refresh() {
-        listing?.let { if (it.isActive) return it.join() }
+        listing?.let { if (it.isActive) it.join() }
         val job = scope.launch {
             var listed = listDevices("videoinput").await<JsArray<DeviceJs>>().toList()
             // A browser may say the camera is granted yet keep its cameras' ids from a page

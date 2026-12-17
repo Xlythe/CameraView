@@ -103,6 +103,12 @@ kotlin {
     // The browser, through Kotlin/Wasm: Chrome, Firefox and Safari. Kotlin/JS is left out: on this
     // Kotlin, JS and Wasm share no interop types, so it would be a second copy of the web code.
     wasmJs {
+        // Kotlin/Wasm drops array bounds checks by default, so an index past the end traps
+        // instead of throwing; common code that reads damaged data expects the exception the
+        // other platforms throw.
+        compilerOptions {
+            freeCompilerArgs.add('-Xwasm-enable-array-range-checks')
+        }
         browser {
             testTask {
                 // Headless Chrome and Firefox, each with a fake camera and microphone that it
