@@ -135,6 +135,8 @@ internal class EffectsPreview(
         } else {
             iosTurnedFrameTurn(orientation.value, turnedTo, front)
         }
+        // The background's segmenter reads the frames the preview shows, upright.
+        CoreImageEffects.offerToMattes(effects, pixels, turn, timestampNanos)
         val shown = effects.drawnShown(pixels, turn, mirror, visible(), pool) ?: return
         val kept = locked {
             // Not where the effects stopped while the frame was drawn: their stop has let go.
