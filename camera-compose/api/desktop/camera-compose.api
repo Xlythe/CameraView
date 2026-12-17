@@ -1,3 +1,37 @@
+public final class com/xlythe/camera/compose/AudioChunk {
+	public static final field $stable I
+	public static final field BUFFER_MILLIS I
+	public static final field CHUNK_MILLIS I
+	public static final field Companion Lcom/xlythe/camera/compose/AudioChunk$Companion;
+	public final fun getChannelCount ()I
+	public final fun getDroppedChunks ()I
+	public final fun getDurationNanos ()J
+	public final fun getSampleRate ()I
+	public final fun getSamples ()[S
+	public final fun getTimestampNanos ()J
+}
+
+public final class com/xlythe/camera/compose/AudioChunk$Companion {
+}
+
+public final class com/xlythe/camera/compose/AudioLoopback : com/xlythe/camera/compose/AudioTransport {
+	public static final field $stable I
+	public fun <init> ()V
+	public fun <init> (J)V
+	public synthetic fun <init> (JILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getChunk ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getDelayMillis ()J
+	public fun send (Lcom/xlythe/camera/compose/AudioChunk;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class com/xlythe/camera/compose/AudioStreamingKt {
+	public static final fun streamAudio (Lcom/xlythe/camera/compose/CameraSession;Lcom/xlythe/camera/compose/AudioTransport;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public abstract interface class com/xlythe/camera/compose/AudioTransport {
+	public abstract fun send (Lcom/xlythe/camera/compose/AudioChunk;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
 public final class com/xlythe/camera/compose/Barcode {
 	public static final field $stable I
 	public fun equals (Ljava/lang/Object;)Z
