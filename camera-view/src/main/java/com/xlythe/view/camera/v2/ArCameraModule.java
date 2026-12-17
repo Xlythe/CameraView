@@ -28,6 +28,7 @@ import com.xlythe.view.camera.CameraLens;
 import com.xlythe.view.camera.CameraView;
 import com.xlythe.view.camera.ar.ArCoreSession;
 import com.xlythe.view.camera.ar.ArMath;
+import com.xlythe.view.camera.ar.ArFrameData;
 import com.xlythe.view.camera.ar.ArTracker;
 import com.xlythe.view.camera.gl.FrameRenderThread;
 import com.xlythe.view.camera.gl.GlMath;
@@ -115,6 +116,26 @@ public class ArCameraModule extends Camera2Module {
     @Override
     public boolean isArDepthSupported() {
         return mArSession.isDepthSupported();
+    }
+
+    @MainThread
+    @Override
+    public void setArFrameListener(@Nullable ArFrameData.Listener listener) {
+        mArSession.setFrameListener(listener);
+    }
+
+    @MainThread
+    @Nullable
+    @Override
+    public ArFrameData.Hit hitTestArSurface(float s, float t) {
+        return isCameraReady() ? mArSession.hitTestSurface(s, t) : null;
+    }
+
+    @MainThread
+    @Nullable
+    @Override
+    public ArAnchor addArAnchorAt(@NonNull float[] pose) {
+        return isCameraReady() ? mArSession.addAnchor(pose) : null;
     }
 
     @MainThread

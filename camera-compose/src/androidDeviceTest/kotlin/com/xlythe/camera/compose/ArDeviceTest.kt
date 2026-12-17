@@ -1,0 +1,285 @@
+package com.xlythe.camera.compose
+
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.SystemClock
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.ui.geometry.Offset
+import androidx.core.content.ContextCompat
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
+import androidx.test.platform.app.InstrumentationRegistry
+import com.xlythe.view.camera.CameraView
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.After
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.sqrt
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/**
+ * AR through the shared API on a phone with ARCore, through the backend the run names with
+ * `-e backend CAMERA2`, `CAMERA_X` or `LEGACY`: the camera says it runs AR, AR starts and
+ * tracks, a hit test finds a surface, an anchor placed there stays put and shows where the hit
+ * was, depth comes, and the camera does everything again once AR ends. The phone stands still,
+ * so nothing here shows an anchor holding while the phone turns. The flash is off and the
+ * shutter silent; nothing is written. Runs once the camera permission is granted (`-g`), and
+ * only where ARCore is installed.
+ */
+@RunWith(AndroidJUnit4::class)
+@SdkSuppress(minSdkVersion = 24)
+class ArDeviceTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    /** The test package, whose permissions the run grants or not. */
+    private val context = instrumentation.targetContext
+
+    /** The backend this run drives. */
+    private val backend: CameraView.Backend = CameraView.Backend.valueOf(
+        InstrumentationRegistry.getArguments().getString("backend") ?: "CAMERA2")
+
+    @Before
+    fun setUp() {
+        instrumentation.runOnMainSync {
+            CameraView.setDefaultBackend(backend)
+            Scene.reset()
+        }
+    }
+
+    @After
+    fun tearDown() {
+        instrumentation.runOnMainSync {
+            Scene.reset()
+            CameraView.setDefaultBackend(CameraView.Backend.AUTO)
+        }
+    }
+
+    @Test
+    fun arFindsSurfacesKeepsAnchorsAndMeasuresDepth() {
+        assumeTrue("the camera permission is granted", granted(Manifest.permission.CAMERA))
+        ActivityScenario.launch(ViewfinderActivity::class.java).use { scenario ->
+            val session = await("the session") { Scene.session }
+            await("cameras are listed") { session.cameras.value.takeIf { it.isNotEmpty() } }
+            try {
+                val front = session.cameras.value.firstOrNull { it.facing == CameraFacing.FRONT }
+                if (front != null) {
+                    set { Scene.open(front.id.value) }
+                    val opened = assertIs<CameraSessionState.Open>(await("the front opens") { Scene.opened })
+                    assertEquals(Capability.Unsupported, opened.capabilities.ar)
+                }
+                val camera = session.cameras.value.first { it.facing == CameraFacing.BACK }
+                set { Scene.open(camera.id.value) }
+                assertIs<CameraSessionState.Open>(await("the back opens") { Scene.opened })
+                val view = await("the viewfinder shows the camera") { bridged(scenario) }
+                set {
+                    view.setShutterSoundEnabled(false)
+                    view.flash = CameraView.Flash.OFF
+                }
+                assertEquals(backend, onMain { view.backend })
+                // ARCore may take a moment to say whether it runs here.
+                val ar = await("ARCore says whether it runs here") {
+                    (session.state.value as? CameraSessionState.Open)?.capabilities?.ar
+                        ?.takeUnless { it == Capability.Unavailable(UnavailableReason.Pending) }
+                }
+                assumeTrue("ARCore runs here: $ar", ar is Capability.Supported)
+                runBlocking { measure(session) }
+                // The camera does everything again, on the backend it was on.
+                val after = await("the camera is back") {
+                    (session.state.value as? CameraSessionState.Open)
+                        ?.takeIf { it.capabilities.photo is Capability.Supported }
+                }
+                assertEquals(Capability.Supported(Unit), after.capabilities.video)
+                assertEquals(backend, onMain { view.backend })
+                assertTrue(!onMain { view.isInAr })
+            } finally {
+                set { Scene.camera = null }
+            }
+        }
+    }
+
+    /** Runs AR and measures what it gives. */
+    private suspend fun measure(session: CameraSession) {
+        session.runAr { ar ->
+            val started = SystemClock.elapsedRealtime()
+            val inAr = assertIs<CameraSessionState.Open>(session.state.value).capabilities
+            assertEquals(Capability.Unavailable(UnavailableReason.Combination), inAr.photo)
+            assertEquals(Capability.Unavailable(UnavailableReason.Combination), inAr.video)
+            val seen = mutableListOf<ArTracking>()
+            val tracked = withTimeoutOrNull(TRACKING_MILLIS) {
+                ar.frame.filterNotNull().first {
+                    if (seen.lastOrNull() != it.tracking) seen += it.tracking
+                    it.tracking == ArTracking.TRACKING
+                }
+            }
+            val trackingMillis = SystemClock.elapsedRealtime() - started
+            report("tracking", "millis" to trackingMillis, "seen" to seen,
+                "lastFrameNanos" to ar.frame.value?.timestampNanos)
+            assertNotNull(tracked, "AR tracks: it went through $seen")
+
+            // A surface somewhere in the frame: the phone stands still, so try a grid.
+            val points = (1..9).flatMap { row -> (1..9).map { Offset(it / 10f, row / 10f) } }
+                .sortedBy { abs(it.x - 0.5f) + abs(it.y - 0.5f) }
+            var hit: ArHit? = null
+            var at = Offset.Zero
+            val searching = SystemClock.elapsedRealtime()
+            while (hit == null && SystemClock.elapsedRealtime() - searching < HIT_MILLIS) {
+                for (point in points) {
+                    hit = ar.hitTest(point)
+                    if (hit != null) {
+                        at = point
+                        break
+                    }
+                }
+                if (hit == null) delay(250)
+            }
+            val found = assertNotNull(hit, "a hit test finds a surface")
+            val anchor = assertNotNull(ar.addAnchor(found.pose), "an anchor is placed")
+
+            // Watch the anchor and the depth for a while.
+            var first: ArPose? = null
+            var drift = 0f
+            var pointError = 0f
+            var frames = 0
+            var depthFrames = 0
+            var depthAtHit: Float? = null
+            var depthSize = ""
+            var hitDepth = Float.NaN
+            val watching = SystemClock.elapsedRealtime()
+            var lastTimestamp = 0L
+            while (SystemClock.elapsedRealtime() - watching < WATCH_MILLIS) {
+                val frame = ar.frame.value
+                if (frame == null || frame.timestampNanos == lastTimestamp) {
+                    delay(10)
+                    continue
+                }
+                lastTimestamp = frame.timestampNanos
+                frames++
+                val tracked = frame.anchors.firstOrNull { it.anchor == anchor }
+                val pose = tracked?.pose
+                if (pose != null) {
+                    val start = first ?: pose.also { first = it }
+                    drift = max(drift, distance(start, pose))
+                    tracked.framePoint?.let {
+                        pointError = max(pointError, max(abs(it.x - at.x), abs(it.y - at.y)))
+                    }
+                }
+                val depth = frame.depth
+                val camera = frame.camera
+                if (depth != null) {
+                    depthFrames++
+                    depthSize = "${depth.width}x${depth.height}@${depth.frameBounds}"
+                    depthAtHit = depth.at(at) ?: depthAtHit
+                    if (camera != null) hitDepth = viewDepth(camera, found.pose)
+                }
+            }
+            report(
+                "ar", "trackingMillis" to trackingMillis, "hitAt" to at, "surface" to found.surface,
+                "hitMetres" to found.distanceMetres, "frames" to frames,
+                "anchorDriftMetres" to drift, "anchorFrameError" to pointError,
+                "depthFrames" to depthFrames, "depthSize" to depthSize,
+                "depthAtHitMetres" to depthAtHit, "hitViewDepthMetres" to hitDepth)
+            assertTrue(frames > 30, "frames come: $frames")
+            assertNotNull(first, "the anchor is tracked")
+            assertTrue(drift < MAX_DRIFT_METRES, "the anchor stays put: drifted $drift m")
+            assertTrue(pointError < MAX_FRAME_ERROR, "the anchor shows where it was hit: $pointError")
+            ar.removeAnchor(anchor)
+        }
+    }
+
+    /** How far apart two poses are, in metres. */
+    private fun distance(a: ArPose, b: ArPose): Float {
+        val dx = a.x - b.x
+        val dy = a.y - b.y
+        val dz = a.z - b.z
+        return sqrt(dx * dx + dy * dy + dz * dz)
+    }
+
+    /** How far [point] is along the view direction of a camera at [camera], as depth measures. */
+    private fun viewDepth(camera: ArPose, point: ArPose): Float {
+        val m = camera.toMatrix()
+        val dx = point.x - m[12]
+        val dy = point.y - m[13]
+        val dz = point.z - m[14]
+        return -(m[8] * dx + m[9] * dy + m[10] * dz)
+    }
+
+    private fun bridged(scenario: ActivityScenario<ViewfinderActivity>): BridgedCameraView? {
+        var view: BridgedCameraView? = null
+        scenario.onActivity { view = (it as Activity).window.decorView.find() }
+        return view?.takeIf { onMain { it.isOpen } }
+    }
+
+    private fun View.find(): BridgedCameraView? = when (this) {
+        is BridgedCameraView -> this
+        is ViewGroup -> (0 until childCount).firstNotNullOfOrNull { getChildAt(it).find() }
+        else -> null
+    }
+
+    private fun granted(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+    /** Runs [action] on the main thread and waits for it. */
+    private fun set(action: () -> Unit) = instrumentation.runOnMainSync(action)
+
+    /** Reads [read] on the main thread. */
+    private fun <T> onMain(read: () -> T): T {
+        var value: Result<T>? = null
+        instrumentation.runOnMainSync { value = runCatching(read) }
+        return assertNotNull(value).getOrThrow()
+    }
+
+    /** Waits until [read] gives something, and returns it. */
+    private fun <T : Any> await(description: String, read: () -> T?): T {
+        val deadline = SystemClock.elapsedRealtime() + TIMEOUT_MILLIS
+        while (true) {
+            read()?.let { return it }
+            check(SystemClock.elapsedRealtime() < deadline) { "Timed out waiting until $description" }
+            Thread.sleep(20)
+        }
+    }
+
+    /** Logs [what] with [fields], as one line of numbers. */
+    private fun report(what: String, vararg fields: Pair<String, Any?>) {
+        val line = fields.joinToString(" ") { (key, value) -> "$key=$value" }
+        Log.i(TAG, "$what backend=$backend sdk=${Build.VERSION.SDK_INT} model=${Build.MODEL} $line")
+    }
+
+    private companion object {
+        /** The tag every result is logged under. */
+        const val TAG = "ArDeviceTest"
+
+        /** How long anything gets to happen. */
+        const val TIMEOUT_MILLIS = 15_000L
+
+        /** How long AR gets to start tracking. */
+        const val TRACKING_MILLIS = 30_000L
+
+        /** How long hit tests get to find a surface. */
+        const val HIT_MILLIS = 20_000L
+
+        /** How long the anchor and the depth are watched. */
+        const val WATCH_MILLIS = 5_000L
+
+        /** How far a still phone's anchor may wander, in metres. */
+        const val MAX_DRIFT_METRES = 0.02f
+
+        /** How far, in frame coordinates, the anchor may show from where it was hit. */
+        const val MAX_FRAME_ERROR = 0.02f
+    }
+}

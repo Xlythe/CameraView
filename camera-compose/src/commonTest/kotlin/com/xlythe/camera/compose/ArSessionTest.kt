@@ -6,11 +6,14 @@ import com.xlythe.camera.compose.FakeCameraProvider.Companion.BACK
 import com.xlythe.camera.compose.FakeCameraProvider.Companion.PHONE_CAPABILITIES
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlin.math.abs
 import kotlin.math.sqrt
 import kotlin.test.Test
@@ -177,6 +180,17 @@ class ArSessionTest {
     }
 
     @Test
+    fun theBlocksOwnTimeoutIsRethrown() = runTest {
+        val platform = FakeAr()
+        val (session, _) = openWith(platform)
+        val run = async { runCatching { session.runAr { withTimeout(1_000) { awaitCancellation() } } } }
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertIs<TimeoutCancellationException>(run.getCompleted().exceptionOrNull())
+        assertEquals(1, platform.stops)
+    }
+
+    @Test
     fun arIsRefusedWhereTheCameraCantRunIt() = runTest {
         val platform = FakeAr()
         for (capability in listOf(
@@ -252,6 +266,46 @@ class ArSessionTest {
         assertNull(depth.at(Offset(1.2f, 0.5f)))
         assertNull(depth.at(Offset(0.5f, -0.3f)))
         assertFailsWith<IllegalArgumentException> { depth[4, 0] }
+    }
+
+    @Test
+    fun aWorldPointProjectsWhereItsRayWasCast() {
+        // A camera at (1, 0, 0) looking down -z, with a focal length of the frame's width and
+        // its axis a little right of the middle and a little above it.
+        val pose = ArPose(1f, 0f, 0f, 0f, 0f, 0f, 1f).toMatrix()
+        val intrinsics = floatArrayOf(1f, 1.5f, 0.55f, 0.45f, 0f)
+        // On the axis.
+        assertEquals(Offset(0.55f, 0.45f), projectToFrame(pose, intrinsics, 1f, 0f, -2f))
+        // Right and up of the axis, at 2 m: a quarter of the focal length across, and up the frame.
+        val point = assertNotNull(projectToFrame(pose, intrinsics, 1.5f, 0.5f, -2f))
+        assertEquals(0.8f, point.x, 1e-5f)
+        assertEquals(0.45f - 0.25f * 1.5f, point.y, 1e-5f)
+        // Behind the camera.
+        assertNull(projectToFrame(pose, intrinsics, 1f, 0f, 1f))
+    }
+
+    @Test
+    fun aDepthImageLandsOnTheFrameAsTheTextureDoes() {
+        // A 3 x 2 image whose rows the texture holds from its bottom, as GL counts, over a frame
+        // read from its top: the image's first row is the frame's last.
+        val millimetres = shortArrayOf(1000, 2000, 3000, 4000, 5000, -1)
+        val flipped = floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f)
+        val depth = depthInFrame(9L, 3, 2, millimetres, flipped)
+        assertEquals(3, depth.width)
+        assertEquals(2, depth.height)
+        assertEquals(Rect(0f, 0f, 1f, 1f), depth.frameBounds)
+        // The frame's top row is the image's second, and 0xFFFF reads as 65.535 m, not -1.
+        assertEquals(4f, depth[0, 0])
+        assertEquals(65.535f, depth[2, 0], 1e-3f)
+        assertEquals(1f, depth[0, 1])
+        assertEquals(5f, depth.at(Offset(0.5f, 0.2f)))
+
+        // Held a quarter turn round, the image's rows run down the frame.
+        val turned = floatArrayOf(0f, 1f, 0f, 0f, -1f, 0f, 0f, 0f, 0f, 0f, 1f, 0f, 1f, 0f, 0f, 1f)
+        val across = depthInFrame(9L, 3, 2, millimetres, turned)
+        assertEquals(2, across.width)
+        assertEquals(3, across.height)
+        assertEquals(Rect(0f, 0f, 1f, 1f), across.frameBounds)
     }
 
     private fun assertClose(expected: FloatArray, actual: FloatArray) {

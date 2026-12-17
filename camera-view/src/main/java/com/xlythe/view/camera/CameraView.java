@@ -66,6 +66,7 @@ import androidx.core.content.ContextCompat;
 import androidx.core.util.Consumer;
 import androidx.core.util.ObjectsCompat;
 
+import com.xlythe.view.camera.ar.ArFrameData;
 import com.xlythe.view.camera.ar.ArSupport;
 import com.xlythe.view.camera.gl.BackgroundReplacer;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
@@ -1144,6 +1145,10 @@ public class CameraView extends FrameLayout {
     /** Told how AR is tracking, or null outside AR. */
     @Nullable
     private ArListener mArListener;
+
+    /** Who hears of each frame AR follows, or null for nobody. */
+    @Nullable
+    private ArFrameData.Listener mArFrameListener;
 
     /** How AR last said it was tracking, or null outside AR. */
     @Nullable
@@ -5450,6 +5455,7 @@ public class CameraView extends FrameLayout {
         mArListener = listener;
         mArTracking = ArTracking.INITIALIZING;
         mModuleOutsideAr = mCameraModule;
+        ar.setArFrameListener(mArFrameListener);
         switchModule(ar);
         return true;
     }
@@ -5469,8 +5475,9 @@ public class CameraView extends FrameLayout {
     /** A module sharing the camera with ARCore, or null where it cannot run here. */
     @Nullable
     private static ICameraModule createArModule(@NonNull CameraView view) {
-        if (Build.VERSION.SDK_INT < 24
-                || ArSupport.availability(view.getContext()) == ArSupport.UNSUPPORTED) {
+        int availability = ArSupport.availability(view.getContext());
+        if (Build.VERSION.SDK_INT < 24 || availability == ArSupport.UNSUPPORTED
+                || availability == ArSupport.NOT_INSTALLED) {
             Log.w(TAG, "AR is unavailable here");
             return null;
         }
@@ -5568,6 +5575,7 @@ public class CameraView extends FrameLayout {
         mModuleOutsideAr = null;
         mArListener = null;
         mArTracking = null;
+        ar.setArFrameListener(null);
         switchModule(outside);
         ar.release();
     }
@@ -5613,6 +5621,47 @@ public class CameraView extends FrameLayout {
     @Nullable
     public ArAnchor addArAnchor(float x, float y) {
         return mCameraModule.addArAnchor(x, y);
+    }
+
+    /**
+     * Hears each frame AR follows, on AR's render thread, from the next AR on and the current
+     * one, or nobody for null: for the shared Compose API's AR session.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    public void setArFrameListener(@Nullable ArFrameData.Listener listener) {
+        mArFrameListener = listener;
+        if (mModuleOutsideAr != null) {
+            mCameraModule.setArFrameListener(listener);
+        }
+    }
+
+    /**
+     * The surface AR finds under a point of its buffer, without placing an anchor there, or null
+     * outside AR, while it is not tracking, and where nothing is under the point. Waits as
+     * {@link #addArAnchor(float, float)} does.
+     *
+     * @param s across the buffer from its left, from 0 to 1
+     * @param t up the buffer from its bottom, from 0 to 1
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    @Nullable
+    public ArFrameData.Hit hitTestArSurface(float s, float t) {
+        return mCameraModule.hitTestArSurface(s, t);
+    }
+
+    /**
+     * Places an anchor at a pose in AR's world, or returns null outside AR and while it is not
+     * tracking. Waits as {@link #addArAnchor(float, float)} does.
+     *
+     * @param pose {x, y, z, qx, qy, qz, qw}: metres, then a unit quaternion
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    @Nullable
+    public ArAnchor addArAnchorAt(@NonNull float[] pose) {
+        return mCameraModule.addArAnchorAt(pose);
     }
 
     /**

@@ -3,6 +3,7 @@ package com.xlythe.camera.compose
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import kotlin.concurrent.Volatile
+import kotlin.math.abs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -363,4 +364,80 @@ internal class ArRun : ArListener {
     override fun onStopped() {
         if (!ended) onStoppedByPlatform?.invoke()
     }
+}
+
+/**
+ * Where a world point shows in the frame, in frame coordinates, for a camera at [cameraPose]
+ * (camera-to-world, column-major) with [intrinsics] {fx, fy, cx, cy, skew}, each a fraction of
+ * the frame, cy from its top; or null where the point is behind the camera.
+ */
+internal fun projectToFrame(
+    cameraPose: FloatArray,
+    intrinsics: FloatArray,
+    x: Float,
+    y: Float,
+    z: Float,
+): Offset? {
+    // Into the camera's space: the pose's turn is a rotation, so its inverse is its transpose.
+    val dx = x - cameraPose[12]
+    val dy = y - cameraPose[13]
+    val dz = z - cameraPose[14]
+    val cx = cameraPose[0] * dx + cameraPose[1] * dy + cameraPose[2] * dz
+    val cy = cameraPose[4] * dx + cameraPose[5] * dy + cameraPose[6] * dz
+    val cz = cameraPose[8] * dx + cameraPose[9] * dy + cameraPose[10] * dz
+    if (cz >= 0f) return null
+    val across = cx / -cz
+    val up = cy / -cz
+    return Offset(
+        across * intrinsics[0] + intrinsics[2] - intrinsics[4] * up,
+        intrinsics[3] - up * intrinsics[1])
+}
+
+/**
+ * A depth image as a grid in frame coordinates, in the frame's own order of rows and columns.
+ *
+ * @param millimetres unsigned, row by row from the image's first row, 0 where unknown
+ * @param bufferToTexture where a frame point (u, v) reads the image, as the image's texture
+ *  coordinates of (u, 1 - v): 4x4 and column-major, of which only the 2D part counts
+ */
+internal fun depthInFrame(
+    timestampNanos: Long,
+    width: Int,
+    height: Int,
+    millimetres: ShortArray,
+    bufferToTexture: FloatArray,
+): ArDepth {
+    val m = bufferToTexture
+    // Texture coordinates of a frame point.
+    fun texture(u: Float, v: Float): Pair<Float, Float> {
+        val t = 1f - v
+        return (m[0] * u + m[4] * t + m[12]) to (m[1] * u + m[5] * t + m[13])
+    }
+    // The frame's x runs along the image's rows unless the image is held a quarter turn round.
+    val turned = abs(m[1]) > abs(m[0])
+    val columns = if (turned) height else width
+    val rows = if (turned) width else height
+    // Where the image's corners land in the frame, by inverting the 2D part.
+    val det = m[0] * m[5] - m[4] * m[1]
+    val corners = listOf(0f to 0f, 1f to 0f, 0f to 1f, 1f to 1f).map { (tx, ty) ->
+        val ox = tx - m[12]
+        val oy = ty - m[13]
+        val u = (m[5] * ox - m[4] * oy) / det
+        val t = (m[0] * oy - m[1] * ox) / det
+        Offset(u, 1f - t)
+    }
+    val bounds = Rect(
+        corners.minOf { it.x }, corners.minOf { it.y }, corners.maxOf { it.x }, corners.maxOf { it.y })
+    val metres = FloatArray(columns * rows)
+    for (row in 0 until rows) {
+        val v = bounds.top + (row + 0.5f) / rows * bounds.height
+        for (column in 0 until columns) {
+            val u = bounds.left + (column + 0.5f) / columns * bounds.width
+            val (tx, ty) = texture(u, v)
+            val x = (tx * width).toInt().coerceIn(0, width - 1)
+            val y = (ty * height).toInt().coerceIn(0, height - 1)
+            metres[row * columns + column] = (millimetres[y * width + x].toInt() and 0xFFFF) / 1000f
+        }
+    }
+    return ArDepth(timestampNanos, columns, rows, bounds, metres)
 }

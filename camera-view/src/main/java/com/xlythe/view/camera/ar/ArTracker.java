@@ -100,4 +100,32 @@ public interface ArTracker
     @MainThread
     @Nullable
     ArAnchor hitTest(float s, float t);
+
+    /** Who hears of each frame followed, on the render thread, or nobody for null. */
+    @MainThread
+    default void setFrameListener(@Nullable ArFrameData.Listener listener) {}
+
+    /**
+     * The first surface found through a point of the buffer, as {@link #hitTest} finds it,
+     * without placing an anchor there.
+     *
+     * @return the surface, or null where nothing was hit or nothing is tracked
+     */
+    @MainThread
+    @Nullable
+    default ArFrameData.Hit hitTestSurface(float s, float t) {
+        return null;
+    }
+
+    /**
+     * Places an anchor at a pose in the world.
+     *
+     * @param pose {x, y, z, qx, qy, qz, qw}: metres, then a unit quaternion
+     * @return the anchor, or null while nothing is tracked
+     */
+    @MainThread
+    @Nullable
+    default ArAnchor addAnchor(@NonNull float[] pose) {
+        return null;
+    }
 }

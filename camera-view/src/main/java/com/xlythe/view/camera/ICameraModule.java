@@ -33,6 +33,7 @@ import androidx.annotation.WorkerThread;
 import androidx.core.util.Consumer;
 import androidx.core.content.ContextCompat;
 
+import com.xlythe.view.camera.ar.ArFrameData;
 import com.xlythe.view.camera.gl.BackgroundBlur;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderer;
@@ -4497,6 +4498,30 @@ public abstract class ICameraModule {
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public boolean isArDepthSupported() {
         return false;
+    }
+
+    /** Tells a camera tracking the room who hears of each frame; every other has none. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void setArFrameListener(@Nullable ArFrameData.Listener listener) {}
+
+    /**
+     * The surface under a point of the buffer, for a camera tracking the room; every other
+     * camera finds none.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    @Nullable
+    public ArFrameData.Hit hitTestArSurface(float s, float t) {
+        return null;
+    }
+
+    /** Places an anchor at a pose, for a camera tracking the room; every other places none. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    @Nullable
+    public ArAnchor addArAnchorAt(@NonNull float[] pose) {
+        return null;
     }
 
     /**

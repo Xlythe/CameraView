@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
@@ -276,13 +277,23 @@ public class CameraSession internal constructor(
             deliver(Event.ArStart(run))
             val ar = run.started.await()
             coroutineScope {
-                val work = launch { block(ar) }
+                val work = async { block(ar) }
                 val ender = launch {
                     run.stopped.await()
                     work.cancel()
                 }
-                work.join()
-                ender.cancel()
+                try {
+                    work.await()
+                } catch (e: CancellationException) {
+                    // Only AR ending on its own returns quietly: the block's own cancellation,
+                    // such as a timeout inside it, and the caller's are rethrown.
+                    if (!run.stopped.isCompleted || !work.isCancelled ||
+                        !currentCoroutineContext().isActive) {
+                        throw e
+                    }
+                } finally {
+                    ender.cancel()
+                }
             }
         } finally {
             deliver(Event.ArEnd(run))
