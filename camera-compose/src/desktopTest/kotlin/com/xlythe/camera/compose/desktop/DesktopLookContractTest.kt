@@ -3,9 +3,12 @@ package com.xlythe.camera.compose.desktop
 import com.xlythe.camera.compose.CameraFacing
 import com.xlythe.camera.compose.CameraSession
 import com.xlythe.camera.compose.CameraSessionState
+import com.xlythe.camera.compose.Capability
 import com.xlythe.camera.compose.LookContract
 import com.xlythe.camera.compose.LookScene
+import com.xlythe.camera.compose.MatteEngine
 import com.xlythe.camera.compose.MediaIo
+import com.xlythe.camera.compose.PersonOnTheLeft
 import com.xlythe.camera.compose.Pixels
 import com.xlythe.camera.compose.media.AudioInput
 import com.xlythe.camera.compose.media.MediaRuntime
@@ -32,7 +35,7 @@ import kotlin.test.assertNotNull
 /**
  * The shared look contract on the desktop: the provider's own open of a GStreamer test pattern
  * as the camera, an orange ball moving over blue, its own preview frames, and pictures and recordings decoded by Skia and by
- * FFmpeg's decoders.
+ * FFmpeg's decoders. The background's segmenter is a stand-in that says where the person is.
  */
 class DesktopLookContractTest : LookContract() {
     /** The runtime. */
@@ -46,9 +49,13 @@ class DesktopLookContractTest : LookContract() {
         val devices =
             TestPatternDevices(runtime, mapOf(record to "videotestsrc is-live=true pattern=ball foreground-color=0xffe0a040 background-color=0xff2060c0"))
         val io = MediaIo(temporaryDirectory = folder.toOkioPath())
+        // The segmenter's people, once the test says where they are.
+        var person: MatteEngine? = null
         val provider = DesktopCameraProvider(
             GrantedSystem(os), devices, GstStreamFactory(runtime, devices),
             captures = { preview -> DesktopCameraCapture(runtime, preview, { TONE }, io) },
+            mattes = { person },
+            matteAvailability = { Capability.Supported(Unit) },
         )
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val cameraSession = CameraSession(provider, scope, io = io)
@@ -77,6 +84,10 @@ class DesktopLookContractTest : LookContract() {
                     Image.makeFromEncoded(File(path).readBytes()).use(::pixelsOf)
 
                 override fun recordingPixels(path: String): Pixels = middleFrame(File(path))
+
+                override fun findPersonOnTheLeft() {
+                    person = PersonOnTheLeft()
+                }
 
                 override fun report(test: String, vararg fields: Pair<String, Any?>) {
                     println("look-contract platform=desktop test=$test " +

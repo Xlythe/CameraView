@@ -44,6 +44,21 @@ public final class com/xlythe/camera/compose/BarcodeScanner$Companion {
 	public final fun getAvailability ()Lcom/xlythe/camera/compose/Capability;
 }
 
+public final class com/xlythe/camera/compose/CameraBackground {
+	public static final field $stable I
+	public static final field Companion Lcom/xlythe/camera/compose/CameraBackground$Companion;
+	public synthetic fun <init> (Landroidx/compose/ui/graphics/Color;Landroidx/compose/ui/graphics/ImageBitmap;Lcom/xlythe/camera/compose/Look;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/xlythe/camera/compose/CameraBackground$Companion {
+	public final fun color-8_81llA (J)Lcom/xlythe/camera/compose/CameraBackground;
+	public final fun image (Landroidx/compose/ui/graphics/ImageBitmap;)Lcom/xlythe/camera/compose/CameraBackground;
+	public final fun look (Lcom/xlythe/camera/compose/Look;)Lcom/xlythe/camera/compose/CameraBackground;
+}
+
 public final class com/xlythe/camera/compose/CameraCapabilities {
 	public static final field $stable I
 	public final fun component1 ()Lcom/xlythe/camera/compose/Capability;
@@ -65,6 +80,7 @@ public final class com/xlythe/camera/compose/CameraCapabilities {
 	public final fun component24 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component25 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component26 ()Lcom/xlythe/camera/compose/Capability;
+	public final fun component27 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component3 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component4 ()Lcom/xlythe/camera/compose/Capability;
 	public final fun component5 ()Lcom/xlythe/camera/compose/Capability;
@@ -74,6 +90,7 @@ public final class com/xlythe/camera/compose/CameraCapabilities {
 	public final fun component9 ()Lcom/xlythe/camera/compose/Capability;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAudio ()Lcom/xlythe/camera/compose/Capability;
+	public final fun getBackground ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getBurst ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getColorTemperature ()Lcom/xlythe/camera/compose/Capability;
 	public final fun getExposureBracket ()Lcom/xlythe/camera/compose/Capability;
@@ -283,6 +300,7 @@ public final class com/xlythe/camera/compose/CameraSession {
 	public static final field $stable I
 	public final fun close ()V
 	public final fun focusAt-3MmeM6k (JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun getBackground ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun getCameras ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun getControls ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun getLook ()Lkotlinx/coroutines/flow/StateFlow;
@@ -291,6 +309,7 @@ public final class com/xlythe/camera/compose/CameraSession {
 	public final fun open-wftLTxE (Ljava/lang/String;Lcom/xlythe/camera/compose/CameraFormat;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun open-wftLTxE$default (Lcom/xlythe/camera/compose/CameraSession;Ljava/lang/String;Lcom/xlythe/camera/compose/CameraFormat;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun requestPermission (Lcom/xlythe/camera/compose/Permission;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun setBackground (Lcom/xlythe/camera/compose/CameraBackground;)V
 	public final fun setColorTemperature (Ljava/lang/Float;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setExposureCompensation (FLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setExposureLocked (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -542,6 +561,7 @@ public final class com/xlythe/camera/compose/ColorLut$Companion {
 public final class com/xlythe/camera/compose/ComposableSingletons$ViewfinderKt {
 	public static final field INSTANCE Lcom/xlythe/camera/compose/ComposableSingletons$ViewfinderKt;
 	public fun <init> ()V
+	public final fun getLambda$596535739$camera_compose ()Lkotlin/jvm/functions/Function3;
 	public final fun getLambda$922664707$camera_compose ()Lkotlin/jvm/functions/Function3;
 }
 
@@ -1338,6 +1358,10 @@ public final class com/xlythe/camera/compose/SupportedRange {
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class com/xlythe/camera/compose/TestCamerasKt {
+	public static final fun TestCameras (Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;I)V
+}
+
 public final class com/xlythe/camera/compose/TextLine {
 	public static final field $stable I
 	public fun equals (Ljava/lang/Object;)Z
@@ -1509,7 +1533,8 @@ public final class com/xlythe/camera/compose/VideoSound {
 }
 
 public final class com/xlythe/camera/compose/ViewfinderKt {
-	public static final fun Viewfinder (Lcom/xlythe/camera/compose/CameraSession;Landroidx/compose/ui/Modifier;Landroidx/compose/ui/layout/ContentScale;Landroidx/compose/ui/Alignment;Lkotlin/jvm/functions/Function3;Landroidx/compose/runtime/Composer;II)V
+	public static final synthetic fun Viewfinder (Lcom/xlythe/camera/compose/CameraSession;Landroidx/compose/ui/Modifier;Landroidx/compose/ui/layout/ContentScale;Landroidx/compose/ui/Alignment;Lkotlin/jvm/functions/Function3;Landroidx/compose/runtime/Composer;II)V
+	public static final fun Viewfinder (Lcom/xlythe/camera/compose/CameraSession;Landroidx/compose/ui/Modifier;Landroidx/compose/ui/layout/ContentScale;Landroidx/compose/ui/Alignment;ZZLkotlin/jvm/functions/Function3;Landroidx/compose/runtime/Composer;II)V
 }
 
 public abstract interface class com/xlythe/camera/compose/ViewfinderScope : androidx/compose/foundation/layout/BoxScope {

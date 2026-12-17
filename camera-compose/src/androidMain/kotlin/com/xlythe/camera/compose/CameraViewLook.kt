@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose
 
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.AnyThread
@@ -37,6 +38,10 @@ internal class CameraViewLook(
     @Volatile
     private var wanted: Look? = null
 
+    /** The background last set, which a conversion checks it's still wanted for. */
+    @Volatile
+    private var wantedBackground: CameraBackground? = null
+
     /** The table last read again, and camera-view's reading of it. The converter's alone. */
     private var converted: Pair<ColorLut, GlColorLut>? = null
 
@@ -46,8 +51,24 @@ internal class CameraViewLook(
         wanted = look
         converter.execute {
             if (wanted !== look) return@execute
-            val drawn = look?.takeIf { it.grades }?.let(::toCameraView)
-            main.post { if (wanted === look) draw(drawn) }
+            val grading = look?.takeIf { it.grades }
+            val drawn = grading?.let(::toCameraView)
+            val table = LookTable.of(grading)
+            main.post { if (wanted === look) effects.setLook(drawn, table) }
+        }
+    }
+
+    /**
+     * Draws [background] behind the people from the next frame on, or the camera's own for null:
+     * its picture read and its look turned into camera-view's here, in the order set.
+     */
+    @AnyThread
+    fun setBackground(background: CameraBackground?) {
+        wantedBackground = background
+        converter.execute {
+            if (wantedBackground !== background) return@execute
+            val drawn = background?.let(::toCameraView)
+            main.post { if (wantedBackground === background) effects.setBackground(drawn) }
         }
     }
 
@@ -55,12 +76,22 @@ internal class CameraViewLook(
     @MainThread
     fun release() {
         wanted = null
+        wantedBackground = null
         converter.shutdownNow()
     }
 
-    /** Grades with [look] from the next frame on, or not at all for null. */
-    @MainThread
-    private fun draw(look: GlLook?) = effects.setLook(look)
+    /** [background] as camera-view draws it. */
+    @WorkerThread
+    private fun toCameraView(background: CameraBackground): DrawnBackground {
+        val bitmap = background.opaquePixels()?.let { pixels ->
+            Bitmap.createBitmap(pixels.argb, pixels.width, pixels.height, Bitmap.Config.ARGB_8888)
+        }
+        // A look that grades nothing is the camera's own background, drawn through no look.
+        val look = background.look?.let { look ->
+            if (look.grades) cameraViewLook(look, look.lut?.let(::cameraViewLut)) else GlLook.Builder().build()
+        }
+        return DrawnBackground(background.rgb, bitmap, look)
+    }
 
     /** [look] as camera-view's, reading its table again only where it's a new one. */
     @WorkerThread

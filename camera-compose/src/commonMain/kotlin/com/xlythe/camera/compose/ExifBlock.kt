@@ -1,6 +1,8 @@
 package com.xlythe.camera.compose
 
 import okio.Buffer
+import kotlin.math.abs
+import kotlin.math.roundToLong
 
 /**
  * A picture's EXIF, as the TIFF structure JPEG's APP1 segment and PNG's eXIf chunk carry: its
@@ -94,6 +96,90 @@ internal class ExifBlock private constructor(
     fun reoriented(orientation: MediaOrientation): ByteArray {
         val primary = primary.filter { it.tag != TAG_ORIENTATION } + short(TAG_ORIENTATION, orientation.exifValue)
         return write(primary, exif, gps, interop, thumbnail)
+    }
+
+    /**
+     * This block with [location] in place of its GPS IFD: where, how high, when, how fast,
+     * which way and how surely, as many of them as [location] knows.
+     */
+    fun located(location: GeoLocation): ByteArray {
+        val gps = mutableListOf(
+            ExifField(TAG_GPS_VERSION_ID, TYPE_BYTE, 4, byteArrayOf(2, 3, 0, 0)),
+            ascii(TAG_GPS_LATITUDE_REF, if (location.latitude < 0) "S" else "N"),
+            degrees(TAG_GPS_LATITUDE, location.latitude),
+            ascii(TAG_GPS_LONGITUDE_REF, if (location.longitude < 0) "W" else "E"),
+            degrees(TAG_GPS_LONGITUDE, location.longitude),
+            ascii(TAG_GPS_MAP_DATUM, "WGS-84"),
+        )
+        location.altitude?.let {
+            gps += ExifField(TAG_GPS_ALTITUDE_REF, TYPE_BYTE, 1, byteArrayOf(if (it < 0) 1 else 0))
+            gps += thousandths(TAG_GPS_ALTITUDE, abs(it))
+        }
+        location.time?.let { millis ->
+            val days = millis.floorDiv(DAY_MILLIS)
+            val ofDay = millis.mod(DAY_MILLIS)
+            gps += rationals(
+                TAG_GPS_TIME_STAMP,
+                ofDay / 3_600_000 to 1L,
+                ofDay / 60_000 % 60 to 1L,
+                ofDay % 60_000 to 1000L,
+            )
+            gps += ascii(TAG_GPS_DATE_STAMP, gpsDate(days))
+        }
+        location.speed?.let {
+            gps += ascii(TAG_GPS_SPEED_REF, "K")
+            gps += thousandths(TAG_GPS_SPEED, abs(it) * 3.6)
+        }
+        location.bearing?.let {
+            gps += ascii(TAG_GPS_TRACK_REF, "T")
+            gps += thousandths(TAG_GPS_TRACK, it.toDouble().mod(360.0))
+        }
+        location.accuracy?.let { gps += thousandths(TAG_GPS_H_POSITIONING_ERROR, abs(it).toDouble()) }
+        return write(primary, exif, gps, interop, thumbnail)
+    }
+
+    /** An ASCII field holding [value] and its terminating zero. */
+    private fun ascii(tag: Int, value: String): ExifField {
+        val bytes = value.encodeToByteArray() + 0
+        return ExifField(tag, TYPE_ASCII, bytes.size.toLong(), bytes)
+    }
+
+    /** A RATIONAL field of [values], each a numerator and a denominator. */
+    private fun rationals(tag: Int, vararg values: Pair<Long, Long>) = ExifField(
+        tag, TYPE_RATIONAL, values.size.toLong(),
+        values.fold(ByteArray(0)) { bytes, (numerator, denominator) ->
+            bytes + encode(numerator, 4) + encode(denominator, 4)
+        },
+    )
+
+    /** [value]'s magnitude in degrees, minutes and seconds to a ten-thousandth, as GPS keeps it. */
+    private fun degrees(tag: Int, value: Double): ExifField {
+        val tenThousandths = (abs(value) * 3600 * 10_000).roundToLong()
+        return rationals(
+            tag,
+            tenThousandths / (3600 * 10_000) to 1L,
+            tenThousandths / (60 * 10_000) % 60 to 1L,
+            tenThousandths % (60 * 10_000) to 10_000L,
+        )
+    }
+
+    /** [value], which isn't negative, to a thousandth. */
+    private fun thousandths(tag: Int, value: Double) = rationals(tag, (value * 1000).roundToLong() to 1000L)
+
+    /** The UTC date [days] after 1970's first, as GPS writes it: YYYY:MM:DD. */
+    private fun gpsDate(days: Long): String {
+        // Howard Hinnant's days-to-civil: the proleptic Gregorian calendar in 400-year eras.
+        val shifted = days + 719_468
+        val era = shifted.floorDiv(146_097)
+        val dayOfEra = shifted - era * 146_097
+        val yearOfEra = (dayOfEra - dayOfEra / 1_460 + dayOfEra / 36_524 - dayOfEra / 146_096) / 365
+        val dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100)
+        val shiftedMonth = (5 * dayOfYear + 2) / 153
+        val day = dayOfYear - (153 * shiftedMonth + 2) / 5 + 1
+        val month = if (shiftedMonth < 10) shiftedMonth + 3 else shiftedMonth - 9
+        val year = yearOfEra + era * 400 + if (month <= 2) 1 else 0
+        return "${year.toString().padStart(4, '0')}:${month.toString().padStart(2, '0')}:" +
+            day.toString().padStart(2, '0')
     }
 
     /** The TIFF structure for these IFDs, laid out afresh, in this block's byte order. */
@@ -277,6 +363,54 @@ internal class ExifBlock private constructor(
 
         /** Where the GPS IFD is. */
         const val TAG_GPS_IFD = 0x8825
+
+        /** GPSVersionID, in the GPS IFD. */
+        const val TAG_GPS_VERSION_ID = 0x0000
+
+        /** GPSLatitudeRef, N or S, in the GPS IFD. */
+        const val TAG_GPS_LATITUDE_REF = 0x0001
+
+        /** GPSLatitude, in the GPS IFD. */
+        const val TAG_GPS_LATITUDE = 0x0002
+
+        /** GPSLongitudeRef, E or W, in the GPS IFD. */
+        const val TAG_GPS_LONGITUDE_REF = 0x0003
+
+        /** GPSLongitude, in the GPS IFD. */
+        const val TAG_GPS_LONGITUDE = 0x0004
+
+        /** GPSAltitudeRef, above or below sea level, in the GPS IFD. */
+        const val TAG_GPS_ALTITUDE_REF = 0x0005
+
+        /** GPSAltitude, in the GPS IFD. */
+        const val TAG_GPS_ALTITUDE = 0x0006
+
+        /** GPSTimeStamp, the UTC time of day, in the GPS IFD. */
+        const val TAG_GPS_TIME_STAMP = 0x0007
+
+        /** GPSSpeedRef, the speed's unit, in the GPS IFD. */
+        const val TAG_GPS_SPEED_REF = 0x000C
+
+        /** GPSSpeed, in the GPS IFD. */
+        const val TAG_GPS_SPEED = 0x000D
+
+        /** GPSTrackRef, true or magnetic north, in the GPS IFD. */
+        const val TAG_GPS_TRACK_REF = 0x000E
+
+        /** GPSTrack, the direction of travel, in the GPS IFD. */
+        const val TAG_GPS_TRACK = 0x000F
+
+        /** GPSMapDatum, in the GPS IFD. */
+        const val TAG_GPS_MAP_DATUM = 0x0012
+
+        /** GPSDateStamp, the UTC date, in the GPS IFD. */
+        const val TAG_GPS_DATE_STAMP = 0x001D
+
+        /** GPSHPositioningError, in metres, in the GPS IFD. */
+        const val TAG_GPS_H_POSITIONING_ERROR = 0x001F
+
+        /** A day, in milliseconds. */
+        private const val DAY_MILLIS = 86_400_000L
 
         /** Where the interoperability IFD is, in the Exif IFD. */
         const val TAG_INTEROP_IFD = 0xA005
