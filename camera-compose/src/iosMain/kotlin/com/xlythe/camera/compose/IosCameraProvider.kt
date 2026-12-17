@@ -313,6 +313,7 @@ internal class IosCameraProvider(
                     capabilities = capabilitiesOf(
                         configuration, camera.mainZoomFactor, camera.device.formats)
                         .withControlsOf(settings)
+                        .withArOf(camera.info.facing)
                         // Drawn by Core Image from the session's frames, which every camera
                         // gives, wherever there's a GPU for it to draw with.
                         .let {

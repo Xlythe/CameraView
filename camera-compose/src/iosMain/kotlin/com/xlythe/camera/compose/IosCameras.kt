@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose
 
+import platform.ARKit.ARWorldTrackingConfiguration
 import platform.AVFoundation.AVAuthorizationStatusAuthorized
 import platform.AVFoundation.AVAuthorizationStatusDenied
 import platform.AVFoundation.AVAuthorizationStatusNotDetermined
@@ -239,6 +240,20 @@ internal fun withCapture(
             LivePhotoSupport.NEVER -> Capability.Unsupported
         },
     )
+}
+
+/**
+ * [capabilities] with AR: unsupported where ARKit can't track the world, as on a camera that
+ * doesn't face away from the user and in the simulator, which has no world tracking; and not yet
+ * built on an iPhone that can.
+ */
+internal fun CameraCapabilities.withArOf(facing: CameraFacing): CameraCapabilities {
+    val ar = if (facing == CameraFacing.BACK && ARWorldTrackingConfiguration.isSupported()) {
+        Capability.NotImplemented
+    } else {
+        Capability.Unsupported
+    }
+    return copy(ar = ar, arDepth = ar)
 }
 
 /** Supported where [supported], and otherwise unsupported. */
