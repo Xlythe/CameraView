@@ -116,20 +116,24 @@ jobs:
         run: |
           echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
           echo "name=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
-      - name: Restore the GStreamer packages
+      - name: Restore the GStreamer and PulseAudio packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/gstreamer-debs
-          # v1 names the package list below; change it when the list changes.
-          key: gstreamer-debs-v1-${{ steps.image.outputs.name }}
-          restore-keys: gstreamer-debs-v1-${{ steps.image.outputs.os }}-
+          # v2 names the package list below; change it when the list changes. An older list's
+          # packages still seed the folder, so apt fetches only the ones added.
+          key: gstreamer-debs-v2-${{ steps.image.outputs.name }}
+          restore-keys: |
+            gstreamer-debs-v2-${{ steps.image.outputs.os }}-
+            gstreamer-debs-v1-${{ steps.image.outputs.os }}-
       # camera-compose's desktop tests record through GStreamer, the desktop media runtime, which a
       # Linux app gets from the distribution. The runner has none, so Ubuntu's goes in first:
       # plugins-bad holds the H.264 parser and encoder, and libav the AAC encoder. The download is
       # bounded and retried, because the runner's mirror has stalled for many minutes; a retry
       # leaves that mirror for the next one the runner lists. Installing reads only the
-      # downloaded packages, so a timeout never stops dpkg partway.
-      - name: Install GStreamer for the desktop tests
+      # downloaded packages, so a timeout never stops dpkg partway. PulseAudio is for the browser
+      # tests below.
+      - name: Install GStreamer for the desktop tests and PulseAudio for the browsers
         timeout-minutes: 20
         run: |
           debs="$HOME/gstreamer-debs"
@@ -141,7 +145,7 @@ jobs:
             -o APT::Keep-Downloaded-Packages=true
             -o Dir::Cache::archives="$debs")
           packages=(gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
-            gstreamer1.0-libav)
+            gstreamer1.0-libav pulseaudio pulseaudio-utils)
           for attempt in 1 2 3; do
             if timeout 2m "${apt[@]}" update &&
               timeout 4m "${apt[@]}" install -y --no-install-recommends --download-only \
@@ -208,12 +212,16 @@ jobs:
           :samples:multiplatform:desktopApp:test
       # The module's browser target: the whole common suite and the web provider's own tests, in
       # the runner's own headless Chrome and Firefox with their fake cameras and microphones, and
-      # the sample's web app.
+      # the sample's web app. Firefox on Linux runs Web Audio only through a sound server: with
+      # none, as the runner comes, an audio context stays suspended and a microphone's sound never
+      # arrives. PulseAudio, with no sound card, plays into a null sink.
       - name: Verify the browser target
-        run: >-
-          gradle --no-daemon --stacktrace
-          :camera-compose:wasmJsBrowserTest
-          :samples:multiplatform:webApp:wasmJsBrowserDistribution
+        run: |
+          pulseaudio --start --exit-idle-time=-1
+          pactl info | grep -E 'Server Name|Default Sink'
+          gradle --no-daemon --stacktrace \
+            :camera-compose:wasmJsBrowserTest \
+            :samples:multiplatform:webApp:wasmJsBrowserDistribution
       # The module's published API against its dumps in camera-compose/api: the Android and
       # desktop classes, and the iOS klibs, which Kotlin compiles off a Mac only when asked to.
       - name: Verify the multiplatform API

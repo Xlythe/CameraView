@@ -20,6 +20,8 @@ config.set({
                 'media.navigator.streams.fake': true,
                 'media.navigator.permission.disabled': true,
                 'media.autoplay.default': 0,
+                // Web Audio too, which newer Firefox holds until the page is touched.
+                'media.autoplay.block-webaudio': false,
             },
         },
     },
