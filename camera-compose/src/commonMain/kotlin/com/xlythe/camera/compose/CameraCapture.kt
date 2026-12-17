@@ -79,6 +79,18 @@ internal interface CameraCapture {
     suspend fun startRecording(path: String, options: RecordingOptions): PlatformRecording
 
     /**
+     * Starts a recording as [startRecording] does, taken as [mode] says: at its steady frame rate,
+     * or in slow motion, played back at [SLOW_MOTION_PLAYBACK_RATE] frames a second and without
+     * sound, and in its dynamic range. A platform whose camera already records as its controls
+     * were set takes [startRecording]'s.
+     */
+    suspend fun startRecording(
+        path: String,
+        options: RecordingOptions,
+        mode: VideoMode,
+    ): PlatformRecording = startRecording(path, options)
+
+    /**
      * Writes [picture], a panorama the session stitched from this camera's frames, stored
      * upright, as a JPEG into a new file at [path], tagged as this camera's pictures are: taken
      * now, by this camera, at the place [location] says.

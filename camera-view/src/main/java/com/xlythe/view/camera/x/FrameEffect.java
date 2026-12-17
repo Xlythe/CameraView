@@ -174,6 +174,17 @@ final class FrameEffect extends CameraEffect {
     }
 
     /**
+     * Whether the frames CameraX last gave this effect came straight from the camera, carrying
+     * its transform, or null before CameraX has said. They don't where CameraX shares one stream
+     * between the preview and the recording: its sharing node has already drawn them.
+     */
+    @MainThread
+    @Nullable
+    Boolean isInputFromCamera() {
+        return mProcessor.mInputFromCamera;
+    }
+
+    /**
      * Whether the camera is still rendering into this provider's texture.
      *
      * <p>The texture is created once, when the renderer starts, so a different provider is a
@@ -424,6 +435,12 @@ final class FrameEffect extends CameraEffect {
         /** Whether outputs are drawn in HLG, as the bind they come from asked. Main thread only. */
         private boolean mHlgOutput;
 
+        /**
+         * Whether the input CameraX last gave carries the camera's transform, which it doesn't
+         * when another node drew it first; null before CameraX has said. Main thread only.
+         */
+        @Nullable private Boolean mInputFromCamera;
+
         /** Input surfaces CameraX has been handed and not yet given back. Main thread only. */
         private int mInputsHeld;
 
@@ -455,6 +472,8 @@ final class FrameEffect extends CameraEffect {
                 mRenderThread.setInputBufferSize(request.getResolution());
             }
             mInputSize = request.getResolution();
+            request.setTransformationInfoListener(mExecutor,
+                    info -> mInputFromCamera = info.hasCameraTransform());
             // A new Surface per request over the one SurfaceTexture, which is how a rebind at a
             // different resolution is honoured. The previous one is released from the result
             // consumer rather than here, because that only runs once CameraX has stopped writing
