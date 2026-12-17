@@ -3,6 +3,7 @@ package com.xlythe.view.camera;
 import android.app.Application;
 
 import com.xlythe.view.camera.legacy.LegacyCameraCloser;
+import com.xlythe.view.camera.shadow.TestShadows;
 
 /**
  * The application every Robolectric test here runs in, named in robolectric.properties.
@@ -21,6 +22,10 @@ public class CameraTestApplication extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        // Robolectric makes an application for each test and calls none of our shadows'
+        // resetters: without this, a test starts with whatever the last test on its SDK left in
+        // them, whichever class that was.
+        TestShadows.resetAll();
         OpenCameras.resetForTesting();
         CameraSounds.setLoader(Runnable::run);
         TextClient.setBuilder(Runnable::run);

@@ -10,6 +10,7 @@ import androidx.annotation.Nullable;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
 import org.robolectric.annotation.RealObject;
+import org.robolectric.annotation.Resetter;
 import org.robolectric.shadow.api.Shadow;
 import org.robolectric.shadows.ShadowMediaRecorder;
 
@@ -170,7 +171,11 @@ public class ShadowGeotaggingMediaRecorder extends ShadowMediaRecorder {
         sLastRecorder = null;
     }
 
-    /** Forgets everything, for the same reason as {@link #forgetLocation}: call it in a setUp. */
+    /**
+     * Forgets everything, for the same reason as {@link #forgetLocation}. The test application
+     * calls it before each test.
+     */
+    @Resetter
     public static void forgetEverything() {
         sLocation = null;
         sAudioSource = null;
