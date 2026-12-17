@@ -152,21 +152,7 @@ public class SessionRetirementTest {
     @Test
     public void aSessionDrawnIntoAfterItsAbortGoesOnceItsCameraSessionHasClosed() {
         open();
-        PictureSession heldPastAbort = new PictureSession(module) {
-            @Override
-            public boolean isDrawnIntoAfterAbort() {
-                return true;
-            }
-
-            @Override
-            public void close() {
-                ShadowRetiringCameraCaptureSession.record("released");
-                super.close();
-            }
-        };
-        ReflectionHelpers.callInstanceMethod(module, "setSession",
-                ReflectionHelpers.ClassParameter.from(Camera2Module.Session.class, heldPastAbort));
-        FakeCamera2.idleMainLooper();
+        startSessionDrawnIntoAfterAbort();
         int sessions = ShadowConfigurableCameraDevice.getSessions().size();
         ShadowRetiringCameraCaptureSession.holdCloses();
 
@@ -184,6 +170,28 @@ public class SessionRetirementTest {
         assertTrue("let go of once it closed", eventsSinceSwap().contains("released on main"));
         assertEquals("the next session was built", sessions + 1,
                 ShadowConfigurableCameraDevice.getSessions().size());
+    }
+
+    /**
+     * Such a session goes once its camera has closed, as a camera closed under a session with
+     * requests under way never reports that session closed, and waiting out the timeout holds a
+     * recording's file back for a second.
+     */
+    @Test
+    public void aSessionDrawnIntoAfterItsAbortGoesOnceTheCameraHasClosed() {
+        open();
+        startSessionDrawnIntoAfterAbort();
+        ShadowRetiringCameraCaptureSession.holdCloses();
+
+        swap();
+        FakeCamera2.idleMainLooper();
+        assertFalse(eventsSinceSwap().contains("released on main"));
+        module.close();
+        FakeCamera2.idleMainLooper();
+
+        assertTrue("let go of once the camera closed",
+                eventsSinceSwap().contains("released on main"));
+        assertFalse("waited out the timeout", warned("did not stop within"));
     }
 
     /**
@@ -468,6 +476,28 @@ public class SessionRetirementTest {
         FakeCamera2.idleMainLooper();
         assertNotNull("the session started",
                 ShadowCallbackCameraCaptureSession.getLastRepeatingRequest());
+    }
+
+    /**
+     * Runs a session the camera may still draw into once its abort has returned, as a high-speed
+     * one, which records "released" as it is let go of.
+     */
+    private void startSessionDrawnIntoAfterAbort() {
+        PictureSession heldPastAbort = new PictureSession(module) {
+            @Override
+            public boolean isDrawnIntoAfterAbort() {
+                return true;
+            }
+
+            @Override
+            public void close() {
+                ShadowRetiringCameraCaptureSession.record("released");
+                super.close();
+            }
+        };
+        ReflectionHelpers.callInstanceMethod(module, "setSession",
+                ReflectionHelpers.ClassParameter.from(Camera2Module.Session.class, heldPastAbort));
+        FakeCamera2.idleMainLooper();
     }
 
     /** Asks for a session in place of the one running, marking where it starts. */

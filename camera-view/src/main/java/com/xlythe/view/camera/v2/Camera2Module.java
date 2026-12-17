@@ -1413,6 +1413,13 @@ public class Camera2Module extends ICameraModule {
 
             @Override
             public void onClosed(@NonNull CameraDevice cameraDevice) {
+                // A closed camera draws into nothing more, though a camera session it closed with
+                // requests under way never reports its own onClosed.
+                Retirement retirement = mRetirement;
+                if (retirement != null && retirement.mAwaitedClose != null
+                        && retirement.mAwaitedClose.getDevice() == cameraDevice) {
+                    retirement.finish();
+                }
                 if (cameraDevice == mClosingDevice) {
                     mClosingDevice = null;
                     runWhatWaitedForTheClose();
@@ -1837,8 +1844,8 @@ public class Camera2Module extends ICameraModule {
         @NonNull
         private final List<Session> mSessions;
         /**
-         * The camera session whose onClosed finishes this, for sessions the camera may still draw
-         * into once the abort has returned; null where the stop finishes it.
+         * The camera session whose onClosed, or its camera's, finishes this, for sessions the
+         * camera may still draw into once the abort has returned; null where the stop finishes it.
          */
         @Nullable
         CameraCaptureSession mAwaitedClose;
