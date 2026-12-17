@@ -639,6 +639,30 @@ in `commonMain` (#621):
 | Motion | camera-view's motion stream, on every backend | Core Motion's device motion, 100 times a second | None: a desktop camera doesn't move with the computer |
 | Dropped frames | Counted from every capture result, or every preview callback on the old camera API | Counted from every frame the output delivers or drops as late | Counted from the source's frame numbers where it numbers them (V4L2, the test source), else from the frames the stream took |
 
+Streaming frames
+----------------
+`CameraSession.streamFrames(options, transport)` sends the open camera's frames to a peer, through
+a `FrameTransport` the app supplies (#628): a socket, a WebRTC track, or `FrameLoopback` in the
+same process. It runs on `analyzeFrames`, so it follows the session from camera to camera.
+Analyzers and streams share one start of the camera's frames, each in its own options and at its
+own pace: a slow one holds back none of the others.
+
+- **Frames.** Each is a copy that stays valid after the call, in the format and size
+  `FrameOptions` asks for, with the camera's `timestampNanos` and its turn and mirroring to show
+  it upright. `CameraFrame.toImageBitmap()` draws one as it came from the camera.
+- **Backpressure.** A slow peer builds no queue. While `send` runs, only the camera's newest
+  frame waits, and the next frame sent counts in `droppedFrames` the ones the peer was too slow
+  for. The preview and any recording run on at their own rate.
+- **Lifecycle.** The stream ends when the caller is cancelled or `send` throws, as for a peer
+  that's gone. The camera's frames stop with it, and a waiting frame is dropped, so a peer that
+  reconnects on a new stream gets only frames from after it came back.
+- **Permissions.** Streaming needs the camera, open, and nothing more: the library opens no
+  connection, so the network, and what leaves the device, is the transport's.
+- **Sound.** Not yet: streaming the microphone is the issue's second half.
+
+The sample's settings turn on a remote preview: the frames sent through a `FrameLoopback` as slow
+as a network's, drawn in a corner as a peer would see them.
+
 Barcodes, text and documents
 ----------------------------
 Detectors an analyzer runs on the frames it's given, in `commonMain` (#622):
