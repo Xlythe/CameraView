@@ -3,6 +3,7 @@ package com.xlythe.camera.compose.web
 import com.xlythe.camera.compose.CameraCallback
 import com.xlythe.camera.compose.CameraCapabilities
 import com.xlythe.camera.compose.CameraCapture
+import com.xlythe.camera.compose.CameraControl
 import com.xlythe.camera.compose.CameraFacing
 import com.xlythe.camera.compose.CameraFailure
 import com.xlythe.camera.compose.CameraFormat
@@ -10,6 +11,7 @@ import com.xlythe.camera.compose.CameraId
 import com.xlythe.camera.compose.CameraInfo
 import com.xlythe.camera.compose.CameraLens
 import com.xlythe.camera.compose.CameraPreview
+import com.xlythe.camera.compose.DynamicRange
 import com.xlythe.camera.compose.CameraProvider
 import com.xlythe.camera.compose.Capability
 import com.xlythe.camera.compose.InterruptionReason
@@ -20,6 +22,7 @@ import com.xlythe.camera.compose.Permission
 import com.xlythe.camera.compose.PermissionStatus
 import com.xlythe.camera.compose.PictureFormat
 import com.xlythe.camera.compose.Resolution
+import com.xlythe.camera.compose.Stabilization
 import com.xlythe.camera.compose.mirrorsPreview
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -177,7 +180,10 @@ internal class WebCameraProvider(
         val facing = facingOf(settings.facing) ?: open.camera.facing
         val preview = WebPreview(video, mirrorsPreview(facing))
         open.preview = preview
-        val capture = WebCapture(video, preview, settings.rate)
+        val controls = WebControls.of(track)
+        val control = WebCameraControl(track, controls) { !open.done }
+        open.cameraControl = control
+        val capture = WebCapture(video, preview, settings.rate, control)
         open.capture = capture
         onResize(video) { width, height -> preview.sized(width, height) }
         onTrackEvents(
@@ -204,28 +210,52 @@ internal class WebCameraProvider(
             listOf(settings.rate.toFloat().let { if (it > 0f) it..it else DEFAULT_RATE..DEFAULT_RATE }),
         )
         open.reported = true
-        open.callback.onOpened(open, opened, capabilities(capture))
+        open.callback.onOpened(open, opened, capabilities(capture, controls))
     }
 
-    /** What a browser camera can do, as far as this provider reaches yet. */
-    private fun capabilities(capture: WebCapture?): CameraCapabilities {
+    /**
+     * What a browser camera can do: pictures and recordings drawn from its stream, and the
+     * controls its track's capabilities list.
+     */
+    private fun capabilities(capture: WebCapture?, controls: WebControls): CameraCapabilities {
         val captures = if (capture == null) Capability.NotImplemented else Capability.Supported(Unit)
-        return CameraCapabilities(
-            photo = captures,
-            video = if (capture?.recordedType == null) Capability.Unsupported else captures,
-            audio = captures,
-            zoomRatio = Capability.NotImplemented,
-            exposureCompensation = Capability.NotImplemented,
-            snapshot = Capability.NotImplemented,
-            pause = if (capture?.recordedType == null) Capability.Unsupported else captures,
-            pictureFormats = PictureFormat.entries.associateWith {
-                when (it) {
-                    PictureFormat.JPEG, PictureFormat.PNG -> captures
-                    // A browser's canvas encodes neither, and the camera's own data never
-                    // reaches the page.
-                    PictureFormat.HEIF, PictureFormat.RAW, PictureFormat.ULTRA_HDR -> Capability.Unsupported
-                }
-            },
+        val records = if (capture?.recordedType == null) Capability.Unsupported else captures
+        val capabilities = controls.applyTo(
+            CameraCapabilities(
+                photo = captures,
+                video = records,
+                audio = captures,
+                // Both are the track's, which applyTo sets.
+                zoomRatio = Capability.Unsupported,
+                exposureCompensation = Capability.Unsupported,
+                // A picture is a frame of the preview, which a recording leaves as it is.
+                snapshot = records,
+                pause = records,
+                burst = captures,
+                // A picture is a frame of the stream, which no flash lights; the torch does,
+                // where the camera has one.
+                flash = Capability.Unsupported,
+                // A browser opens each camera as one lens.
+                lensSelection = Capability.Unsupported,
+                pictureFormats = PictureFormat.entries.associateWith {
+                    when (it) {
+                        PictureFormat.JPEG, PictureFormat.PNG -> captures
+                        // A browser's canvas encodes neither, and the camera's own data never
+                        // reaches the page.
+                        PictureFormat.HEIF, PictureFormat.RAW, PictureFormat.ULTRA_HDR -> Capability.Unsupported
+                    }
+                },
+                // No browser lets a page steady a camera's frames.
+                stabilization = Stabilization.entries.associateWith { Capability.Unsupported },
+                // A canvas, and so a recording drawn on one, is 8-bit SDR.
+                dynamicRanges = DynamicRange.entries.associateWith {
+                    if (it == DynamicRange.SDR) records else Capability.Unsupported
+                },
+            ),
+        )
+        // A bracket steps the exposure compensation, from picture to picture.
+        return capabilities.copy(
+            exposureBracket = if (capture != null) capabilities.exposureCompensation else Capability.NotImplemented,
         )
     }
 
@@ -273,6 +303,8 @@ internal class WebCameraProvider(
         override var preview: CameraPreview? = null
 
         override var capture: CameraCapture? = null
+
+        override var cameraControl: CameraControl? = null
 
         override fun cancel() = release()
 

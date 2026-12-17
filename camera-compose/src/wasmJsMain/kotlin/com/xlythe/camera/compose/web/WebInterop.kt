@@ -121,6 +121,8 @@ internal fun userMedia(video: Boolean, deviceId: String, width: Int, height: Int
         if (video) {
             var v = {};
             if (deviceId) v.deviceId = { exact: deviceId };
+            // Chrome lists a camera's zoom only for a stream that asked for it.
+            v.zoom = true;
             if (width > 0) v.width = { ideal: width };
             if (height > 0) v.height = { ideal: height };
             if (rate > 0) v.frameRate = { ideal: rate };
@@ -541,4 +543,159 @@ internal fun placeUnderCanvas(element: HTMLElement): Unit = js("""
             }
         }
     })()
+""")
+
+/**
+ * What a track lets a page set, from its capabilities: each range's lowest, highest and step,
+ * NaN where it hasn't the control, and each mode list joined by commas.
+ */
+internal external interface ControlsJs : JsAny {
+    /** The zoom's lowest. */
+    val zoomMin: Double
+
+    /** The zoom's highest. */
+    val zoomMax: Double
+
+    /** The zoom's step. */
+    val zoomStep: Double
+
+    /** The exposure compensation's lowest, in EV. */
+    val evMin: Double
+
+    /** The exposure compensation's highest. */
+    val evMax: Double
+
+    /** The exposure compensation's step. */
+    val evStep: Double
+
+    /** The ISO's lowest. */
+    val isoMin: Double
+
+    /** The ISO's highest. */
+    val isoMax: Double
+
+    /** The ISO's step. */
+    val isoStep: Double
+
+    /** The exposure time's lowest, in 100 µs. */
+    val timeMin: Double
+
+    /** The exposure time's highest. */
+    val timeMax: Double
+
+    /** The exposure time's step. */
+    val timeStep: Double
+
+    /** The focus distance's lowest, in metres. */
+    val focusMin: Double
+
+    /** The focus distance's highest. */
+    val focusMax: Double
+
+    /** The focus distance's step. */
+    val focusStep: Double
+
+    /** The colour temperature's lowest, in kelvin. */
+    val kelvinMin: Double
+
+    /** The colour temperature's highest. */
+    val kelvinMax: Double
+
+    /** The colour temperature's step. */
+    val kelvinStep: Double
+
+    /** Whether the camera lights a torch. */
+    val torch: Boolean
+
+    /** The focus modes. */
+    val focusModes: String
+
+    /** The exposure modes. */
+    val exposureModes: String
+
+    /** The white balance modes. */
+    val whiteBalanceModes: String
+
+    /** Whether the browser takes points of interest. */
+    val points: Boolean
+}
+
+/** What [track]'s capabilities let a page set. */
+internal fun controlsOf(track: TrackJs): ControlsJs = js("""
+    (function () {
+        var c = {};
+        try { c = (track.getCapabilities && track.getCapabilities()) || {}; } catch (e) {}
+        var s = (navigator.mediaDevices.getSupportedConstraints && navigator.mediaDevices.getSupportedConstraints()) || {};
+        function r(name, key) { var v = c[name]; return v && typeof v[key] === 'number' ? v[key] : NaN; }
+        function m(name) { return Array.isArray(c[name]) ? c[name].join(',') : ''; }
+        var torch = c.torch === true || (Array.isArray(c.torch) && c.torch.indexOf(true) >= 0);
+        return {
+            zoomMin: r('zoom', 'min'), zoomMax: r('zoom', 'max'), zoomStep: r('zoom', 'step'),
+            evMin: r('exposureCompensation', 'min'), evMax: r('exposureCompensation', 'max'), evStep: r('exposureCompensation', 'step'),
+            isoMin: r('iso', 'min'), isoMax: r('iso', 'max'), isoStep: r('iso', 'step'),
+            timeMin: r('exposureTime', 'min'), timeMax: r('exposureTime', 'max'), timeStep: r('exposureTime', 'step'),
+            focusMin: r('focusDistance', 'min'), focusMax: r('focusDistance', 'max'), focusStep: r('focusDistance', 'step'),
+            kelvinMin: r('colorTemperature', 'min'), kelvinMax: r('colorTemperature', 'max'), kelvinStep: r('colorTemperature', 'step'),
+            torch: torch, focusModes: m('focusMode'), exposureModes: m('exposureMode'),
+            whiteBalanceModes: m('whiteBalanceMode'), points: !!s.pointsOfInterest
+        };
+    })()
+""")
+
+/** [name]'s number in [track]'s settings now, or NaN where it has none. */
+internal fun settingOf(track: TrackJs, name: String): Double = js("""
+    (function () { var v = track.getSettings()[name]; return typeof v === 'number' ? v : NaN; })()
+""")
+
+/**
+ * Asks [track] for the constraint set [json] holds, and resolves with the error's name where the
+ * browser refuses it, else empty.
+ */
+internal fun applyConstraints(track: TrackJs, json: String): Promise<JsString> = js("""
+    track.applyConstraints({ advanced: [JSON.parse(json)] }).then(
+        function () { return ''; }, function (e) { return (e && e.name) || 'Error'; })
+""")
+
+/** A position as the Geolocation API gives it, each field NaN where it doesn't say. */
+internal external interface PositionJs : JsAny {
+    /** Degrees north. */
+    val latitude: Double
+
+    /** Degrees east. */
+    val longitude: Double
+
+    /** Metres above sea level. */
+    val altitude: Double
+
+    /** How far off it may be, in metres. */
+    val accuracy: Double
+
+    /** Metres a second. */
+    val speed: Double
+
+    /** Degrees clockwise from true north. */
+    val heading: Double
+
+    /** When it was taken, in milliseconds since 1970. */
+    val time: Double
+}
+
+/**
+ * Where the device is, where the page may already ask without a prompt, or null: the library
+ * never prompts for a location. A position up to a minute old does.
+ */
+internal fun grantedPosition(): Promise<PositionJs?> = js("""
+    (globalThis.navigator && navigator.geolocation && navigator.permissions && navigator.permissions.query)
+        ? navigator.permissions.query({ name: 'geolocation' }).then(function (p) {
+            if (p.state !== 'granted') return null;
+            return new Promise(function (resolve) {
+                navigator.geolocation.getCurrentPosition(function (pos) {
+                    var c = pos.coords;
+                    function n(v) { return typeof v === 'number' ? v : NaN; }
+                    resolve({ latitude: c.latitude, longitude: c.longitude, altitude: n(c.altitude),
+                        accuracy: n(c.accuracy), speed: n(c.speed), heading: n(c.heading), time: n(pos.timestamp) });
+                }, function () { resolve(null); }, { maximumAge: 60000, timeout: 5000 });
+            });
+        }, function () { return null; })
+        : Promise.resolve(null)
 """)
