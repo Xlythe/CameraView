@@ -5706,22 +5706,68 @@ public class Camera2Module extends ICameraModule {
     private VideoSession.HighSpeed highSpeedFor(int frameRate,
             @NonNull CameraView.Quality quality) {
         StreamConfigurationMap map = highSpeedConfigurations();
-        if (map == null) {
-            return null;
-        }
+        return map == null ? null : highSpeedFor(map, frameRate, quality, Build.VERSION.SDK_INT);
+    }
+
+    /**
+     * The size and range a camera with these high-speed configurations records a slow-motion
+     * rate with, or null where it records none at it.
+     *
+     * <p>The size is the one the rate's own range offers for the quality. Where the camera also
+     * holds a whole multiple of the rate at that size, it runs at that instead and the recording
+     * keeps one frame in so many (see {@link SlowMotion#fasterRangeFor}). That takes an encoder
+     * told to drop frames, which an app can set up from API 29.</p>
+     */
+    @VisibleForTesting
+    @Nullable
+    static VideoSession.HighSpeed highSpeedFor(@NonNull StreamConfigurationMap map, int frameRate,
+            @NonNull CameraView.Quality quality, int sdkInt) {
         try {
-            Range<Integer> range = SlowMotion.rangeFor(
-                    Arrays.asList(map.getHighSpeedVideoFpsRanges()), frameRate);
+            List<Range<Integer>> ranges = Arrays.asList(map.getHighSpeedVideoFpsRanges());
+            Range<Integer> range = SlowMotion.rangeFor(ranges, frameRate);
             if (range == null) {
                 return null;
             }
             Size size = SlowMotion.sizeFor(
                     Arrays.asList(map.getHighSpeedVideoSizesFor(range)), quality);
-            return size == null ? null : new VideoSession.HighSpeed(size, range);
+            if (size == null) {
+                return null;
+            }
+            Range<Integer> faster = null;
+            if (sdkInt >= 29) {
+                List<Range<Integer>> atSize = new ArrayList<>();
+                for (Range<Integer> other : ranges) {
+                    if (Arrays.asList(map.getHighSpeedVideoSizesFor(other)).contains(size)) {
+                        atSize.add(other);
+                    }
+                }
+                faster = SlowMotion.fasterRangeFor(atSize, frameRate);
+            }
+            return faster == null ? new VideoSession.HighSpeed(size, range)
+                    : new VideoSession.HighSpeed(size, faster, frameRate);
         } catch (IllegalArgumentException error) {
             Log.w(TAG, "The camera publishes no sizes for its own high-speed range", error);
             return null;
         }
+    }
+
+    /**
+     * Whether a camera records a slow-motion rate at a quality by keeping one of its frames in so
+     * many, from its characteristics alone. Public for the CameraX backend, whose own high-speed
+     * recordings would come out jerking where this one runs the camera faster, so it hands them to
+     * this one.
+     */
+    public static boolean slowMotionDropsFrames(@Nullable CameraCharacteristics characteristics,
+            int frameRate, @NonNull CameraView.Quality quality) {
+        if (characteristics == null
+                || !slowMotionFrameRates(characteristics).contains(frameRate)) {
+            return false;
+        }
+        StreamConfigurationMap map =
+                characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        VideoSession.HighSpeed highSpeed = map == null ? null
+                : highSpeedFor(map, frameRate, quality, Build.VERSION.SDK_INT);
+        return highSpeed != null && highSpeed.dropsFrames();
     }
 
     boolean isRecordingSnapshotSupported() {

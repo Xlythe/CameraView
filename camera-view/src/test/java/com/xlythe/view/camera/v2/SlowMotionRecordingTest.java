@@ -2,6 +2,8 @@ package com.xlythe.view.camera.v2;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -14,6 +16,7 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.media.MediaFormat;
 import android.util.Range;
 import android.util.Size;
 
@@ -24,6 +27,7 @@ import com.xlythe.view.camera.shadow.ShadowConcurrentCameraManager;
 import com.xlythe.view.camera.shadow.ShadowFrameSurfaceTexture;
 import com.xlythe.view.camera.shadow.ShadowGeotaggingMediaRecorder;
 import com.xlythe.view.camera.shadow.ShadowRecordingGles20;
+import com.xlythe.view.camera.shadow.ShadowSurfaceInputMediaCodec;
 
 import org.junit.After;
 import org.junit.Assume;
@@ -33,6 +37,8 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowMediaCodec;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.io.File;
 import java.util.Arrays;
@@ -44,8 +50,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * <p>The recording itself needs a constrained high-speed session, which only a camera can run;
  * that is measured on a device. What is here is everything around it: which rates are offered and
- * by which cameras, which size and range a rate is recorded at, and that a recording the camera
- * cannot make reports a failure rather than recording at the wrong speed.</p>
+ * by which cameras, which size and range a rate is recorded at, which recorder writes it, and that
+ * a recording the camera cannot make reports a failure rather than recording at the wrong
+ * speed.</p>
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = {29, 37}, qualifiers = "w360dp-h800dp-xxxhdpi", shadows = {
@@ -308,6 +315,106 @@ public class SlowMotionRecordingTest {
             throw new AssertionError("a negative rate was accepted");
         } catch (IllegalArgumentException expected) {
             assertEquals(120, module.getSlowMotionFrameRate());
+        }
+    }
+
+    /**
+     * 120 is recorded from the 240 session the S25 holds at the same size, keeping every second
+     * frame: its 120 session gives them four at a time, 4.2 ms apart, then nothing for 21 ms.
+     * 240 runs as it is.
+     */
+    @Test
+    public void aRateWithAHeldMultipleIsRecordedFromIt() {
+        StreamConfigurationMap map = publishHighSpeed(BACK);
+
+        VideoSession.HighSpeed at120 =
+                Camera2Module.highSpeedFor(map, 120, CameraView.Quality.HIGH, 29);
+        assertEquals(FakeCamera2.SIZE_1080P, at120.mSize);
+        assertEquals(AT_240, at120.mFrameRateRange);
+        assertEquals(120, at120.getFrameRate());
+        assertTrue(at120.dropsFrames());
+
+        VideoSession.HighSpeed at240 =
+                Camera2Module.highSpeedFor(map, 240, CameraView.Quality.HIGH, 29);
+        assertEquals(AT_240, at240.mFrameRateRange);
+        assertEquals(240, at240.getFrameRate());
+        assertFalse(at240.dropsFrames());
+    }
+
+    /** Before API 29 no encoder can be told to drop frames, so 120 runs at 120. */
+    @Test
+    public void beforeApi29TheRateRunsAsItIs() {
+        StreamConfigurationMap map = publishHighSpeed(BACK);
+
+        VideoSession.HighSpeed at120 =
+                Camera2Module.highSpeedFor(map, 120, CameraView.Quality.HIGH, 28);
+
+        assertEquals(AT_120, at120.mFrameRateRange);
+        assertFalse(at120.dropsFrames());
+    }
+
+    /** At a size with no 240 held, 120 runs at 120. */
+    @Test
+    public void aSizeWithoutAHeldMultipleRunsAsItIs() {
+        StreamConfigurationMap map = publishHighSpeed(BACK);
+        doReturn(new Size[] {FakeCamera2.SIZE_720P}).when(map).getHighSpeedVideoSizesFor(AT_240);
+
+        VideoSession.HighSpeed at120 =
+                Camera2Module.highSpeedFor(map, 120, CameraView.Quality.HIGH, 37);
+
+        assertEquals(FakeCamera2.SIZE_1080P, at120.mSize);
+        assertEquals(AT_120, at120.mFrameRateRange);
+        assertFalse(at120.dropsFrames());
+    }
+
+    /**
+     * The CameraX backend is told which rates this one records from a faster session, which it
+     * hands over rather than record them in bursts itself.
+     */
+    @Test
+    public void cameraXIsToldWhichRatesDropFrames() throws Exception {
+        publishHighSpeed(BACK);
+        CameraCharacteristics back =
+                context.getSystemService(CameraManager.class).getCameraCharacteristics(BACK);
+
+        assertTrue(Camera2Module.slowMotionDropsFrames(back, 120, CameraView.Quality.HIGH));
+        assertFalse(Camera2Module.slowMotionDropsFrames(back, 240, CameraView.Quality.HIGH));
+        assertFalse(Camera2Module.slowMotionDropsFrames(back, 480, CameraView.Quality.HIGH));
+        assertFalse(Camera2Module.slowMotionDropsFrames(null, 120, CameraView.Quality.HIGH));
+    }
+
+    /**
+     * A recording that keeps every second frame is written by an encoder of its own, told to take
+     * no more than 120 frames a second, rather than by MediaRecorder, which cannot drop frames.
+     */
+    @Test
+    @Config(shadows = ShadowSurfaceInputMediaCodec.class)
+    public void aRecordingThatDropsFramesIsWrittenByItsOwnEncoder() throws Exception {
+        ShadowMediaCodec.addEncoder(MediaFormat.MIMETYPE_VIDEO_AVC,
+                new ShadowMediaCodec.CodecConfig(1024, 1024, (in, out) -> out.put(in)));
+        StreamConfigurationMap map = publishHighSpeed(BACK);
+        module.open();
+        FakeCamera2.idleMainLooper();
+        VideoSession session = new VideoSession(module, output,
+                new VideoSession.HighSpeed(FakeCamera2.SIZE_1080P, AT_240, 120));
+        VideoSession.VideoSurface surface = ReflectionHelpers.getField(session, "mVideoSurface");
+        try {
+            surface.initialize(map);
+
+            SlowMotionRecorder recorder =
+                    ReflectionHelpers.getField(surface, "mSlowMotionRecorder");
+            assertNotNull("the recording has an encoder of its own", recorder);
+            assertNull(ReflectionHelpers.getField(surface, "mMediaRecorder"));
+            SlowMotionRecorder.Settings settings = ReflectionHelpers.getField(recorder,
+                    "mSettings");
+            assertEquals(120, settings.frameRate);
+            assertEquals(FakeCamera2.SIZE_1080P, settings.size);
+            assertEquals(120f, SlowMotionRecorder.videoFormat(settings, null)
+                    .getFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER), 0f);
+        } finally {
+            surface.close();
+            session.close();
+            ShadowMediaCodec.clearCodecs();
         }
     }
 
