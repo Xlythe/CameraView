@@ -793,15 +793,41 @@ public class Camera2Module extends ICameraModule {
     @MainThread
     @Nullable
     FrameRenderThread startRecordingRenderer() {
+        return startRecordingRenderer(false);
+    }
+
+    /**
+     * {@link #startRecordingRenderer()}, able to draw the camera's HLG stream when {@code hlg},
+     * for an HDR recording: whether it came up able to is for the caller to ask it.
+     */
+    @MainThread
+    @Nullable
+    FrameRenderThread startRecordingRenderer(boolean hlg) {
         if (mGlUnavailable) {
             return null;
         }
         FrameRenderThread renderer = new FrameRenderThread("CameraViewCamera2Recorder");
+        renderer.setHdrInputAllowed(hlg);
         if (!renderer.start()) {
             mGlUnavailable = true;
             return null;
         }
         return renderer;
+    }
+
+    /**
+     * Whether an HDR recording that no effect draws is drawn by a renderer of its own instead, in
+     * HLG into an {@link HlgRecorder}, as one through an effect is, so that a lens switch can
+     * hand it on: on Android 14 and up, where GL draws an HLG stream and EGL makes HLG windows,
+     * on a camera that streams HLG10 beside its 8-bit still, and where a switch could carry it.
+     * Otherwise the camera writes it straight into MediaRecorder, and a switch waits for it, as
+     * before. Asked again once the renderer is up, which may not draw HLG after all.
+     */
+    @MainThread
+    boolean drawsOwnHdrRecording() {
+        return Build.VERSION.SDK_INT >= 34 && !mGlUnavailable && !mBesideOthers
+                && HdrEglSurface.isSupported(HdrEglSurface.HLG)
+                && streamsHlgBesideSdr(getCameraCharacteristics()) && hasAnotherCamera();
     }
 
     /** Called by a recording once it knows whether its file is mirrored. */
@@ -1317,6 +1343,13 @@ public class Camera2Module extends ICameraModule {
     /** A capture waiting for that session, or null. */
     @Nullable
     private File mPendingPictureFile;
+
+    /**
+     * A picture being taken again after the camera closed the photo mode's session under it,
+     * which is not taken a third time, or null. Main thread.
+     */
+    @Nullable
+    private File mRetakenPicture;
 
     /** Fails {@link #mPendingPictureFile} if the session never configures. */
     @Nullable
@@ -1962,6 +1995,25 @@ public class Camera2Module extends ICameraModule {
                 }
                 Log.w(TAG, "The camera would not configure its photo mode");
                 fallBackFrom(session);
+            }
+
+            @Override
+            public void onClosedByCamera(@Nullable File retake) {
+                if (!mIsOpen || mCameraDevice == null || mActiveSession != session) {
+                    if (retake != null) {
+                        onImageFailed(new CameraError.Cancelled(
+                                "The camera closed before the picture was taken"));
+                    }
+                    return;
+                }
+                // The mode is built again in a session of its own, and the picture taken in it.
+                mActiveSession = null;
+                closeSession(session);
+                setSession(newPictureSession());
+                if (retake != null) {
+                    mRetakenPicture = retake;
+                    awaitSessionThenCapture(retake);
+                }
             }
         });
     }
@@ -3216,9 +3268,13 @@ public class Camera2Module extends ICameraModule {
      *
      * <p>Slow motion is refused because its session has room for nothing between the camera and
      * the recorder, and front cameras rarely record at its rate. Beside another view's camera,
-     * the other lens may be the one that view has open. An HDR recording would need the next
-     * camera's HLG frames drawn into a 10-bit file, which is not built; it waits for the
-     * recording, as on the other backends.</p>
+     * the other lens may be the one that view has open.</p>
+     *
+     * <p>An HDR recording is carried where a renderer draws it in HLG into an
+     * {@link HlgRecorder}: through an effect, or through a renderer of its own
+     * ({@link #drawsOwnHdrRecording}). The next camera's HLG frames are drawn into the same
+     * 10-bit file, or its SDR frames moved into HLG where it streams none. One the camera writes
+     * straight into MediaRecorder, where GL can't draw HLG, waits for the recording.</p>
      */
     @MainThread
     @Override
@@ -3230,7 +3286,17 @@ public class Camera2Module extends ICameraModule {
             VideoSession holder = recordingSession();
             return holder != null && holder.canHandOn();
         }
-        return getSlowMotionFrameRate() == 0 && !recordsHdr();
+        return getSlowMotionFrameRate() == 0 && (!recordsHdr() || drawsHdrRecordingInHlg());
+    }
+
+    /**
+     * Whether an HDR recording started now would be drawn in HLG into an {@link HlgRecorder}:
+     * through the effect, which draws HLG wherever it lets the module record HDR, or through a
+     * renderer of the recording's own.
+     */
+    @MainThread
+    private boolean drawsHdrRecordingInHlg() {
+        return Build.VERSION.SDK_INT >= 34 && (mEffect != null || drawsOwnHdrRecording());
     }
 
     /** Whether there is a camera besides the one in use, which a switch would open. */
@@ -5905,7 +5971,9 @@ public class Camera2Module extends ICameraModule {
         }
 
         if (Build.VERSION.SDK_INT >= 31 && mActiveSession instanceof ExtensionSession) {
-            ((ExtensionSession) mActiveSession).takePicture(file, mCameraDevice);
+            boolean mayRetake = file != mRetakenPicture;
+            mRetakenPicture = null;
+            ((ExtensionSession) mActiveSession).takePicture(file, mCameraDevice, mayRetake);
         } else if (mActiveSession instanceof PictureSession) {
             PictureSession pictureSession = (PictureSession) mActiveSession;
             pictureSession.takePicture(file, mCameraDevice, mCaptureSession);
@@ -6016,13 +6084,13 @@ public class Camera2Module extends ICameraModule {
     }
 
     /**
-     * An HDR recording drawn through an effect is written by an {@link HlgRecorder}, which
-     * reads the microphone itself, through the app's processors, from its input and its
-     * direction.
+     * An HDR recording drawn in HLG, through an effect or a renderer of its own, is written by an
+     * {@link HlgRecorder}, which reads the microphone itself, through the app's processors, from
+     * its input and its direction.
      */
     @Override
     protected boolean recordsSoundItself(boolean processing, boolean input, boolean direction) {
-        if (Build.VERSION.SDK_INT >= 34 && recordsHdr() && getEffect() != null) {
+        if (recordsHdr() && drawsHdrRecordingInHlg()) {
             return true;
         }
         return super.recordsSoundItself(processing, input, direction);
