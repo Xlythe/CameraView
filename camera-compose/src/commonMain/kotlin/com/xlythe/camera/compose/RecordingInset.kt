@@ -7,9 +7,9 @@ import androidx.compose.ui.geometry.Rect
  * dual video modes draw it: in the preview and at the same place in every recording and picture,
  * as [CameraSession.setRecordingInset] sets it.
  *
- * The open camera's frames are drawn first, behind the people where a [CameraSession] background
- * is set, then graded by its look; the inset goes over that, as the second camera shows it, with
- * its own colours, as a phone's dual video shows each camera as it is; the overlays go over both.
+ * The open camera's frames are drawn first, graded by the session's look; the inset goes over
+ * them, as the second camera shows it, with its own colours, as a phone's dual video shows each
+ * camera as it is; the overlays go over both.
  */
 public data class RecordingInset(
     /** The camera drawn, one that [CameraCapabilities.recordingInset] lists. */
