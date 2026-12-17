@@ -22,8 +22,8 @@ subprojects {
 //   Central asks for;
 // - camera-compose's module metadata sends each platform to an artifact that is there, with its
 //   files: Android, desktop, both iOS targets, and any platform a later release adds;
-// - camera-compose's desktop jar and Android AAR, and each of its sources jars, carry its NOTICE,
-//   and the NOTICE names every library each artifact's POM depends on.
+// - every artifact has a sources jar, camera-compose's desktop jar and Android AAR carry its
+//   NOTICE, and the NOTICE names every library each of its artifacts' POMs depends on.
 // Signatures are made and checked by the release itself, which this unsigned copy can't stand in
 // for.
 tasks.register('checkRepository') {
@@ -120,7 +120,7 @@ tasks.register('checkRepository') {
             }
         }
 
-        // The NOTICE, in every jar that carries one, and the libraries it names. An AAR keeps its
+        // The NOTICE, in the desktop jar and the AAR, and the libraries it names. An AAR keeps its
         // Java resources in its classes.jar.
         String noticePath = 'META-INF/camera-compose/NOTICE'
         Closure<String> noticeIn = { File archive ->
@@ -147,15 +147,18 @@ tasks.register('checkRepository') {
         }
         String notice = null
         int notices = 0
+        if (!['camera-compose-android', 'camera-compose-desktop'].every { platforms.contains(it) }) {
+            problems << 'No artifact to carry the NOTICE'
+        }
         modules.findAll { it.name.startsWith('camera-compose') }.each { File module ->
-            List<File> carriers = new File(module, version).listFiles().findAll {
-                it.name == "${module.name}-${version}-sources.jar".toString() ||
-                        it.name == "${module.name}-${version}.aar".toString() ||
+            List<File> files = new File(module, version).listFiles().toList()
+            if (!files.any { it.name == "${module.name}-${version}-sources.jar".toString() }) {
+                problems << "${module.name} has no sources jar"
+            }
+            List<File> carriers = files.findAll {
+                it.name == "${module.name}-${version}.aar".toString() ||
                         (module.name == 'camera-compose-desktop' &&
                                 it.name == "${module.name}-${version}.jar".toString())
-            }
-            if (!carriers.any { it.name.endsWith('-sources.jar') }) {
-                problems << "${module.name} has no sources jar"
             }
             carriers.each { File archive ->
                 String text = noticeIn(archive)

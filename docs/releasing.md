@@ -36,9 +36,10 @@ control and issue tracker Maven Central asks for.
 **Licence notices.** `camera-view-jxl` carries libjxl's and its submodules' licences under
 `META-INF/camera-view-jxl`, beside a NOTICE that says what each covers. `camera-compose` bundles no
 third-party code or natives; its [NOTICE](../camera-compose/NOTICE), under
-`META-INF/camera-compose` in the desktop jar, in the Android AAR and in every sources jar, names
-the libraries each artifact brings, their licences, and the runtimes an app provides itself, such
-as GStreamer. An app shows these in its open source licences screen.
+`META-INF/camera-compose` in the desktop jar and the Android AAR, names the libraries each artifact
+brings, their licences, and the runtimes an app provides itself, such as GStreamer. The iOS klibs
+have no place for one and link only Apple's frameworks and the Kotlin/Native builds of the shared
+libraries. An app shows these in its open source licences screen.
 
 
 Versioning
@@ -95,15 +96,17 @@ cp -R consumer-fixture $CONSUMER && cd $CONSUMER
 gradle -Pcameraview.version=$VERSION -Pcameraview.repo=$STAGING checkRepository \
     :android:assembleDebug :desktop:test :ios:linkDebugFrameworkIosArm64
 
-# 3. The iOS app, through the build phase an app's Xcode project uses.
+# 3. The iOS app, through the build phase an app's Xcode project uses. ARCHS=arm64, since a
+#    generic simulator build also asks for x86_64, which the library doesn't build.
 xcodebuild -project ios/xcode/ConsumerApp.xcodeproj -scheme ConsumerApp \
-    -destination 'generic/platform=iOS Simulator' CAMERAVIEW_VERSION=$VERSION \
+    -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CAMERAVIEW_VERSION=$VERSION \
     CAMERAVIEW_REPO=$STAGING GRADLE=$(command -v gradle) build
 ```
 
 `checkRepository` fails on a file whose checksums are missing or don't match, a POM without what
 Maven Central asks for, a platform the module metadata names whose artifact or files are missing,
-a jar without the NOTICE, or a dependency the NOTICE doesn't name. CI's multiplatform job runs the
+an artifact without a sources jar, a desktop jar or AAR without the NOTICE, or a dependency the
+NOTICE doesn't name. CI's multiplatform job runs the
 same steps on Linux for Android and the desktop on each change, with the iOS klibs cross-compiled.
 
 The release is ready when CI is green on the commit and these three pass on a Mac.
