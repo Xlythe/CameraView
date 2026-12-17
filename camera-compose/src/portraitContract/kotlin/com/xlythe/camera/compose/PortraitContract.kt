@@ -7,9 +7,9 @@ import com.xlythe.camera.compose.photo.PhotoModeProcessor
 import com.xlythe.camera.compose.photo.swapsSides
 import com.xlythe.camera.compose.photo.toStored
 import com.xlythe.camera.compose.photo.toUpright
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -78,6 +78,12 @@ abstract class PortraitContract {
 
     /** Writes a line the platform's test run keeps, such as a detector's time. */
     internal open fun log(line: String) = println("PortraitContract: $line")
+
+    /**
+     * Runs [block] to its end on the test's thread, as runBlocking does where the platform has
+     * it: the browser's one thread can't block, so this is each platform's own.
+     */
+    internal abstract fun blocking(block: suspend CoroutineScope.() -> Unit)
 
     /** Each detector says what it can do here. */
     @Test
@@ -230,7 +236,7 @@ abstract class PortraitContract {
     fun closingWhileReadingEndsTheRead() = whereFaces {
         val frame = frames(decode(PortraitFixtureImages.CREW)).first()
         val detector = FaceDetector()
-        runBlocking {
+        blocking {
             val reading = async(Dispatchers.Default) {
                 var reads = 0
                 while (detector.detect(frame()).faces.isNotEmpty()) {

@@ -14,7 +14,6 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.runComposeUiTest
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
-import okio.FileSystem
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -31,14 +30,14 @@ import kotlin.time.Duration.Companion.seconds
 @OptIn(ExperimentalTestApi::class)
 class MediaViewerTest : PlatformTest() {
     /** The test's own folder for temporary copies, emptied as it ends. */
-    private val folder = FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "media-viewer-test-${kotlin.random.Random.nextLong()}"
+    private val folder = platformTemporaryDirectory / "media-viewer-test-${kotlin.random.Random.nextLong()}"
 
     /** The fake platform. */
-    private val platform = FakeMediaPlatform(folder).also { FileSystem.SYSTEM.createDirectories(folder) }
+    private val platform = FakeMediaPlatform(folder).also { platformFileSystem.createDirectories(folder) }
 
     @AfterTest
     fun deleteCopies() {
-        FileSystem.SYSTEM.deleteRecursively(folder)
+        platformFileSystem.deleteRecursively(folder)
     }
 
     @Test
@@ -161,13 +160,13 @@ class MediaViewerTest : PlatformTest() {
         // Copied off the main thread.
         waitUntil(timeoutMillis = 5_000) { platform.players.isNotEmpty() }
         val player = platform.players.single()
-        assertEquals(1, FileSystem.SYSTEM.list(folder).size, "copied to a file to play")
+        assertEquals(1, platformFileSystem.list(folder).size, "copied to a file to play")
         assertTrue(player.path.startsWith(folder.toString()))
 
         shown = false
         waitForIdle()
         assertTrue(player.closed)
-        assertEquals(emptyList(), FileSystem.SYSTEM.list(folder), "the copy is deleted")
+        assertEquals(emptyList(), platformFileSystem.list(folder), "the copy is deleted")
         player.say(VideoEvent.Ready(2.seconds, IntSize(320, 240)))
         waitForIdle()
         assertEquals(PlaybackStatus.Loading, state.status, "a closed video is no longer heard")

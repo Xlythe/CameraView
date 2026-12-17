@@ -1,10 +1,8 @@
 package com.xlythe.camera.compose
 
 import okio.Buffer
-import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
-import okio.SYSTEM
 import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -14,12 +12,12 @@ import kotlin.test.assertTrue
 
 class Mp4PrimingTest {
     /** A folder for this test's files, deleted after it. */
-    private val folder: Path = (FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "mp4-priming-${Random.nextLong().toULong()}")
-        .also { FileSystem.SYSTEM.createDirectory(it) }
+    private val folder: Path = (platformTemporaryDirectory / "mp4-priming-${Random.nextLong().toULong()}")
+        .also { platformFileSystem.createDirectory(it) }
 
     @AfterTest
     fun deleteFolder() {
-        FileSystem.SYSTEM.deleteRecursively(folder)
+        platformFileSystem.deleteRecursively(folder)
     }
 
     @Test
@@ -89,11 +87,11 @@ class Mp4PrimingTest {
 
     private fun write(name: String, bytes: ByteArray): String {
         val path = folder / name
-        FileSystem.SYSTEM.write(path) { write(bytes) }
+        platformFileSystem.write(path) { write(bytes) }
         return path.toString()
     }
 
-    private fun read(path: String): ByteArray = FileSystem.SYSTEM.read(path.toPath()) { readByteArray() }
+    private fun read(path: String): ByteArray = platformFileSystem.read(path.toPath()) { readByteArray() }
 
     private companion object {
         /** The media data's bytes. */

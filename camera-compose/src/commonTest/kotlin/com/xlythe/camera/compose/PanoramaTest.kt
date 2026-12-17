@@ -9,9 +9,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import okio.FileSystem
 import okio.Path
-import okio.SYSTEM
 import kotlin.math.PI
 import kotlin.math.tan
 import kotlin.random.Random
@@ -31,11 +29,11 @@ import kotlin.test.assertTrue
 class PanoramaTest {
     /** Where the test's files go. */
     private val folder: Path =
-        (FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "camera-compose-pano-${Random.nextLong().toULong()}")
-            .also { FileSystem.SYSTEM.createDirectories(it) }
+        (platformTemporaryDirectory / "camera-compose-pano-${Random.nextLong().toULong()}")
+            .also { platformFileSystem.createDirectories(it) }
 
     @AfterTest
-    fun cleanUp() = FileSystem.SYSTEM.deleteRecursively(folder)
+    fun cleanUp() = platformFileSystem.deleteRecursively(folder)
 
     /** What a phone that takes panoramas can do. */
     private val panoramas = FakeCameraProvider.PHONE_CAPABILITIES.copy(panorama = Capability.Supported(Unit))
@@ -105,7 +103,7 @@ class PanoramaTest {
         assertEquals(MediaOrientation.NORMAL, media.orientation)
         assertEquals(MimeType.JPEG, media.mimeType)
         val (_, size, location) = capture.panoramas.single()
-        assertTrue(FileSystem.SYSTEM.exists(folder / "pano.jpg"))
+        assertTrue(platformFileSystem.exists(folder / "pano.jpg"))
         assertTrue(size.first > 320, "$size")
         assertEquals(CaptureLocation.None, location)
         assertTrue(pan.closed)

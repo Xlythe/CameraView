@@ -1,8 +1,6 @@
 package com.xlythe.camera.compose
 
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.IO
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -26,7 +24,7 @@ internal class FolderLibrary(
     /** The name for a new item of a type, without its extension, such as one from the time. */
     private val nameFor: (MimeType) -> String,
     /** Where blocking file calls run. */
-    private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val io: CoroutineDispatcher = ioDispatcher,
 ) : MediaLibrary {
     /** Held while an item's name is picked and taken, so two items can't pick the same one. */
     private val naming = Mutex()

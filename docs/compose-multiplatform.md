@@ -12,6 +12,7 @@ and what each platform is to support.
 - [Cameras and sessions](#cameras-and-sessions)
 - [The viewfinder](#the-viewfinder)
 - [Desktop cameras](#desktop-cameras)
+- [Browser cameras](#browser-cameras)
 - [The sample](#the-sample)
 - [The Compose API today](#the-compose-api-today)
 - [Media in and out](#media-in-and-out)
@@ -72,6 +73,7 @@ module, so an app that doesn't add it resolves exactly what it did before.
 | Android | `androidMain` | On CI, with the tests on Robolectric |
 | Desktop JVM, for macOS, Windows and Linux | `desktopMain` | On CI on Linux, and on a Mac and a Windows machine for each change |
 | iOS device and simulator, on Apple silicon | `iosMain` | On a Mac for each change, with the tests in the simulator |
+| Browser, through Kotlin/Wasm | `wasmJsMain` | On CI, with the tests in headless Chrome and Firefox |
 
 CI runs `:camera-compose:lint`, `:camera-compose:compileCommonMainKotlinMetadata`,
 `:camera-compose:testAndroidHostTest`, `:camera-compose:desktopTest` and
@@ -82,7 +84,7 @@ CI runs `:camera-compose:lint`, `:camera-compose:compileCommonMainKotlinMetadata
 **The published API.** `camera-compose/api` lists it per target, as Kotlin's
 binary-compatibility-validator reads it: `android/camera-compose.api` and
 `desktop/camera-compose.api` each JVM target's public classes and members, and
-`camera-compose.klib.api` the iOS targets' klib ABI. `:camera-compose:apiCheck` fails when the
+`camera-compose.klib.api` the iOS and browser targets' klib ABI. `:camera-compose:apiCheck` fails when the
 build differs from them, and `:camera-compose:apiDump` rewrites them; a change to the public API
 commits them, so the change shows in review on each platform it reaches. Off a Mac, Kotlin
 compiles the iOS klibs only with `-Pkotlin.native.enableKlibsCrossCompilation=true`, which CI
@@ -97,8 +99,8 @@ need.
 ### Publishing
 The module publishes as Kotlin Multiplatform libraries do. `com.xlythe:camera-compose` holds the
 Gradle module metadata that sends each app to its platform's artifact: `camera-compose-android`
-(an AAR), `camera-compose-desktop` (a jar), and `camera-compose-iosarm64` and
-`camera-compose-iossimulatorarm64` (klibs). Each has a sources jar, an empty javadoc jar and the
+(an AAR), `camera-compose-desktop` (a jar), `camera-compose-iosarm64` and
+`camera-compose-iossimulatorarm64` (klibs), and `camera-compose-wasm-js` (a klib). Each has a sources jar, an empty javadoc jar and the
 library's POM. An app names `com.xlythe:camera-compose` alone, from a multiplatform source set or
 a plain Android or JVM build, and Gradle picks the artifact. It is released with camera-view at the
 same version, and its Android artifact depends on that camera-view, so an Android app's min SDK is
@@ -253,6 +255,7 @@ What every platform reports about its cameras, in `commonMain` (#601):
   | macOS | AVFoundation's prompt, through the same call; an app bundle needs the same two keys, and isn't asked without them |
   | Windows | None: desktop apps follow the privacy settings, which only the user changes |
   | Linux | The camera portal's dialog in a Flatpak or Snap sandbox; none outside one, where access to the device node decides |
+  | Browser | The browser's own, shown as the page asks for a stream; a page only gets one over `https://` or from `localhost` |
 
 Each platform implements the internal `CameraProvider`, which only reports: it lists cameras and
 permissions, and opens a camera with callbacks from any thread. The common `CameraSession` keeps
@@ -403,10 +406,38 @@ The desktop's `CameraProvider`, in `desktopMain` (#612 to #615), runs on the
   refusal is `PermissionDenied`, as `RESTRICTED` where the settings read granted.
 
 
+Browser cameras
+---------------
+The browser's `CameraProvider`, in `wasmJsMain` (#813), is the Media Capture API's. The browser
+types stay in that source set; no public signature names one.
+
+- **Listing.** `enumerateDevices()`'s cameras, listed again on `devicechange`. A browser names its
+  cameras only once the page may use them, so until then each is listed by its place, and the list
+  is read again once the camera is granted. Where the browser says which way a camera faces, through
+  `facingMode`, that decides; otherwise its label does, as phones' browsers name theirs, and
+  anything else is `EXTERNAL`. Formats are the common sizes up to the camera's largest, where the
+  browser says what that is, as it crops and scales to any of them.
+- **Permissions.** The Permissions API's `camera` and `microphone`, followed as they change; where
+  it doesn't answer, as on browsers without it, a stream or the devices' labels show a grant.
+- **Preview.** The stream plays in a `<video>` element that `WebElementView` puts in the
+  viewfinder's place, placed by the viewfinder's transform as a CSS matrix, so it's cropped,
+  aligned and mirrored as every platform's preview is, with no frame copied. An app shows it in a
+  `ComposeViewport`, which is what places HTML elements in a Compose page.
+- **Pictures.** The part of the frame the viewfinder shows, mirrored as it shows it, drawn on a
+  canvas at the quality's lines and encoded by it as JPEG or PNG.
+- **Recordings.** The same part of each frame, drawn on a canvas as each frame shows, and recorded
+  with the microphone by `MediaRecorder`: MP4 with H.264 and AAC where the browser writes it, as
+  Chrome and Safari do, and WebM elsewhere. Pause, resume and cancel are the recorder's.
+- **Files.** The browser gives a page no file system, so captures are written to files the page
+  keeps in memory while it's open. `MediaDestination.Library` saves a copy as a download.
+- **Where it can't.** HEIF, RAW and Ultra HDR pictures are `Unsupported`: a canvas encodes none of
+  them, and the camera's own data never reaches the page.
+
+
 The sample
 ----------
 `samples/multiplatform` is a camera app on the shared API alone (#629): `shared` holds its one
-screen, which `androidApp`, `desktopApp` and the Xcode project in `iosApp` each run.
+screen, which `androidApp`, `desktopApp`, `webApp` and the Xcode project in `iosApp` each run.
 
 - **What it does.** It asks for the camera as it starts, as a camera app does, then opens the back
   camera, else the front one, else any. The camera fills the screen, with a grid of thirds over
@@ -425,6 +456,10 @@ screen, which `androidApp`, `desktopApp` and the Xcode project in `iosApp` each 
 - **iOS.** Open `samples/multiplatform/iosApp/iosApp.xcodeproj` in Xcode and run it. Its build
   runs Gradle for the shared framework: the `GRADLE` environment variable, else a wrapper at the
   repository's root, else the `gradle` on the path.
+- **Browser.** `gradle :samples:multiplatform:webApp:wasmJsBrowserDevelopmentRun` serves it on
+  `localhost`; `gradle :samples:multiplatform:webApp:wasmJsBrowserDistribution` writes the page to
+  `samples/multiplatform/webApp/build/dist/wasmJs/productionExecutable`, to serve from any
+  `https://` address.
 
 
 The Compose API today

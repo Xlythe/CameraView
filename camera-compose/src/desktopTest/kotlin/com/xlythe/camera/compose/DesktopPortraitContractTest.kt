@@ -2,6 +2,8 @@ package com.xlythe.camera.compose
 
 import java.io.ByteArrayInputStream
 import javax.imageio.ImageIO
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.runBlocking
 
 /**
  * The portrait contract on the desktop, with ONNX Runtime and OpenCV's model zoo, where the run
@@ -9,6 +11,8 @@ import javax.imageio.ImageIO
  * each detector to saying its models are missing.
  */
 class DesktopPortraitContractTest : PortraitContract() {
+    override fun blocking(block: suspend CoroutineScope.() -> Unit) = runBlocking(block = block)
+
     /** Whether the run named the models' folder. */
     private val hasModels = System.getProperty("com.xlythe.camera.models") != null
 

@@ -100,6 +100,25 @@ kotlin {
             jvmTarget = JvmTarget.JVM_17
         }
     }
+    // The browser, through Kotlin/Wasm: Chrome, Firefox and Safari. Kotlin/JS is left out: on this
+    // Kotlin, JS and Wasm share no interop types, so it would be a second copy of the web code.
+    wasmJs {
+        browser {
+            testTask {
+                // The browsers named with -Pcameraview.web.browsers, such as chrome,firefox, each
+                // with a fake camera and microphone that it grants without asking; see
+                // karma.config.d. The binary path of each is Karma's usual CHROME_BIN or
+                // FIREFOX_BIN where it isn't installed in the usual place.
+                useKarma {
+                    useConfigDirectory(file('karma.config.d'))
+                    def browsers = providers.gradleProperty('cameraview.web.browsers')
+                            .getOrElse('chrome').split(',')
+                    if ('chrome' in browsers) useChromeHeadless()
+                    if ('firefox' in browsers) useFirefoxHeadless()
+                }
+            }
+        }
+    }
 
     compilerOptions {
         // The tests' runner differs by platform, which an expected class is the way to say.
@@ -210,6 +229,13 @@ kotlin {
                 // adds it, with the natives for each OS it runs on, about 7 MB each, and the
                 // language data. Licensed Apache 2.0.
                 compileOnly 'org.bytedeco:tesseract:5.5.3-1.5.14'
+            }
+        }
+        wasmJsMain {
+            dependencies {
+                // The files media is written to in the browser, which has no file system an app
+                // can write to: okio's in-memory one, the same okio's.
+                implementation 'com.squareup.okio:okio-fakefilesystem:3.18.2'
             }
         }
         desktopTest {

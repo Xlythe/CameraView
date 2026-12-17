@@ -11,6 +11,10 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.xlythe.view.camera.CameraView
+import java.util.Collections
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
@@ -21,10 +25,6 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.util.Collections
-import kotlin.test.assertEquals
-import kotlin.test.assertIs
-import kotlin.test.assertTrue
 
 /**
  * The portrait contract on a device, with camera-view's detectors: ML Kit's face detection and
@@ -33,6 +33,8 @@ import kotlin.test.assertTrue
  */
 @RunWith(AndroidJUnit4::class)
 class PortraitContractDeviceTest : PortraitContract() {
+    override fun blocking(block: suspend CoroutineScope.() -> Unit) = runBlocking(block = block)
+
     /** The test app, which the detectors read their models from. */
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 

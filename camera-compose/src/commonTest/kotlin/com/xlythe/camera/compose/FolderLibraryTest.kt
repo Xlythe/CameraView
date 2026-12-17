@@ -6,11 +6,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import okio.Buffer
-import okio.FileSystem
 import okio.IOException
 import okio.Path
 import okio.Path.Companion.toPath
-import okio.SYSTEM
 import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -20,11 +18,11 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 
 class FolderLibraryTest {
-    private val files = FileSystem.SYSTEM
+    private val files = platformFileSystem
 
     /** The user's folders, a fresh one per test. */
     private val home: Path =
-        (FileSystem.SYSTEM_TEMPORARY_DIRECTORY / "camera-compose-test-${Random.nextLong().toULong()}")
+        (platformTemporaryDirectory / "camera-compose-test-${Random.nextLong().toULong()}")
             .also { files.createDirectories(it, mustCreate = true) }
 
     private val temporary: Path = (home / "tmp").also { files.createDirectories(it) }

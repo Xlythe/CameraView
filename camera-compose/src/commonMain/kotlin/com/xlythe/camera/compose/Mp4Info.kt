@@ -3,7 +3,6 @@ package com.xlythe.camera.compose
 import okio.FileSystem
 import okio.IOException
 import okio.Path.Companion.toPath
-import okio.SYSTEM
 import okio.use
 
 /**
@@ -86,7 +85,7 @@ internal class Mp4Info(
          * Reads the file at [path], or null where it isn't an MP4 or QuickTime file with a movie
          * box this can read.
          */
-        fun read(path: String, fileSystem: FileSystem = FileSystem.SYSTEM): Mp4Info? = try {
+        fun read(path: String, fileSystem: FileSystem = platformFileSystem): Mp4Info? = try {
             fileSystem.openReadOnly(path.toPath()).use { handle ->
                 val size = handle.size()
                 var offset = 0L
