@@ -12,10 +12,12 @@ import com.xlythe.camera.compose.CameraInfo
 import com.xlythe.camera.compose.CameraLens
 import com.xlythe.camera.compose.CameraPreview
 import com.xlythe.camera.compose.DynamicRange
+import com.xlythe.camera.compose.FrameSource
 import com.xlythe.camera.compose.CameraProvider
 import com.xlythe.camera.compose.Capability
 import com.xlythe.camera.compose.InterruptionReason
 import com.xlythe.camera.compose.MediaLibrary
+import com.xlythe.camera.compose.MicrophoneSource
 import com.xlythe.camera.compose.OpenedCamera
 import com.xlythe.camera.compose.PendingOpen
 import com.xlythe.camera.compose.Permission
@@ -71,6 +73,8 @@ internal class WebCameraProvider(
     private var listing: Job? = null
 
     override val library: MediaLibrary = DownloadsLibrary()
+
+    override val microphone: MicrophoneSource? = if (hasMediaDevices()) WebMicrophone(scope) else null
 
     init {
         if (hasMediaDevices()) {
@@ -185,6 +189,7 @@ internal class WebCameraProvider(
         open.cameraControl = control
         val capture = WebCapture(video, preview, settings.rate, control)
         open.capture = capture
+        open.frames = WebFrames(scope, video, preview.mirrored)
         onResize(video) { width, height -> preview.sized(width, height) }
         onTrackEvents(
             track,
@@ -306,6 +311,8 @@ internal class WebCameraProvider(
 
         override var cameraControl: CameraControl? = null
 
+        override var frames: FrameSource? = null
+
         override fun cancel() = release()
 
         override fun close() = release()
@@ -323,6 +330,7 @@ internal class WebCameraProvider(
             done = true
             job?.cancel()
             (capture as? WebCapture)?.close()
+            (frames as? WebFrames)?.close()
             video?.let(::releaseVideo)
             stream?.let(::stopStream)
         }

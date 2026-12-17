@@ -699,3 +699,94 @@ internal fun grantedPosition(): Promise<PositionJs?> = js("""
         }, function () { return null; })
         : Promise.resolve(null)
 """)
+
+/**
+ * Resolves with the time, on the page's clock in milliseconds, at which [video] shows its next
+ * frame: from requestVideoFrameCallback where the browser has it, else the next animation frame.
+ */
+internal fun nextVideoFrame(video: VideoJs): Promise<JsNumber> = js("""
+    new Promise(function (resolve) {
+        if (video.requestVideoFrameCallback) {
+            video.requestVideoFrameCallback(function (now) { resolve(now); });
+        } else {
+            requestAnimationFrame(function (now) { resolve(now); });
+        }
+    })
+""")
+
+/** How many frames [video] has shown so far, or -1 where the browser doesn't say. */
+internal fun presentedFrames(video: VideoJs): Double = js("""
+    video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality().totalVideoFrames : -1
+""")
+
+/**
+ * [video]'s frame as it shows now, unmirrored, drawn at [width] x [height] on a canvas kept for
+ * it, as BGRA rows with no padding; or null where it has no frame yet.
+ */
+internal fun videoPixels(video: VideoJs, width: Int, height: Int): BytesJs? = js("""
+    (function () {
+        if (!video.videoWidth) return null;
+        var canvas = video.analysisCanvas;
+        if (!canvas) { canvas = video.analysisCanvas = document.createElement('canvas'); }
+        if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+        var context = canvas.getContext('2d', { willReadFrequently: true });
+        context.drawImage(video, 0, 0, width, height);
+        var data = context.getImageData(0, 0, width, height).data;
+        for (var i = 0; i < data.length; i += 4) { var r = data[i]; data[i] = data[i + 2]; data[i + 2] = r; }
+        return new Uint8Array(data.buffer, data.byteOffset, data.length);
+    })()
+""")
+
+/** A microphone's stream being read through Web Audio. */
+internal external interface ListeningJs : JsAny
+
+/**
+ * Reads [stream]'s sound through Web Audio and hands [heard] each buffer of it: 16-bit
+ * interleaved samples as bytes, the rate, the channels, and when its first sample was heard on
+ * the page's clock in milliseconds. Nothing is played.
+ */
+internal fun listen(stream: MediaStreamJs, heard: (BytesJs, Int, Int, Double) -> Unit): ListeningJs = js("""
+    (function () {
+        var context = new (globalThis.AudioContext || globalThis.webkitAudioContext)();
+        var source = context.createMediaStreamSource(stream);
+        var channels = Math.min(2, source.channelCount || 1);
+        var processor = context.createScriptProcessor(4096, channels, channels);
+        var silent = context.createGain();
+        silent.gain.value = 0;
+        var origin = null;
+        var heardSamples = 0;
+        processor.onaudioprocess = function (event) {
+            var input = event.inputBuffer;
+            var count = input.length;
+            var samples = new Int16Array(count * channels);
+            for (var c = 0; c < channels; c++) {
+                var data = input.getChannelData(c);
+                for (var i = 0; i < count; i++) {
+                    var s = Math.max(-1, Math.min(1, data[i]));
+                    samples[i * channels + c] = s < 0 ? s * 32768 : s * 32767;
+                }
+            }
+            // The first buffer is stamped by the page's clock, and each after it by the samples
+            // before it, so the sound runs on without gaps as an audio clock does.
+            if (origin === null) origin = performance.now() - count / input.sampleRate * 1000;
+            var start = origin + heardSamples / input.sampleRate * 1000;
+            heardSamples += count;
+            heard(new Uint8Array(samples.buffer), input.sampleRate | 0, channels, start);
+        };
+        source.connect(processor);
+        processor.connect(silent);
+        silent.connect(context.destination);
+        if (context.resume) context.resume();
+        return { context: context, source: source, processor: processor, stream: stream };
+    })()
+""")
+
+/** Stops reading what [listen] started, and lets the microphone go. */
+internal fun stopListening(listening: ListeningJs): Unit = js("""
+    (function () {
+        listening.processor.onaudioprocess = null;
+        try { listening.source.disconnect(); listening.processor.disconnect(); } catch (e) {}
+        listening.stream.getTracks().forEach(function (t) { t.stop(); });
+        if (listening.context.close) listening.context.close();
+    })()
+""")
