@@ -6568,6 +6568,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     /** The active camera's characteristics, or null where none is bound or they aren't in. */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
     @Nullable private CameraCharacteristics activeCharacteristics() {
         Camera camera = mActiveCamera;
         if (camera == null) {
