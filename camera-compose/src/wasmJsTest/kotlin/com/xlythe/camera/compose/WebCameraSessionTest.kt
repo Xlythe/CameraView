@@ -191,6 +191,8 @@ class WebCameraSessionTest {
             "exposureBracket" to capabilities.exposureBracket,
             "burst" to capabilities.burst,
             "snapshot" to capabilities.snapshot,
+            "ar" to capabilities.ar,
+            "arDepth" to capabilities.arDepth,
         ) + capabilities.stabilization.mapKeys { it.key.name } + capabilities.dynamicRanges.mapKeys { it.key.name }
         assertEquals(emptyList(), controls.filterValues { it == Capability.NotImplemented }.keys.toList())
 

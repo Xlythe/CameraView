@@ -90,9 +90,9 @@ public final class ArSupportTest {
                 ArSupport.Installed.of(ArCoreApk.Availability.UNKNOWN_TIMED_OUT));
         assertEquals(ArSupport.UNKNOWN,
                 ArSupport.Installed.of(ArCoreApk.Availability.UNKNOWN_ERROR));
-        assertEquals(ArSupport.UNSUPPORTED,
+        assertEquals(ArSupport.NOT_INSTALLED,
                 ArSupport.Installed.of(ArCoreApk.Availability.SUPPORTED_NOT_INSTALLED));
-        assertEquals(ArSupport.UNSUPPORTED,
+        assertEquals(ArSupport.NOT_INSTALLED,
                 ArSupport.Installed.of(ArCoreApk.Availability.SUPPORTED_APK_TOO_OLD));
         assertEquals(ArSupport.UNSUPPORTED,
                 ArSupport.Installed.of(ArCoreApk.Availability.UNSUPPORTED_DEVICE_NOT_CAPABLE));

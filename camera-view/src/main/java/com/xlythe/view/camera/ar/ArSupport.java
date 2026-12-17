@@ -29,7 +29,7 @@ import java.lang.annotation.RetentionPolicy;
  * reports an error indistinguishable from a device it cannot reach. And the device has to be one
  * ARCore supports, with Google Play Services for AR installed.</p>
  */
-@RestrictTo(RestrictTo.Scope.LIBRARY)
+@RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
 public final class ArSupport {
     /** Log tag shared with the camera modules. */
     private static final String TAG = ICameraModule.TAG;
@@ -46,10 +46,15 @@ public final class ArSupport {
     public static final int UNKNOWN = 1;
     /** AR cannot run here, and nothing this app does at runtime changes that. */
     public static final int UNSUPPORTED = 2;
+    /**
+     * The device runs AR, but Google Play Services for AR is missing or too old: installing it
+     * from the store makes AR ready.
+     */
+    public static final int NOT_INSTALLED = 3;
 
     /** What {@link #availability} reports. */
     @Retention(RetentionPolicy.SOURCE)
-    @IntDef({READY, UNKNOWN, UNSUPPORTED})
+    @IntDef({READY, UNKNOWN, UNSUPPORTED, NOT_INSTALLED})
     public @interface Availability {}
 
     /** Whether ARCore's client library is in the app, which cannot change while it runs. */
@@ -166,9 +171,9 @@ public final class ArSupport {
         }
 
         /**
-         * What ARCore's answer comes to. Missing or out of date counts as unsupported, since
-         * installing Google Play Services for AR is the app's to offer, and an answer still being
-         * worked out as unknown, which is worth trying and asking again.
+         * What ARCore's answer comes to. Missing or out of date is told apart, since installing
+         * Google Play Services for AR is the app's to offer, and an answer still being worked out
+         * counts as unknown, which is worth trying and asking again.
          */
         @VisibleForTesting
         @Availability
@@ -182,6 +187,7 @@ public final class ArSupport {
                     return UNKNOWN;
                 case SUPPORTED_NOT_INSTALLED:
                 case SUPPORTED_APK_TOO_OLD:
+                    return NOT_INSTALLED;
                 case UNSUPPORTED_DEVICE_NOT_CAPABLE:
                 default:
                     return UNSUPPORTED;

@@ -263,6 +263,9 @@ internal class CoreImageEffects private constructor(
         val available: Boolean
             get() = context != null
 
+        /** Nothing drawn: the frames as they are, turned as the preview shows them. */
+        fun plain(): CoreImageEffects = CoreImageEffects(null, null, emptyList(), emptyList(), null)
+
         /**
          * [look], [overlays] and [background] as Core Image draws them, or null where there's no
          * look or it grades nothing, no overlay and no background. Reads each overlay's picture.
