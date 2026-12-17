@@ -8,6 +8,7 @@ import com.xlythe.camera.compose.NoControls
 import com.xlythe.camera.compose.CameraCapture
 import com.xlythe.camera.compose.CameraFailure
 import com.xlythe.camera.compose.CameraFormat
+import com.xlythe.camera.compose.DynamicRange
 import com.xlythe.camera.compose.CameraInfo
 import com.xlythe.camera.compose.CameraOverlay
 import com.xlythe.camera.compose.CameraPreview
@@ -24,6 +25,8 @@ import com.xlythe.camera.compose.PendingOpen
 import com.xlythe.camera.compose.Permission
 import com.xlythe.camera.compose.PermissionStatus
 import com.xlythe.camera.compose.PictureFormat
+import com.xlythe.camera.compose.Stabilization
+import com.xlythe.camera.compose.frameRateCapabilities
 import com.xlythe.camera.compose.PictureProcessing
 import com.xlythe.camera.compose.processedPhotoModes
 import com.xlythe.camera.compose.media.PreparedBackground
@@ -258,7 +261,7 @@ internal class DesktopCameraProvider(
                 open.cameraControl = open.capturing?.let { DesktopCameraControl(v4l2 ?: NoControls, it) } ?: v4l2
                 open.capturing?.exposureSteps = v4l2?.let { it::exposureSteps }
                 open.reported = true
-                val capabilities = capabilities(open.capturing)
+                val capabilities = capabilities(open.capturing, format, open.camera.formats)
                 open.callback.onOpened(
                     open, format,
                     controls?.let(capabilities::withV4l2Controls)
@@ -307,8 +310,17 @@ internal class DesktopCameraProvider(
      * A desktop camera has no flash. Controls are a V4L2 camera's own, added where it has them, and not implemented on
      * other OSes.
      */
-    private fun capabilities(capture: DesktopCameraCapture?): CameraCapabilities {
+    private fun capabilities(
+        capture: DesktopCameraCapture?,
+        format: CameraFormat,
+        formats: List<CameraFormat>,
+    ): CameraCapabilities {
         val captures = if (capture == null) Capability.NotImplemented else Capability.Supported(Unit)
+        // The recorder stamps the stream's frames at a steady rate, leaving out those that come
+        // too soon, or spreads them out for slow motion, so the rates are those up to the open
+        // format's fastest.
+        val (steady, slowMotion) = frameRateCapabilities(
+            format.frameRates, formats.flatMap { it.frameRates }, dropsFrames = true)
         return CameraCapabilities(
             photo = captures,
             video = captures,
@@ -337,6 +349,20 @@ internal class DesktopCameraProvider(
             motionPhoto = captures,
             // Stitched from the stream's frames, which a webcam turned on its stand pans.
             panorama = captures,
+            // UVC defines no stabilization, and no desktop camera API offers any.
+            stabilization = Stabilization.entries.associateWith {
+                if (capture == null) Capability.NotImplemented else Capability.Unsupported
+            },
+            // UVC webcams and the camera APIs over them stream 8-bit SDR alone.
+            dynamicRanges = DynamicRange.entries.associateWith {
+                when {
+                    capture == null -> Capability.NotImplemented
+                    it == DynamicRange.SDR -> Capability.Supported(Unit)
+                    else -> Capability.Unsupported
+                }
+            },
+            videoFrameRates = if (capture == null) Capability.NotImplemented else steady,
+            slowMotionFrameRates = if (capture == null) Capability.NotImplemented else slowMotion,
         )
     }
 

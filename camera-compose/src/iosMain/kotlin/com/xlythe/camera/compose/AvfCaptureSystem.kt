@@ -207,7 +207,7 @@ private class AvfCaptureControl(
     private val observers = observeSession(session, events)
 
     override fun settings(mainLensFactor: Double): DeviceSettings =
-        AvfDeviceSettings(device, mainLensFactor)
+        AvfDeviceSettings(device, mainLensFactor, session)
 
     /** The active format's horizontal angle of view, its longer side's, narrowed by the zoom. */
     override fun fieldOfView(): Float? =

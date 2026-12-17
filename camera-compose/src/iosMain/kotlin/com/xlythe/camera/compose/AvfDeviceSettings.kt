@@ -7,6 +7,7 @@ import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.cValue
 import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.readValue
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.useContents
 import kotlinx.cinterop.value
@@ -62,7 +63,19 @@ import platform.AVFoundation.setWhiteBalanceMode
 import platform.AVFoundation.setWhiteBalanceModeLockedWithDeviceWhiteBalanceGains
 import platform.AVFoundation.videoZoomFactor
 import platform.AVFoundation.whiteBalanceMode
+import platform.AVFoundation.AVCaptureColorSpace_AppleLog
+import platform.AVFoundation.AVCaptureColorSpace_HLG_BT2020
+import platform.AVFoundation.AVCaptureOutput
+import platform.AVFoundation.AVCaptureSession
+import platform.AVFoundation.AVCaptureVideoStabilizationModeOff
+import platform.AVFoundation.AVCaptureVideoStabilizationModePreviewOptimized
+import platform.AVFoundation.AVCaptureVideoStabilizationModeStandard
+import platform.AVFoundation.AVMediaTypeVideo
+import platform.AVFoundation.activeColorSpace
 import platform.CoreMedia.CMTimeGetSeconds
+import platform.CoreMedia.CMTimeMake
+import platform.CoreMedia.kCMTimeInvalid
+import platform.Foundation.NSNumber
 import platform.CoreMedia.CMTimeMakeWithSeconds
 import platform.CoreGraphics.CGPointMake
 import platform.Foundation.NSError
@@ -79,7 +92,66 @@ internal class AvfDeviceSettings(
      * group that starts at an ultra-wide, the wide lens's switch-over factor.
      */
     override val mainLensFactor: Double,
+    /**
+     * The session the camera runs in, whose video connections take the stabilization, and which
+     * sets the device's colour space itself unless told not to.
+     */
+    private val session: AVCaptureSession,
 ) : DeviceSettings {
+    override val stabilizations: Set<Stabilization>
+        get() {
+            val format = device.activeFormat
+            // AVFoundation steadies by cropping alone; it offers no mode that moves only the lens.
+            val modes = STABILIZATION_MODES.filterValues {
+                format.isVideoStabilizationModeSupported(it)
+            }.keys
+            return if (modes.isEmpty()) emptySet() else modes + Stabilization.OFF
+        }
+
+    override fun setStabilization(mode: Stabilization?) {
+        val wanted = when (mode) {
+            null, Stabilization.OFF -> AVCaptureVideoStabilizationModeOff
+            else -> STABILIZATION_MODES.getValue(mode)
+        }
+        for (output in session.outputs) {
+            val connection = (output as? AVCaptureOutput)?.connectionWithMediaType(AVMediaTypeVideo)
+            if (connection?.isVideoStabilizationSupported() == true) {
+                connection.preferredVideoStabilizationMode = wanted
+            }
+        }
+    }
+
+    override val dynamicRanges: Set<DynamicRange>
+        get() {
+            val spaces = device.activeFormat.supportedColorSpaces.mapNotNull {
+                (it as? NSNumber)?.longValue
+            }
+            return setOfNotNull(
+                DynamicRange.SDR,
+                DynamicRange.HDR.takeIf { AVCaptureColorSpace_HLG_BT2020 in spaces },
+                DynamicRange.LOG.takeIf { AVCaptureColorSpace_AppleLog in spaces },
+            )
+        }
+
+    override fun setDynamicRange(range: DynamicRange) {
+        // The session picks sRGB or P3 itself for SDR, and would undo HLG or Apple Log.
+        session.automaticallyConfiguresCaptureDeviceForWideColor = range == DynamicRange.SDR
+        if (range == DynamicRange.SDR) return
+        configure {
+            device.activeColorSpace = when (range) {
+                DynamicRange.HDR -> AVCaptureColorSpace_HLG_BT2020
+                else -> AVCaptureColorSpace_AppleLog
+            }
+        }
+    }
+
+    override fun setFrameRate(framesPerSecond: Int?) = configure {
+        // An invalid duration puts the format's own rates back.
+        val duration = framesPerSecond?.let { CMTimeMake(1, it) } ?: kCMTimeInvalid.readValue()
+        device.activeVideoMinFrameDuration = duration
+        device.activeVideoMaxFrameDuration = duration
+    }
+
     override val zoomFactors: ClosedFloatingPointRange<Double>
         get() = device.minAvailableVideoZoomFactor..device.maxAvailableVideoZoomFactor
 
@@ -254,6 +326,14 @@ internal class AvfDeviceSettings(
                 AVCaptureWhiteBalanceModeContinuousAutoWhiteBalance)) {
             device.setWhiteBalanceMode(AVCaptureWhiteBalanceModeContinuousAutoWhiteBalance)
         }
+    }
+
+    private companion object {
+        /** AVFoundation's stabilization for each of the shared ones it has. */
+        val STABILIZATION_MODES = mapOf(
+            Stabilization.STANDARD to AVCaptureVideoStabilizationModeStandard,
+            Stabilization.PREVIEW to AVCaptureVideoStabilizationModePreviewOptimized,
+        )
     }
 
     /** Runs [change] under [device]'s configuration lock. */

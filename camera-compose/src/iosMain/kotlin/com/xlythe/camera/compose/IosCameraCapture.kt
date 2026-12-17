@@ -219,15 +219,22 @@ internal class IosCameraCapture(
         }.catch { throw (it as? IosCaptureException)?.let(::captureException) ?: it }
     }
 
+    override suspend fun startRecording(path: String, options: RecordingOptions): PlatformRecording =
+        startRecording(path, options, VideoMode())
+
     override suspend fun startRecording(
         path: String,
         options: RecordingOptions,
+        mode: VideoMode,
     ): PlatformRecording {
-        val added = outputs(options.audio) ?: throw CaptureException(CaptureFailure.Unsupported)
+        val slowMotion = mode.slowMotionFrameRate != null
+        // A slowed recording has no sound, which would play as noise.
+        val sound = options.audio && !slowMotion
+        val added = outputs(sound) ?: throw CaptureException(CaptureFailure.Unsupported)
         // The recording's drawn frames, while effects draw on them.
         val grades = PixelPool()
         try {
-            val audio = if (options.audio) {
+            val audio = if (sound) {
                 added.audioFormat ?: throw CaptureException(CaptureFailure.Unsupported)
             } else {
                 null
@@ -236,7 +243,13 @@ internal class IosCameraCapture(
             added.lock(shown.orientation)
             // The outputs turn the frames upright, so the crop is turned with them.
             val crop = shown.visibleFrame?.let { uprightRect(it, shown.rotationDegrees, shown.mirrored) }
+            val stamped = if (slowMotion) SLOW_MOTION_PLAYBACK_RATE else mode.frameRate
             val request = MovieRequest(
+                // HDR and log frames are 10 bits, which HEVC carries and H.264 doesn't.
+                codec = if (mode.dynamicRange == DynamicRange.SDR) VideoCodec.H264 else VideoCodec.HEVC,
+                frameRate = stamped?.toDouble() ?: 30.0,
+                slowdown = mode.slowdown,
+                steadyRate = stamped,
                 audio = audio,
                 maxDurationNanos = options.maxDuration?.inWholeNanoseconds,
                 maxBytes = options.maxBytes,

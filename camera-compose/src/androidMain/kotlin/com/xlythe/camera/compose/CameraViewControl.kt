@@ -116,6 +116,24 @@ internal class CameraViewControl(
         view.isMotionPhotoEnabled = enabled
     }
 
+    override suspend fun setStabilization(mode: Stabilization?) = onCamera {
+        if (mode == null) {
+            // The camera's own default, which camera-view leaves it at with stabilization off.
+            view.isStabilizationEnabled = false
+        } else {
+            view.stabilizationMode = mode.toCameraView()
+        }
+    }
+
+    override suspend fun setDynamicRange(range: DynamicRange) = onCamera {
+        view.dynamicRange = range.toCameraView()
+    }
+
+    override suspend fun setFrameRates(steady: Int?, slowMotion: Int?) = onCamera {
+        view.videoFrameRate = steady ?: CameraView.VIDEO_FRAME_RATE_AUTO
+        view.slowMotionFrameRate = slowMotion ?: 0
+    }
+
     /** Runs [action] on the view, on the main thread, while this open still has it. */
     private suspend fun <T> onCamera(action: () -> T): T =
         withContext(Dispatchers.Main.immediate) {
@@ -141,4 +159,19 @@ internal fun PhotoMode.toCameraView(): Int = when (this) {
     PhotoMode.AUTO -> CameraView.PhotoMode.AUTO
     PhotoMode.FACE_RETOUCH -> CameraView.PhotoMode.FACE_RETOUCH
     PhotoMode.BACKGROUND_BLUR -> CameraView.PhotoMode.BACKGROUND_BLUR
+}
+
+/** camera-view's stabilization for this one. */
+internal fun Stabilization.toCameraView(): CameraView.StabilizationMode = when (this) {
+    Stabilization.OFF -> CameraView.StabilizationMode.OFF
+    Stabilization.STANDARD -> CameraView.StabilizationMode.STANDARD
+    Stabilization.PREVIEW -> CameraView.StabilizationMode.PREVIEW
+    Stabilization.OPTICAL -> CameraView.StabilizationMode.OPTICAL
+}
+
+/** camera-view's dynamic range for this one. */
+internal fun DynamicRange.toCameraView(): CameraView.DynamicRange = when (this) {
+    DynamicRange.SDR -> CameraView.DynamicRange.SDR
+    DynamicRange.HDR -> CameraView.DynamicRange.HDR
+    DynamicRange.LOG -> CameraView.DynamicRange.LOG
 }
