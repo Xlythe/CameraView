@@ -10,6 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -138,6 +139,99 @@ class WebCameraSessionTest {
     }
 
     /** Opens the first camera, asking for it first. */
+    /**
+     * A place the app gives is the picture's EXIF location; the device's own is left out where
+     * the page may not read it without asking, as Karma's browsers may not.
+     */
+    @Test
+    fun aPictureSaysWhereItWasTaken() = onPage { session ->
+        opened(session)
+        val place = GeoLocation(-33.8568, 151.2153, altitude = 12.5, time = 1_765_700_000_000L)
+        val given = session.takePicture(
+            MediaDestination.Memory, PictureOptions(location = CaptureLocation.Given(place)))
+        val bytes = assertIs<MediaSource.Memory>(given.source).bytes
+        assertContentEquals(ExifBlock.empty().located(place), ExifBlock.tiffIn(bytes))
+        val device = session.takePicture(MediaDestination.Memory, PictureOptions(location = CaptureLocation.Device))
+        assertEquals(null, ExifBlock.tiffIn(assertIs<MediaSource.Memory>(device.source).bytes))
+    }
+
+    /** A burst is as many pictures as asked for, each a JPEG of the frame. */
+    @Test
+    fun aBurstTakesEachPicture() = onPage { session ->
+        opened(session)
+        val pictures = session.takeBurst(3, { MediaDestination.Memory }).toList()
+        assertEquals(3, pictures.size)
+        for (picture in pictures) {
+            assertContentEquals(byteArrayOf(-1, -40), assertIs<MediaSource.Memory>(picture.source).bytes.copyOf(2))
+        }
+    }
+
+    /**
+     * Each control is what the camera's track lists: set and read back where it has it, as
+     * Chrome's fake camera has a focus distance and an exposure time, and unsupported where it
+     * hasn't, as Firefox's has neither. None is left unimplemented.
+     */
+    @Test
+    fun theControlsAreTheTracks() = onPage { session ->
+        val capabilities = opened(session).capabilities
+        val controls = mapOf(
+            "zoomRatio" to capabilities.zoomRatio,
+            "exposureCompensation" to capabilities.exposureCompensation,
+            "focusPoint" to capabilities.focusPoint,
+            "meteringPoint" to capabilities.meteringPoint,
+            "focusLock" to capabilities.focusLock,
+            "exposureLock" to capabilities.exposureLock,
+            "torch" to capabilities.torch,
+            "flash" to capabilities.flash,
+            "lensSelection" to capabilities.lensSelection,
+            "iso" to capabilities.iso,
+            "exposureTime" to capabilities.exposureTime,
+            "focusDistance" to capabilities.focusDistance,
+            "colorTemperature" to capabilities.colorTemperature,
+            "exposureBracket" to capabilities.exposureBracket,
+            "burst" to capabilities.burst,
+            "snapshot" to capabilities.snapshot,
+        ) + capabilities.stabilization.mapKeys { it.key.name } + capabilities.dynamicRanges.mapKeys { it.key.name }
+        assertEquals(emptyList(), controls.filterValues { it == Capability.NotImplemented }.keys.toList())
+
+        when (val focus = capabilities.focusDistance) {
+            is Capability.Supported -> {
+                val distances = focus.value.distances.range
+                assertEquals(distances.start, session.setFocusDistance(distances.start)!!, distances.start / 100)
+                assertEquals(distances.endInclusive, session.setFocusDistance(distances.endInclusive)!!, distances.endInclusive / 100)
+                session.setFocusLocked(true)
+                session.setFocusLocked(false)
+                assertEquals(null, session.setFocusDistance(null))
+            }
+            else -> assertEquals(
+                ControlFailure.Unsupported,
+                assertFailsWith<ControlException> { session.setFocusDistance(0f) }.failure)
+        }
+        when (val times = capabilities.exposureTime) {
+            is Capability.Supported -> {
+                val range = times.value.range
+                assertEquals(range.endInclusive, session.setExposureTime(range.endInclusive)!!, range.endInclusive / 100)
+                assertEquals(range.start, session.setExposureTime(range.start)!!, range.start / 100)
+                assertEquals(null, session.setExposureTime(null))
+                session.setExposureLocked(true)
+                session.setExposureLocked(false)
+            }
+            else -> assertEquals(
+                ControlFailure.Unsupported,
+                assertFailsWith<ControlException> { session.setExposureTime(0.01f) }.failure)
+        }
+        if (capabilities.zoomRatio !is Capability.Supported) {
+            assertEquals(
+                ControlFailure.Unsupported,
+                assertFailsWith<ControlException> { session.setZoomRatio(2f) }.failure)
+        }
+        if (capabilities.torch !is Capability.Supported) {
+            assertEquals(
+                ControlFailure.Unsupported,
+                assertFailsWith<ControlException> { session.setTorchEnabled(true) }.failure)
+        }
+    }
+
     private suspend fun opened(session: CameraSession): CameraSessionState.Open {
         assertEquals(PermissionStatus.GRANTED, session.requestPermission(Permission.CAMERA))
         val camera = session.cameras.first { list -> list.isNotEmpty() && list.all { it.name != null } }.first()

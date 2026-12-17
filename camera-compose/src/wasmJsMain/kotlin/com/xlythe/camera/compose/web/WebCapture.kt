@@ -4,7 +4,11 @@ import com.xlythe.camera.compose.BurstPicture
 import com.xlythe.camera.compose.CameraCapture
 import com.xlythe.camera.compose.CaptureException
 import com.xlythe.camera.compose.CaptureFailure
+import com.xlythe.camera.compose.CaptureLocation
 import com.xlythe.camera.compose.CaptureQuality
+import com.xlythe.camera.compose.ControlException
+import com.xlythe.camera.compose.ExifBlock
+import com.xlythe.camera.compose.GeoLocation
 import com.xlythe.camera.compose.MediaFailure
 import com.xlythe.camera.compose.MediaOrientation
 import com.xlythe.camera.compose.MimeType
@@ -15,10 +19,12 @@ import com.xlythe.camera.compose.PictureOptions
 import com.xlythe.camera.compose.PlatformRecording
 import com.xlythe.camera.compose.RecordingOptions
 import com.xlythe.camera.compose.UnavailableReason
+import com.xlythe.camera.compose.extension
 import com.xlythe.camera.compose.platformFileSystem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.await
@@ -26,6 +32,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okio.IOException
 import okio.Path.Companion.toPath
 import okio.buffer
@@ -49,6 +56,8 @@ internal class WebCapture(
     private val preview: WebPreview,
     /** The camera's frame rate, or 0 where the browser doesn't say. */
     private val rate: Double,
+    /** The camera's controls, which step an exposure bracket, or null where it has none. */
+    private val control: WebCameraControl?,
 ) : CameraCapture {
     /** The container MediaRecorder writes here, or null where it writes none this can use. */
     private val recordable: String? = recordableType(RECORDABLE_TYPES).ifEmpty { null }
@@ -73,21 +82,57 @@ internal class WebCapture(
         }
         if (closed) throw CaptureException(CaptureFailure.CameraClosed)
         val cut = cut(options.quality)
-        val bytes = grabFrame(
+        val grabbed = grabFrame(
             video, cut.x, cut.y, cut.width, cut.height, cut.outWidth, cut.outHeight,
             preview.mirrored, type.value, JPEG_QUALITY,
         ).await<BytesJs?>()?.toByteArray()
             ?: throw CaptureException(if (closed) CaptureFailure.CameraClosed else CaptureFailure.SystemError(0))
+        // A canvas writes no EXIF, so the place, where there is one, is the picture's only tag.
+        val place = placeOf(options.location)
+        val bytes = if (place == null) grabbed else ExifBlock.withExif(grabbed, ExifBlock.empty().located(place))
         writing { platformFileSystem.write(path.toPath()) { write(bytes) } }
         return MediaOrientation.NORMAL
     }
 
+    // Each picture is the next frame the stream shows, as fast as the canvas encodes them.
     override fun takeBurst(
         directory: String,
         count: Int,
         options: PictureOptions,
         format: PictureFormat,
-    ): Flow<BurstPicture> = flow { throw CaptureException(CaptureFailure.NotImplemented) }
+    ): Flow<BurstPicture> = flow {
+        for (index in 0 until count) {
+            val path = "$directory/burst-$index.${format.mimeType.extension}"
+            emit(BurstPicture(path, takePicture(path, options, format)))
+        }
+    }
+
+    override fun takeExposureBracket(
+        directory: String,
+        steps: List<Float>,
+        options: PictureOptions,
+        compensation: Float,
+    ): Flow<BurstPicture> = flow {
+        val control = control ?: throw CaptureException(CaptureFailure.Unsupported)
+        try {
+            for ((index, step) in steps.withIndex()) {
+                try {
+                    control.setExposureCompensation(step)
+                } catch (e: ControlException) {
+                    throw CaptureException(CaptureFailure.Unsupported, e)
+                }
+                // A browser never says when its frames have the exposure; they follow it within
+                // this long.
+                delay(EXPOSURE_SETTLE_MILLIS)
+                val path = "$directory/bracket-$index.jpg"
+                emit(BurstPicture(path, takePicture(path, options, PictureFormat.JPEG)))
+            }
+        } finally {
+            withContext(NonCancellable) {
+                runCatching { if (!closed) control.setExposureCompensation(compensation) }
+            }
+        }
+    }
 
     override suspend fun startRecording(path: String, options: RecordingOptions): PlatformRecording {
         val recordable = recordable ?: throw CaptureException(CaptureFailure.Unsupported)
@@ -297,6 +342,32 @@ internal class WebCapture(
 
         /** A JPEG's quality, from 0 to 1. */
         const val JPEG_QUALITY = 0.92
+
+        /** How long a camera's frames take to follow a new exposure compensation. */
+        const val EXPOSURE_SETTLE_MILLIS = 1_000L
+
+        /**
+         * Where [location] says a capture was taken: the device's position only where the page
+         * may already read it, as the library never asks.
+         */
+        suspend fun placeOf(location: CaptureLocation): GeoLocation? = when (location) {
+            is CaptureLocation.Given -> location.location
+            CaptureLocation.None -> null
+            CaptureLocation.Device -> grantedPosition().await<PositionJs?>()?.let { position ->
+                fun Double.known() = takeUnless { it.isNaN() }
+                runCatching {
+                    GeoLocation(
+                        latitude = position.latitude,
+                        longitude = position.longitude,
+                        altitude = position.altitude.known(),
+                        accuracy = position.accuracy.known()?.toFloat(),
+                        speed = position.speed.known()?.toFloat(),
+                        bearing = position.heading.known()?.toFloat()?.takeIf { it >= 0f && it < 360f },
+                        time = position.time.known()?.toLong(),
+                    )
+                }.getOrNull()
+            }
+        }
 
         /** The lines along the shorter side of each quality's captures, as the desktop's. */
         fun linesOf(quality: CaptureQuality): Int? = when (quality) {
