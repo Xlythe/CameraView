@@ -182,6 +182,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -2983,8 +2984,13 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         if (dynamicRange == getDynamicRange()) return;
         if (dynamicRange == CameraView.DynamicRange.LOG) {
             // Log is encoded from HLG frames the library draws itself, and CameraX's effects
-            // hand the library SDR frames.
-            Log.w(TAG, "Ignoring a log request, which CameraX cannot record");
+            // hand the library SDR frames, so the camera2 backend records it, as the view hands
+            // the camera over once this is set.
+            if (!isDynamicRangeSupported(dynamicRange)) {
+                Log.w(TAG, "Ignoring a log request, which this camera cannot record");
+                return;
+            }
+            super.setDynamicRange(dynamicRange);
             return;
         }
         if (dynamicRange == CameraView.DynamicRange.HDR && mActiveCamera != null
@@ -3002,7 +3008,7 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Override public boolean isDynamicRangeSupported(CameraView.DynamicRange dynamicRange) {
         if (dynamicRange == null) return false;
         if (dynamicRange == CameraView.DynamicRange.SDR) return true;
-        if (dynamicRange == CameraView.DynamicRange.LOG) return false;
+        if (dynamicRange == CameraView.DynamicRange.LOG) return recordsLogThroughCamera2();
         synchronized (mSnapshotLock) {
             return mSnapshotHdrSupported;
         }
@@ -6544,10 +6550,61 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         return VideoFormats.fixedFrameRates(bounds);
     }
 
+    /**
+     * The rates CameraX records slow motion at, and those the camera2 backend does from this
+     * camera, which the view hands it for such a recording.
+     */
     @NonNull @Override public List<Integer> getSupportedSlowMotionFrameRates() {
+        Set<Integer> rates = new TreeSet<>(ownSlowMotionFrameRates());
+        rates.addAll(Camera2Module.slowMotionFrameRates(activeCharacteristics()));
+        return new ArrayList<>(rates);
+    }
+
+    /** The rates CameraX itself records slow motion at on the active camera. */
+    @NonNull private List<Integer> ownSlowMotionFrameRates() {
         Map<Quality, Set<Range<Integer>>> ranges = slowMotionRanges();
         return ranges.isEmpty() || Build.VERSION.SDK_INT < 23
                 ? Collections.emptyList() : CameraXSlowMotion.frameRates(ranges);
+    }
+
+    /** The active camera's characteristics, or null where none is bound or they aren't in. */
+    @OptIn(markerClass = ExperimentalCamera2Interop.class)
+    @Nullable private CameraCharacteristics activeCharacteristics() {
+        Camera camera = mActiveCamera;
+        if (camera == null) {
+            return null;
+        }
+        try {
+            return characteristicsOf(CameraInfoAnswers.camera2(camera.getCameraInfo()).getCameraId());
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Whether the camera2 backend records log from the active camera, with nothing of the app's
+     * drawing the frames: CameraX can't, as its effects hand the library SDR frames.
+     */
+    private boolean recordsLogThroughCamera2() {
+        FrameRenderer renderer = getFrameRenderer();
+        return (renderer == null || renderer instanceof HdrFrameRenderer)
+                && getCameraTextureProvider() == null && !mGlUnavailable
+                && Camera2Module.recordsLog(activeCharacteristics());
+    }
+
+    /**
+     * Slow motion at a rate CameraX doesn't record on this camera and the camera2 backend does,
+     * or log: the view hands the camera to that backend for them.
+     */
+    @MainThread
+    @Override
+    public boolean wantsCamera2Route() {
+        int slowMotion = getSlowMotionFrameRate();
+        if (slowMotion > 0) {
+            return !ownSlowMotionFrameRates().contains(slowMotion)
+                    && Camera2Module.slowMotionFrameRates(activeCharacteristics()).contains(slowMotion);
+        }
+        return getDynamicRange() == CameraView.DynamicRange.LOG && recordsLogThroughCamera2();
     }
 
     /**
