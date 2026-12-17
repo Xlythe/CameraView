@@ -50,6 +50,34 @@ class QualificationSuiteTest {
         assertTrue(report.measured("recording-analysis", "analyzerGapMillisShortest") >= 300.0, report.toJson())
         assertTrue(report.measured("recording-analysis", "analyzedFrames") > 0, report.toJson())
         assertEquals(0.0, report.measured("recording-analysis", "memoryGrowthPerAnalysis"))
+        // Each picture is written a frame after it's asked for.
+        assertEquals(FRAME.millis, report.measured("capture", "pictureMillisWorst"), 1.0)
+        // The sustained recording's file is as long as it recorded, at 30 frames a second.
+        assertEquals(SUSTAINED.toDouble(DurationUnit.SECONDS), report.measured("sustained-recording", "recordedSeconds"))
+        assertEquals(30.0, report.measured("sustained-recording", "recordedFps"), 0.01)
+        assertEquals(0.0, report.measured("sustained-recording", "lengthDriftMillis"), 1.0)
+        assertEquals(0.0, report.measured("av-sync", "startSkewMillis"))
+        assertEquals(SOUND_LATE_MILLIS.toDouble(), report.measured("av-sync", "endSkewMillis"), 0.01)
+        assertEquals(listOf("Before the $SUSTAINED recording: nominal", "After it: nominal"),
+            report.check("thermals").observations)
+    }
+
+    @Test
+    fun soundThatStartsLateFailsTheSyncBudget() = runTest {
+        val report = qualify(Machine(listOf(BACK, FRONT), soundStartsAfter = 200.milliseconds))
+
+        val check = report.check("av-sync")
+        assertEquals(CheckStatus.FAILED, check.status, report.toJson())
+        assertEquals(200.0, report.measured("av-sync", "startSkewMillis"), 0.01)
+    }
+
+    @Test
+    fun withoutTheMicrophoneTheSyncCheckIsSkipped() = runTest {
+        val report = qualify(Machine(listOf(BACK, FRONT), microphone = PermissionStatus.DENIED))
+
+        assertEquals(CheckStatus.SKIPPED, report.check("av-sync").status)
+        assertEquals("the microphone permission is DENIED", report.check("av-sync").reason)
+        assertEquals(CheckStatus.PASSED, report.check("sustained-recording").status, report.toJson())
     }
 
     @Test
@@ -60,7 +88,7 @@ class QualificationSuiteTest {
         assertEquals(
             listOf(
                 "discovery", "open-close", "switching", "interruption", "frame-rate", "resources",
-                "recording-analysis"),
+                "recording-analysis", "capture", "sustained-recording", "av-sync"),
             report.needsRealCamera.map { it.substringBefore(':') })
     }
 
@@ -73,7 +101,7 @@ class QualificationSuiteTest {
         assertEquals(
             listOf(
                 "open-close", "switching", "interruption", "frame-rate", "resources",
-                "recording-analysis"),
+                "recording-analysis", "capture", "sustained-recording", "av-sync", "thermals"),
             report.checks.filter { it.status == CheckStatus.SKIPPED }.map { it.name })
         assertEquals("no camera is listed", report.check("open-close").reason)
         assertTrue(report.needsRealCamera.first().startsWith("discovery: "))
@@ -260,7 +288,8 @@ class QualificationSuiteTest {
         machine.clock = testScheduler.timeSource
         machine.scope = backgroundScope
         runCurrent()
-        val config = QualificationConfig(openCloseCycles = cycles, switches = 2, interruptions = 2)
+        val config = QualificationConfig(
+            openCloseCycles = cycles, switches = 2, interruptions = 2, sustained = SUSTAINED)
         return QualificationSuite(machine, config, clock = testScheduler.timeSource).run()
     }
 
@@ -296,6 +325,10 @@ class QualificationSuiteTest {
         private val queuesFrames: Boolean = false,
         /** Whether the camera goes on recording while its frames are analyzed. */
         private val recordsWhileAnalyzing: Boolean = true,
+        /** Where the microphone permission stands. */
+        private val microphone: PermissionStatus = PermissionStatus.GRANTED,
+        /** How long after the video a recording's sound starts, as its edit list says. */
+        private val soundStartsAfter: Duration = Duration.ZERO,
     ) : CameraProvider, QualificationHost {
         /** The listed cameras. */
         private val listed = MutableStateFlow(cameras)
@@ -303,7 +336,7 @@ class QualificationSuiteTest {
         /** Where each permission stands. */
         private val permissions = mapOf(
             Permission.CAMERA to MutableStateFlow(permission),
-            Permission.MICROPHONE to MutableStateFlow(PermissionStatus.GRANTED),
+            Permission.MICROPHONE to MutableStateFlow(microphone),
         )
 
         /** Where the open camera's reports go. */
@@ -360,8 +393,14 @@ class QualificationSuiteTest {
             /** Makes one frame. */
             private fun makeFrame() {
                 val analyzing = frames.starts.any { !it.closed }
+                capture.pictures.filter { !it.result.isCompleted && !it.cancelled }.forEach { it.succeed() }
                 capture.recordings.lastOrNull()?.let { recording ->
-                    if (!recording.start.isCompleted) recording.begin()
+                    if (!recording.start.isCompleted) {
+                        recording.begin()
+                        // The movie's header, as long as the sustained recording runs, whose
+                        // media data runs to the end of the file and takes the frames after it.
+                        recording.record(movie(SUSTAINED, soundStartsAfter))
+                    }
                     if (recording.stops == 0 && (recordsWhileAnalyzing || !analyzing)) {
                         recording.record(ByteArray(BYTES_PER_FRAME))
                     }
@@ -426,6 +465,8 @@ class QualificationSuiteTest {
 
         override val notes = emptyList<String>()
 
+        override fun thermal() = "nominal"
+
         override fun collectGarbage() = Unit
 
         override fun stall(duration: Duration) {
@@ -450,10 +491,59 @@ class QualificationSuiteTest {
         /** Every check, in the order the suite runs them. */
         val ALL_CHECKS = listOf(
             "discovery", "absent-camera", "open-close", "switching", "interruption", "frame-rate",
-            "resources", "recording-analysis")
+            "resources", "recording-analysis", "capture", "sustained-recording", "av-sync", "thermals")
 
         /** How much video the scripted camera records each frame. */
         const val BYTES_PER_FRAME = 1_000
+
+        /** How long the sustained recording runs in these tests. */
+        val SUSTAINED = 4.seconds
+
+        /** How much longer than the video the scripted movie's sound lasts, in milliseconds. */
+        const val SOUND_LATE_MILLIS = 50
+
+        /** The scripted movie's time scale, in units a second. */
+        const val MOVIE_SCALE = 1_000
+
+        /**
+         * A movie's header and the start of its media data, which runs to the end of the file, for
+         * [length] as a camera records it: 30 frames a second of video, and sound
+         * that lasts [SOUND_LATE_MILLIS] longer, starting [soundAfter] later behind a gap in its
+         * edit list where that's more than nothing.
+         */
+        fun movie(length: Duration, soundAfter: Duration): ByteArray {
+            val millis = length.inWholeMilliseconds.toInt()
+            val video = track("vide", 30_000, millis * 30, millis * 30 / 1_000, emptyList())
+            val gap = soundAfter.inWholeMilliseconds.toInt()
+            val soundMillis = millis + SOUND_LATE_MILLIS
+            val edits = if (gap > 0) listOf(gap to -1, soundMillis to 0) else emptyList()
+            val sound = track("soun", 48_000, soundMillis * 48, soundMillis * 48 / 1_024, edits)
+            val mvhd = box("mvhd", int(0) + int(0) + int(0) + int(MOVIE_SCALE) + int(millis + gap) + ByteArray(80))
+            return box("ftyp", "isom".encodeToByteArray() + int(0) + "isommp41".encodeToByteArray()) +
+                box("moov", mvhd + video + sound) + int(0) + "mdat".encodeToByteArray()
+        }
+
+        /** A track of [samples] samples, [media] long in its [scale], with an edit list where [edits] has any. */
+        fun track(handler: String, scale: Int, media: Int, samples: Int, edits: List<Pair<Int, Int>>): ByteArray {
+            val length = media.toLong() * MOVIE_SCALE / scale
+            val tkhd = box("tkhd", int(0) + int(0) + int(0) + int(1) + int(0) + int(length.toInt()) + ByteArray(60))
+            val edts = if (edits.isEmpty()) ByteArray(0) else box(
+                "edts",
+                box("elst", int(0) + int(edits.size) +
+                    edits.map { (duration, time) -> int(duration) + int(time) + int(0x10000) }
+                        .reduce { a, b -> a + b }))
+            val mdhd = box("mdhd", int(0) + int(0) + int(0) + int(scale) + int(media) + int(0))
+            val hdlr = box("hdlr", int(0) + int(0) + handler.encodeToByteArray() + ByteArray(13))
+            val stbl = box("stbl", box("stsz", int(0) + int(1) + int(samples)) + box("stco", int(0) + int(1) + int(0)))
+            return box("trak", tkhd + edts + box("mdia", mdhd + hdlr + box("minf", stbl)))
+        }
+
+        /** An MP4 box of [type] holding [body]. */
+        fun box(type: String, body: ByteArray): ByteArray = int(8 + body.size) + type.encodeToByteArray() + body
+
+        /** [value] as four big-endian bytes. */
+        fun int(value: Int): ByteArray = byteArrayOf(
+            (value ushr 24).toByte(), (value ushr 16).toByte(), (value ushr 8).toByte(), value.toByte())
 
         /** A frame's time at 30 frames a second, to the microsecond. */
         val FRAME = 33_333.0.milliseconds / 1000

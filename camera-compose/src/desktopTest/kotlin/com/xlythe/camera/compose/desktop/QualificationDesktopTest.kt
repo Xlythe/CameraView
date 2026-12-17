@@ -31,6 +31,7 @@ import kotlin.test.Test
 import kotlin.test.assertTrue
 import kotlin.time.ComparableTimeMark
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
 /**
@@ -80,8 +81,11 @@ class QualificationDesktopTest {
         val session = CameraSession(provider, scope)
         try {
             val host = DesktopHost(session, source, os, runtime.version.toString(), cpu)
-            val cycles = System.getProperty(CYCLES)?.toInt() ?: QualificationConfig().openCloseCycles
-            val report = QualificationSuite(host, QualificationConfig(openCloseCycles = cycles)).run()
+            val defaults = QualificationConfig()
+            val cycles = System.getProperty(CYCLES)?.toInt() ?: defaults.openCloseCycles
+            val sustained = System.getProperty(SUSTAINED)?.toInt()?.seconds ?: defaults.sustained
+            val report = QualificationSuite(
+                host, QualificationConfig(openCloseCycles = cycles, sustained = sustained)).run()
             val file = File("build/reports/qualification/desktop-${os.name.lowercase()}-${source.reportName}.json")
             file.parentFile.mkdirs()
             file.writeText(report.toJson())
@@ -276,6 +280,9 @@ class QualificationDesktopTest {
 
         /** The system property, from -P, that sets how many open and close cycles run. */
         const val CYCLES = "cameraview.desktop.qualify.cycles"
+
+        /** How long the sustained recording runs, in seconds. */
+        const val SUSTAINED = "cameraview.desktop.qualify.sustained"
 
         /** The test patterns' width: a webcam's 720p. */
         const val PATTERN_WIDTH = 1280

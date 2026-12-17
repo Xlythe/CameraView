@@ -10,6 +10,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Build
 import android.os.Debug
+import android.os.PowerManager
 import android.os.Process
 import android.util.Log
 import android.view.Choreographer
@@ -32,13 +33,15 @@ import kotlin.math.roundToLong
 import kotlin.test.assertTrue
 import kotlin.time.ComparableTimeMark
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
 /**
  * Qualifies this device's cameras through the bridge with [QualificationSuite], in the shared
  * viewfinder, through the backend `-e backend` names (the device's choice where it names none).
  * Opt-in, with `-e qualify true`, since it runs for minutes and needs the camera permission;
- * `-e cycles N` makes it a sustained run of N open and close cycles.
+ * `-e cycles N` makes it a sustained run of N open and close cycles, and `-e sustained S` records
+ * for S seconds in the sustained recording.
  *
  * The report goes to the test package's files, as `qualification/report.json`, and its verdict to
  * the log under [TAG]. It holds numbers only: no picture of what the camera sees leaves the device.
@@ -68,9 +71,12 @@ class QualificationDeviceTest {
         try {
             ActivityScenario.launch(ViewfinderActivity::class.java).use { scenario ->
                 val host = DeviceHost(scenario, await { Scene.session }, backend)
-                val cycles = arguments.getString("cycles")?.toInt() ?: QualificationConfig().openCloseCycles
+                val defaults = QualificationConfig()
+                val cycles = arguments.getString("cycles")?.toInt() ?: defaults.openCloseCycles
+                val sustained = arguments.getString("sustained")?.toInt()?.seconds ?: defaults.sustained
                 val report = runBlocking {
-                    QualificationSuite(host, QualificationConfig(openCloseCycles = cycles)).run()
+                    QualificationSuite(
+                        host, QualificationConfig(openCloseCycles = cycles, sustained = sustained)).run()
                 }
                 val file = File(context.filesDir, "qualification/report.json")
                 file.parentFile?.mkdirs()
@@ -122,6 +128,31 @@ class QualificationDeviceTest {
         }
 
         override val noInterruption = ""
+
+        override fun thermal(): String? {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+            val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return null
+            val status = when (val code = power.currentThermalStatus) {
+                PowerManager.THERMAL_STATUS_NONE -> "none"
+                PowerManager.THERMAL_STATUS_LIGHT -> "light"
+                PowerManager.THERMAL_STATUS_MODERATE -> "moderate"
+                PowerManager.THERMAL_STATUS_SEVERE -> "severe"
+                PowerManager.THERMAL_STATUS_CRITICAL -> "critical"
+                PowerManager.THERMAL_STATUS_EMERGENCY -> "emergency"
+                PowerManager.THERMAL_STATUS_SHUTDOWN -> "shutdown"
+                else -> "status $code"
+            }
+            // The headroom forecasts throttling: 1 is where the device starts to throttle. NaN where
+            // the device doesn't say, or when asked again within a second.
+            val headroom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                power.getThermalHeadroom(0).takeUnless { it.isNaN() }
+            } else {
+                null
+            }
+            return if (headroom == null) "status $status" else "status $status, headroom %.2f".format(headroom)
+        }
+
+        override val noThermal = "Android reports the thermal status from API 29"
 
         override val processors = Runtime.getRuntime().availableProcessors()
 
