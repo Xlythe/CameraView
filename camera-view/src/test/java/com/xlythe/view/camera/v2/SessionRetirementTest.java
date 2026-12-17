@@ -144,6 +144,49 @@ public class SessionRetirementTest {
     }
 
     /**
+     * A session the camera may still draw into once its abort has returned, as a high-speed one
+     * is, is let go of only once its camera session reports it has closed, and the next is built
+     * after that: let go of when the abort returned, an S25 Ultra's slow-motion encoder left the
+     * camera refusing every session after.
+     */
+    @Test
+    public void aSessionDrawnIntoAfterItsAbortGoesOnceItsCameraSessionHasClosed() {
+        open();
+        PictureSession heldPastAbort = new PictureSession(module) {
+            @Override
+            public boolean isDrawnIntoAfterAbort() {
+                return true;
+            }
+
+            @Override
+            public void close() {
+                ShadowRetiringCameraCaptureSession.record("released");
+                super.close();
+            }
+        };
+        ReflectionHelpers.callInstanceMethod(module, "setSession",
+                ReflectionHelpers.ClassParameter.from(Camera2Module.Session.class, heldPastAbort));
+        FakeCamera2.idleMainLooper();
+        int sessions = ShadowConfigurableCameraDevice.getSessions().size();
+        ShadowRetiringCameraCaptureSession.holdCloses();
+
+        swap();
+        FakeCamera2.idleMainLooper();
+        assertEquals(STOPPED_OFF_MAIN, eventsSinceSwap().subList(0, 3));
+        assertFalse("let go of while the camera could still draw into it",
+                eventsSinceSwap().contains("released on main"));
+        assertEquals("built before the camera session closed", sessions,
+                ShadowConfigurableCameraDevice.getSessions().size());
+
+        ShadowRetiringCameraCaptureSession.releaseCloses();
+        FakeCamera2.idleMainLooper();
+
+        assertTrue("let go of once it closed", eventsSinceSwap().contains("released on main"));
+        assertEquals("the next session was built", sessions + 1,
+                ShadowConfigurableCameraDevice.getSessions().size());
+    }
+
+    /**
      * A stream's owner is told it may close its surface only once the session that filled it
      * has stopped on the closing thread: until then the camera may still be writing into it.
      */

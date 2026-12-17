@@ -34,6 +34,12 @@ public class ShadowRetiringCameraCaptureSession extends ShadowCallbackCameraCapt
     /** What a held stop off the main thread waits on, or null while stops return at once. */
     private static volatile CountDownLatch sStopHold;
 
+    /** Whether a close reports onClosed only once {@link #releaseCloses} is called. */
+    private static volatile boolean sHoldCloses;
+
+    /** The reports of each close held back, oldest first. */
+    private static final List<Runnable> sHeldCloses = new CopyOnWriteArrayList<>();
+
     /**
      * Each stop, abort and close since the last reset, oldest first, as "abortCaptures off main",
      * say, and whatever a test added with {@link #record}.
@@ -79,10 +85,30 @@ public class ShadowRetiringCameraCaptureSession extends ShadowCallbackCameraCapt
         }
     }
 
+    /**
+     * Has every close from now on report onClosed only once {@link #releaseCloses} is called, as
+     * a camera that hands its last requests back after the abort does.
+     */
+    public static void holdCloses() {
+        sHoldCloses = true;
+    }
+
+    /** Reports every held close, and each one after at once. */
+    public static void releaseCloses() {
+        sHoldCloses = false;
+        List<Runnable> held = new ArrayList<>(sHeldCloses);
+        sHeldCloses.clear();
+        for (Runnable report : held) {
+            report.run();
+        }
+    }
+
     /** Lets held aborts go and forgets the steps kept, and everything the shadow it extends kept. */
     public static void reset() {
         releaseAborts();
         releaseStops();
+        sHoldCloses = false;
+        sHeldCloses.clear();
         sEvents.clear();
         ShadowCallbackCameraCaptureSession.reset();
     }
@@ -118,6 +144,10 @@ public class ShadowRetiringCameraCaptureSession extends ShadowCallbackCameraCapt
     @Override
     protected void close() {
         record("close");
+        if (sHoldCloses) {
+            sHeldCloses.add(super::close);
+            return;
+        }
         super.close();
     }
 

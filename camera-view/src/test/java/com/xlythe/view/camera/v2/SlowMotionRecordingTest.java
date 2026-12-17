@@ -297,9 +297,12 @@ public class SlowMotionRecordingTest {
         VideoSession ordinary = new VideoSession(module, output);
 
         assertTrue(slowMotion.isHighSpeed());
+        assertTrue("its encoder waits for the camera to hand back its batch",
+                slowMotion.isDrawnIntoAfterAbort());
         assertFalse(slowMotion.hasStillCapture());
         assertEquals(240, highSpeed.getFrameRate());
         assertFalse(ordinary.isHighSpeed());
+        assertFalse(ordinary.isDrawnIntoAfterAbort());
         slowMotion.close();
         ordinary.close();
     }

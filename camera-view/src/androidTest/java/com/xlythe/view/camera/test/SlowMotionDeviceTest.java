@@ -97,6 +97,14 @@ public final class SlowMotionDeviceTest {
     /** How soon after starting a recording the early-stop case stops it. */
     private static final long STOP_EARLY_MILLIS = 300;
 
+    /**
+     * Further moments the early-stop case stops a recording at, as the camera builds its session,
+     * starts it, and runs it, which vary between runs: stopped once the S25 Ultra's session was
+     * built but before its first batch came back, a slow-motion encoder let go of too soon left
+     * the camera refusing every session after.
+     */
+    private static final long[] STOP_LATER_MILLIS = {450, 600};
+
     /** The frame rate a slow-motion file plays back at. */
     private static final int PLAYBACK_FRAME_RATE = 30;
 
@@ -296,24 +304,31 @@ public final class SlowMotionDeviceTest {
     }
 
     /**
-     * Stopped at once, slow motion reports one way or the other at each rate, and the camera
-     * records again.
+     * Stopped at once, or soon after, slow motion reports one way or the other at each rate, and
+     * the camera records again.
      */
     @Test
     public void slowMotionStoppedAtOnceStillReports() throws Exception {
         List<Integer> rates = supportedRates(CameraView.LensFacing.BACK);
         Assume.assumeFalse(backend + " records no slow motion here", rates.isEmpty());
+        List<Long> moments = new ArrayList<>();
+        moments.add(STOP_EARLY_MILLIS);
+        for (long later : STOP_LATER_MILLIS) {
+            moments.add(later);
+        }
         for (int rate : rates) {
-            Plan plan = new Plan();
-            plan.frameRate = rate;
-            plan.recordMillis = STOP_EARLY_MILLIS;
-            Recording recording = record(plan);
+            for (long moment : moments) {
+                Plan plan = new Plan();
+                plan.frameRate = rate;
+                plan.recordMillis = moment;
+                Recording recording = record(plan);
 
-            Log.i(TAG, backend + " at " + rate + " fps stopped after " + recording.wallMillis
-                    + " ms: " + (recording.file == null ? "reported a failure"
-                            : recording.file.length() + " bytes"));
-            assertTrue("the camera recorded nothing after an early stop at " + rate,
-                    recording.recordedAfterwards);
+                Log.i(TAG, backend + " at " + rate + " fps stopped after " + recording.wallMillis
+                        + " ms: " + (recording.file == null ? "reported a failure"
+                                : recording.file.length() + " bytes"));
+                assertTrue("the camera recorded nothing after a stop at " + moment + " ms at "
+                        + rate, recording.recordedAfterwards);
+            }
         }
     }
 

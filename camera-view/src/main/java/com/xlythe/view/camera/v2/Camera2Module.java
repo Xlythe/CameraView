@@ -1727,6 +1727,18 @@ public class Camera2Module extends ICameraModule {
                 }
 
                 @Override
+                public void onClosed(@NonNull CameraCaptureSession cameraCaptureSession) {
+                    // Posted, as a camera session another thread closed may report it there.
+                    mHandler.post(() -> {
+                        Retirement retirement = mRetirement;
+                        if (retirement != null
+                                && retirement.mAwaitedClose == cameraCaptureSession) {
+                            retirement.finish();
+                        }
+                    });
+                }
+
+                @Override
                 public void onConfigureFailed(@NonNull CameraCaptureSession cameraCaptureSession) {
                     if (!mIsOpen || mRegisteringSession != session) {
                         cameraCaptureSession.close();
@@ -1758,7 +1770,8 @@ public class Camera2Module extends ICameraModule {
      * captures and closes on the closing thread, where aborting them waits for the HAL to flush,
      * which took up to a tenth of a second on the main thread. The sessions' own surfaces are
      * released back here once it has, as the camera may draw into them until then, and then
-     * {@link #mNextSession} is built.
+     * {@link #mNextSession} is built. For a session the camera may still draw into once the abort
+     * has returned, that is once the camera session reports it has closed.
      *
      * @param abort whether the captures under way are aborted rather than left to finish
      */
@@ -1768,7 +1781,24 @@ public class Camera2Module extends ICameraModule {
         Retirement retirement = new Retirement(sessions);
         mRetirement = retirement;
         mHandler.postDelayed(retirement, RETIRE_TIMEOUT_MILLIS);
+        if (captureSession != null && isDrawnIntoAfterAbort(sessions)) {
+            // Finished by the camera session's onClosed, which comes once the camera has handed
+            // every request back, rather than once close() returns.
+            retirement.mAwaitedClose = captureSession;
+            DeviceCloser.retire(captureSession, abort, () -> {});
+            return;
+        }
         DeviceCloser.retire(captureSession, abort, () -> mHandler.post(retirement::finish));
+    }
+
+    /** Whether the camera may still draw into any of these sessions once an abort returns. */
+    private static boolean isDrawnIntoAfterAbort(@NonNull List<Session> sessions) {
+        for (Session session : sessions) {
+            if (session.isDrawnIntoAfterAbort()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1798,13 +1828,20 @@ public class Camera2Module extends ICameraModule {
 
     /**
      * Sessions the camera has moved on from, released once their camera session has stopped on
-     * the closing thread, or once {@link #RETIRE_TIMEOUT_MILLIS} has passed, whichever is first.
-     * As a {@link Runnable}, the timeout.
+     * the closing thread, or has closed where they wait for that, or once
+     * {@link #RETIRE_TIMEOUT_MILLIS} has passed, whichever is first. As a {@link Runnable}, the
+     * timeout.
      */
     private final class Retirement implements Runnable {
         /** The sessions whose surfaces the stopping camera session drew into. */
         @NonNull
         private final List<Session> mSessions;
+        /**
+         * The camera session whose onClosed finishes this, for sessions the camera may still draw
+         * into once the abort has returned; null where the stop finishes it.
+         */
+        @Nullable
+        CameraCaptureSession mAwaitedClose;
         /** What waits for the surfaces to be let go of, run once they are. */
         @NonNull
         final List<Runnable> mAfter = new ArrayList<>();
@@ -6900,6 +6937,17 @@ public class Camera2Module extends ICameraModule {
          */
         default boolean isHighSpeed() {
             return false;
+        }
+
+        /**
+         * Whether the camera may still draw into this session's surfaces once an abort of its
+         * camera session has returned, so they are let go of only once that camera session has
+         * closed. A camera at high speed can hand back the batch it holds after the abort: the
+         * Galaxy S25 Ultra's did so 90 ms later, and an encoder let go of meanwhile left the
+         * camera refusing every session after.
+         */
+        default boolean isDrawnIntoAfterAbort() {
+            return isHighSpeed();
         }
 
         void initialize(@NonNull StreamConfigurationMap map) throws CameraAccessException;
