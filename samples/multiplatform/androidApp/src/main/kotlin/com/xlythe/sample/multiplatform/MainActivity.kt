@@ -18,6 +18,8 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
-        setContent { CameraApp() }
+        // Started with the extra testCameras set, it runs on the library's test cameras.
+        val testCameras = intent.getBooleanExtra("testCameras", false)
+        setContent { CameraApp(testCameras) }
     }
 }
