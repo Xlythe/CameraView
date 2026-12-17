@@ -1,6 +1,5 @@
 // Klib ABI Dump
 // Targets: [iosArm64, iosSimulatorArm64, wasmJs]
-// Alias: ios => [iosArm64, iosSimulatorArm64]
 // Rendering settings:
 // - Signature version: 2
 // - Show manifest properties: true
@@ -1685,4 +1684,3 @@ final fun com.xlythe.camera.compose/rememberPlaybackState(kotlin/Boolean, kotlin
 final fun com.xlythe.camera.compose/rememberVideoExporter(androidx.compose.runtime/Composer?, kotlin/Int): com.xlythe.camera.compose/VideoExporter // com.xlythe.camera.compose/rememberVideoExporter|rememberVideoExporter(androidx.compose.runtime.Composer?;kotlin.Int){}[0]
 final suspend fun (com.xlythe.camera.compose/CameraSession).com.xlythe.camera.compose/analyzeFrames(com.xlythe.camera.compose/FrameOptions = ..., kotlin/Function1<com.xlythe.camera.compose/CameraFrame, kotlin/Unit>): kotlin/Nothing // com.xlythe.camera.compose/analyzeFrames|analyzeFrames@com.xlythe.camera.compose.CameraSession(com.xlythe.camera.compose.FrameOptions;kotlin.Function1<com.xlythe.camera.compose.CameraFrame,kotlin.Unit>){}[0]
 final suspend fun (com.xlythe.camera.compose/CameraSession).com.xlythe.camera.compose/streamFrames(com.xlythe.camera.compose/FrameOptions = ..., com.xlythe.camera.compose/FrameTransport): kotlin/Nothing // com.xlythe.camera.compose/streamFrames|streamFrames@com.xlythe.camera.compose.CameraSession(com.xlythe.camera.compose.FrameOptions;com.xlythe.camera.compose.FrameTransport){}[0]
-

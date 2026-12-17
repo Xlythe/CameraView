@@ -298,6 +298,11 @@ tasks.matching { it.name in ['klibApiMerge', 'klibApiMergeInferred'] }.configure
             if (line.isBlank() && grouped && grouped.last().isBlank()) return
             grouped << line
         }
+        // As BCV writes a dump: an alias only where a group still names it, and no blank line
+        // at the end.
+        boolean groups = grouped.drop(2).any { it.startsWith('// Targets: [') }
+        if (!groups) grouped.removeAll { it.startsWith('// Alias: ') }
+        while (grouped && grouped.last().isBlank()) grouped.remove(grouped.size() - 1)
         dump.setText(grouped.collect { it + '\n' }.join(''), 'UTF-8')
     }
 }
