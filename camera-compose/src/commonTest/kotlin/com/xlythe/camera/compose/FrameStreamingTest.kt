@@ -132,6 +132,7 @@ class FrameStreamingTest : PlatformTest() {
         runCurrent()
         val firstStart = source.starts.single()
         firstStart.offer(1)
+        runCurrent()
         firstStart.offer(2)
         runCurrent()
 
