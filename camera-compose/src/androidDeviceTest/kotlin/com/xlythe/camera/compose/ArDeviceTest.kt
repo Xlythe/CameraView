@@ -31,6 +31,7 @@ import kotlin.math.sqrt
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -98,7 +99,9 @@ class ArDeviceTest {
                         ?.takeUnless { it == Capability.Unavailable(UnavailableReason.Pending) }
                 }
                 assumeTrue("ARCore runs here: $ar", ar is Capability.Supported)
-                runBlocking { measure(session) }
+                // Measured first, and judged once AR has ended, so a phone that can't track
+                // still shows AR starting and the camera coming back.
+                val notTracked = runBlocking { measure(session) }
                 // The camera does everything again, on the backend it was on.
                 val after = await("the camera is back") {
                     (session.state.value as? CameraSessionState.Open)
@@ -107,30 +110,39 @@ class ArDeviceTest {
                 assertEquals(Capability.Supported(Unit), after.capabilities.video)
                 assertEquals(backend, onMain { view.backend })
                 assertTrue(!onMain { view.isInAr })
+                assertNull(notTracked, "AR tracks")
             } finally {
                 set { Scene.camera = null }
             }
         }
     }
 
-    /** Runs AR and measures what it gives. */
-    private suspend fun measure(session: CameraSession) {
+    /** Runs AR and measures what it gives: null, or why it never tracked. */
+    private suspend fun measure(session: CameraSession): String? {
+        var notTracked: String? = null
+        var finished = false
+        val entered = SystemClock.elapsedRealtime()
+        var seen: List<ArTracking> = emptyList()
         session.runAr { ar ->
             val started = SystemClock.elapsedRealtime()
             val inAr = assertIs<CameraSessionState.Open>(session.state.value).capabilities
             assertEquals(Capability.Unavailable(UnavailableReason.Combination), inAr.photo)
             assertEquals(Capability.Unavailable(UnavailableReason.Combination), inAr.video)
-            val seen = mutableListOf<ArTracking>()
+            val states = mutableListOf<ArTracking>().also { seen = it }
             val tracked = withTimeoutOrNull(TRACKING_MILLIS) {
                 ar.frame.filterNotNull().first {
-                    if (seen.lastOrNull() != it.tracking) seen += it.tracking
+                    if (states.lastOrNull() != it.tracking) states += it.tracking
                     it.tracking == ArTracking.TRACKING
                 }
             }
             val trackingMillis = SystemClock.elapsedRealtime() - started
             report("tracking", "millis" to trackingMillis, "seen" to seen,
                 "lastFrameNanos" to ar.frame.value?.timestampNanos)
-            assertNotNull(tracked, "AR tracks: it went through $seen")
+            if (tracked == null) {
+                notTracked = "it went through $seen and never tracked"
+                finished = true
+                return@runAr
+            }
 
             // A surface somewhere in the frame: the phone stands still, so try a grid.
             val points = (1..9).flatMap { row -> (1..9).map { Offset(it / 10f, row / 10f) } }
@@ -199,7 +211,14 @@ class ArDeviceTest {
             assertTrue(drift < MAX_DRIFT_METRES, "the anchor stays put: drifted $drift m")
             assertTrue(pointError < MAX_FRAME_ERROR, "the anchor shows where it was hit: $pointError")
             ar.removeAnchor(anchor)
+            finished = true
         }
+        if (!finished) {
+            val millis = SystemClock.elapsedRealtime() - entered
+            report("stopped", "millis" to millis, "seen" to seen)
+            return "AR ended on its own after $millis ms, through $seen"
+        }
+        return notTracked
     }
 
     /** How far apart two poses are, in metres. */
