@@ -1,11 +1,21 @@
 package com.xlythe.camera.compose
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.atomics.AtomicInt
@@ -31,51 +41,145 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
  * camera keeps only its newest frame, and that is the next one handed over, so the preview and
  * any recording run on at their own rate and the analyzer sees the scene as it is now.
  *
+ * Several calls can analyze one session's frames at once, as can [streamFrames], each in its
+ * own options and at its own pace: a slow one never holds back the others, and each frame's
+ * [CameraFrame.droppedFrames] counts what that one missed.
+ *
  * Once this returns, by the caller's cancellation or by [analyzer] throwing, which it rethrows,
  * [analyzer] is never called again, and a call that was running has returned.
- *
- * @throws IllegalStateException if another call is already analyzing this session's frames:
- *     a camera streams its frames to one analyzer, which can hand them on to others.
  */
-@OptIn(ExperimentalAtomicApi::class)
 public suspend fun CameraSession.analyzeFrames(
     options: FrameOptions = FrameOptions(),
     analyzer: (CameraFrame) -> Unit,
 ): Nothing {
-    check(analyzing.compareAndSet(false, true)) { "This session's frames are already analyzed" }
-    try {
-        analyzeEachCamera(options, analyzer)
-    } finally {
-        analyzing.store(false)
+    val failure = CompletableDeferred<Throwable>()
+    val consumer = FrameHub.Consumer(options, FrameGate(analyzer, failure))
+    coroutineScope {
+        // Frames this one is handed beside others, which it takes at its own pace.
+        launch(Dispatchers.Default) {
+            for (frame in consumer.waiting) consumer.gate.onFrame(frame)
+        }
+        frameHub.add(consumer)
+        try {
+            throw failure.await()
+        } finally {
+            frameHub.remove(consumer)
+            withContext(NonCancellable) {
+                consumer.waiting.cancel()
+                consumer.gate.close()
+            }
+        }
     }
 }
 
-/** Analyzes each camera the session opens, until cancelled or [analyzer] fails. */
-private suspend fun CameraSession.analyzeEachCamera(
-    options: FrameOptions,
-    analyzer: (CameraFrame) -> Unit,
-): Nothing {
-    val failure = CompletableDeferred<Throwable>()
-    coroutineScope {
-        launch { throw failure.await() }
-        frameSource.collectLatest { source ->
-            if (source == null) return@collectLatest
-            // Once a panorama that took the frames has closed them, so its close can't stop these.
-            frameUse.withLock {
-                val gate = FrameGate(analyzer, failure)
-                val started = source.start(options, gate)
-                try {
-                    awaitCancellation()
-                } finally {
-                    withContext(NonCancellable) {
-                        started.close()
-                        gate.close()
+/**
+ * Shares a session's frames among everything that takes them at once: each [analyzeFrames]
+ * call, a stream among them. While any are taking them, the camera's frame source runs in the
+ * options that serve them all, restarted only when those change. One taker whose options those
+ * are gets each frame as the platform hands it over, on the platform's thread; beside others,
+ * each gets its own copy in its own options, newest first, on a thread of its own.
+ */
+internal class FrameHub(
+    /** The session's scope, which the hub runs in. */
+    scope: CoroutineScope,
+    /** Where the open camera's frames come from, or null with none open. */
+    private val sources: StateFlow<FrameSource?>,
+    /** Held while the hub takes the camera's frames, which a panorama also takes. */
+    private val frameUse: Mutex,
+) {
+    /** One taker of frames, in its [options], through its [gate]. */
+    class Consumer(
+        /** What it asked of the frames. */
+        val options: FrameOptions,
+        /** Lets frames through to it, one at a time. */
+        val gate: FrameGate,
+    ) {
+        /** Its own copy of the newest frame, waiting while it takes another, beside others. */
+        val waiting = Channel<CameraFrame>(Channel.CONFLATED) { replaced ->
+            replaced.invalidate()
+            gate.skipped()
+        }
+
+        /** Turns frames in the hub's options into its own. */
+        val reshaper = FrameReshaper(options)
+    }
+
+    /** Everything taking frames now, in the order they came. */
+    private val consumers = MutableStateFlow<List<Consumer>>(emptyList())
+
+    init {
+        scope.launch {
+            combine(sources, consumers.map { merged(it) }.distinctUntilChanged()) { source, options ->
+                if (source == null || options == null) null else source to options
+            }.collectLatest { running ->
+                val (source, options) = running ?: return@collectLatest
+                frameUse.withLock {
+                    val started = source.start(options, Sink(options))
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        withContext(NonCancellable) { started.close() }
                     }
                 }
             }
         }
     }
-    error("A session's frame source never stops changing")
+
+    /** Starts handing [consumer] frames. */
+    fun add(consumer: Consumer) = consumers.update { it + consumer }
+
+    /** Stops handing [consumer] frames. */
+    fun remove(consumer: Consumer) = consumers.update { it - consumer }
+
+    /**
+     * The options that serve every one of [takers], or null for none: one format where they
+     * share it and YUV otherwise, as large as the largest asks, and motion where any wants it.
+     */
+    private fun merged(takers: List<Consumer>): FrameOptions? {
+        if (takers.isEmpty()) return null
+        val all = takers.map { it.options }
+        return FrameOptions(
+            format = all.map { it.format }.distinct().singleOrNull() ?: FrameFormat.YUV_420,
+            maxDimension = if (all.any { it.maxDimension == null }) null else all.maxOf { it.maxDimension!! },
+            motion = all.any { it.motion },
+        )
+    }
+
+    /** Hands the camera's frames, in [options], to everything taking them. */
+    private inner class Sink(
+        /** The options the source runs in. */
+        private val options: FrameOptions,
+    ) : FrameSink {
+        override fun onFrame(frame: CameraFrame) {
+            val takers = consumers.value
+            val only = takers.singleOrNull()
+            if (only != null && only.options == options) {
+                only.gate.onFrame(frame)
+                return
+            }
+            try {
+                val planes = frame.planes.map { plane ->
+                    val bytes = ByteArray(plane.size)
+                    plane.copyTo(bytes)
+                    PlaneBytes(bytes, 0, plane.rowStride, plane.pixelStride)
+                }
+                for (taker in takers) {
+                    val own = taker.reshaper.reshape(
+                        frame.format, planes, frame.width, frame.height, frame.rotationDegrees,
+                        frame.mirrored, frame.timestampNanos, frame.sensorTurn, frame.sensorMirrored,
+                        frame.details,
+                    )
+                    if (taker.waiting.trySend(own).isFailure) own.invalidate()
+                }
+            } finally {
+                frame.invalidate()
+            }
+        }
+
+        override fun onMotion(sample: MotionSample) {
+            for (taker in consumers.value) if (taker.options.motion) taker.gate.onMotion(sample)
+        }
+    }
 }
 
 /**
@@ -173,6 +277,11 @@ internal class FrameGate(
 
     override fun onMotion(sample: MotionSample) {
         motion.add(sample)
+    }
+
+    /** Counts a frame that was meant for the analyzer and replaced by a newer one first. */
+    fun skipped() {
+        refused.addAndFetch(1)
     }
 
     /**

@@ -47,7 +47,7 @@ public data class CameraCapabilities internal constructor(
      * Taking pictures in each [PhotoMode], as [CameraSession.setPhotoMode] turns one on. Every
      * mode is listed. While a mode is on, the camera takes pictures and nothing else, so
      * [video], [snapshot], [pause], [burst], [exposureBracket], [panorama], [flash], [torch],
-     * [look], [overlays], [motionPhoto], [iso], [exposureTime], [focusDistance],
+     * [look], [overlays], [background], [motionPhoto], [iso], [exposureTime], [focusDistance],
      * [colorTemperature] and [exposureCompensation] are [Capability.Unavailable] for
      * [UnavailableReason.Combination].
      */
@@ -64,8 +64,9 @@ public data class CameraCapabilities internal constructor(
     public val overlays: Capability<Unit> = Capability.NotImplemented,
     /**
      * Writing pictures in each [PictureFormat], as [CameraSession.setPictureFormat] picks one.
-     * Every format is listed. While a look or overlays are set, [PictureFormat.RAW] and
-     * [PictureFormat.ULTRA_HDR] are [Capability.Unavailable] for [UnavailableReason.Combination];
+     * Every format is listed. While a look, overlays or a background are set, [PictureFormat.RAW]
+     * and [PictureFormat.ULTRA_HDR] are [Capability.Unavailable] for
+     * [UnavailableReason.Combination];
      * while the format is one of those two, so are [burst] and [snapshot]. While a photo mode is
      * on, pictures are JPEGs, and every other format is unavailable for the same reason.
      */
@@ -96,8 +97,8 @@ public data class CameraCapabilities internal constructor(
     /**
      * Taking each picture as a motion photo, as [CameraSession.setMotionPhoto] turns it on: a
      * JPEG with a short silent clip of the moments around it, in the shape Google's motion photos
-     * take, which galleries play. While a look or overlays are set, a photo mode is on, or the
-     * format is anything but [PictureFormat.JPEG], it's [Capability.Unavailable] for
+     * take, which galleries play. While a look, overlays or a background are set, a photo mode
+     * is on, or the format is anything but [PictureFormat.JPEG], it's [Capability.Unavailable] for
      * [UnavailableReason.Combination]; while motion photos are on, so are [burst],
      * [exposureBracket], [snapshot] and every format but JPEG.
      */
@@ -105,10 +106,21 @@ public data class CameraCapabilities internal constructor(
     /**
      * Taking a panorama, as [CameraSession.startPanorama] does, from the frames the camera
      * streams. It's [Capability.Unavailable] for [UnavailableReason.Combination] while a photo
-     * mode is on, and while a look or overlays are set, which a panorama of the camera's own
-     * frames wouldn't show.
+     * mode is on, and while a look, overlays or a background are set, which a panorama of the
+     * camera's own frames wouldn't show.
      */
     public val panorama: Capability<Unit> = Capability.NotImplemented,
+    /**
+     * Drawing a [CameraBackground] behind the people the camera sees, as
+     * [CameraSession.setBackground] asks. Where it's anything but supported, neither the preview
+     * nor the captures show it. It's [Capability.Unsupported] where the platform can't tell
+     * people from their background or can't draw frames, and [Capability.Unavailable] for
+     * [UnavailableReason.ModelMissing] where the app hasn't the segmenter [PersonSegmenter]
+     * names. On Android, the camera's frames go to the background or to analysis, not both, so
+     * while [analyzeFrames] or a panorama runs there it's unavailable for
+     * [UnavailableReason.Combination]; and while a photo mode is on, everywhere.
+     */
+    public val background: Capability<Unit> = Capability.NotImplemented,
     /**
      * Steadying the camera's frames in each [Stabilization], as [CameraSession.setStabilization]
      * picks one. Every kind is listed; [Stabilization.OFF] is supported wherever the camera can
@@ -129,7 +141,8 @@ public data class CameraCapabilities internal constructor(
      * The frame rates the camera records slow motion at, slowest first, such as 120 and 240, as
      * [CameraSession.setSlowMotionFrameRate] picks one. Unavailable for
      * [UnavailableReason.Combination] where only another of the camera's formats runs them, and
-     * on a platform that can't draw onto frames that fast, while a look or overlays are set.
+     * on a platform that can't draw onto frames that fast, while a look, overlays or a background
+     * are set.
      */
     public val slowMotionFrameRates: Capability<List<Int>> = Capability.NotImplemented,
     /**
@@ -267,6 +280,7 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
         exposureBracket = exposureBracket.unavailableFor(reason),
         motionPhoto = motionPhoto.unavailableFor(reason),
         panorama = panorama.unavailableFor(reason),
+        background = background.unavailableFor(reason),
         stabilization = stabilization.mapValues { it.value.unavailableFor(reason) },
         dynamicRanges = dynamicRanges.mapValues { it.value.unavailableFor(reason) },
         videoFrameRates = videoFrameRates.unavailableFor(reason),
@@ -277,8 +291,8 @@ internal fun CameraCapabilities.unavailableFor(reason: UnavailableReason): Camer
 /**
  * These capabilities while a photo mode is on, which takes JPEGs and nothing else: video,
  * snapshot, pause, burst, exposure brackets, panoramas, flash, torch, the look, the overlays,
- * motion photos, every picture format but JPEG, and the exposure, focus and white balance the app
- * would set become unavailable for [UnavailableReason.Combination].
+ * the background, motion photos, every picture format but JPEG, and the exposure, focus and white
+ * balance the app would set become unavailable for [UnavailableReason.Combination].
  */
 internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     video = video.unavailableFor(UnavailableReason.Combination),
@@ -290,6 +304,7 @@ internal fun CameraCapabilities.inPhotoMode(): CameraCapabilities = copy(
     torch = torch.unavailableFor(UnavailableReason.Combination),
     look = look.unavailableFor(UnavailableReason.Combination),
     overlays = overlays.unavailableFor(UnavailableReason.Combination),
+    background = background.unavailableFor(UnavailableReason.Combination),
     iso = iso.unavailableFor(UnavailableReason.Combination),
     exposureTime = exposureTime.unavailableFor(UnavailableReason.Combination),
     focusDistance = focusDistance.unavailableFor(UnavailableReason.Combination),

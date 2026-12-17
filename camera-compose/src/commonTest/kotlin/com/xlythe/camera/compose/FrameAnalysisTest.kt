@@ -185,16 +185,22 @@ class FrameAnalysisTest {
     }
 
     @Test
-    fun oneAnalysisAtATime() = runTest {
-        val session = sessionOn(FakeCameraProvider())
+    fun severalAnalysesShareOneStartOfTheCamerasFrames() = runTest {
+        val provider = FakeCameraProvider()
+        val session = sessionOn(provider)
+        val source = FakeFrameSource()
+        openWith(session, provider, BACK, source)
         val first = backgroundScope.launch { session.analyzeFrames {} }
-        runCurrent()
-        assertFailsWith<IllegalStateException> { session.analyzeFrames {} }
-        first.cancel()
         runCurrent()
         val second = backgroundScope.launch { session.analyzeFrames {} }
         runCurrent()
-        assertTrue(second.isActive, "once the first stops, another may start")
+        assertTrue(first.isActive && second.isActive, "both analyze at once")
+        assertEquals(1, source.starts.size, "the camera's frames start once for both")
+
+        first.cancel()
+        second.cancel()
+        runCurrent()
+        assertTrue(source.starts.single().closed, "and stop once neither takes them")
     }
 
     @Test

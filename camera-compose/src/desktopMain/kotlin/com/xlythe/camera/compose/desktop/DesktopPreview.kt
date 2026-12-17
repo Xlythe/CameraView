@@ -12,10 +12,12 @@ import androidx.compose.ui.graphics.nativeCanvas
 import com.xlythe.camera.compose.Affine
 import com.xlythe.camera.compose.CameraPreview
 import com.xlythe.camera.compose.Look
+import com.xlythe.camera.compose.MatteEngine
 import com.xlythe.camera.compose.PreviewGeometry
 import com.xlythe.camera.compose.PreviewTransform
 import com.xlythe.camera.compose.Resolution
 import com.xlythe.camera.compose.media.FrameHub
+import com.xlythe.camera.compose.media.PreparedBackground
 import com.xlythe.camera.compose.media.PreparedOverlay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -235,6 +237,18 @@ internal class DesktopPreview(
      */
     @Volatile
     var insetOf: InsetPictures? = null
+
+    /**
+     * The background the stream draws behind the people in each frame it shows and hands to
+     * [captures], under the look, or null for the camera's own. Analysis takes the camera's own
+     * frames either way. Set from any thread; the next frame takes it.
+     */
+    @Volatile
+    var background: PreparedBackground? = null
+
+    /** Makes the segmenter that finds the people for [background], or null where there's none. */
+    @Volatile
+    var mattes: () -> MatteEngine? = { null }
 
     /**
      * The part of the frame the last viewfinder drawn shows, which captures keep to, or null

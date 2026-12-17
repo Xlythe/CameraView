@@ -4,6 +4,8 @@ import com.sun.jna.Pointer
 import com.sun.jna.ptr.PointerByReference
 import com.xlythe.camera.compose.Affine
 import com.xlythe.camera.compose.CameraOverlay
+import com.xlythe.camera.compose.FrameMattes
+import com.xlythe.camera.compose.smallArgbOfBgra
 import com.xlythe.camera.compose.media.AppSink
 import com.xlythe.camera.compose.media.DesktopOs
 import com.xlythe.camera.compose.media.FrameGrader
@@ -16,8 +18,10 @@ import com.xlythe.camera.compose.media.PipelineEnd
 import com.xlythe.camera.compose.media.devices
 import com.xlythe.camera.compose.media.graded
 import com.xlythe.camera.compose.media.offsetOf
+import com.xlythe.camera.compose.media.ptsOf
 import com.xlythe.camera.compose.media.useSystemClock
 import com.xlythe.camera.compose.overlayPlacement
+import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -208,6 +212,9 @@ internal class GstStreamFactory(
         /** Bakes the preview's look for [pumpFrames]. */
         private val grader = FrameGrader()
 
+        /** Finds the people for the preview's background while it has one. Pump only. */
+        private var mattes: FrameMattes? = null
+
         /** The caps string last read and the size it gave, so each frame isn't parsed again. */
         private var lastCaps: Pair<String, Pair<Int, Int>>? = null
 
@@ -254,6 +261,9 @@ internal class GstStreamFactory(
             stopping = true
             if (Thread.currentThread() !== pump) pump.join()
             if (Thread.currentThread() !== watcher) watcher.join()
+            // The pump has stopped, so its segmenter is this thread's to let go of.
+            mattes?.close()
+            mattes = null
             pipeline.close()
         }
 
@@ -277,8 +287,9 @@ internal class GstStreamFactory(
                     val overlays = (listOfNotNull(inset) + preview.overlays).map { prepared ->
                         prepared to placed(prepared.overlay, width, height)
                     }
-                    if (grade != null || overlays.isNotEmpty()) {
-                        graded = runtime.graded(sample, grade, overlays, width, height)
+                    val behind = backgroundFor(sample, width, height)
+                    if (grade != null || overlays.isNotEmpty() || behind != null) {
+                        graded = runtime.graded(sample, grade, overlays, width, height, behind)
                         preview.frames.stats.graded(System.nanoTime() - grading)
                     }
                     val shown = graded ?: sample
@@ -305,6 +316,40 @@ internal class GstStreamFactory(
                     graded?.close()
                     if (!handed) sample.close()
                 }
+            }
+        }
+
+        /**
+         * What draws the preview's background behind the people in [sample], a [width] x
+         * [height] frame, with the newest matte, having offered the frame to the segmenter; or
+         * null where there's no background, which lets the segmenter go. Pump only.
+         */
+        private fun backgroundFor(
+            sample: MediaSample,
+            width: Int,
+            height: Int,
+        ): ((ByteBuffer, ByteBuffer, Int) -> Unit)? {
+            val background = preview.background
+            if (background == null) {
+                mattes?.close()
+                mattes = null
+                return null
+            }
+            val finding = mattes ?: FrameMattes(preview.mattes).also { mattes = it }
+            val timestamp = runtime.ptsOf(sample)
+            if (finding.wantsFrame) {
+                sample.read { data, length ->
+                    val bytes = data.getByteBuffer(0, length)
+                    // Desktop frames are upright as they come.
+                    finding.offer(
+                        smallArgbOfBgra(width, height, (length / height).toInt(), SEGMENTED_SIDE, bytes::get),
+                        0, timestamp, width, height)
+                }
+            }
+            val matte = finding.latestFor(width, height)
+            val visible = preview.visibleFrame
+            return { source, target, stride ->
+                background.draw(source, target, stride, width, height, matte, visible, preview.mirrored)
             }
         }
 
@@ -415,6 +460,9 @@ internal class GstStreamFactory(
 
         /** How long a frame pull or bus read waits before checking whether to stop. */
         private const val PULL_TIMEOUT_NANOS = 100_000_000L
+
+        /** The longer side a frame is copied at for the background's segmenter: more than it reads. */
+        private const val SEGMENTED_SIDE = 320
 
         /** How often a start checks whether its caller has given up. */
         private const val POLL_MILLIS = 50L

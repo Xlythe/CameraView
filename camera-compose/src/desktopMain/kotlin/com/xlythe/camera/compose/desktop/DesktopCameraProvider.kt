@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose.desktop
 
+import com.xlythe.camera.compose.CameraBackground
 import com.xlythe.camera.compose.CameraCallback
 import com.xlythe.camera.compose.CameraCapabilities
 import com.xlythe.camera.compose.CameraControl
@@ -16,6 +17,7 @@ import com.xlythe.camera.compose.Capability
 import com.xlythe.camera.compose.FrameSource
 import com.xlythe.camera.compose.InterruptionReason
 import com.xlythe.camera.compose.Look
+import com.xlythe.camera.compose.MatteEngine
 import com.xlythe.camera.compose.MediaLibrary
 import com.xlythe.camera.compose.OpenedCamera
 import com.xlythe.camera.compose.PendingOpen
@@ -27,8 +29,11 @@ import com.xlythe.camera.compose.Stabilization
 import com.xlythe.camera.compose.frameRateCapabilities
 import com.xlythe.camera.compose.PictureProcessing
 import com.xlythe.camera.compose.processedPhotoModes
+import com.xlythe.camera.compose.media.PreparedBackground
 import com.xlythe.camera.compose.media.PreparedOverlay
 import com.xlythe.camera.compose.mirrorsPreview
+import com.xlythe.camera.compose.platformMatteAvailability
+import com.xlythe.camera.compose.platformMatteEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -76,6 +81,10 @@ internal class DesktopCameraProvider(
      * captures, so every capture is [Capability.NotImplemented].
      */
     private val captures: ((DesktopPreview) -> DesktopCameraCapture)? = null,
+    /** Makes the segmenter that finds the people for a background, or null where there's none. */
+    private val mattes: () -> MatteEngine? = ::platformMatteEngine,
+    /** Whether [mattes] has a segmenter to give, as [com.xlythe.camera.compose.PersonSegmenter.availability] says. */
+    private val matteAvailability: () -> Capability<Unit> = ::platformMatteAvailability,
 ) : CameraProvider, AutoCloseable {
     /** Follows the devices and the permissions. */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -117,6 +126,9 @@ internal class DesktopCameraProvider(
 
     /** The inset's pictures, as the open camera draws them. On [worker]. */
     private var insetPictures: InsetPictures? = null
+
+    /** The background every stream draws behind the people, or null for none. [worker]'s. */
+    private var background: PreparedBackground? = null
 
     /** Where each permission stands, as last read. */
     private val permissions: Map<Permission, MutableStateFlow<PermissionStatus>> =
@@ -198,9 +210,10 @@ internal class DesktopCameraProvider(
             return
         }
         val preview = second.desktopPreview ?: return
-        // The inset shows the second camera as it is, with neither the look nor the overlays.
+        // The inset shows the second camera as it is: no look, overlays or background.
         preview.look = null
         preview.overlays = emptyList()
+        preview.background = null
         val pictures = insetPictures?.takeIf { it.bounds == wanted.bounds }
             ?: InsetPictures(wanted.bounds, preview.mirrored)
         insetPictures = pictures
@@ -233,6 +246,15 @@ internal class DesktopCameraProvider(
         override fun onInterruptionEnded() {}
 
         override fun onCapabilitiesChanged(capabilities: CameraCapabilities) {}
+    }
+
+    override fun setBackground(background: CameraBackground?) {
+        // Its picture read and its look baked now, as the session's API says.
+        val prepared = background?.let(::PreparedBackground)
+        post {
+            this.background = prepared
+            for (open in live) if (open !== insetOpen) open.desktopPreview?.background = prepared
+        }
     }
 
     override fun setOverlays(overlays: List<CameraOverlay>) {
@@ -297,6 +319,8 @@ internal class DesktopCameraProvider(
         val preview = DesktopPreview(mirrorsPreview(camera.info.facing)).also {
             it.look = look
             it.overlays = overlays
+            it.background = background
+            it.mattes = mattes
         }
         open.capturing = captures?.invoke(preview)?.also { preview.captures = it.hub }
         open.desktopPreview = preview
@@ -391,6 +415,9 @@ internal class DesktopCameraProvider(
             look = Capability.Supported(Unit),
             // Drawn on the CPU too, with the look.
             overlays = Capability.Supported(Unit),
+            // Drawn on the CPU behind the people the desktop's segmenter finds, where the app
+            // has it.
+            background = matteAvailability(),
             pictureFormats = capture?.pictureFormats()
                 ?: PictureFormat.entries.associateWith { Capability.NotImplemented },
             // A clip is recorded as a recording is.

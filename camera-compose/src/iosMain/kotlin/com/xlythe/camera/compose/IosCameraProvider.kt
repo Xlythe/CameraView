@@ -55,6 +55,10 @@ internal class IosCameraProvider(
      * where there's no app to read it from.
      */
     private val interfaceOrientation: InterfaceOrientation = UiInterfaceOrientation,
+    /** Makes the segmenter that finds the people for a background, or null where there's none. */
+    private val mattes: () -> MatteEngine? = ::platformMatteEngine,
+    /** Whether [mattes] has a segmenter to give, as [PersonSegmenter.availability] says. */
+    private val matteAvailability: () -> Capability<Unit> = ::platformMatteAvailability,
 ) : CameraProvider {
     /** The cameras as last listed, by identifier, for an open to find its device. */
     @Volatile
@@ -72,7 +76,7 @@ internal class IosCameraProvider(
     /** Follows the system's cameras and the app, from [watch] until [unwatch]. */
     private var watching: AutoCloseable? = null
 
-    /** Guards [look] and [overlays]. */
+    /** Guards [look], [overlays] and [background]. */
     private val effectsLock = NSLock()
 
     /** The look every camera draws, or null for none. */
@@ -80,6 +84,9 @@ internal class IosCameraProvider(
 
     /** The overlays every camera draws, bottom first. */
     private var overlays: List<CameraOverlay> = emptyList()
+
+    /** The background every camera draws behind the people, as Core Image draws it, or null. */
+    private var background: CoreImageBackground? = null
 
     /** What every camera draws, the look and overlays as Core Image draws them. The queue's. */
     private var effects: CoreImageEffects? = null
@@ -148,6 +155,14 @@ internal class IosCameraProvider(
 
     override fun setOverlays(overlays: List<CameraOverlay>) = redraw { this.overlays = overlays }
 
+    override fun setBackground(background: CameraBackground?) = redraw {
+        if (background != this.background?.background) {
+            // The segmenter of the background before goes with it, a frame under way or not.
+            this.background?.mattes?.close()
+            this.background = background?.let { CoreImageBackground(it, FrameMattes(mattes), mattes) }
+        }
+    }
+
     /**
      * Has every camera draw the look and overlays as [change] leaves them. They're read into Core
      * Image here, off the queue, which opens cameras; none where Core Image can't draw, whose
@@ -158,7 +173,7 @@ internal class IosCameraProvider(
         effectsLock.lock()
         try {
             change()
-            val drawn = if (CoreImageEffects.available) CoreImageEffects.of(look, overlays) else null
+            val drawn = if (CoreImageEffects.available) CoreImageEffects.of(look, overlays, background) else null
             queue.async {
                 baseEffects = drawn
                 drawInset()
@@ -387,9 +402,12 @@ internal class IosCameraProvider(
                             }
                             val beside = listed.values.filter { camera -> camera.device.uniqueId in partners }
                                 .map { camera -> camera.info.id }
+                            // Behind the people the platform's segmenter finds, where it can.
+                            val behind = if (drawn is Capability.Supported) matteAvailability() else drawn
                             it.copy(
                                 look = drawn,
                                 overlays = drawn,
+                                background = behind,
                                 recordingInset = if (beside.isEmpty()) {
                                     Capability.Unsupported
                                 } else {

@@ -100,9 +100,12 @@ internal class CameraViewControl(
 
     override suspend fun setPhotoMode(mode: PhotoMode?) = onCamera {
         val wanted = mode?.toCameraView() ?: CameraView.PhotoMode.NONE
-        // camera-view refuses a mode while frames are analyzed, which the session stops handing
-        // out while one is on anyway.
-        if (mode != null) view.stopFrameAnalysis()
+        // camera-view refuses a mode while frames are analyzed or a background is drawn, which
+        // the session stops handing out and drawing while one is on anyway.
+        if (mode != null) {
+            view.stopFrameAnalysis()
+            view.exitBackgroundReplacement()
+        }
         view.setPhotoMode(wanted)
         if (view.photoMode != wanted) {
             throw ControlException(ControlFailure.Unavailable(UnavailableReason.Combination))
