@@ -44,7 +44,7 @@ class WebLookContractTest : LookContract() {
             val cameraSession = CameraSession(provider, scope, PermissionPrompt { provider.request(it) })
             val folder = "/look-contract-${counter++}"
             platformFileSystem.createDirectories(folder.toPath())
-            val steady = steadyCamera()
+            val steady = canvasCamera(CanvasPattern.BALL, 1280, 720)
             try {
                 assertEquals(PermissionStatus.GRANTED, cameraSession.requestPermission(Permission.CAMERA))
                 val camera = cameraSession.cameras.first { list -> list.isNotEmpty() && list.all { it.name != null } }.first()
@@ -99,7 +99,7 @@ class WebLookContractTest : LookContract() {
             } finally {
                 cameraSession.close()
                 scope.cancel()
-                endSteadyCamera(steady)
+                endCanvasCamera(steady)
                 platformFileSystem.deleteRecursively(folder.toPath())
             }
         }
@@ -127,54 +127,3 @@ class WebLookContractTest : LookContract() {
                 ((bytes[at + 1].toInt() and 0xFF) shl 8) or (bytes[at + 2].toInt() and 0xFF)
     }
 }
-
-/** What [steadyCamera] replaced, for [endSteadyCamera] to put back. */
-private external interface SteadyJs : JsAny
-
-/**
- * Has the page's getUserMedia give a camera stream of an orange ball moving over blue, drawn on a
- * 1280 x 720 canvas, in place of the browser's camera, with the microphone as it was, until
- * [endSteadyCamera].
- */
-private fun steadyCamera(): SteadyJs = js("""
-    (function () {
-        var devices = navigator.mediaDevices;
-        var original = devices.getUserMedia;
-        var canvas = document.createElement('canvas');
-        canvas.width = 1280;
-        canvas.height = 720;
-        var context = canvas.getContext('2d');
-        var start = performance.now();
-        var timer = setInterval(function () {
-            var t = (performance.now() - start) / 1000;
-            context.fillStyle = '#2060c0';
-            context.fillRect(0, 0, 1280, 720);
-            context.fillStyle = '#e0a040';
-            context.beginPath();
-            context.arc(640 + 400 * Math.cos(t), 360 + 200 * Math.sin(2 * t), 90, 0, 2 * Math.PI);
-            context.fill();
-        }, 1000 / 30);
-        var streams = [];
-        // The browser's own camera is still asked for, and let go at once, so the browser grants
-        // it and names its cameras as it does for a page that streams one.
-        devices.getUserMedia = function (constraints) {
-            if (!constraints || !constraints.video) return original.call(devices, constraints);
-            return original.call(devices, constraints).then(function (real) {
-                real.getTracks().forEach(function (t) { t.stop(); });
-                var stream = canvas.captureStream(30);
-                streams.push(stream);
-                return stream;
-            });
-        };
-        return { original: original, timer: timer, streams: streams };
-    })()
-""")
-
-/** Puts back the getUserMedia [steadyCamera] replaced, and stops its canvas. */
-private fun endSteadyCamera(steady: SteadyJs): Unit = js("""
-    (function () {
-        navigator.mediaDevices.getUserMedia = steady.original;
-        clearInterval(steady.timer);
-        steady.streams.forEach(function (s) { s.getTracks().forEach(function (t) { t.stop(); }); });
-    })()
-""")

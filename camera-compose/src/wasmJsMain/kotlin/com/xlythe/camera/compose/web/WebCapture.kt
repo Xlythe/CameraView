@@ -20,6 +20,7 @@ import com.xlythe.camera.compose.PlatformRecording
 import com.xlythe.camera.compose.RecordingOptions
 import com.xlythe.camera.compose.UnavailableReason
 import com.xlythe.camera.compose.extension
+import com.xlythe.camera.compose.photo.ArgbPicture
 import com.xlythe.camera.compose.platformFileSystem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -173,6 +174,14 @@ internal class WebCapture(
         )
         active = recording
         return recording
+    }
+
+    /** A JPEG through Skia, tagged as the camera's pictures are: with the place, where there's one. */
+    override suspend fun writePanorama(picture: ArgbPicture, path: String, location: CaptureLocation) {
+        val jpeg = WebPictureProcessing.jpegOf(picture)
+        val place = placeOf(location)
+        val bytes = if (place == null) jpeg else ExifBlock.withExif(jpeg, ExifBlock.empty().located(place))
+        writing { platformFileSystem.write(path.toPath()) { write(bytes) } }
     }
 
     /** What a picture is drawn from now: the effects' canvas, drawn with this frame, or the video. */
