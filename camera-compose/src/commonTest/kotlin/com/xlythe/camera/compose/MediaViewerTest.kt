@@ -248,7 +248,7 @@ class MediaViewerTest : PlatformTest() {
         val start = TimeSource.Monotonic.markNow()
         while (!condition()) {
             check(start.elapsedNow() < 5.seconds) { "timed out" }
-            awaitIdle()
+            waitForIdle()
             // An empty hop through the IO dispatcher lets everything already queued there run.
             withContext(ioDispatcher) {}
         }
