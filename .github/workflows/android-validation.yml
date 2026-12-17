@@ -206,12 +206,13 @@ jobs:
           :camera-compose:desktopTest
           :samples:multiplatform:androidApp:assembleDebug
           :samples:multiplatform:desktopApp:test
-      # The module's browser target, in the runner's own headless Chrome and Firefox with their
-      # fake cameras and microphones, and the sample's web app.
+      # The module's browser target: the whole common suite and the web provider's own tests, in
+      # the runner's own headless Chrome and Firefox with their fake cameras and microphones, and
+      # the sample's web app.
       - name: Verify the browser target
         run: >-
           gradle --no-daemon --stacktrace
-          :camera-compose:wasmJsBrowserTest --tests com.xlythe.camera.compose.WebCameraSessionTest
+          :camera-compose:wasmJsBrowserTest
           :samples:multiplatform:webApp:wasmJsBrowserDistribution
       # The module's published API against its dumps in camera-compose/api: the Android and
       # desktop classes, and the iOS klibs, which Kotlin compiles off a Mac only when asked to.
