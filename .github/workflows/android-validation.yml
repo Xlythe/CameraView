@@ -230,6 +230,7 @@ jobs:
         run: >-
           gradle --no-daemon --stacktrace -Pkotlin.native.enableKlibsCrossCompilation=true
           :camera-compose:apiCheck
+          :camera-compose:releasedApiCheck
       # The module as an app gets it: published unsigned into a repository folder, as a release
       # stages it, with the iOS klibs cross-compiled. A copy of consumer-fixture outside the
       # checkout checks the files' checksums, the POMs, the platforms and the notices, then its
