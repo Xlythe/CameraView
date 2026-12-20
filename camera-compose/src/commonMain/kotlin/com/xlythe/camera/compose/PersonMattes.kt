@@ -39,8 +39,9 @@ public class PersonSegmenter : AutoCloseable {
      * one, no person anywhere, once this is closed. It blocks until the platform's segmenter is
      * done, and the first call also waits for the segmenter to load. In a browser, whose one
      * thread can't wait, it hands the frame to the segmenter and returns the last matte it made,
-     * of an earlier frame, which [PersonMatte.timestampNanos] names, or an empty one, at
-     * [Long.MIN_VALUE], while the first is read.
+     * which may be of an earlier frame: compare [PersonMatte.timestampNanos] with the frame's to
+     * tell. Until the segmenter has read its first frame, its matte is empty, 0 by 0, at
+     * [Long.MIN_VALUE].
      *
      * @throws IllegalStateException where the segmenter can't run here, as [availability] says,
      *     or where another call is reading: a segmenter reads one frame at a time.

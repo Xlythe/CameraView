@@ -44,8 +44,9 @@ public class HandDetector(
      * The hands in [frame], which has to be inside the analyzer call that received it; none once
      * this is closed. It blocks until the platform's detector is done, and the first call also
      * waits for the detector to load. In a browser, whose one thread can't wait, it hands the
-     * frame to the detector and returns what it last found, in an earlier frame, which
-     * [DetectedHands.timestampNanos] names, or none, at [Long.MIN_VALUE], while the first is read.
+     * frame to the detector and returns what it last found, which may be in an earlier frame:
+     * compare [DetectedHands.timestampNanos] with the frame's to tell. Until the detector has read
+     * its first frame, it finds none, at [Long.MIN_VALUE].
      *
      * @throws IllegalStateException where the detector can't run here, as [availability] says,
      *     or where another call is reading: a detector reads one frame at a time.
