@@ -24,6 +24,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Duration.Companion.milliseconds
@@ -121,14 +122,48 @@ class WebCameraSessionTest {
         val asked = TimeSource.Monotonic.markNow()
         val recording = session.startRecording(MediaDestination.Memory, RecordingOptions(audio = true))
         val started = "started in ${asked.elapsedNow().inWholeMilliseconds} ms"
-        delay(1000.milliseconds)
+        // Long enough for a test machine's sound to start, which takes some 2 s on CI's.
+        delay(SOUND_RECORDING_SECONDS.seconds)
         val media = recording.stop()
         val bytes = assertIs<MediaSource.Memory>(media.source).bytes
         assertTrue(bytes.size > 1000)
         val decoded = heardSeconds(bytes.toBytesJs()).await<JsAny>()
         val heard = (decoded as? JsNumber)?.toDouble() ?: fail("the sound decodes: $decoded, ${soundIn(bytes)}, $started; ${browserSound()}")
         println("web-session sound: ${bytes.size} bytes, $heard s heard of ${soundIn(bytes)}, $started; ${browserSound()}")
-        assertTrue(heard in 0.5..3.0, "the sound lasts as the recording did: $heard s")
+        assertTrue(heard in 1.0..SOUND_RECORDING_SECONDS + 0.5, "the sound lasts as the recording did, from when it started: $heard s")
+    }
+
+    /**
+     * A recording starts at once and keeps its video from then on, whether it has no sound or
+     * its sound never comes, as where a loaded machine's audio hasn't started: it waits for
+     * neither, and sound that comes late joins late.
+     */
+    @Test
+    fun aRecordingKeepsItsVideoWhileItsSoundIsLateOrNone() = onPage { session ->
+        assertEquals(PermissionStatus.GRANTED, session.requestPermission(Permission.MICROPHONE))
+        opened(session)
+        for (audio in listOf(false, true)) {
+            val stalled = stallSound()
+            try {
+                val asked = TimeSource.Monotonic.markNow()
+                val recording = session.startRecording(MediaDestination.Temporary, RecordingOptions(audio = audio))
+                val startMillis = asked.elapsedNow().inWholeMilliseconds
+                delay(2.seconds)
+                val stopped = recording.stop()
+                val recordedUs = asked.elapsedNow().inWholeMicroseconds
+                val path = assertIs<MediaSource.File>(stopped.source).path
+                val info = assertNotNull(Mp4Info.read(path), "with sound $audio")
+                platformFileSystem.delete(path.toPath())
+                val videoUs = assertNotNull(info.video, "with sound $audio").let { it.duration * 1_000_000 / it.timescale }
+                println("web-session stalled sound $audio: started in $startMillis ms, $videoUs µs of video of $recordedUs µs, sound ${info.audio?.sampleCount}")
+                assertTrue(startMillis < START_MILLIS, "with sound $audio, started in $startMillis ms")
+                // From when it was asked for to when it stopped, give or take the camera's latency.
+                assertTrue(videoUs >= recordedUs - 500_000, "with sound $audio, $videoUs µs of video of $recordedUs µs")
+                assertEquals(null, info.audio?.takeIf { it.sampleCount > 0 }, "with sound $audio, no sound came")
+            } finally {
+                restoreSound(stalled)
+            }
+        }
     }
 
     /** A cancelled recording leaves no file. */
@@ -349,6 +384,12 @@ class WebCameraSessionTest {
     }
 
     private companion object {
+        /** How long a recording may take to start, its encoders made. */
+        const val START_MILLIS = 1_500L
+
+        /** How long the recording with sound lasts. */
+        const val SOUND_RECORDING_SECONDS = 5
+
         /** Whether [bytes] start as a WebM file does, with EBML's header. */
         fun isWebm(bytes: ByteArray) = bytes.size > 4 &&
             bytes.copyOf(4).contentEquals(byteArrayOf(0x1A, 0x45, -33, -93))
@@ -370,6 +411,26 @@ private fun soundIn(bytes: ByteArray): String {
     val audio = info?.audio ?: return "no sound track in ${info?.tracks?.map { it.format }}"
     return "a ${audio.format} track of ${audio.sampleCount} samples, ${audio.duration} of ${audio.timescale} a second"
 }
+
+/**
+ * Makes each audio graph the page starts from now on stay suspended, as a loaded machine's audio
+ * is before it starts, so no sound comes; what [restoreSound] puts back.
+ */
+private fun stallSound(): JsAny = js("""
+    (function () {
+        var Real = globalThis.AudioContext;
+        globalThis.AudioContext = function (options) {
+            var context = new Real(options);
+            context.suspend();
+            context.resume = function () { return Promise.resolve(); };
+            return context;
+        };
+        return Real;
+    })()
+""")
+
+/** Puts back the audio graphs [stallSound] stalled. */
+private fun restoreSound(real: JsAny): Unit = js("globalThis.AudioContext = real")
 
 /** The browser, and which sound in MP4 its recorder says it writes, for a failure to say. */
 private fun browserSound(): String = js("""

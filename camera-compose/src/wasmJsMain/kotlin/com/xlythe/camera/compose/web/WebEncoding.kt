@@ -335,12 +335,7 @@ internal fun pumpInto(
         var context = canvas.getContext('2d');
         if (mirrored) { context.translate(width, 0); context.scale(-1, 1); }
         var pump = { running: true, paused: false, pausedAt: 0, pausedFor: 0, start: performance.now(),
-            last: -1, lastKey: -Infinity, slowIndex: 0, timer: 0, reader: null, track: null, audio: null,
-            waitingForSound: !!audio, heard: null };
-        // A recording with sound starts as its sound does, which a loaded machine's audio takes
-        // a while to, so both tracks start together.
-        pump.soundStarted = new Promise(function (resolve) { pump.heard = resolve; });
-        if (!audio) pump.heard(true);
+            last: -1, lastKey: -Infinity, slowIndex: 0, timer: 0, reader: null, track: null, audio: null };
         function now() {
             var at = pump.paused ? pump.pausedAt : performance.now();
             return at - pump.start - pump.pausedFor;
@@ -355,7 +350,7 @@ internal fun pumpInto(
         }
         function onFrame(at) {
             pump.lastFrameAt = performance.now();
-            if (!pump.running || pump.paused || pump.waitingForSound || video.readyState < 2) return;
+            if (!pump.running || pump.paused || video.readyState < 2) return;
             var millis = at - pump.start - pump.pausedFor;
             if (millis < 0) millis = 0;
             if (steadyRate > 0) {
@@ -426,12 +421,9 @@ internal fun pumpInto(
                 if (!pump.running) return;
                 var input = event.inputBuffer;
                 var count = input.length;
+                // Sound that starts late, as a loaded machine's can by seconds, joins the video
+                // late: the frames since the recording started are kept, not held for it.
                 if (origin === null) origin = performance.now() - count / input.sampleRate * 1000;
-                if (pump.waitingForSound) {
-                    pump.waitingForSound = false;
-                    pump.start = origin;
-                    pump.heard(true);
-                }
                 var heardAt = origin + heard / input.sampleRate * 1000;
                 heard += count;
                 if (pump.paused) return;
@@ -451,26 +443,6 @@ internal fun pumpInto(
             pump.audio = { context: audioContext, source: source, processor: processor };
         }
         return pump;
-    })()
-""")
-
-/**
- * Whether [pump]'s sound starts within [timeoutMillis], once the recording's clock starts with
- * it; where it doesn't, the clock starts anyway and the sound joins when it comes. True at once
- * for a pump without sound.
- */
-internal fun soundStarted(pump: PumpJs, timeoutMillis: Int): Promise<JsBoolean> = js("""
-    (function () {
-        var timer = 0;
-        var late = new Promise(function (resolve) { timer = setTimeout(function () { resolve(false); }, timeoutMillis); });
-        return Promise.race([pump.soundStarted, late]).then(function (heard) {
-            clearTimeout(timer);
-            if (pump.waitingForSound) {
-                pump.waitingForSound = false;
-                pump.start = performance.now();
-            }
-            return heard;
-        });
     })()
 """)
 
