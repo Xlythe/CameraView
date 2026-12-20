@@ -141,7 +141,8 @@ class WebCameraSessionTest {
     /** Opens the first camera, asking for it first. */
     /**
      * A place the app gives is the picture's EXIF location; the device's own is left out where
-     * the page may not read it without asking, as Karma's browsers may not.
+     * the page may not read it without asking, as Karma's browsers may not. WebKit's canvas
+     * writes an EXIF block of its own into each JPEG, so it's the GPS fields that are checked.
      */
     @Test
     fun aPictureSaysWhereItWasTaken() = onPage { session ->
@@ -152,7 +153,8 @@ class WebCameraSessionTest {
         val bytes = assertIs<MediaSource.Memory>(given.source).bytes
         assertContentEquals(ExifBlock.empty().located(place), ExifBlock.tiffIn(bytes))
         val device = session.takePicture(MediaDestination.Memory, PictureOptions(location = CaptureLocation.Device))
-        assertEquals(null, ExifBlock.tiffIn(assertIs<MediaSource.Memory>(device.source).bytes))
+        val tiff = ExifBlock.tiffIn(assertIs<MediaSource.Memory>(device.source).bytes)
+        assertEquals(emptyList(), tiff?.let { ExifBlock.read(it) }?.gps.orEmpty())
     }
 
     /** A burst is as many pictures as asked for, each a JPEG of the frame. */
