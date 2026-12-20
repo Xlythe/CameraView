@@ -157,7 +157,7 @@ internal class WebVideoExport(
         val width = geometry.width
         val height = geometry.height
         val videoCodec = encodableVideo(width, height, framesPerSecond.toDouble(), job.codec == VideoCodec.HEVC)
-            .await<JsString>().toString().ifEmpty { throw MediaException(MediaFailure.NotImplemented) }
+            .ifEmpty { throw MediaException(MediaFailure.NotImplemented) }
         val audioCodec = if (hasSound) {
             encodableAudio(SOUND_RATE, channels).await<JsString>().toString().ifEmpty { throw MediaException(MediaFailure.NotImplemented) }
         } else {

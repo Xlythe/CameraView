@@ -4,7 +4,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import com.xlythe.camera.compose.web.WebVideoExport
 import com.xlythe.camera.compose.web.encodableVideo
-import kotlinx.coroutines.await
 
 @Composable
 internal actual fun rememberPlatformVideos(): VideoPlatform = remember { WebVideos(MediaIo()) }
@@ -15,7 +14,7 @@ internal actual fun rememberPlatformVideos(): VideoPlatform = remember { WebVide
  */
 internal class WebVideos(override val io: MediaIo) : VideoPlatform {
     override suspend fun codecs(): Set<VideoCodec> = VideoCodec.entries.filterTo(mutableSetOf()) {
-        encodableVideo(PROBE_WIDTH, PROBE_HEIGHT, PROBE_RATE, it == VideoCodec.HEVC).await<JsString>().toString().isNotEmpty()
+        encodableVideo(PROBE_WIDTH, PROBE_HEIGHT, PROBE_RATE, it == VideoCodec.HEVC).isNotEmpty()
     }
 
     override suspend fun export(job: VideoJob, path: String, progress: (Float) -> Unit): MediaOrientation {
