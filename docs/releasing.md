@@ -27,7 +27,7 @@ Every artifact, in group `com.xlythe`, at one version:
 | `camera-compose-android` | Its Android target (AAR), on the `camera-view` of the same version | macOS |
 | `camera-compose-desktop` | Its desktop JVM target, for macOS, Windows and Linux (jar) | macOS |
 | `camera-compose-iosarm64`, `camera-compose-iossimulatorarm64` | Its iOS device and Apple-silicon simulator targets (klibs) | macOS |
-| `camera-compose-wasm-js` | Its browser target, once [#813](https://github.com/Xlythe/CameraView/issues/813) adds it | macOS |
+| `camera-compose-wasm-js` | Its Kotlin/Wasm browser target | macOS |
 
 Each comes with its POM, a sources jar, a javadoc jar, the MD5, SHA-1, SHA-256 and SHA-512 of each
 file, and a signature of each. The POMs carry the name, description, URL, licence, developer, source
@@ -54,8 +54,7 @@ Semantic versioning, from the public API:
 To choose, diff the dumps against the last release's tag:
 `git diff <last tag> -- camera-view/api camera-compose/api`. A new line in any of them is new API.
 `camera-compose` is versioned with `camera-view`, whatever changed in which, since its Android
-target depends on that exact `camera-view`. Its first release goes out at the next CameraView
-version.
+target depends on that exact `camera-view`. The first shared release is 3.3.0.
 
 
 API stability
@@ -182,7 +181,7 @@ Per-platform limits
 | Android | API 24 and up in an app (CameraX's floor; `camera-compose`'s own code runs from 21) | |
 | iOS | Devices on arm64; the simulator on Apple silicon | The x86_64 simulator, which Compose Multiplatform 1.10 doesn't build |
 | Desktop | macOS, Windows and Linux on a JDK 17 or newer, through GStreamer | Text on Windows on Arm, which Tesseract isn't built for |
-| Browser | Not yet published ([#813](https://github.com/Xlythe/CameraView/issues/813)) | |
+| Browser | Kotlin/Wasm in a secure context with camera permission | |
 
 What each capability does on each platform is in the multiplatform guide's
 [capability matrix](compose-multiplatform.md#capability-matrix). Where a platform or device can't
