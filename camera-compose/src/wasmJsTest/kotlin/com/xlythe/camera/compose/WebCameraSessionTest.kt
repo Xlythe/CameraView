@@ -1,12 +1,15 @@
 package com.xlythe.camera.compose
 
 import androidx.compose.ui.unit.IntSize
+import com.xlythe.camera.compose.web.BytesJs
 import com.xlythe.camera.compose.web.WebCameraProvider
 import com.xlythe.camera.compose.web.WebVideoPlayer
+import com.xlythe.camera.compose.web.toBytesJs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.await
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -15,11 +18,13 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okio.Path.Companion.toPath
+import kotlin.js.Promise
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -103,7 +108,10 @@ class WebCameraSessionTest {
         }
     }
 
-    /** A recording with sound records once the microphone is granted. */
+    /**
+     * A recording with sound records once the microphone is granted, and the browser's own
+     * decoder plays its sound back for as long as it recorded.
+     */
     @Test
     fun aRecordingTakesSound() = onPage { session ->
         assertEquals(PermissionStatus.GRANTED, session.requestPermission(Permission.MICROPHONE))
@@ -112,7 +120,11 @@ class WebCameraSessionTest {
         val recording = session.startRecording(MediaDestination.Memory, RecordingOptions(audio = true))
         delay(1000.milliseconds)
         val media = recording.stop()
-        assertTrue(assertIs<MediaSource.Memory>(media.source).bytes.size > 1000)
+        val bytes = assertIs<MediaSource.Memory>(media.source).bytes
+        assertTrue(bytes.size > 1000)
+        val heard = assertNotNull(heardSeconds(bytes.toBytesJs()).await<JsNumber?>(), "the sound decodes").toDouble()
+        println("web-session sound: ${bytes.size} bytes, $heard s heard")
+        assertTrue(heard in 0.5..3.0, "the sound lasts as the recording did: $heard s")
     }
 
     /** A cancelled recording leaves no file. */
@@ -341,3 +353,16 @@ class WebCameraSessionTest {
         fun isMp4(bytes: ByteArray) = bytes.size > 8 && bytes.copyOfRange(4, 8).decodeToString() == "ftyp"
     }
 }
+
+/** How many seconds of sound the browser decodes from [bytes], a recording, or null where none. */
+private fun heardSeconds(bytes: BytesJs): Promise<JsNumber?> = js("""
+    (async function () {
+        try {
+            var context = new OfflineAudioContext(1, 1, 48000);
+            var copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+            return (await context.decodeAudioData(copy)).duration;
+        } catch (e) {
+            return null;
+        }
+    })()
+""")
