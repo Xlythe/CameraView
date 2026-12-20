@@ -28,6 +28,7 @@ import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 /**
  * The browser's cameras through the shared API, in a browser Karma starts with a fake camera and
@@ -117,14 +118,16 @@ class WebCameraSessionTest {
         assertEquals(PermissionStatus.GRANTED, session.requestPermission(Permission.MICROPHONE))
         val open = opened(session)
         assertIs<Capability.Supported<Unit>>(open.capabilities.audio)
+        val asked = TimeSource.Monotonic.markNow()
         val recording = session.startRecording(MediaDestination.Memory, RecordingOptions(audio = true))
+        val started = "started in ${asked.elapsedNow().inWholeMilliseconds} ms"
         delay(1000.milliseconds)
         val media = recording.stop()
         val bytes = assertIs<MediaSource.Memory>(media.source).bytes
         assertTrue(bytes.size > 1000)
         val decoded = heardSeconds(bytes.toBytesJs()).await<JsAny>()
-        val heard = (decoded as? JsNumber)?.toDouble() ?: fail("the sound decodes: $decoded, ${soundIn(bytes)}; ${browserSound()}")
-        println("web-session sound: ${bytes.size} bytes, $heard s heard of ${soundIn(bytes)}; ${browserSound()}")
+        val heard = (decoded as? JsNumber)?.toDouble() ?: fail("the sound decodes: $decoded, ${soundIn(bytes)}, $started; ${browserSound()}")
+        println("web-session sound: ${bytes.size} bytes, $heard s heard of ${soundIn(bytes)}, $started; ${browserSound()}")
         assertTrue(heard in 0.5..3.0, "the sound lasts as the recording did: $heard s")
     }
 

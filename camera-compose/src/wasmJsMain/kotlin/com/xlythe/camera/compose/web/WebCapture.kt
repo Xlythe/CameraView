@@ -265,7 +265,15 @@ internal class WebCapture(
             mode.frameRate ?: 0, slowRate, KEY_EVERY_MILLIS, audio, SOUND_RATE, channels,
             draw = { source -> effects?.drawnFrom(source) },
         )
-        recording.backend = EncodedBackend(encoder, pump, sink, recording, path, priming)
+        val backend = EncodedBackend(encoder, pump, sink, recording, path, priming)
+        try {
+            // The recording starts once its sound has, as a camera's recorder does.
+            soundStarted(pump, SOUND_START_MILLIS).await<JsBoolean>()
+        } catch (e: CancellationException) {
+            backend.cancel()
+            throw e
+        }
+        recording.backend = backend
         return recording
     }
 
@@ -689,6 +697,12 @@ internal class WebCapture(
 
         /** The rate sound is recorded at, as every other platform records it. */
         const val SOUND_RATE = 48_000
+
+        /**
+         * How long a recording waits for its sound to start before it starts without it, the
+         * sound joining when it comes.
+         */
+        const val SOUND_START_MILLIS = 5_000
 
         /** How often a recording has a key frame, where a player can start. */
         const val KEY_EVERY_MILLIS = 2_000.0
