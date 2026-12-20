@@ -58,6 +58,8 @@ internal class WebCapture(
     private val rate: Double,
     /** The camera's controls, which step an exposure bracket, or null where it has none. */
     private val control: WebCameraControl?,
+    /** The session's effects, which pictures and recordings are drawn with, as the preview is. */
+    private val effects: WebEffects? = null,
 ) : CameraCapture {
     /** The container MediaRecorder writes here, or null where it writes none this can use. */
     private val recordable: String? = recordableType(RECORDABLE_TYPES).ifEmpty { null }
@@ -83,7 +85,7 @@ internal class WebCapture(
         if (closed) throw CaptureException(CaptureFailure.CameraClosed)
         val cut = cut(options.quality)
         val grabbed = grabFrame(
-            video, cut.x, cut.y, cut.width, cut.height, cut.outWidth, cut.outHeight,
+            source(), cut.x, cut.y, cut.width, cut.height, cut.outWidth, cut.outHeight,
             preview.mirrored, type.value, JPEG_QUALITY,
         ).await<BytesJs?>()?.toByteArray()
             ?: throw CaptureException(if (closed) CaptureFailure.CameraClosed else CaptureFailure.SystemError(0))
@@ -164,6 +166,7 @@ internal class WebCapture(
         recording.recorder = startRecorder(
             video, cut.x, cut.y, cut.width, cut.height, cut.outWidth, cut.outHeight, preview.mirrored,
             rate, audio, type, bitsPerSecond(cut.outWidth, cut.outHeight),
+            effects = { effects?.drawn() },
             data = recording::append,
             stopped = recording::stopped,
             failed = { recording.failed(CaptureFailure.SystemError(0)) },
@@ -171,6 +174,9 @@ internal class WebCapture(
         active = recording
         return recording
     }
+
+    /** What a picture is drawn from now: the effects' canvas, drawn with this frame, or the video. */
+    private fun source(): JsAny = effects?.drawn() ?: video
 
     /** Ends any recording, keeping what it recorded, as closing the camera does. */
     fun close() {

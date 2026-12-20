@@ -141,7 +141,7 @@ class LookContractDeviceTest : LookContract() {
                     return pixelsOf(bitmap)
                 }
 
-                override fun recordingPixels(path: String): Pixels {
+                override suspend fun recordingPixels(path: String): Pixels {
                     val retriever = MediaMetadataRetriever()
                     try {
                         retriever.setDataSource(path)

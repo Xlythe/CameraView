@@ -243,12 +243,13 @@ internal fun placeVideo(
 internal fun devicePixelRatio(): Double = js("globalThis.devicePixelRatio || 1")
 
 /**
- * The part of [video]'s frame from ([sx], [sy]), [sw] x [sh] in buffer pixels, drawn at [width]
- * x [height], mirrored where [mirrored] is true, and encoded as [type] at [quality] from 0 to 1.
- * Resolves with the encoded bytes, or null where the browser couldn't encode them.
+ * The part of [source]'s frame, a video or the effects' canvas, from ([sx], [sy]), [sw] x [sh] in
+ * buffer pixels, drawn at [width] x [height], mirrored where [mirrored] is true, and encoded as
+ * [type] at [quality] from 0 to 1. Resolves with the encoded bytes, or null where the browser
+ * couldn't encode them.
  */
 internal fun grabFrame(
-    video: VideoJs, sx: Int, sy: Int, sw: Int, sh: Int, width: Int, height: Int,
+    source: JsAny, sx: Int, sy: Int, sw: Int, sh: Int, width: Int, height: Int,
     mirrored: Boolean, type: String, quality: Double,
 ): Promise<BytesJs?> = js("""
     new Promise(function (resolve) {
@@ -257,7 +258,7 @@ internal fun grabFrame(
         canvas.height = height;
         var context = canvas.getContext('2d');
         if (mirrored) { context.translate(width, 0); context.scale(-1, 1); }
-        context.drawImage(video, sx, sy, sw, sh, 0, 0, width, height);
+        context.drawImage(source, sx, sy, sw, sh, 0, 0, width, height);
         canvas.toBlob(function (blob) {
             if (!blob) { resolve(null); return; }
             blob.arrayBuffer().then(function (b) { resolve(new Uint8Array(b)); }, function () { resolve(null); });
@@ -281,12 +282,15 @@ internal external interface RecorderJs : JsAny
 /**
  * Starts recording [video]'s frames, from ([sx], [sy]), [sw] x [sh] in buffer pixels, drawn at
  * [width] x [height] and mirrored where [mirrored] is true, with [audio]'s tracks where it isn't
- * null, as [type] at [bitsPerSecond]. Hands each part of the file to [data] in order, then calls
- * [stopped] once the last is handed over, or [failed] with the error's name.
+ * null, as [type] at [bitsPerSecond]. Each frame is the canvas [effects] draws the frame on and
+ * returns, where it does, and the video where it returns null, as it does with no effect set.
+ * Hands each part of the file to [data] in order, then calls [stopped] once the last is handed
+ * over, or [failed] with the error's name.
  */
 internal fun startRecorder(
     video: VideoJs, sx: Int, sy: Int, sw: Int, sh: Int, width: Int, height: Int, mirrored: Boolean,
     rate: Double, audio: MediaStreamJs?, type: String, bitsPerSecond: Int,
+    effects: () -> JsAny?,
     data: (BytesJs) -> Unit, stopped: () -> Unit, failed: (String) -> Unit,
 ): RecorderJs = js("""
     (function () {
@@ -300,7 +304,10 @@ internal fun startRecorder(
         var period = 1000 / (rate > 0 ? rate : 30);
         function draw() {
             if (!running) return;
-            if (video.readyState >= 2) context.drawImage(video, sx, sy, sw, sh, 0, 0, width, height);
+            if (video.readyState >= 2) {
+                var source = effects() || video;
+                context.drawImage(source, sx, sy, sw, sh, 0, 0, width, height);
+            }
             last = performance.now();
         }
         // Drawn with each camera frame where the browser says when one shows, and on a timer

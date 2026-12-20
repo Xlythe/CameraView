@@ -10,12 +10,17 @@ config.set({
                 '--use-fake-device-for-media-stream=device-count=2',
                 '--use-fake-ui-for-media-stream',
                 '--autoplay-policy=no-user-gesture-required',
+                // WebGL on the CPU where the machine has no GPU Chrome will use, as a headless
+                // runner hasn't, for the session's effects.
+                '--enable-unsafe-swiftshader',
                 // A Linux runner's AppArmor refuses the sandbox's user namespaces.
                 '--no-sandbox',
             ],
         },
         FirefoxFakeMedia: {
-            base: 'FirefoxHeadless',
+            // Headless Firefox on Linux finds no GL driver for WebGL, which the session's effects
+            // draw with; given a display, as CI's Xvfb is, it draws through Mesa's on the CPU.
+            base: process.platform === 'linux' && process.env.DISPLAY ? 'Firefox' : 'FirefoxHeadless',
             prefs: {
                 'media.navigator.streams.fake': true,
                 'media.navigator.permission.disabled': true,
