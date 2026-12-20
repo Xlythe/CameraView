@@ -17,7 +17,8 @@ import org.w3c.dom.HTMLElement
 /**
  * A browser camera's preview: its video element, placed over the viewfinder's bounds by the
  * viewfinder's transform as a CSS matrix, so it's cropped, aligned and mirrored exactly as every
- * other platform's preview is, with no copy of a frame.
+ * other platform's preview is, with no copy of a frame. While the session has an effect to draw,
+ * the canvas [WebEffects] draws on shows over the video, placed the same way.
  */
 internal class WebPreview(
     /** The video element showing the camera's stream. */
@@ -38,6 +39,53 @@ internal class WebPreview(
     var visibleFrame: Rect? = null
         private set
 
+    /** The element the video is shown in, once the viewfinder shows the preview. */
+    private var container: HTMLElement? = null
+
+    /** The canvas the effects are drawn on, while it's shown in place of the video. */
+    private var effects: CanvasJs? = null
+
+    /** The viewfinder's transform as last placed. */
+    private var placed: PreviewTransform? = null
+
+    /** The session's effects on this camera, which draw what the preview shows while they're set. */
+    var drawing: WebEffects? = null
+
+    /**
+     * What the preview shows now, before any mirroring, as RGBA rows from the top: the frame
+     * drawn with the effects where there's one, the video's own frame otherwise; or null where
+     * there's no frame yet.
+     */
+    fun shownRgba(): Triple<Int, Int, ByteArray>? {
+        val width = videoWidth(video)
+        val height = videoHeight(video)
+        if (width <= 0 || height <= 0) return null
+        val effects = drawing
+        if (effects != null && effects.render()) {
+            return effects.pixels(width, height)?.let { Triple(width, height, it) }
+        }
+        val bgra = videoPixels(video, width, height)?.toByteArray() ?: return null
+        for (i in bgra.indices step 4) {
+            val blue = bgra[i]
+            bgra[i] = bgra[i + 2]
+            bgra[i + 2] = blue
+        }
+        return Triple(width, height, bgra)
+    }
+
+    /**
+     * Shows [canvas], the effects' canvas, over the video, or the video alone again for null.
+     * The canvas is placed as the video is.
+     */
+    fun showEffects(canvas: CanvasJs?) {
+        val shown = effects
+        if (shown != null && shown != canvas) placeElement(shown, 1, 1, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, shown = false)
+        effects = canvas
+        val container = container
+        if (canvas != null && container != null) appendElement(container, canvas)
+        place(placed)
+    }
+
     /** Says the frames are now [width] by [height], as a phone turning makes them. */
     fun sized(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
@@ -57,6 +105,8 @@ internal class WebPreview(
                     style.setProperty("overflow", "hidden")
                     style.setProperty("pointer-events", "none")
                     appendChild(video.unsafeCast<HTMLElement>())
+                    effects?.let { appendElement(this, it) }
+                    container = this
                 }
             },
             modifier = modifier,
@@ -66,18 +116,32 @@ internal class WebPreview(
 
     /** Places the video by [transform], from buffer pixels to the viewfinder's CSS pixels. */
     private fun place(transform: PreviewTransform?) {
+        placed = transform
         val geometry = transform?.geometry
         val matrix = transform?.bufferToView
+        val effects = effects
         if (geometry == null || matrix == null) {
             placeVideo(video, 1, 1, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, shown = false)
+            effects?.let { placeElement(it, 1, 1, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, shown = false) }
             return
         }
         // Compose's pixels are the device's, and CSS's are a devicePixelRatio of them.
         val scale = 1.0 / devicePixelRatio()
+        val width = geometry.buffer.width
+        val height = geometry.buffer.height
         placeVideo(
-            video, geometry.buffer.width, geometry.buffer.height,
+            video, width, height,
             matrix.a * scale, matrix.b * scale, matrix.c * scale, matrix.d * scale,
             matrix.tx * scale, matrix.ty * scale, shown = true,
         )
+        // The video stays shown under the canvas, as a browser only says when a shown video
+        // has a new frame.
+        effects?.let {
+            placeElement(
+                it, width, height,
+                matrix.a * scale, matrix.b * scale, matrix.c * scale, matrix.d * scale,
+                matrix.tx * scale, matrix.ty * scale, shown = true,
+            )
+        }
     }
 }
