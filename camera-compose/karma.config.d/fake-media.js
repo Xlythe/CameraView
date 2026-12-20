@@ -18,7 +18,9 @@ config.set({
             ],
         },
         FirefoxFakeMedia: {
-            base: 'FirefoxHeadless',
+            // Headless Firefox on Linux finds no GL driver for WebGL, which the session's effects
+            // draw with; given a display, as CI's Xvfb is, it draws through Mesa's on the CPU.
+            base: process.platform === 'linux' && process.env.DISPLAY ? 'Firefox' : 'FirefoxHeadless',
             prefs: {
                 'media.navigator.streams.fake': true,
                 'media.navigator.permission.disabled': true,

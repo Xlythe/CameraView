@@ -82,6 +82,36 @@ public class SlowMotionTest {
         assertNull(SlowMotion.rangeFor(null, 120));
     }
 
+    /**
+     * 120 is run at the 240 the S25 holds at the same size, which keeps every second frame: run
+     * at 120, its frames come four at a time.
+     */
+    @Test
+    public void aRateIsRunAtTheRangeHeldAtTwiceIt() {
+        assertEquals(new Range<>(240, 240), SlowMotion.fasterRangeFor(S25_RANGES, 120));
+    }
+
+    /** The fastest rate has nothing faster to run at. */
+    @Test
+    public void theFastestRateRunsAsItIs() {
+        assertNull(SlowMotion.fasterRangeFor(S25_RANGES, 240));
+    }
+
+    /**
+     * Only a range held at a whole multiple counts, whose kept frames come evenly, and the
+     * smallest multiple wins: a range free to drop, or 180 for 120, would not keep them even.
+     */
+    @Test
+    public void onlyAHeldWholeMultipleCountsAndTheSmallestWins() {
+        assertNull(SlowMotion.fasterRangeFor(Arrays.asList(
+                new Range<>(30, 240), new Range<>(180, 180)), 120));
+        assertEquals(new Range<>(240, 240), SlowMotion.fasterRangeFor(Arrays.asList(
+                new Range<>(480, 480), new Range<>(240, 240), new Range<>(360, 360)), 120));
+        assertEquals(new Range<>(360, 360), SlowMotion.fasterRangeFor(Arrays.asList(
+                new Range<>(480, 480), new Range<>(360, 360)), 120));
+        assertNull(SlowMotion.fasterRangeFor(null, 120));
+    }
+
     /** The largest size the quality allows. */
     @Test
     public void theLargestSizeTheQualityAllows() {
