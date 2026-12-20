@@ -43,7 +43,9 @@ public class HandDetector(
     /**
      * The hands in [frame], which has to be inside the analyzer call that received it; none once
      * this is closed. It blocks until the platform's detector is done, and the first call also
-     * waits for the detector to load.
+     * waits for the detector to load. In a browser, whose one thread can't wait, it hands the
+     * frame to the detector and returns what it last found, in an earlier frame, which
+     * [DetectedHands.timestampNanos] names, or none, at [Long.MIN_VALUE], while the first is read.
      *
      * @throws IllegalStateException where the detector can't run here, as [availability] says,
      *     or where another call is reading: a detector reads one frame at a time.
@@ -54,15 +56,17 @@ public class HandDetector(
             cantRunMessage("Hand detection", availability)
         }) { engine ->
             image.read(frame)
-            val hands = engine.detect(image).map { found ->
+            val found = engine.detect(image)
+            val source = engine.foundIn ?: image
+            val hands = found.map { hand ->
                 Hand(
                     HandJoint.entries.associateWith {
                         val at = it.ordinal * 2
-                        image.toFrame(found.joints[at], found.joints[at + 1])
+                        source.toFrame(hand.joints[at], hand.joints[at + 1])
                     },
-                    found.side)
+                    hand.side)
             }
-            DetectedHands(timestamp, hands)
+            DetectedHands(source.timestampNanos, hands)
         }
     }
 

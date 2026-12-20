@@ -216,12 +216,14 @@ jobs:
       # the sample's web app. Firefox on Linux runs Web Audio only through a sound server: with
       # none, as the runner comes, an audio context stays suspended and a microphone's sound never
       # arrives. PulseAudio, with no sound card, plays into a null sink. Headless, it also finds no
-      # GL driver for WebGL, so it runs on Xvfb's display instead, drawing through Mesa.
+      # GL driver for WebGL, so it runs on Xvfb's display instead, drawing through Mesa. The
+      # portrait models the desktop's tests run go on the test page too, with onnxruntime-web.
       - name: Verify the browser target
         run: |
           pulseaudio --start --exit-idle-time=-1
           pactl info | grep -E 'Server Name|Default Sink'
           xvfb-run -a -s '-screen 0 1280x1024x24' gradle --no-daemon --stacktrace \
+            -Pcameraview.models="$HOME/portrait-models" \
             :camera-compose:wasmJsBrowserTest \
             :samples:multiplatform:webApp:wasmJsBrowserDistribution
       # The module's published API against its dumps in camera-compose/api: the Android and

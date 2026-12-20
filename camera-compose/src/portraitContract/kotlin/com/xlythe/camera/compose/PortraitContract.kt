@@ -10,6 +10,9 @@ import com.xlythe.camera.compose.photo.toUpright
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.TestResult
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -80,10 +83,10 @@ abstract class PortraitContract {
     internal open fun log(line: String) = println("PortraitContract: $line")
 
     /**
-     * Runs [block] to its end on the test's thread, as runBlocking does where the platform has
-     * it: the browser's one thread can't block, so this is each platform's own.
+     * Runs [block] to its end, as runBlocking does where the platform has it: the browser's one
+     * thread can't block, so its test returns a promise of the end instead.
      */
-    internal abstract fun blocking(block: suspend CoroutineScope.() -> Unit)
+    internal abstract fun blocking(block: suspend CoroutineScope.() -> Unit): TestResult
 
     /** Each detector says what it can do here. */
     @Test
@@ -119,7 +122,7 @@ abstract class PortraitContract {
         val picture = decode(PortraitFixtureImages.CREW)
         FaceDetector().use { detector ->
             for (frame in frames(picture)) {
-                val found = timed("crew faces", frame) { detector.detect(frame()) }
+                val found = timed("crew faces", frame, { it.timestampNanos }) { detector.detect(frame()) }
                 assertFacesAt(found, frame, PortraitFixturePlaces.CREW_NOSES)
             }
         }
@@ -131,7 +134,7 @@ abstract class PortraitContract {
         val picture = decode(PortraitFixtureImages.GLASSES)
         FaceDetector().use { detector ->
             for (frame in frames(picture)) {
-                val found = timed("glasses face", frame) { detector.detect(frame()) }
+                val found = timed("glasses face", frame, { it.timestampNanos }) { detector.detect(frame()) }
                 assertFacesAt(found, frame, listOf(PortraitFixturePlaces.GLASSES_NOSE))
             }
         }
@@ -144,7 +147,7 @@ abstract class PortraitContract {
         val expected = PortraitFixturePlaces.WAVE_WRIST
         HandDetector().use { detector ->
             for (frame in frames(picture)) {
-                val found = timed("wave hand", frame) { detector.detect(frame()) }
+                val found = timed("wave hand", frame, { it.timestampNanos }) { detector.detect(frame()) }
                 val hand = found.hands.minByOrNull {
                     distance(frame.upright(it.joints.getValue(HandJoint.WRIST)), expected)
                 }
@@ -167,7 +170,7 @@ abstract class PortraitContract {
         val truth = edgeTruth()
         PersonSegmenter().use { segmenter ->
             for (frame in frames(picture)) {
-                val matte = timed("edge matte", frame) { segmenter.segment(frame()) }
+                val matte = timed("edge matte", frame, { it.timestampNanos }) { segmenter.segment(frame()) }
                 assertEquals(frame.timestamp, matte.timestampNanos)
                 var both = 0
                 var either = 0
@@ -193,18 +196,24 @@ abstract class PortraitContract {
 
     /** A frame with no one in it has no faces, no hands, and next to no person in its matte. */
     @Test
-    fun aBlankFrameHasNoOne() {
+    fun aBlankFrameHasNoOne() = blocking {
         val grey = Picture(320, 240, IntArray(320 * 240) { 0xFF808080.toInt() })
         val frame = frames(grey).first()
         if (faceAvailability is Capability.Supported) {
-            FaceDetector().use { assertEquals(emptyList(), it.detect(frame()).faces) }
+            FaceDetector().use { detector ->
+                val found = timed("blank faces", frame, { it.timestampNanos }) { detector.detect(frame()) }
+                assertEquals(emptyList(), found.faces)
+            }
         }
         if (handAvailability is Capability.Supported) {
-            HandDetector().use { assertEquals(emptyList(), it.detect(frame()).hands) }
+            HandDetector().use { detector ->
+                val found = timed("blank hands", frame, { it.timestampNanos }) { detector.detect(frame()) }
+                assertEquals(emptyList(), found.hands)
+            }
         }
         if (matteAvailability is Capability.Supported) {
             PersonSegmenter().use { segmenter ->
-                val matte = segmenter.segment(frame())
+                val matte = timed("blank matte", frame, { it.timestampNanos }) { segmenter.segment(frame()) }
                 var people = 0
                 for (row in 0 until matte.height) {
                     for (column in 0 until matte.width) if (matte[column, row] >= 0.5f) people++
@@ -236,22 +245,24 @@ abstract class PortraitContract {
     fun closingWhileReadingEndsTheRead() = whereFaces {
         val frame = frames(decode(PortraitFixtureImages.CREW)).first()
         val detector = FaceDetector()
-        blocking {
-            val reading = async(Dispatchers.Default) {
-                var reads = 0
-                while (detector.detect(frame()).faces.isNotEmpty()) {
+        val reading = async(Dispatchers.Default) {
+            var reads = 0
+            // Reads until a read of the frame itself finds nothing, as a closed detector's does.
+            while (true) {
+                val found = detector.detect(frame())
+                if (found.timestampNanos == frame.timestamp) {
+                    if (found.faces.isEmpty()) break
                     reads++
-                    yield()
                 }
-                reads
+                yield()
             }
-            // Lets the detector load and read at least once before it's closed.
-            val start = TimeSource.Monotonic.markNow()
-            while (start.elapsedNow().inWholeMilliseconds < CLOSE_AFTER_MILLIS) yield()
-            detector.close()
-            val reads = reading.await()
-            log("close while reading: $reads reads before")
+            reads
         }
+        // Lets the detector load and read at least once before it's closed.
+        withContext(Dispatchers.Default) { delay(CLOSE_AFTER_MILLIS) }
+        detector.close()
+        val reads = reading.await()
+        log("close while reading: $reads reads before")
         assertEquals(emptyList(), detector.detect(frame()).faces)
     }
 
@@ -378,25 +389,38 @@ abstract class PortraitContract {
     }
 
     /** Runs [test] where faces can be found here, as the platform's test says. */
-    private fun whereFaces(test: () -> Unit) {
+    private fun whereFaces(test: suspend CoroutineScope.() -> Unit): TestResult = blocking {
         if (faceAvailability is Capability.Supported) test() else log("faces can't run here")
     }
 
     /** Runs [test] where hands can be found here, as the platform's test says. */
-    private fun whereHands(test: () -> Unit) {
+    private fun whereHands(test: suspend CoroutineScope.() -> Unit): TestResult = blocking {
         if (handAvailability is Capability.Supported) test() else log("hands can't run here")
     }
 
     /** Runs [test] where mattes can be made here, as the platform's test says. */
-    private fun whereMattes(test: () -> Unit) {
+    private fun whereMattes(test: suspend CoroutineScope.() -> Unit): TestResult = blocking {
         if (matteAvailability is Capability.Supported) test() else log("mattes can't run here")
     }
 
-    /** [read]'s result, its time logged. */
-    private fun <R> timed(what: String, frame: FixtureFrame, read: () -> R): R {
+    /**
+     * [read]'s result for [frame] itself, its time logged: the first read's where the platform
+     * blocks, and where a browser reads behind the frames, the first whose time, as [timeOf]
+     * gives it, is [frame]'s.
+     */
+    private suspend fun <R> timed(what: String, frame: FixtureFrame, timeOf: (R) -> Long, read: () -> R): R {
         val start = TimeSource.Monotonic.markNow()
-        val result = read()
-        log("$what ${frame.name}: ${start.elapsedNow().inWholeMilliseconds} ms")
+        var result = read()
+        var reads = 1
+        while (timeOf(result) != frame.timestamp) {
+            assertTrue(start.elapsedNow().inWholeMilliseconds < READ_BEHIND_MILLIS, "no read of $frame")
+            // Real time, so a browser's runtime gets the page's thread.
+            withContext(Dispatchers.Default) { delay(1) }
+            result = read()
+            reads++
+        }
+        val behind = if (reads > 1) ", $reads reads" else ""
+        log("$what ${frame.name}: ${start.elapsedNow().inWholeMilliseconds} ms$behind")
         return result
     }
 
@@ -601,6 +625,9 @@ abstract class PortraitContract {
 
         /** How long a detector reads before [closingWhileReadingEndsTheRead] closes it. */
         const val CLOSE_AFTER_MILLIS = 1500L
+
+        /** The longest a detector that reads behind the frames takes to read one, loading included. */
+        const val READ_BEHIND_MILLIS = 60_000L
 
         /** How the photo mode tests store their pictures: as taken, turned, and mirrored. */
         val STORED_AS = listOf(

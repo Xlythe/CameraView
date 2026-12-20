@@ -731,7 +731,10 @@ Faces, hands and people
 -----------------------
 Three readers, in `commonMain` (#623), find people in the frames `analyzeFrames` hands an analyzer.
 Each takes a frame inside the analyzer call, blocks until the platform's detector is done, and
-returns what it found with the frame's `timestampNanos`, so an overlay can tell how old it is:
+returns what it found with the frame's `timestampNanos`, so an overlay can tell how old it is. A
+browser's one thread can't block, so there a reader hands the frame to the detector and returns
+what it last found, in an earlier frame, whose `timestampNanos` it gives; before the first frame is
+read it finds nothing, at `Long.MIN_VALUE`:
 
 - **`FaceDetector`.** `detect(frame)` gives `DetectedFaces`: each `Face` has its bounds and five
   `FaceLandmark`s, the eyes, the nose and the corners of the mouth. Left and right are the
@@ -753,12 +756,12 @@ Each has an `availability`: `Supported`, `Unsupported` where the device can't, o
 detector needs. A reader that can't run throws `IllegalStateException` on its first read, saying
 why.
 
-| | Android | iOS | Desktop |
-|---|---|---|---|
-| Faces | ML Kit's face detection, which the app adds (`com.google.mlkit:face-detection`) | Vision's face landmarks | YuNet |
-| Hands | MediaPipe's gesture recognizer, API 24 and up: camera-view's `tasks-vision` and the app's `gesture_recognizer.task` asset | Vision's hand pose | MediaPipe's palm detector and hand landmarks |
-| People | ML Kit's selfie segmenter, which camera-view brings | Vision's person segmentation, fast | PP-HumanSeg |
-| Where it can't run | `Unavailable` without the dependency or asset; hands `Unsupported` before API 24 | `Unsupported` in the simulator, which runs Vision's portrait requests without their models' engine, and where the iOS lacks the request: hands before iOS 14, people before 15 | `Unavailable` without the runtime or the model |
+| | Android | iOS | Desktop | Browser |
+|---|---|---|---|---|
+| Faces | ML Kit's face detection, which the app adds (`com.google.mlkit:face-detection`) | Vision's face landmarks | YuNet | YuNet |
+| Hands | MediaPipe's gesture recognizer, API 24 and up: camera-view's `tasks-vision` and the app's `gesture_recognizer.task` asset | Vision's hand pose | MediaPipe's palm detector and hand landmarks | MediaPipe's palm detector and hand landmarks |
+| People | ML Kit's selfie segmenter, which camera-view brings | Vision's person segmentation, fast | PP-HumanSeg | PP-HumanSeg |
+| Where it can't run | `Unavailable` without the dependency or asset; hands `Unsupported` before API 24 | `Unsupported` in the simulator, which runs Vision's portrait requests without their models' engine, and where the iOS lacks the request: hands before iOS 14, people before 15 | `Unavailable` without the runtime or the model | `Unavailable` without onnxruntime-web on the page or the models named |
 
 On Android, the detectors are camera-view's own: `SmileDetector`'s ML Kit face detection,
 `PalmDetector`'s gesture recognizer and `SegmentationAnalyzer`'s selfie segmenter, through a reader
@@ -785,11 +788,22 @@ classpath under `com/xlythe/camera/compose/models/`, or in a folder the system p
 | `handpose_estimation_mediapipe_2023feb.onnx` | `models/handpose_estimation_mediapipe` | Apache 2.0 |
 | `human_segmentation_pphumanseg_2023mar.onnx` | `models/human_segmentation_pphumanseg` | Apache 2.0 |
 
+In a browser, the detectors are the desktop's models, run by
+[onnxruntime-web](https://onnxruntime.ai/docs/tutorials/web/), which the page adds as it likes, by a
+script tag or its bundler, so that it's on `globalThis.ort`; camera-compose names no npm package.
+The page names the models with `globalThis['com.xlythe.camera.models']`, the browser's stand-in
+for the desktop's system property: a folder's URL, which the models are fetched from by their
+names, or an object that maps each name to its URL or its bytes. Each model is fetched once for the
+page. The runtime runs a model on the GPU through WebGPU where the browser has an adapter, and
+otherwise on the CPU through WebAssembly in the runtime's own worker, which camera-compose turns
+on with `ort.env.wasm.proxy` where the page hasn't set it, so a frame's run never stalls the page.
+
 The portrait contract in `src/portraitContract` holds every platform to the same pictures: three
 faces in a crew, one behind glasses, a waving right hand and a person's outline, each as YUV and
 BGRA frames turned 0, 90, 180 and 270 degrees. It runs in `desktopTest` with the models named by
 `-Pcameraview.models=<folder>`, which CI downloads, and without them, where each detector reports
-its model missing; in the iOS simulator, where each reports `Unsupported`; and on Android devices
+its model missing; in `wasmJsBrowserTest`, in headless Chrome and Firefox, with onnxruntime-web
+and the same models on the test page; in the iOS simulator, where each reports `Unsupported`; and on Android devices
 in `androidDeviceTest`. On iOS, `VisionReadingTest` reads what Vision on Apple silicon gave for the
 same pictures.
 
