@@ -238,7 +238,6 @@ internal class WebCapture(
             else -> mode.frameRate?.toDouble() ?: rate
         }
         val codec = encodableVideo(cut.outWidth, cut.outHeight, if (slowRate > 0) slowRate.toDouble() else playedRate, false)
-            .await<JsString>().toString()
         if (codec.isEmpty()) throw CaptureException(CaptureFailure.Unsupported)
         val place = placeOf(options.location)
         val channels = if (audio == null) 0 else support.channels
@@ -324,7 +323,7 @@ internal class WebCapture(
 
         init {
             CoroutineScope(Dispatchers.Default).launch {
-                val codec = encodableVideo(cut.outWidth, cut.outHeight, rate, false).await<JsString>().toString()
+                val codec = encodableVideo(cut.outWidth, cut.outHeight, rate, false)
                 if (closed || codec.isEmpty()) return@launch
                 val made = newEncoder(
                     codec, cut.outWidth, cut.outHeight, rate, bitsPerSecond(cut.outWidth, cut.outHeight),

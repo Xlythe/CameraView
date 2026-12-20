@@ -102,7 +102,7 @@ tasks.register('checkRepository') {
         Set<String> platforms = metadata.variants.findAll { it.'available-at' }
                 .collect { it.'available-at'.module } as Set
         ['camera-compose-android', 'camera-compose-desktop', 'camera-compose-iosarm64',
-         'camera-compose-iossimulatorarm64'].findAll { !(it in platforms) }.each {
+         'camera-compose-iossimulatorarm64', 'camera-compose-wasm-js'].findAll { !(it in platforms) }.each {
             problems << "camera-compose's module metadata names no ${it}"
         }
         platforms.each { String platform ->

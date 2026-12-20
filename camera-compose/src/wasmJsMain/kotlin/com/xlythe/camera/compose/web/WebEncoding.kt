@@ -32,7 +32,7 @@ internal class WebEncodingSupport(
          * where it encodes no H.264.
          */
         suspend fun probe(width: Int, height: Int, rate: Double): WebEncodingSupport? {
-            if (encodableVideo(width, height, rate, false).await<JsString>().toString().isEmpty()) return null
+            if (encodableVideo(width, height, rate, false).isEmpty()) return null
             return WebEncodingSupport(encodableAudio(SOUND_RATE, CHANNELS).await<JsString>().toString(), CHANNELS)
         }
     }
@@ -44,14 +44,32 @@ internal external interface EncoderJs : JsAny
 /** A camera's frames and a microphone's sound being fed to an [EncoderJs]. */
 internal external interface PumpJs : JsAny
 
+/** Each codec's trial encode at a size, as [encodableVideo] started it, by codec and size. */
+private val trials = mutableMapOf<String, Promise<JsBoolean>>()
+
 /**
  * The H.264 codec string, or HEVC's where [hevc], whose profile and level the browser encodes
  * [width] x [height] frames at [rate] a second in, or empty where it encodes none: WebCodecs is
  * in every current browser, and its H.264 encoder in each but a few builds without one.
+ *
+ * A browser may say it encodes a profile and then stall a few frames in, as Playwright's WebKit
+ * does with H.264's High and Main, so each profile it names is tried on a run of frames, all at
+ * once and once a page, and the best that hands every frame back is chosen.
  */
-internal fun encodableVideo(width: Int, height: Int, rate: Double, hevc: Boolean): Promise<JsString> = js("""
+internal suspend fun encodableVideo(width: Int, height: Int, rate: Double, hevc: Boolean): String {
+    val named = namedVideoCodecs(width, height, rate, hevc).await<JsArray<JsString>>()
+    val candidates = List(named.length) { named[it].toString() }
+    val tried = candidates.map { codec -> trials.getOrPut("$codec ${width}x$height") { trialEncode(codec, width, height, rate) } }
+    return candidates.zip(tried).firstOrNull { (_, trial) -> trial.await<JsBoolean>().toBoolean() }?.first.orEmpty()
+}
+
+/**
+ * The codec strings, best first, of the H.264 profiles, or HEVC's where [hevc], whose level
+ * holds [width] x [height] frames at [rate] a second and which the browser says it encodes.
+ */
+private fun namedVideoCodecs(width: Int, height: Int, rate: Double, hevc: Boolean): Promise<JsArray<JsString>> = js("""
     (async function () {
-        if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') return '';
+        if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') return [];
         var blocks = Math.ceil(width / 16) * Math.ceil(height / 16);
         var perSecond = blocks * (rate > 0 ? rate : 30);
         var candidates = [];
@@ -76,17 +94,58 @@ internal fun encodableVideo(width: Int, height: Int, rate: Double, hevc: Boolean
                 if (perSecond <= table[j][0] && blocks <= table[j][1]) { level = table[j][2]; break; }
             }
             var hex = (level < 16 ? '0' : '') + level.toString(16);
-            candidates.push('avc1.6400' + hex, 'avc1.4d00' + hex, 'avc1.4200' + hex);
+            // High, Main, then Constrained Baseline, which every H.264 encoder has.
+            candidates.push('avc1.6400' + hex, 'avc1.4d00' + hex, 'avc1.42e0' + hex);
         }
+        var named = [];
         for (var k = 0; k < candidates.length; k++) {
             try {
                 var answer = await VideoEncoder.isConfigSupported({
                     codec: candidates[k], width: width, height: height,
                     bitrate: 4000000, framerate: rate > 0 ? rate : 30 });
-                if (answer.supported) return candidates[k];
+                if (answer.supported) named.push(candidates[k]);
             } catch (e) {}
         }
-        return '';
+        return named;
+    })()
+""")
+
+/**
+ * Whether [codec]'s encoder hands back each of a run of [width] x [height] frames at [rate] a
+ * second within a moment of being given them.
+ */
+private fun trialEncode(codec: String, width: Int, height: Int, rate: Double): Promise<JsBoolean> = js("""
+    (async function () {
+        var WAIT_MILLIS = 2500, FRAMES = 8;
+        var outputs = 0, failed = false, encoder = null;
+        try {
+            encoder = new VideoEncoder({ output: function () { outputs++; }, error: function () { failed = true; } });
+            var settings = { codec: codec, width: width, height: height, bitrate: 4000000, framerate: rate > 0 ? rate : 30 };
+            if (codec.indexOf('avc1') === 0) settings.avc = { format: 'avc' };
+            if (codec.indexOf('hvc1') === 0) settings.hevc = { format: 'hevc' };
+            encoder.configure(settings);
+            var canvas;
+            if (typeof OffscreenCanvas !== 'undefined') {
+                canvas = new OffscreenCanvas(width, height);
+            } else {
+                canvas = document.createElement('canvas');
+                canvas.width = width;
+                canvas.height = height;
+            }
+            canvas.getContext('2d').fillRect(0, 0, width, height);
+            for (var i = 0; i < FRAMES; i++) {
+                var frame = new VideoFrame(canvas, { timestamp: i * 1000000 / (rate > 0 ? rate : 30) });
+                encoder.encode(frame, { keyFrame: i === 0 });
+                frame.close();
+            }
+            var timer = 0;
+            await Promise.race([encoder.flush(), new Promise(function (resolve) { timer = setTimeout(resolve, WAIT_MILLIS); })]);
+            clearTimeout(timer);
+        } catch (e) {
+            failed = true;
+        }
+        if (encoder && encoder.state !== 'closed') { try { encoder.close(); } catch (e) {} }
+        return outputs === FRAMES && !failed;
     })()
 """)
 
@@ -523,14 +582,15 @@ internal class EncodedSink(
     private const val OPUS_PRE_SKIP = 312
 
 /**
- * The H.264 codec string for [width] x [height] frames at [rate] a second: High profile, at the
- * lowest level that holds them, which every browser with an H.264 encoder encodes.
+ * The H.264 codec string for [width] x [height] frames at [rate] a second: Constrained Baseline,
+ * at the lowest level that holds them, which every browser with an H.264 encoder encodes and
+ * hands back, where some builds name High and Main but never encode them.
  */
 internal fun h264Codec(width: Int, height: Int, rate: Double): String {
     val blocks = ((width + 15) / 16) * ((height + 15) / 16)
     val perSecond = blocks * (if (rate > 0) rate else 30.0)
     val level = H264_LEVELS.firstOrNull { (most, frame, _) -> perSecond <= most && blocks <= frame }?.third ?: 0x3c
-    return "avc1.6400" + level.toString(16).padStart(2, '0')
+    return "avc1.42e0" + level.toString(16).padStart(2, '0')
 }
 
 /** H.264's levels: the most macroblocks a second and a frame each holds, and its number. */
