@@ -31,7 +31,6 @@ import platform.AVFoundation.AVAssetExportSession
 import platform.AVFoundation.AVAssetExportSessionStatusCancelled
 import platform.AVFoundation.AVAssetExportSessionStatusCompleted
 import platform.AVFoundation.AVAssetTrack
-import platform.AVFoundation.AVAudioTimePitchAlgorithmSpectral
 import platform.AVFoundation.AVErrorDiskFull
 import platform.AVFoundation.AVFileTypeMPEG4
 import platform.AVFoundation.AVMediaTypeAudio
@@ -48,7 +47,6 @@ import platform.AVFoundation.AVOutputSettingsPresetHEVC1920x1080
 import platform.AVFoundation.AVURLAsset
 import platform.AVFoundation.addMutableTrackWithMediaType
 import platform.AVFoundation.audioMix
-import platform.AVFoundation.audioTimePitchAlgorithm
 import platform.AVFoundation.loadTracksWithMediaType
 import platform.AVFoundation.scaleTimeRange
 import platform.AVFoundation.timeRange
@@ -66,6 +64,8 @@ import platform.Foundation.NSCocoaErrorDomain
 import platform.Foundation.NSError
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileWriteOutOfSpaceError
+import platform.Foundation.NSTemporaryDirectory
+import platform.Foundation.NSUUID
 import platform.Foundation.NSURL
 import kotlin.coroutines.resume
 import kotlin.math.min
@@ -75,8 +75,8 @@ import kotlin.math.roundToLong
 /**
  * Videos edited with AVFoundation: each recording's part put in a composition at its place,
  * the composition slowed or sped up as a whole, its frames turned, cropped and sized by a video
- * composition, its sound mixed by an audio mix, and the lot written by an export session with
- * the pitch kept.
+ * composition, its sound mixed by an audio mix and, at another speed, rendered again by
+ * [IosSoundStretch] with the pitch kept, and the lot written by an export session.
  */
 internal class IosVideos(
     override val io: MediaIo = MediaIo(),
@@ -107,7 +107,12 @@ internal class IosVideos(
         // Two tracks of each kind, taken in turn, so that a crossfade's parts overlap.
         val videoTracks = List(2) { composition.track(AVMediaTypeVideo) }
         val keepsSound = job.edits.sound.keepsRecorded
-        val soundTracks = if (keepsSound) List(2) { composition.track(AVMediaTypeAudio) } else emptyList()
+        // AVFoundation's time-pitch renders a sped-up or slowed sound differently from run to run,
+        // at times out of step with the picture, so at another speed the recorded sound is laid
+        // out in a composition of its own and its speed changed here instead.
+        val stretches = keepsSound && speed != 1.0 && recordings.any { it.audio != null }
+        val soundComposition = if (stretches) AVMutableComposition() else composition
+        val soundTracks = if (keepsSound) List(2) { soundComposition.track(AVMediaTypeAudio) } else emptyList()
         val ends = LongArray(4)
         for ((i, placed) in timeline.parts.withIndex()) {
             // Laid out at the recordings' own speed first; the whole is scaled to the edit's after.
@@ -118,56 +123,85 @@ internal class IosVideos(
             if (keepsSound && sound != null) soundTracks[i % 2].insert(range, sound, at, ends, 2 + i % 2)
         }
         val unscaledUs = (timeline.lengthUs * speed).roundToLong()
-        if (speed != 1.0) composition.scaleTimeRange(range(0, unscaledUs), time(timeline.lengthUs))
         val totalUs = timeline.lengthUs
+        val stretched = if (stretches) {
+            val file = NSTemporaryDirectory() + "cameraview-sound-${NSUUID().UUIDString}.wav"
+            val fades = AVMutableAudioMix().apply { setInputParameters(fades(timeline, soundTracks, speed)) }
+            try {
+                IosSoundStretch.write(soundComposition, soundTracks, fades, speed, totalUs, file)
+            } catch (e: Throwable) {
+                NSFileManager.defaultManager.removeItemAtPath(file, null)
+                throw e
+            }
+            file
+        } else {
+            null
+        }
+        try {
+            if (speed != 1.0) composition.scaleTimeRange(range(0, unscaledUs), time(totalUs))
 
-        val mixes = mutableListOf<AVMutableAudioMixInputParameters>()
-        if (keepsSound) {
-            for ((t, track) in soundTracks.withIndex()) {
+            val mixes = mutableListOf<AVMutableAudioMixInputParameters>()
+            if (stretched != null) {
+                val sound = soundOf(stretched)
+                val range = range(sound.track.timeRange.useStart(), min(sound.lengthUs, totalUs))
+                composition.track(AVMediaTypeAudio).insert(range, sound.track, 0, LongArray(1), 0)
+            } else if (keepsSound) {
+                mixes += fades(timeline, soundTracks, 1.0)
+            }
+            replacement?.let { composition.track(AVMediaTypeAudio).loop(it, totalUs) }
+            music?.let { sound ->
+                val track = composition.track(AVMediaTypeAudio)
+                track.loop(sound, totalUs)
                 val parameters = AVMutableAudioMixInputParameters.audioMixInputParametersWithTrack(track)
-                for ((i, placed) in timeline.parts.withIndex()) {
-                    if (i % 2 != t || timeline.crossfadeUs <= 0) continue
-                    if (i > 0) parameters.setVolumeRampFromStartVolume(0f, 1f, range(placed.outputStartUs, timeline.crossfadeUs))
-                    if (i < timeline.parts.size - 1) {
-                        val fade = placed.outputStartUs + placed.lengthUs - timeline.crossfadeUs
-                        parameters.setVolumeRampFromStartVolume(1f, 0f, range(fade, timeline.crossfadeUs))
-                    }
-                }
+                parameters.setVolume(job.edits.sound.musicVolume, time(0))
                 mixes += parameters
             }
-        }
-        replacement?.let { composition.track(AVMediaTypeAudio).loop(it, totalUs) }
-        music?.let { sound ->
-            val track = composition.track(AVMediaTypeAudio)
-            track.loop(sound, totalUs)
-            val parameters = AVMutableAudioMixInputParameters.audioMixInputParametersWithTrack(track)
-            parameters.setVolume(job.edits.sound.musicVolume, time(0))
-            mixes += parameters
-        }
 
-        val fps = VideoGeometry.framesPerSecond(videos.first())
-        val video = AVMutableVideoComposition()
-        video.setRenderSize(CGSizeMake(geometry.width.toDouble(), geometry.height.toDouble()))
-        // Slowed frames are shown for longer, not made up.
-        // An exact fraction of a second, or a frame too many is shown at the end.
-        video.setFrameDuration(CMTimeMake(1000, (fps * min(speed, 1.0) * 1000).roundToInt()))
-        val endUs = (CMTimeGetSeconds(composition.duration) * MICROS).roundToLong()
-        video.setInstructions(instructions(timeline, geometry, videoTracks, endUs))
+            val fps = VideoGeometry.framesPerSecond(videos.first())
+            val video = AVMutableVideoComposition()
+            video.setRenderSize(CGSizeMake(geometry.width.toDouble(), geometry.height.toDouble()))
+            // Slowed frames are shown for longer, not made up.
+            // An exact fraction of a second, or a frame too many is shown at the end.
+            video.setFrameDuration(CMTimeMake(1000, (fps * min(speed, 1.0) * 1000).roundToInt()))
+            val endUs = (CMTimeGetSeconds(composition.duration) * MICROS).roundToLong()
+            video.setInstructions(instructions(timeline, geometry, videoTracks, endUs))
 
-        val output = NSURL.fileURLWithPath(path)
-        NSFileManager.defaultManager.removeItemAtURL(output, null)
-        val preset = if (job.codec == VideoCodec.HEVC) AVAssetExportPresetHEVCHighestQuality else AVAssetExportPresetHighestQuality
-        val session = AVAssetExportSession(asset = composition, presetName = preset)
-        session.setOutputURL(output)
-        session.setOutputFileType(AVFileTypeMPEG4)
-        session.videoComposition = video
-        if (mixes.isNotEmpty()) session.audioMix = AVMutableAudioMix().apply { setInputParameters(mixes) }
-        session.audioTimePitchAlgorithm = AVAudioTimePitchAlgorithmSpectral
-        // The time-pitch tail can run past the edit; the export stops where the edit does.
-        session.timeRange = range(0, totalUs)
-        run(session, progress)
+            val output = NSURL.fileURLWithPath(path)
+            NSFileManager.defaultManager.removeItemAtURL(output, null)
+            val preset = if (job.codec == VideoCodec.HEVC) AVAssetExportPresetHEVCHighestQuality else AVAssetExportPresetHighestQuality
+            val session = AVAssetExportSession(asset = composition, presetName = preset)
+            session.setOutputURL(output)
+            session.setOutputFileType(AVFileTypeMPEG4)
+            session.videoComposition = video
+            if (mixes.isNotEmpty()) session.audioMix = AVMutableAudioMix().apply { setInputParameters(mixes) }
+            // The export stops where the edit does.
+            session.timeRange = range(0, totalUs)
+            run(session, progress)
+        } finally {
+            stretched?.let { NSFileManager.defaultManager.removeItemAtPath(it, null) }
+        }
         return MediaOrientation.NORMAL
     }
+
+    /**
+     * The crossfades' volume ramps on [tracks], which take the parts in turn, at [scale] times the
+     * edit's times: 1 where the composition plays at the edit's speed, the speed where it still
+     * plays at the recordings' own.
+     */
+    private fun fades(timeline: VideoTimeline, tracks: List<AVMutableCompositionTrack>, scale: Double) =
+        tracks.mapIndexed { t, track ->
+            val parameters = AVMutableAudioMixInputParameters.audioMixInputParametersWithTrack(track)
+            val lengthUs = (timeline.crossfadeUs * scale).roundToLong()
+            for ((i, placed) in timeline.parts.withIndex()) {
+                if (i % 2 != t || timeline.crossfadeUs <= 0) continue
+                if (i > 0) parameters.setVolumeRampFromStartVolume(0f, 1f, range((placed.outputStartUs * scale).roundToLong(), lengthUs))
+                if (i < timeline.parts.size - 1) {
+                    val fadeUs = placed.outputStartUs + placed.lengthUs - timeline.crossfadeUs
+                    parameters.setVolumeRampFromStartVolume(1f, 0f, range((fadeUs * scale).roundToLong(), lengthUs))
+                }
+            }
+            parameters
+        }
 
     /** Runs [session], reporting its progress, and waits for it to stop however it ends. */
     private suspend fun run(session: AVAssetExportSession, progress: (Float) -> Unit) = coroutineScope {
