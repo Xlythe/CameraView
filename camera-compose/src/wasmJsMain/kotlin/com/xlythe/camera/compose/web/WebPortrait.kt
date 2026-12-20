@@ -14,12 +14,6 @@ import com.xlythe.camera.compose.portrait.OnnxFaces
 import com.xlythe.camera.compose.portrait.OnnxHands
 import com.xlythe.camera.compose.portrait.OnnxMatte
 import com.xlythe.camera.compose.portrait.PortraitModel
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import kotlin.js.Promise
 
 /**
@@ -80,84 +74,40 @@ internal object WebPortrait {
 }
 
 /**
- * Reads frames behind the camera, as a detector must where the page's one thread can't wait for
- * its runtime: each read hands the frame over where the runtime is free, and returns what the
- * last frame it finished found, in [foundIn].
+ * A detector of the page's runtime, which reads behind the frames: what it returns was found in
+ * [foundIn], an earlier frame.
  */
-private abstract class ReadBehind<R>(
+private abstract class WebPortraitEngine<R>(
     /** What's found before the first frame is done. */
-    private var found: R,
+    found: R,
     /** The models, which closing lets go. */
     private val models: List<PortraitModel>,
 ) : PortraitEngine {
-    /** The frame being read. */
-    private var reading = UprightImage()
-
-    /** The frame [found] was found in, once one is done. */
-    private var done: UprightImage? = null
-
-    /** Whether a frame is being read. */
-    private var busy = false
-
-    /** Whether this was closed. */
-    private var closed = false
-
-    /** What the last read failed with, which the next read throws. */
-    private var failure: Throwable? = null
-
-    /** Runs the reads, on the page's event loop. */
-    private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    /** Reads the frames, behind the camera. */
+    private val reader = ReadBehind(found, ::UprightImage, UprightImage::copyFrom, ::findIn)
 
     override val foundIn: UprightImage
-        get() = done ?: UprightImage.UNREAD
+        get() = reader.foundIn ?: UprightImage.UNREAD
 
     /** What [image] holds, found by the runtime, which answers later. */
     protected abstract suspend fun findIn(image: UprightImage): R
 
     /** Hands [image] over where nothing's being read, and returns what was last found. */
-    protected fun readBehind(image: UprightImage): R {
-        failure?.let {
-            failure = null
-            throw IllegalStateException("The detector failed to read a frame", it)
-        }
-        if (!busy && !closed) {
-            busy = true
-            reading.copyFrom(image)
-            scope.launch {
-                try {
-                    val result = findIn(reading)
-                    if (!closed) {
-                        val read = reading
-                        reading = done ?: UprightImage()
-                        done = read
-                        found = result
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    failure = e
-                } finally {
-                    busy = false
-                }
-            }
-        }
-        return found
-    }
+    protected fun readBehind(image: UprightImage): R = reader.read(image)
 
     override fun cancel() {
         models.forEach { it.cancel() }
     }
 
     override fun close() {
-        closed = true
-        scope.cancel()
+        reader.close()
         models.forEach { it.close() }
     }
 }
 
 /** YuNet through the page's runtime. */
 private class WebFaces(model: PortraitModel) :
-    ReadBehind<List<FoundFace>>(emptyList(), listOf(model)), FaceEngine {
+    WebPortraitEngine<List<FoundFace>>(emptyList(), listOf(model)), FaceEngine {
     /** The shared engine, whose model answers later. */
     private val faces = OnnxFaces(model)
 
@@ -170,7 +120,7 @@ private class WebFaces(model: PortraitModel) :
 
 /** MediaPipe's hand models through the page's runtime. */
 private class WebHands(palms: PortraitModel, joints: PortraitModel, maxHands: Int) :
-    ReadBehind<List<FoundHand>>(emptyList(), listOf(palms, joints)), HandEngine {
+    WebPortraitEngine<List<FoundHand>>(emptyList(), listOf(palms, joints)), HandEngine {
     /** The shared engine, whose models answer later. */
     private val hands = OnnxHands(palms, joints, maxHands)
 
@@ -183,7 +133,7 @@ private class WebHands(palms: PortraitModel, joints: PortraitModel, maxHands: In
 
 /** PP-HumanSeg through the page's runtime. */
 private class WebMatte(model: PortraitModel) :
-    ReadBehind<FoundMatte>(FoundMatte(0, 0, FloatArray(0)), listOf(model)), MatteEngine {
+    WebPortraitEngine<FoundMatte>(FoundMatte(0, 0, FloatArray(0)), listOf(model)), MatteEngine {
     /** The shared engine, whose model answers later. */
     private val matte = OnnxMatte(model)
 

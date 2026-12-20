@@ -90,7 +90,7 @@ class FrameReadingTest {
 
     @Test
     fun upcAReadsTheSameWhicheverWayAPlatformReadsIt() {
-        val frame = ReadingFixtures.frame(ReadingFixtures.Scene(0), 0).frame
+        val frame = UprightLuma().apply { read(ReadingFixtures.frame(ReadingFixtures.Scene(0), 0).frame) }
         val corners = listOf(Offset(0f, 0f), Offset(1f, 0f), Offset(1f, 1f), Offset(0f, 1f))
         val asEan = FoundBarcode(BarcodeFormat.EAN_13, "0036000291452", corners)
         val asUpc = FoundBarcode(BarcodeFormat.UPC_A, "036000291452", corners)

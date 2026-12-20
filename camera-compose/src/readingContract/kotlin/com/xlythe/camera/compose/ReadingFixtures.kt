@@ -287,10 +287,17 @@ internal object ReadingFixtures {
                 listOf(FramePlane(stride, 4, ArrayPlaneData(pixels)))
             }
         }
+        timestamp += FRAME_NANOS
         return ReadingFrame(
-            CameraFrame(width, height, format, planes, rotationDegrees, mirrored, 0L),
+            CameraFrame(width, height, format, planes, rotationDegrees, mirrored, timestamp),
             rotationDegrees)
     }
+
+    /** The last frame's timestamp: each frame comes a frame's time after the one before. */
+    private var timestamp = 1_000_000_000L
+
+    /** A frame's time at 30 frames a second, in nanoseconds. */
+    private const val FRAME_NANOS = 33_333_333L
 
     /**
      * The QR code's modules, a row a string, '#' dark: "https://github.com/Xlythe/CameraView",

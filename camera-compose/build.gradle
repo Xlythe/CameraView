@@ -246,6 +246,9 @@ kotlin {
                 // onnxruntime-web, which the tests' page loads as an app's does, to run the
                 // portrait models; see karma.config.d. The module itself names no npm package.
                 implementation npm('onnxruntime-web', '1.31.1')
+                // The Shape Detection API's BarcodeDetector as ZXing-C++ in WebAssembly, which the
+                // tests' page adds where the browser has none of its own, as an app's would.
+                implementation npm('barcode-detector', '3.2.6')
             }
         }
         desktopTest {

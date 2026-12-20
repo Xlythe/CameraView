@@ -801,6 +801,8 @@ final class com.xlythe.camera.compose/Barcode { // com.xlythe.camera.compose/Bar
         final fun <get-corners>(): kotlin.collections/List<androidx.compose.ui.geometry/Offset> // com.xlythe.camera.compose/Barcode.corners.<get-corners>|<get-corners>(){}[0]
     final val format // com.xlythe.camera.compose/Barcode.format|{}format[0]
         final fun <get-format>(): com.xlythe.camera.compose/BarcodeFormat // com.xlythe.camera.compose/Barcode.format.<get-format>|<get-format>(){}[0]
+    final val timestampNanos // com.xlythe.camera.compose/Barcode.timestampNanos|{}timestampNanos[0]
+        final fun <get-timestampNanos>(): kotlin/Long // com.xlythe.camera.compose/Barcode.timestampNanos.<get-timestampNanos>|<get-timestampNanos>(){}[0]
     final val value // com.xlythe.camera.compose/Barcode.value|{}value[0]
         final fun <get-value>(): kotlin/String // com.xlythe.camera.compose/Barcode.value.<get-value>|<get-value>(){}[0]
 
