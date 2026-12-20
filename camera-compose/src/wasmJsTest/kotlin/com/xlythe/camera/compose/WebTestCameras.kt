@@ -17,14 +17,14 @@ internal enum class CanvasPattern {
 
 /**
  * Has the page's getUserMedia give a camera stream of [pattern], drawn on a [width] x [height]
- * canvas 30 times a second, in place of the browser's camera, with the microphone as it was,
+ * canvas [rate] times a second, in place of the browser's camera, with the microphone as it was,
  * until [endCanvasCamera]. A browser's fake camera drifts in colour from frame to frame; this
  * one doesn't, and it moves as a test needs.
  */
-internal fun canvasCamera(pattern: CanvasPattern, width: Int, height: Int): CanvasCameraJs =
-    canvasCameraOf(pattern.ordinal, width, height)
+internal fun canvasCamera(pattern: CanvasPattern, width: Int, height: Int, rate: Int = 30): CanvasCameraJs =
+    canvasCameraOf(pattern.ordinal, width, height, rate)
 
-private fun canvasCameraOf(pattern: Int, width: Int, height: Int): CanvasCameraJs = js("""
+private fun canvasCameraOf(pattern: Int, width: Int, height: Int, rate: Int): CanvasCameraJs = js("""
     (function () {
         var devices = navigator.mediaDevices;
         var original = devices.getUserMedia;
@@ -65,7 +65,7 @@ private fun canvasCameraOf(pattern: Int, width: Int, height: Int): CanvasCameraJ
                 context.fill();
             }
             frame++;
-        }, 1000 / 30);
+        }, 1000 / rate);
         var streams = [];
         // The browser's own camera is still asked for, and let go at once, so the browser grants
         // it and names its cameras as it does for a page that streams one.
@@ -73,7 +73,17 @@ private fun canvasCameraOf(pattern: Int, width: Int, height: Int): CanvasCameraJ
             if (!constraints || !constraints.video) return original.call(devices, constraints);
             return original.call(devices, constraints).then(function (real) {
                 real.getTracks().forEach(function (t) { t.stop(); });
-                var stream = canvas.captureStream(30);
+                var stream = canvas.captureStream(rate);
+                // Says its rate and size, as a camera's track does.
+                var track = stream.getVideoTracks()[0];
+                var settings = track.getSettings.bind(track);
+                track.getSettings = function () {
+                    var s = settings();
+                    s.frameRate = rate;
+                    s.width = width;
+                    s.height = height;
+                    return s;
+                };
                 streams.push(stream);
                 return stream;
             });
