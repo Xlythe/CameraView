@@ -52,7 +52,13 @@ import platform.darwin.DISPATCH_TIME_FOREVER
 import platform.darwin.dispatch_semaphore_create
 import platform.darwin.dispatch_semaphore_signal
 import platform.darwin.dispatch_semaphore_wait
+import kotlin.math.abs
 import kotlin.random.Random
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 /** The video edit contract on AVFoundation, in the simulator, checked by AVAssetReader. */
 class IosVideoContractTest : VideoContract() {
@@ -64,6 +70,35 @@ class IosVideoContractTest : VideoContract() {
         } finally {
             FileSystem.SYSTEM.deleteRecursively(folder)
         }
+    }
+
+    /**
+     * A sped-up export sounds the same each time, every beep in its place: AVFoundation's own
+     * time-pitch rendered it differently in about one export in ten, now and then putting the
+     * beeps 74 or 205 ms late.
+     */
+    @Test
+    fun aSpedUpExportSoundsTheSameEachTime() = withVideos {
+        val source = recording("source.mp4")
+        val edits = VideoEdits(speed = 2f)
+        val first = exportAndLook(source, edits, "twice as fast", sync = false)
+        first.assertTimeline(listOf(Part(0.0, 4.0)), speed = 2.0)
+        val expected = assertNotNull(first.sound).samples
+        val beeps = expectedBeeps(listOf(Part(0.0, 4.0)), speed = 2.0, crossfade = 0.0)
+        for (n in 1 until EXPORTS) {
+            val target = pathOf("again.mp4")
+            exporter.export(source, edits, MediaDestination.File(target)).close()
+            val sound = assertNotNull(decode(target) { _, _, _, _ -> }, "export $n has sound")
+            val heard = sound.onsets()
+            assertEquals(beeps.size, heard.size, "export $n: beeps at $heard")
+            assertTrue(heard.zip(beeps).all { (onset, beep) -> abs(onset - beep) < FRAME_SECONDS }, "export $n: beeps at $heard, not $beeps")
+            assertContentEquals(expected, sound.samples, "export $n sounds as the first did")
+        }
+    }
+
+    private companion object {
+        /** How many times the sped-up video is exported, enough that one in ten going wrong shows. */
+        const val EXPORTS = 40
     }
 }
 

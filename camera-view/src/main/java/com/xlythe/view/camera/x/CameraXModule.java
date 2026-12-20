@@ -6688,15 +6688,21 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
 
     /**
      * Slow motion at a rate CameraX doesn't record on this camera and the camera2 backend does,
-     * or log: the view hands the camera to that backend for them.
+     * or that the camera2 backend records from a faster session, or log: the view hands the
+     * camera to that backend for them.
      */
     @MainThread
     @Override
     public boolean wantsCamera2Route() {
         int slowMotion = getSlowMotionFrameRate();
         if (slowMotion > 0) {
-            return !ownSlowMotionFrameRates().contains(slowMotion)
-                    && Camera2Module.slowMotionFrameRates(activeCharacteristics()).contains(slowMotion);
+            CameraCharacteristics camera = activeCharacteristics();
+            // CameraX batches its high-speed requests as camera2 does, so a rate that camera2
+            // records from a faster session would jerk through CameraX's own.
+            return Camera2Module.slowMotionFrameRates(camera).contains(slowMotion)
+                    && (!ownSlowMotionFrameRates().contains(slowMotion)
+                            || Camera2Module.slowMotionDropsFrames(camera, slowMotion,
+                                    getQuality()));
         }
         return getDynamicRange() == CameraView.DynamicRange.LOG && recordsLogThroughCamera2();
     }

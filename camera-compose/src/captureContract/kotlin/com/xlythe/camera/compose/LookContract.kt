@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
+import kotlinx.coroutines.test.TestResult
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.test.Test
@@ -26,7 +27,7 @@ internal interface LookScene : CaptureScene {
     fun picturePixels(path: String): Pixels
 
     /** A frame from the middle of the recording at [path], decoded as a player decodes it. */
-    fun recordingPixels(path: String): Pixels
+    suspend fun recordingPixels(path: String): Pixels
 
     /** Says what a test measured, as numbers, for the run's log. */
     fun report(test: String, vararg fields: Pair<String, Any?>)
@@ -71,8 +72,12 @@ internal class PersonOnTheLeft : MatteEngine {
  * still has the first two checked.
  */
 abstract class LookContract {
-    /** Opens a camera on this platform's session, runs [test] on it, and closes everything. */
-    internal abstract fun withLookCamera(test: suspend LookScene.() -> Unit)
+    /**
+     * Opens a camera on this platform's session, runs [test] on it, and closes everything: at once
+     * where the platform's tests may wait, and as the result's promise settles in a browser,
+     * whose one thread may not.
+     */
+    internal abstract fun withLookCamera(test: suspend LookScene.() -> Unit): TestResult
 
     /** A look whose table makes every colour one colour fills the preview and every capture. */
     @Test

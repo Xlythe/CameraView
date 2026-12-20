@@ -146,6 +146,13 @@ public data class CameraCapabilities internal constructor(
      */
     public val slowMotionFrameRates: Capability<List<Int>> = Capability.NotImplemented,
     /**
+     * The cameras that can stream beside this one, to be drawn into its frames as a
+     * [RecordingInset], as [CameraSession.setRecordingInset] asks: those the device can run at
+     * the same time as this one while it records. Unsupported where there's none, as on a device
+     * that runs one camera at a time.
+     */
+    public val recordingInset: Capability<List<CameraId>> = Capability.NotImplemented,
+    /**
      * Following the device through the room with the platform's AR, as [CameraSession.runAr]
      * does: [Capability.Unsupported] where the device can't, as on a camera that doesn't face
      * away from the user, a phone the AR runtime doesn't support, the desktop and the browser;
@@ -160,13 +167,6 @@ public data class CameraCapabilities internal constructor(
      * unsupported where the device can't, and otherwise as [ar] is.
      */
     public val arDepth: Capability<Unit> = Capability.NotImplemented,
-    /**
-     * The cameras that can stream beside this one, to be drawn into its frames as a
-     * [RecordingInset], as [CameraSession.setRecordingInset] asks: those the device can run at
-     * the same time as this one while it records. Unsupported where there's none, as on a device
-     * that runs one camera at a time.
-     */
-    public val recordingInset: Capability<List<CameraId>> = Capability.NotImplemented,
 )
 
 /** The distances a lens can be told to focus at, from the farthest to the closest. */

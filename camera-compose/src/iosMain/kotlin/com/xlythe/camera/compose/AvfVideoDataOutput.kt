@@ -208,14 +208,18 @@ internal object UiInterfaceOrientation : InterfaceOrientation {
 
     /** Reads the orientation of the app's active scene. On the main thread. */
     private fun refresh() {
-        val orientation = if (atLeastIos(13)) {
-            val scenes = UIApplication.sharedApplication.connectedScenes.filterIsInstance<UIWindowScene>()
+        // Nil where no app runs, as in a test process, though UIKit declares it never is.
+        val application: UIApplication? = UIApplication.sharedApplication
+        val orientation = if (application == null) {
+            null
+        } else if (atLeastIos(13)) {
+            val scenes = application.connectedScenes.filterIsInstance<UIWindowScene>()
             val scene = scenes.firstOrNull {
                 it.activationState == UISceneActivationStateForegroundActive
             } ?: scenes.firstOrNull()
             scene?.interfaceOrientation
         } else {
-            UIApplication.sharedApplication.statusBarOrientation
+            application.statusBarOrientation
         }
         if (orientation != null && orientation != UIInterfaceOrientationUnknown) {
             current.store(orientation)

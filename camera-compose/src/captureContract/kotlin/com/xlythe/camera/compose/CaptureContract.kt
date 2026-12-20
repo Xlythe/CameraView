@@ -5,6 +5,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.test.TestResult
 import kotlinx.coroutines.withTimeout
 import okio.Path.Companion.toPath
 import kotlin.test.Test
@@ -52,8 +53,12 @@ internal interface CaptureScene {
  * own types. No picture fires the flash.
  */
 abstract class CaptureContract {
-    /** Opens a camera on this platform's session, runs [test] on it, and closes everything. */
-    internal abstract fun withCamera(test: suspend CaptureScene.() -> Unit)
+    /**
+     * Opens a camera on this platform's session, runs [test] on it, and closes everything: at once
+     * where the platform's tests may wait, and as the result's promise settles in a browser,
+     * whose one thread may not.
+     */
+    internal abstract fun withCamera(test: suspend CaptureScene.() -> Unit): TestResult
 
     /** A picture is a whole file of the platform's picture type, where the app said. */
     @Test

@@ -82,6 +82,40 @@ public final class SlowMotion {
     }
 
     /**
+     * The range to run the camera at to record a rate by keeping one of its frames in so many:
+     * the one fixed at the smallest whole multiple of the rate, twice it or more, or null where
+     * none is fixed at one.
+     *
+     * <p>A camera with one high-speed sensor mode runs every rate on it. A slower rate's batch of
+     * requests then comes out as that many frames back to back at the sensor's rate and then a
+     * gap, so the file's frames, spaced evenly, show the motion jerking: a Galaxy S25 Ultra runs
+     * 120 as four frames 4.2 ms apart every 33 ms. Nothing public says which cameras do this, or
+     * which mode a rate runs on, so a rate with a faster fixed range is always recorded from it,
+     * whose frames come evenly.</p>
+     *
+     * @param ranges the ranges the camera publishes at the size the rate is recorded at
+     */
+    @Nullable
+    public static Range<Integer> fasterRangeFor(@Nullable Collection<Range<Integer>> ranges,
+            int frameRate) {
+        if (ranges == null || frameRate <= 0) {
+            return null;
+        }
+        Range<Integer> chosen = null;
+        for (Range<Integer> range : ranges) {
+            if (range == null || !range.getLower().equals(range.getUpper())) {
+                continue;
+            }
+            int rate = range.getUpper();
+            if (rate >= 2 * frameRate && rate % frameRate == 0
+                    && (chosen == null || rate < chosen.getUpper())) {
+                chosen = range;
+            }
+        }
+        return chosen;
+    }
+
+    /**
      * The size to record at: the largest no taller than the quality allows, or the smallest where
      * every size is taller. Null where there are none.
      */

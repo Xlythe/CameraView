@@ -243,12 +243,13 @@ internal fun placeVideo(
 internal fun devicePixelRatio(): Double = js("globalThis.devicePixelRatio || 1")
 
 /**
- * The part of [video]'s frame from ([sx], [sy]), [sw] x [sh] in buffer pixels, drawn at [width]
- * x [height], mirrored where [mirrored] is true, and encoded as [type] at [quality] from 0 to 1.
- * Resolves with the encoded bytes, or null where the browser couldn't encode them.
+ * The part of [source]'s frame, a video or the effects' canvas, from ([sx], [sy]), [sw] x [sh] in
+ * buffer pixels, drawn at [width] x [height], mirrored where [mirrored] is true, and encoded as
+ * [type] at [quality] from 0 to 1. Resolves with the encoded bytes, or null where the browser
+ * couldn't encode them.
  */
 internal fun grabFrame(
-    video: VideoJs, sx: Int, sy: Int, sw: Int, sh: Int, width: Int, height: Int,
+    source: JsAny, sx: Int, sy: Int, sw: Int, sh: Int, width: Int, height: Int,
     mirrored: Boolean, type: String, quality: Double,
 ): Promise<BytesJs?> = js("""
     new Promise(function (resolve) {
@@ -257,7 +258,7 @@ internal fun grabFrame(
         canvas.height = height;
         var context = canvas.getContext('2d');
         if (mirrored) { context.translate(width, 0); context.scale(-1, 1); }
-        context.drawImage(video, sx, sy, sw, sh, 0, 0, width, height);
+        context.drawImage(source, sx, sy, sw, sh, 0, 0, width, height);
         canvas.toBlob(function (blob) {
             if (!blob) { resolve(null); return; }
             blob.arrayBuffer().then(function (b) { resolve(new Uint8Array(b)); }, function () { resolve(null); });
@@ -281,12 +282,15 @@ internal external interface RecorderJs : JsAny
 /**
  * Starts recording [video]'s frames, from ([sx], [sy]), [sw] x [sh] in buffer pixels, drawn at
  * [width] x [height] and mirrored where [mirrored] is true, with [audio]'s tracks where it isn't
- * null, as [type] at [bitsPerSecond]. Hands each part of the file to [data] in order, then calls
- * [stopped] once the last is handed over, or [failed] with the error's name.
+ * null, as [type] at [bitsPerSecond]. Each frame is the canvas [effects] draws the frame on and
+ * returns, where it does, and the video where it returns null, as it does with no effect set.
+ * Hands each part of the file to [data] in order, then calls [stopped] once the last is handed
+ * over, or [failed] with the error's name.
  */
 internal fun startRecorder(
     video: VideoJs, sx: Int, sy: Int, sw: Int, sh: Int, width: Int, height: Int, mirrored: Boolean,
     rate: Double, audio: MediaStreamJs?, type: String, bitsPerSecond: Int,
+    effects: () -> JsAny?,
     data: (BytesJs) -> Unit, stopped: () -> Unit, failed: (String) -> Unit,
 ): RecorderJs = js("""
     (function () {
@@ -300,7 +304,10 @@ internal fun startRecorder(
         var period = 1000 / (rate > 0 ? rate : 30);
         function draw() {
             if (!running) return;
-            if (video.readyState >= 2) context.drawImage(video, sx, sy, sw, sh, 0, 0, width, height);
+            if (video.readyState >= 2) {
+                var source = effects() || video;
+                context.drawImage(source, sx, sy, sw, sh, 0, 0, width, height);
+            }
             last = performance.now();
         }
         // Drawn with each camera frame where the browser says when one shows, and on a timer
@@ -698,4 +705,103 @@ internal fun grantedPosition(): Promise<PositionJs?> = js("""
             });
         }, function () { return null; })
         : Promise.resolve(null)
+""")
+
+/**
+ * Resolves with the time, on the page's clock in milliseconds, at which [video] shows its next
+ * frame: from requestVideoFrameCallback where the browser has it, else the next animation frame.
+ */
+internal fun nextVideoFrame(video: VideoJs): Promise<JsNumber> = js("""
+    new Promise(function (resolve) {
+        if (video.requestVideoFrameCallback) {
+            video.requestVideoFrameCallback(function (now) { resolve(now); });
+        } else {
+            requestAnimationFrame(function (now) { resolve(now); });
+        }
+    })
+""")
+
+/** How many frames [video] has shown so far, or -1 where the browser doesn't say. */
+internal fun presentedFrames(video: VideoJs): Double = js("""
+    video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality().totalVideoFrames : -1
+""")
+
+/**
+ * [video]'s frame as it shows now, unmirrored, drawn at [width] x [height] on a canvas kept for
+ * it, as BGRA rows with no padding; or null where it has no frame yet.
+ */
+internal fun videoPixels(video: VideoJs, width: Int, height: Int): BytesJs? = js("""
+    (function () {
+        if (!video.videoWidth) return null;
+        var canvas = video.analysisCanvas;
+        if (!canvas) { canvas = video.analysisCanvas = document.createElement('canvas'); }
+        if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+        var context = canvas.getContext('2d', { willReadFrequently: true });
+        context.drawImage(video, 0, 0, width, height);
+        var data = context.getImageData(0, 0, width, height).data;
+        for (var i = 0; i < data.length; i += 4) { var r = data[i]; data[i] = data[i + 2]; data[i + 2] = r; }
+        return new Uint8Array(data.buffer, data.byteOffset, data.length);
+    })()
+""")
+
+/** A microphone's stream being read through Web Audio. */
+internal external interface ListeningJs : JsAny
+
+/**
+ * Reads [stream]'s sound through Web Audio and hands [heard] each buffer of it: 16-bit
+ * interleaved samples as bytes, the rate, the channels, and when its first sample was heard on
+ * the page's clock in milliseconds. Nothing is played, but the context still runs on the
+ * browser's audio output: Firefox on Linux with no sound server never starts it, and then
+ * nothing arrives.
+ */
+internal fun listen(stream: MediaStreamJs, heard: (BytesJs, Int, Int, Double) -> Unit): ListeningJs = js("""
+    (function () {
+        var context = new (globalThis.AudioContext || globalThis.webkitAudioContext)();
+        var source = context.createMediaStreamSource(stream);
+        var channels = Math.min(2, source.channelCount || 1);
+        var processor = context.createScriptProcessor(4096, channels, channels);
+        var silent = context.createGain();
+        silent.gain.value = 0;
+        var origin = null;
+        var heardSamples = 0;
+        processor.onaudioprocess = function (event) {
+            var input = event.inputBuffer;
+            var count = input.length;
+            var samples = new Int16Array(count * channels);
+            for (var c = 0; c < channels; c++) {
+                var data = input.getChannelData(c);
+                for (var i = 0; i < count; i++) {
+                    var s = Math.max(-1, Math.min(1, data[i]));
+                    samples[i * channels + c] = s < 0 ? s * 32768 : s * 32767;
+                }
+            }
+            // The first buffer is stamped by the page's clock, and each after it by the samples
+            // before it, so the sound runs on without gaps as an audio clock does.
+            if (origin === null) origin = performance.now() - count / input.sampleRate * 1000;
+            var start = origin + heardSamples / input.sampleRate * 1000;
+            heardSamples += count;
+            heard(new Uint8Array(samples.buffer), input.sampleRate | 0, channels, start);
+        };
+        source.connect(processor);
+        processor.connect(silent);
+        silent.connect(context.destination);
+        // A browser may hold a page's audio until the page is touched, and then let it run.
+        var wake = function () { if (context.state === 'suspended') context.resume(); };
+        wake();
+        document.addEventListener('pointerdown', wake, true);
+        document.addEventListener('keydown', wake, true);
+        return { context: context, source: source, processor: processor, stream: stream, wake: wake };
+    })()
+""")
+
+/** Stops reading what [listen] started, and lets the microphone go. */
+internal fun stopListening(listening: ListeningJs): Unit = js("""
+    (function () {
+        listening.processor.onaudioprocess = null;
+        document.removeEventListener('pointerdown', listening.wake, true);
+        document.removeEventListener('keydown', listening.wake, true);
+        try { listening.source.disconnect(); listening.processor.disconnect(); } catch (e) {}
+        listening.stream.getTracks().forEach(function (t) { t.stop(); });
+        if (listening.context.close) listening.context.close();
+    })()
 """)

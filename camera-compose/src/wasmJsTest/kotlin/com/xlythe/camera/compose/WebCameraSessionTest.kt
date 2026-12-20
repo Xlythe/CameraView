@@ -234,6 +234,72 @@ class WebCameraSessionTest {
         }
     }
 
+    /**
+     * The camera's frames are analyzed at the size asked for, in either layout, each later than
+     * the last; BGRA frames are opaque, and a YUV frame's planes are 4:2:0.
+     */
+    @Test
+    fun framesAreAnalyzedAtTheSizeAskedFor() = onPage { session ->
+        val open = opened(session)
+        val stream = open.format.resolution
+        val (width, height) = FramePixels.fitted(stream.width, stream.height, 320)
+        for (format in FrameFormat.entries) {
+            val times = mutableListOf<Long>()
+            var opaque = true
+            val stopped = assertFailsWith<Enough> {
+                withTimeout(30.seconds) {
+                    session.analyzeFrames(FrameOptions(format = format, maxDimension = 320)) { frame ->
+                        assertEquals(width to height, frame.width to frame.height)
+                        assertEquals(format, frame.format)
+                        times += frame.timestampNanos
+                        val first = ByteArray(frame.planes[0].size)
+                        frame.planes[0].copyTo(first)
+                        when (format) {
+                            FrameFormat.BGRA_8888 -> {
+                                assertEquals(width * height * 4, first.size)
+                                opaque = opaque && (3 until first.size step 4).all { first[it] == (-1).toByte() }
+                            }
+                            FrameFormat.YUV_420 -> {
+                                assertEquals(3, frame.planes.size)
+                                assertEquals(width * height, first.size)
+                                assertEquals(((width + 1) / 2) * ((height + 1) / 2), frame.planes[1].size)
+                            }
+                        }
+                        if (times.size == 5) throw Enough()
+                    }
+                }
+            }
+            assertIs<Enough>(stopped)
+            assertTrue(opaque, "BGRA frames are opaque")
+            assertEquals(times.sorted().distinct(), times, "each frame is later than the last")
+        }
+    }
+
+    /**
+     * The microphone streams 20 ms chunks at the audio context's rate, one after another in
+     * time, and stops when the stream does.
+     */
+    @Test
+    fun theMicrophoneStreams() = onPage { session ->
+        assertEquals(PermissionStatus.GRANTED, session.requestPermission(Permission.MICROPHONE))
+        val chunks = mutableListOf<AudioChunk>()
+        val transport = AudioTransport { chunk ->
+            chunks += chunk
+            if (chunks.size == 10) throw Enough()
+        }
+        assertFailsWith<Enough> { withTimeout(30.seconds) { session.streamAudio(transport) } }
+        for (chunk in chunks) {
+            assertTrue(chunk.sampleRate >= 8_000, "a real rate: ${chunk.sampleRate}")
+            assertTrue(chunk.channelCount in 1..2)
+            assertEquals(chunk.sampleRate * chunk.channelCount * AudioChunk.CHUNK_MILLIS / 1000, chunk.samples.size)
+        }
+        val times = chunks.map { it.timestampNanos }
+        assertEquals(times.sorted().distinct(), times, "each chunk is later than the last")
+    }
+
+    /** What stops an analysis once it has seen enough. */
+    private class Enough : Exception()
+
     private suspend fun opened(session: CameraSession): CameraSessionState.Open {
         assertEquals(PermissionStatus.GRANTED, session.requestPermission(Permission.CAMERA))
         val camera = session.cameras.first { list -> list.isNotEmpty() && list.all { it.name != null } }.first()
