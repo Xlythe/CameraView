@@ -421,6 +421,8 @@ internal fun pumpInto(
                 if (!pump.running) return;
                 var input = event.inputBuffer;
                 var count = input.length;
+                // Sound that starts late, as a loaded machine's can by seconds, joins the video
+                // late: the frames since the recording started are kept, not held for it.
                 if (origin === null) origin = performance.now() - count / input.sampleRate * 1000;
                 var heardAt = origin + heard / input.sampleRate * 1000;
                 heard += count;
