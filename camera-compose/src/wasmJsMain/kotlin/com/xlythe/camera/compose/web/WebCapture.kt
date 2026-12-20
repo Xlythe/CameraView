@@ -108,13 +108,14 @@ internal class WebCapture(
         }
         if (closed) throw CaptureException(CaptureFailure.CameraClosed)
         val cut = cut(options.quality)
+        val clips = motion.takeIf { format == PictureFormat.JPEG }
+        // When the frame is drawn, not when its JPEG is done, which takes a while.
+        val stillUs = clips?.now()
         val grabbed = grabFrame(
             source(), cut.x, cut.y, cut.width, cut.height, cut.outWidth, cut.outHeight,
             preview.mirrored, type.value, JPEG_QUALITY,
         ).await<BytesJs?>()?.toByteArray()
             ?: throw CaptureException(if (closed) CaptureFailure.CameraClosed else CaptureFailure.SystemError(0))
-        val clips = motion.takeIf { format == PictureFormat.JPEG }
-        val stillUs = clips?.now()
         // A canvas writes no EXIF, so the place, where there is one, is the picture's only tag.
         val place = placeOf(options.location)
         val tagged = if (place == null) grabbed else ExifBlock.withExif(grabbed, ExifBlock.empty().located(place))
@@ -366,8 +367,11 @@ internal class WebCapture(
         suspend fun clipAround(stillUs: Long): Pair<ByteArray, Long> {
             pinnedUs = stillUs - PRE_ROLL_US
             try {
-                withTimeoutOrNull(POST_ROLL_US / 1000 + CLIP_WAIT_MILLIS) {
-                    arrived.first { it >= stillUs + POST_ROLL_US }
+                // A slow machine's encoder runs behind the camera, so the clip waits on while
+                // frames keep coming.
+                var latest = arrived.value
+                while (latest < stillUs + POST_ROLL_US) {
+                    latest = withTimeoutOrNull(CLIP_WAIT_MILLIS) { arrived.first { it > latest } } ?: break
                 }
                 val entry = entry ?: throw CaptureException(CaptureFailure.SystemError(0))
                 val startIndex = kept.indexOfLast { it.key && it.timestampUs <= stillUs - PRE_ROLL_US }
@@ -704,7 +708,7 @@ internal class WebCapture(
         /** How long the clips' frames are kept, a key frame's worth past what a clip needs. */
         const val KEPT_US = PRE_ROLL_US + 1_000_000L
 
-        /** How much longer than the post roll a picture waits for its clip's frames. */
+        /** How long a picture waits for its clip's next frame before the clip is made of those it has. */
         const val CLIP_WAIT_MILLIS = 2_000L
 
 
