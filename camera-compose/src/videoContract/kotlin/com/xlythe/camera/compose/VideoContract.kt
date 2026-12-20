@@ -5,6 +5,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.TestResult
 import okio.IOException
 import okio.Path.Companion.toPath
 import kotlin.math.PI
@@ -36,7 +37,7 @@ import kotlin.time.TimeSource
  */
 abstract class VideoContract {
     /** Runs [test] with this platform's videos, in a folder of the test's own that goes after. */
-    internal abstract fun withVideos(test: suspend VideoScene.() -> Unit)
+    internal abstract fun withVideos(test: suspend VideoScene.() -> Unit): TestResult
 
     @Test
     fun theRecordingPlaysInStepUnedited() = withVideos {
