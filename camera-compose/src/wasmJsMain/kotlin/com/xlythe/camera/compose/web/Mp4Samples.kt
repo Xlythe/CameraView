@@ -266,7 +266,8 @@ internal class Mp4Samples private constructor(
             fun body(type: String) = children.firstOrNull { it.first == type }?.let { data.copyOfRange(it.second, it.third) }
             return when (format) {
                 "mp4a" -> body("esds")?.let { esds ->
-                    val specific = aacConfig(esds) ?: return null
+                    // After the box's version and flags.
+                    val specific = audioSpecificConfigIn(esds, 4) ?: return null
                     var objectType = (specific[0].toInt() and 0xFF) shr 3
                     if (objectType == 31) objectType = 32 + (((specific[0].toInt() and 0x07) shl 3) or ((specific[1].toInt() and 0xFF) shr 5))
                     Config("mp4a.40.$objectType", specific, rate = rate, channels = channels)
@@ -286,40 +287,6 @@ internal class Mp4Samples private constructor(
                 }
                 else -> null
             }
-        }
-
-        /** The AudioSpecificConfig in an esds box's descriptors, or null. */
-        private fun aacConfig(esds: ByteArray): ByteArray? {
-            var p = 4
-            while (p < esds.size) {
-                val tag = esds[p++].toInt() and 0xFF
-                // The length: seven bits a byte, while the top bit says more follow.
-                var length = 0
-                var more = true
-                var read = 0
-                while (more && read < 4) {
-                    if (p >= esds.size) return null
-                    val b = esds[p++].toInt() and 0xFF
-                    length = (length shl 7) or (b and 0x7F)
-                    more = b and 0x80 != 0
-                    read++
-                }
-                when (tag) {
-                    // The elementary stream descriptor: an id and flags, then what's inside.
-                    0x03 -> {
-                        val flags = esds[p + 2].toInt() and 0xFF
-                        p += 3
-                        if (flags and 0x80 != 0) p += 2
-                        if (flags and 0x40 != 0) p += 1 + (esds[p].toInt() and 0xFF)
-                        if (flags and 0x20 != 0) p += 2
-                    }
-                    // The decoder configuration: its fixed fields, then the specific information.
-                    0x04 -> p += 13
-                    0x05 -> return esds.copyOfRange(p, minOf(esds.size, p + length))
-                    else -> p += length
-                }
-            }
-            return null
         }
 
         /** HEVC's codec string, from its hvcC: profile, compatibility, tier and level, and constraints. */
