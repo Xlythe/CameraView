@@ -565,7 +565,9 @@ internal class EncodedSink(
             val preSkip = head?.let { (it[10].toInt() and 0xFF) or ((it[11].toInt() and 0xFF) shl 8) } ?: OPUS_PRE_SKIP
             Mp4Writer.SampleEntry.Opus(channels, preSkip, sampleRate)
         } else {
-            Mp4Writer.SampleEntry.Aac(sampleRate, channels, config ?: aacConfig(sampleRate, channels))
+            // WebKit's encoder gives a whole ES_Descriptor, where the box wants what's inside it.
+            val specific = config?.let { if (it.firstOrNull()?.toInt() == ES_DESCRIPTOR) audioSpecificConfigIn(it, 0) else it }
+            Mp4Writer.SampleEntry.Aac(sampleRate, channels, specific ?: aacConfig(sampleRate, channels))
         }
 
     /** AAC-LC's AudioSpecificConfig for [sampleRate] in [channels]. */
@@ -580,6 +582,47 @@ internal class EncodedSink(
 
     /** The samples libopus's decoder drops at the start, at 48 kHz. */
     private const val OPUS_PRE_SKIP = 312
+
+    /** MPEG-4 Systems' tag for an elementary stream descriptor. */
+    private const val ES_DESCRIPTOR = 0x03
+
+/**
+ * The AudioSpecificConfig in [descriptors], MPEG-4 Systems' descriptors from [from] on, as an esds
+ * box holds them after its version and flags; or null where there's none.
+ */
+internal fun audioSpecificConfigIn(descriptors: ByteArray, from: Int): ByteArray? {
+    var p = from
+    while (p < descriptors.size) {
+        val tag = descriptors[p++].toInt() and 0xFF
+        // The length: seven bits a byte, while the top bit says more follow.
+        var length = 0
+        var more = true
+        var read = 0
+        while (more && read < 4) {
+            if (p >= descriptors.size) return null
+            val b = descriptors[p++].toInt() and 0xFF
+            length = (length shl 7) or (b and 0x7F)
+            more = b and 0x80 != 0
+            read++
+        }
+        when (tag) {
+            // The elementary stream descriptor: an id and flags, then what's inside.
+            0x03 -> {
+                if (p + 2 >= descriptors.size) return null
+                val flags = descriptors[p + 2].toInt() and 0xFF
+                p += 3
+                if (flags and 0x80 != 0) p += 2
+                if (flags and 0x40 != 0) p += 1 + (descriptors.getOrNull(p)?.toInt()?.and(0xFF) ?: return null)
+                if (flags and 0x20 != 0) p += 2
+            }
+            // The decoder configuration: its fixed fields, then the specific information.
+            0x04 -> p += 13
+            0x05 -> return if (p + length <= descriptors.size && length > 0) descriptors.copyOfRange(p, p + length) else null
+            else -> p += length
+        }
+    }
+    return null
+}
 
 /**
  * The H.264 codec string for [width] x [height] frames at [rate] a second: Constrained Baseline,
@@ -691,6 +734,32 @@ private fun measuredDelay(codec: String, sampleRate: Int, channels: Int): Promis
                 },
                 error: function () {}
             });
+            // WebKit's encoder gives a whole ES_Descriptor, which its own decoder can't take: the
+            // AudioSpecificConfig inside is what decoders want.
+            var description = config.description && new Uint8Array(config.description instanceof ArrayBuffer
+                ? config.description : config.description.buffer, config.description.byteOffset || 0, config.description.byteLength);
+            if (description && description[0] === 3) {
+                var p = 0, specific = null;
+                while (p < description.length && !specific) {
+                    var tag = description[p++], length = 0, b;
+                    do { b = description[p++]; length = (length << 7) | (b & 127); } while ((b & 128) && p < description.length);
+                    if (tag === 3) {
+                        var flags = description[p + 2];
+                        p += 3;
+                        if (flags & 128) p += 2;
+                        if (flags & 64) p += 1 + description[p];
+                        if (flags & 32) p += 2;
+                    } else if (tag === 4) {
+                        p += 13;
+                    } else if (tag === 5) {
+                        specific = description.slice(p, p + length);
+                    } else {
+                        p += length;
+                    }
+                }
+                config = { codec: config.codec, sampleRate: config.sampleRate, numberOfChannels: config.numberOfChannels,
+                    description: specific || undefined };
+            }
             decoder.configure(config);
             chunks.forEach(function (chunk) {
                 decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: chunk.timestamp, data: chunk.data }));
