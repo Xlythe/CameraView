@@ -149,8 +149,9 @@ class WebCameraSessionTest {
                 val recording = session.startRecording(MediaDestination.Temporary, RecordingOptions(audio = audio))
                 val startMillis = asked.elapsedNow().inWholeMilliseconds
                 delay(2.seconds)
-                val stopped = recording.stop()
+                // Up to the stop asked for: the frames end there, while the file takes a while more.
                 val recordedUs = asked.elapsedNow().inWholeMicroseconds
+                val stopped = recording.stop()
                 val path = assertIs<MediaSource.File>(stopped.source).path
                 val info = assertNotNull(Mp4Info.read(path), "with sound $audio")
                 platformFileSystem.delete(path.toPath())
