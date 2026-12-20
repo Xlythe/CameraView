@@ -27,7 +27,9 @@ import com.xlythe.camera.compose.PendingOpen
 import com.xlythe.camera.compose.Permission
 import com.xlythe.camera.compose.PermissionStatus
 import com.xlythe.camera.compose.PictureFormat
+import com.xlythe.camera.compose.PictureProcessing
 import com.xlythe.camera.compose.RecordingInset
+import com.xlythe.camera.compose.processedPhotoModes
 import com.xlythe.camera.compose.Resolution
 import com.xlythe.camera.compose.Stabilization
 import com.xlythe.camera.compose.mirrorsPreview
@@ -372,6 +374,11 @@ internal class WebCameraProvider(
                 dynamicRanges = DynamicRange.entries.associateWith {
                     if (it == DynamicRange.SDR) records else Capability.Unsupported
                 },
+                // Night, HDR and auto merge a burst, and face retouch and background blur
+                // process a picture, where the page finds faces and people.
+                photoModes = processedPhotoModes(captures, captures),
+                // Stitched from the stream's frames, which a webcam turned on its stand pans.
+                panorama = captures,
                 // Drawn through WebGL 2, which every current browser has; one without it can't
                 // draw onto a frame fast enough for a preview.
                 look = if (draws) captures else Capability.Unsupported,
@@ -441,6 +448,10 @@ internal class WebCameraProvider(
         override var cameraControl: CameraControl? = null
 
         override var frames: FrameSource? = null
+
+        // The session processes a photo mode's pictures, as on the desktop.
+        override val pictureProcessing: PictureProcessing?
+            get() = if (capture != null) WebPictureProcessing else null
 
         override fun cancel() = release()
 

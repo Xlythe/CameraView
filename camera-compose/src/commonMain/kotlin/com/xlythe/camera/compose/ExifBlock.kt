@@ -90,6 +90,20 @@ internal class ExifBlock private constructor(
     }
 
     /**
+     * This block written again for a picture the library processed from the one it came with, of
+     * [width] by [height] stored upright: custom rendered, and of [sceneType], EXIF's scene
+     * capture type, where that's given. Pictures the session processes for a photo mode say so
+     * this way on every platform.
+     */
+    fun processed(width: Int, height: Int, sceneType: Int?): ByteArray {
+        val sized = read(edited(width, height, null)) ?: this
+        val exif = sized.exif.filter { it.tag != TAG_CUSTOM_RENDERED && it.tag != TAG_SCENE_CAPTURE_TYPE } +
+            short(TAG_CUSTOM_RENDERED, CUSTOM_PROCESS) +
+            listOfNotNull(sceneType?.let { short(TAG_SCENE_CAPTURE_TYPE, it) })
+        return write(sized.primary, exif, sized.gps, sized.interop, null)
+    }
+
+    /**
      * This block written again for the same pixels stored as [orientation] says, which turns and
      * flips alone change without touching the pixels. The thumbnail stays, as stored.
      */
@@ -420,6 +434,21 @@ internal class ExifBlock private constructor(
 
         /** PixelYDimension, the height, in the Exif IFD. */
         const val TAG_PIXEL_Y_DIMENSION = 0xA003
+
+        /** CustomRendered, whether the picture was processed, in the Exif IFD. */
+        const val TAG_CUSTOM_RENDERED = 0xA401
+
+        /** SceneCaptureType, the kind of scene it was taken for, in the Exif IFD. */
+        const val TAG_SCENE_CAPTURE_TYPE = 0xA406
+
+        /** CustomRendered's value for a picture processed after it was taken. */
+        const val CUSTOM_PROCESS = 1
+
+        /** SceneCaptureType's value for a portrait. */
+        const val SCENE_PORTRAIT = 2
+
+        /** SceneCaptureType's value for a night scene. */
+        const val SCENE_NIGHT = 3
 
         /** Where the thumbnail's JPEG is, in the thumbnail IFD. */
         const val TAG_THUMBNAIL_OFFSET = 0x0201
