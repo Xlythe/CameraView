@@ -24,8 +24,8 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
-import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -122,8 +122,9 @@ class WebCameraSessionTest {
         val media = recording.stop()
         val bytes = assertIs<MediaSource.Memory>(media.source).bytes
         assertTrue(bytes.size > 1000)
-        val heard = assertNotNull(heardSeconds(bytes.toBytesJs()).await<JsNumber?>(), "the sound decodes").toDouble()
-        println("web-session sound: ${bytes.size} bytes, $heard s heard")
+        val decoded = heardSeconds(bytes.toBytesJs()).await<JsAny>()
+        val heard = (decoded as? JsNumber)?.toDouble() ?: fail("the sound decodes: $decoded, ${soundIn(bytes)}; ${browserSound()}")
+        println("web-session sound: ${bytes.size} bytes, $heard s heard of ${soundIn(bytes)}; ${browserSound()}")
         assertTrue(heard in 0.5..3.0, "the sound lasts as the recording did: $heard s")
     }
 
@@ -354,15 +355,41 @@ class WebCameraSessionTest {
     }
 }
 
-/** How many seconds of sound the browser decodes from [bytes], a recording, or null where none. */
-private fun heardSeconds(bytes: BytesJs): Promise<JsNumber?> = js("""
+/**
+ * What the recording [bytes] holds of sound, as the module's own reader finds it, for a failure
+ * to say.
+ */
+private fun soundIn(bytes: ByteArray): String {
+    val path = platformTemporaryDirectory / "sound-check.mp4"
+    platformFileSystem.write(path) { write(bytes) }
+    val info = Mp4Info.read(path.toString())
+    platformFileSystem.delete(path)
+    val audio = info?.audio ?: return "no sound track in ${info?.tracks?.map { it.format }}"
+    return "a ${audio.format} track of ${audio.sampleCount} samples, ${audio.duration} of ${audio.timescale} a second"
+}
+
+/** The browser, and which sound in MP4 its recorder says it writes, for a failure to say. */
+private fun browserSound(): String = js("""
+    (function () {
+        var types = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4;codecs=opus'];
+        var recorder = typeof MediaRecorder === 'undefined' ? 'no MediaRecorder'
+            : types.map(function (type) { return type + ' ' + MediaRecorder.isTypeSupported(type); }).join(', ');
+        return navigator.userAgent + '; ' + recorder;
+    })()
+""")
+
+/**
+ * How many seconds of sound the browser decodes from [bytes], a recording, or the decoder's
+ * failure where it can't.
+ */
+private fun heardSeconds(bytes: BytesJs): Promise<JsAny> = js("""
     (async function () {
         try {
             var context = new OfflineAudioContext(1, 1, 48000);
             var copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
             return (await context.decodeAudioData(copy)).duration;
         } catch (e) {
-            return null;
+            return String(e);
         }
     })()
 """)
