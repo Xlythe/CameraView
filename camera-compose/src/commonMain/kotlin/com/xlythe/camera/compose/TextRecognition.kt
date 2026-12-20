@@ -42,7 +42,10 @@ public class TextRecognizer(
     /**
      * The text in [frame], which has to be inside the analyzer call that received it; none once
      * this is closed. It blocks until the platform's recognizer is done, and the first call also
-     * waits for the recognizer to load.
+     * waits for the recognizer to load. In a browser, whose one thread can't wait, it hands the
+     * frame to the recognizer and returns what it last read, which may be in an earlier frame:
+     * compare [RecognizedText.timestampNanos] with the frame's to tell. Until the recognizer has
+     * read its first frame, it reads none, at [Long.MIN_VALUE].
      *
      * @throws IllegalStateException where [script] can't be read here, as [availability] says,
      *     or where another call is reading: a recognizer reads one frame at a time.
@@ -52,7 +55,10 @@ public class TextRecognizer(
             cantRunMessage("$script text recognition", availability(script)))
     }) {
         luma.read(frame)
-        RecognizedText(it.read(luma).mapNotNull { line -> line.inFrame(frame) })
+        val lines = it.read(luma)
+        // Where the recognizer reads behind the frames, what it read is in the frame it last read.
+        val source = it.foundIn ?: luma
+        RecognizedText(lines.mapNotNull { line -> line.inFrame(source) }, source.timestampNanos)
     }
 
     /**
@@ -100,10 +106,19 @@ public enum class TextScript {
 /**
  * The text read in a frame: its lines, in the order the platform's recognizer reads them, which
  * is top to bottom for text that's upright.
+ *
+ * Two are equal where their lines are, whichever frames they're read in.
  */
 public class RecognizedText internal constructor(
     /** The lines. */
     public val lines: List<TextLine>,
+    /**
+     * The [CameraFrame.timestampNanos] of the frame it's read in: the frame handed to
+     * [TextRecognizer.recognize], except in a browser, where it may be an earlier one, or
+     * [Long.MIN_VALUE] before the first is read. [Long.MIN_VALUE] too for what a closed
+     * recognizer reads.
+     */
+    public val timestampNanos: Long,
 ) {
     /** All the text: the lines, one after another, a line break between each. */
     public val text: String
@@ -113,11 +128,11 @@ public class RecognizedText internal constructor(
 
     override fun hashCode(): Int = lines.hashCode()
 
-    override fun toString(): String = "RecognizedText($lines)"
+    override fun toString(): String = "RecognizedText($lines, in $timestampNanos)"
 
     internal companion object {
-        /** No text. */
-        val EMPTY = RecognizedText(emptyList())
+        /** No text, in no frame. */
+        val EMPTY = RecognizedText(emptyList(), Long.MIN_VALUE)
     }
 }
 
@@ -208,6 +223,19 @@ internal interface TextEngine : FrameEngine {
     fun read(luma: UprightLuma): List<FoundLine>
 }
 
+/**
+ * The language data Tesseract reads the script with, by its name, where Tesseract reads text: on
+ * the desktop and in a browser.
+ */
+internal val TextScript.tesseractLanguage: String
+    get() = when (this) {
+        TextScript.LATIN -> "eng"
+        TextScript.CHINESE -> "chi_sim"
+        TextScript.DEVANAGARI -> "hin"
+        TextScript.JAPANESE -> "jpn"
+        TextScript.KOREAN -> "kor"
+    }
+
 /** This platform's recognizer of [script], or null where its model isn't on the device. */
 internal expect fun platformTextEngine(script: TextScript): TextEngine?
 
@@ -215,19 +243,19 @@ internal expect fun platformTextEngine(script: TextScript): TextEngine?
 internal expect fun platformTextAvailability(script: TextScript): Capability<Unit>
 
 /**
- * The line in [frame]'s coordinates, its text and its words' trimmed and its spaces single, or
- * null where it has no text.
+ * The line in the coordinates of [frame], the frame it was read in, its text and its words'
+ * trimmed and its spaces single, or null where it has no text.
  */
-internal fun FoundLine.inFrame(frame: CameraFrame): TextLine? {
+internal fun FoundLine.inFrame(frame: UprightLuma): TextLine? {
     val words = words.mapNotNull { word ->
         val text = word.text.trim()
         if (text.isEmpty()) null else TextWord(
-            text, sceneCornersToFrame(word.corners, frame), word.confidence.coerceIn(0f, 1f))
+            text, frame.sceneCornersToFrame(word.corners), word.confidence.coerceIn(0f, 1f))
     }
     val text = text.trim().split(WHITESPACE).filter { it.isNotEmpty() }.joinToString(" ")
     if (text.isEmpty()) return null
     return TextLine(
-        text, sceneCornersToFrame(corners, frame), confidence.coerceIn(0f, 1f), words)
+        text, frame.sceneCornersToFrame(corners), confidence.coerceIn(0f, 1f), words)
 }
 
 /** Runs of whitespace, which a line's words are told apart by. */

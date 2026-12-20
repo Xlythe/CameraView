@@ -1528,6 +1528,8 @@ final class com.xlythe.camera.compose/RecognizedText { // com.xlythe.camera.comp
         final fun <get-lines>(): kotlin.collections/List<com.xlythe.camera.compose/TextLine> // com.xlythe.camera.compose/RecognizedText.lines.<get-lines>|<get-lines>(){}[0]
     final val text // com.xlythe.camera.compose/RecognizedText.text|{}text[0]
         final fun <get-text>(): kotlin/String // com.xlythe.camera.compose/RecognizedText.text.<get-text>|<get-text>(){}[0]
+    final val timestampNanos // com.xlythe.camera.compose/RecognizedText.timestampNanos|{}timestampNanos[0]
+        final fun <get-timestampNanos>(): kotlin/Long // com.xlythe.camera.compose/RecognizedText.timestampNanos.<get-timestampNanos>|<get-timestampNanos>(){}[0]
 
     final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/RecognizedText.equals|equals(kotlin.Any?){}[0]
     final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/RecognizedText.hashCode|hashCode(){}[0]

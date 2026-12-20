@@ -249,6 +249,9 @@ kotlin {
                 // The Shape Detection API's BarcodeDetector as ZXing-C++ in WebAssembly, which the
                 // tests' page adds where the browser has none of its own, as an app's would.
                 implementation npm('barcode-detector', '3.2.6')
+                // tesseract.js, the desktop's Tesseract in WebAssembly, which the tests' page loads
+                // as an app's does, to read text with tessdata's language data.
+                implementation npm('tesseract.js', '7.0.0')
             }
         }
         desktopTest {
@@ -349,6 +352,13 @@ tasks.named('wasmJsBrowserTest') {
     def models = providers.gradleProperty('cameraview.models')
     if (models.isPresent()) {
         environment('CAMERAVIEW_MODELS', file(models.get()).absolutePath)
+    }
+    // Tesseract's language data, named as for the desktop's tests with
+    // -Pcameraview.tessdata=<folder>. Without it, the text tests hold the browser's recognizer to
+    // reporting its data missing.
+    def tessdata = providers.gradleProperty('cameraview.tessdata')
+    if (tessdata.isPresent()) {
+        environment('CAMERAVIEW_TESSDATA', file(tessdata.get()).absolutePath)
     }
 }
 

@@ -692,7 +692,7 @@ Viewfinder(session) {
 - **What each gives.** `BarcodeScanner.scan` gives each `Barcode`'s format and raw value, and
   the `timestampNanos` of the frame it's found in.
   `TextRecognizer.recognize` gives `RecognizedText`: its lines, each with its words, text and
-  confidence. `DocumentFinder.find` gives the one `Document` in view, or null: its shape (`PAGE`,
+  confidence, and the `timestampNanos` of the frame it's read in. `DocumentFinder.find` gives the one `Document` in view, or null: its shape (`PAGE`,
   `RECEIPT` or `CARD`, by its sides' ratio, as camera-view tells them apart) and confidence. Each
   has four corners in frame coordinates, clockwise from the one nearest the top left of the upright
   scene, and their bounds; `toView` puts them on the viewfinder.
@@ -702,9 +702,11 @@ Viewfinder(session) {
   UPC-A's 12 digits where it's asked for, and EAN-13's 13 where only EAN-13 is.
 - **One frame at a time.** Each call blocks the analyzer until it's done; the first also loads the
   model. A detector reads one frame at a time, and a second call while one runs throws. A
-  browser's one thread can't block, so there the scanner hands the frame over and returns what it
-  last found, which may be in an earlier frame: each `Barcode.timestampNanos` says which, and its
-  corners are in that frame's coordinates. Before its first frame is read, it finds none.
+  browser's one thread can't block, so there the scanner and recognizer hand the frame over and
+  return what they last found, which may be in an earlier frame: each `Barcode.timestampNanos`, and
+  `RecognizedText.timestampNanos`, says which, and the corners are in that frame's coordinates.
+  Before its first frame is read, each finds none, and `RecognizedText.timestampNanos` is
+  `Long.MIN_VALUE`.
 - **Closing.** `close()` from any thread lets the detector go: at once, or as a read under way
   ends, which is asked to end early where the platform can. Reads after it find nothing.
 - **Whether each can run.** `BarcodeScanner.availability`, `DocumentFinder.availability` and
@@ -712,13 +714,15 @@ Viewfinder(session) {
   where the device can't, as for a script iOS's Vision doesn't read; or
   `Unavailable(UnavailableReason.ModelMissing)` where the app hasn't added what the platform needs,
   as an Android app built without ML Kit's barcode scanning, or without a script's text model,
-  hasn't, or a page in a browser without a `BarcodeDetector` hasn't. A read that can't run throws
-  `IllegalStateException` saying why. Nothing is downloaded: each model is in the app or the OS.
+  hasn't, or a page in a browser without a `BarcodeDetector`, or without tesseract.js and a
+  script's language data, hasn't. A read that can't run throws `IllegalStateException` saying
+  why. camera-compose downloads nothing itself: each model is in the app or the OS, or, in a
+  browser, wherever the page says.
 
 | | Android | iOS | Desktop | Browser |
 |---|---|---|---|---|
 | Barcodes | ML Kit, as camera-view's scanner runs it (optional on the core build) | Vision | [ZXing](https://github.com/zxing/zxing) 3.5, in the library | The page's `BarcodeDetector`: the browser's own, or a polyfill the app adds |
-| Text | ML Kit's models for the scripts the app adds | Vision, on the device | Tesseract 5 through bytedeco's JavaCPP, where the app adds it and a model (below) | Not yet |
+| Text | ML Kit's models for the scripts the app adds | Vision, on the device | Tesseract 5 through bytedeco's JavaCPP, where the app adds it and a model (below) | Tesseract 5 through tesseract.js, where the page adds it and a model (below) |
 | Documents | camera-view's document finder | Vision's rectangle detection | camera-view's document finder, in common code | camera-view's document finder, in common code |
 
 In a browser, barcodes are read by the Shape Detection API's `BarcodeDetector`, which Chrome has
@@ -738,6 +742,15 @@ model from [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast), such
 `/usr/share/tesseract-ocr/5/tessdata`, `C:\Program Files\Tesseract-OCR\tessdata`). The desktop
 tests read text when Gradle is given `-Pcameraview.tessdata=<folder>`, and otherwise hold it to
 failing as a missing model does.
+
+Text in a browser needs [tesseract.js](https://www.npmjs.com/package/tesseract.js) on
+`globalThis.Tesseract`, by a script tag or the app's bundler, and the same tessdata_fast models,
+named as the portrait models are: in the folder `globalThis['com.xlythe.camera.models']` names,
+or by each file's own URL there, which ends in its name, such as `eng.traineddata`. tesseract.js
+fetches the model from there, and its worker and WebAssembly core from wherever the page's
+`Tesseract.createWorker` says, which is jsDelivr unless the page wraps `createWorker` to add its
+own `workerPath` and `corePath`, as the browser tests do. camera-compose names no npm package.
+The browser tests read text when Gradle is given `-Pcameraview.tessdata=<folder>`.
 
 Faces, hands and people
 -----------------------

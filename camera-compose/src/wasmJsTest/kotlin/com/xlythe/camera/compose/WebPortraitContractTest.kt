@@ -98,6 +98,6 @@ class WebPortraitContractTest : PortraitContract() {
     }
 }
 
-/** Whether the page has onnxruntime-web and names the models' folder, as karma.config.d sets it up. */
+/** Whether the page has onnxruntime-web and names the models, as karma.config.d sets it up. */
 private fun pageHasModels(): Boolean =
-    js("typeof globalThis.ort === 'object' && typeof globalThis['com.xlythe.camera.models'] === 'string'")
+    js("typeof globalThis.ort === 'object' && typeof globalThis['com.xlythe.camera.models'] === 'object'")

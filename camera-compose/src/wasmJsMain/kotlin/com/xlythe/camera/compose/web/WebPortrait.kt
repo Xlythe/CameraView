@@ -27,9 +27,6 @@ import kotlin.js.Promise
  * availability says so.
  */
 internal object WebPortrait {
-    /** The page's own setting that names the models, as the desktop's system property does. */
-    private const val MODELS_KEY = "com.xlythe.camera.models"
-
     /** YuNet, the face detector. */
     const val FACE_MODEL = "face_detection_yunet_2023mar.onnx"
 
@@ -47,7 +44,7 @@ internal object WebPortrait {
 
     /** Whether the runtime and each of [models] are named on the page. */
     fun availability(vararg models: String): Capability<Unit> =
-        if (hasRuntime() && models.all { modelSource(MODELS_KEY, it) != null }) Capability.Supported(Unit)
+        if (hasRuntime() && models.all { modelSource(it) != null }) Capability.Supported(Unit)
         else Capability.Unavailable(UnavailableReason.ModelMissing)
 
     /** The face detector, or null where it can't run here. */
@@ -70,7 +67,7 @@ internal object WebPortrait {
 
     /** [model]'s bytes, fetched where the page names a URL. */
     private fun bytes(model: String): Promise<JsAny> =
-        fetched.getOrPut(model) { bytesOf(checkNotNull(modelSource(MODELS_KEY, model))) }
+        fetched.getOrPut(model) { bytesOf(checkNotNull(modelSource(model))) }
 }
 
 /**
@@ -149,29 +146,4 @@ private fun hasRuntime(): Boolean = js("""
     typeof globalThis.ort === 'object' && globalThis.ort !== null &&
         !!globalThis.ort.InferenceSession && typeof globalThis.ort.InferenceSession.create === 'function' &&
         typeof globalThis.ort.Tensor === 'function'
-""")
-
-/**
- * Where the page's setting [key] says the model [name] is: a URL, or its bytes as a Uint8Array;
- * or null where it names none.
- */
-private fun modelSource(key: String, name: String): JsAny? = js("""
-    (function () {
-        var models = globalThis[key];
-        if (typeof models === 'string') return models + (models.charAt(models.length - 1) === '/' ? '' : '/') + name;
-        if (!models || typeof models !== 'object') return null;
-        var model = models[name];
-        if (typeof model === 'string') return model;
-        if (model instanceof ArrayBuffer) return new Uint8Array(model);
-        if (ArrayBuffer.isView(model)) return new Uint8Array(model.buffer, model.byteOffset, model.byteLength);
-        return null;
-    })()
-""")
-
-/** The bytes [source] names: fetched from its URL, or the bytes themselves. */
-private fun bytesOf(source: JsAny): Promise<JsAny> = js("""
-    typeof source !== 'string' ? Promise.resolve(source) : fetch(source).then(function (response) {
-        if (!response.ok) throw new Error('No model at ' + source + ': ' + response.status);
-        return response.arrayBuffer();
-    }).then(function (buffer) { return new Uint8Array(buffer); })
 """)

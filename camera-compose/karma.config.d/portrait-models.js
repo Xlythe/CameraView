@@ -1,5 +1,5 @@
 // The portrait detectors' runtime and models, put on the tests' page as an app puts them on its
-// own: onnxruntime-web by a script tag, and the models' folder named on the page. The folder is
+// own: onnxruntime-web by a script tag, and the models named on the page. The folder is
 // the one the run names with -Pcameraview.models, as for the desktop's tests; without it, the
 // page has neither, and the portrait tests hold the detectors to reporting their models missing.
 (function () {
@@ -19,8 +19,14 @@
     // The page's own setting, before the tests run: where the models are, and where the
     // runtime's WebAssembly is, which it would find beside its script on an app's server.
     var setup = path.join(os.tmpdir(), 'cameraview-portrait-page-' + process.pid + '.js');
+    // Each model by its own URL, so the text recognizer's data can be named beside them.
+    var named = {};
+    fs.readdirSync(models).filter(function (file) { return /\.onnx$/.test(file); }).forEach(function (file) {
+        named[file] = served(path.join(models, file));
+    });
     fs.writeFileSync(setup,
-        "globalThis['com.xlythe.camera.models'] = " + JSON.stringify(served(models) + '/') + ';\n' +
+        "globalThis['com.xlythe.camera.models'] = Object.assign(globalThis['com.xlythe.camera.models'] || {}, " +
+            JSON.stringify(named) + ');\n' +
         'globalThis.ort.env.wasm.wasmPaths = ' + JSON.stringify(served(runtime) + '/') + ';\n');
     config.files.unshift(
         { pattern: path.join(runtime, 'ort.min.js'), included: true, served: true, watched: false },
