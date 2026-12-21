@@ -13,10 +13,10 @@ import com.xlythe.camera.compose.CameraInfo
 import com.xlythe.camera.compose.CameraLens
 import com.xlythe.camera.compose.CameraOverlay
 import com.xlythe.camera.compose.CameraPreview
-import com.xlythe.camera.compose.DynamicRange
-import com.xlythe.camera.compose.FrameSource
 import com.xlythe.camera.compose.CameraProvider
 import com.xlythe.camera.compose.Capability
+import com.xlythe.camera.compose.DynamicRange
+import com.xlythe.camera.compose.FrameSource
 import com.xlythe.camera.compose.InterruptionReason
 import com.xlythe.camera.compose.Look
 import com.xlythe.camera.compose.MatteEngine
@@ -29,12 +29,13 @@ import com.xlythe.camera.compose.PermissionStatus
 import com.xlythe.camera.compose.PictureFormat
 import com.xlythe.camera.compose.PictureProcessing
 import com.xlythe.camera.compose.RecordingInset
-import com.xlythe.camera.compose.processedPhotoModes
 import com.xlythe.camera.compose.Resolution
 import com.xlythe.camera.compose.Stabilization
+import com.xlythe.camera.compose.frameRateCapabilities
 import com.xlythe.camera.compose.mirrorsPreview
 import com.xlythe.camera.compose.platformMatteAvailability
 import com.xlythe.camera.compose.platformMatteEngine
+import com.xlythe.camera.compose.processedPhotoModes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.await
@@ -298,7 +299,12 @@ internal class WebCameraProvider(
             setOverlays(overlays)
             setBackground(background)
         }
-        val capture = WebCapture(video, preview, settings.rate, control, effects)
+        // What the browser's WebCodecs encode, for MP4 recordings at steady rates, slow motion
+        // and motion photos' clips.
+        val encoding = WebEncodingSupport.probe(videoWidth(video), videoHeight(video), settings.rate)
+        if (open.done) return
+        val capture = WebCapture(video, preview, settings.rate, control, effects, encoding)
+        control.motionPhotos = capture::setMotionPhoto
         open.capture = capture
         open.frames = WebFrames(scope, video, preview.mirrored)
         onResize(video) { width, height -> preview.sized(width, height) }
@@ -326,7 +332,7 @@ internal class WebCameraProvider(
             listOf(settings.rate.toFloat().let { if (it > 0f) it..it else DEFAULT_RATE..DEFAULT_RATE }),
         )
         open.reported = true
-        open.callback.onOpened(open, opened, capabilities(open.camera, capture, controls, effects != null))
+        open.callback.onOpened(open, opened, capabilities(open.camera, opened, capture, controls, effects != null))
         // A camera opened after the inset was set draws it too.
         drawInset()
     }
@@ -337,12 +343,20 @@ internal class WebCameraProvider(
      */
     private fun capabilities(
         camera: CameraInfo,
-        capture: WebCapture?,
+        format: CameraFormat,
+        capture: WebCapture,
         controls: WebControls,
         draws: Boolean,
     ): CameraCapabilities {
-        val captures = if (capture == null) Capability.NotImplemented else Capability.Supported(Unit)
-        val records = if (capture?.recordedType == null) Capability.Unsupported else captures
+        val captures = Capability.Supported(Unit)
+        val records = if (capture.recordedType == null) Capability.Unsupported else captures
+        val encodes = capture.encodesVideo
+        // The encoder stamps the stream's frames at a steady rate, leaving out those that come
+        // too soon, or a thirtieth of a second apart for slow motion, so the rates are those up
+        // to the open format's fastest; slow motion needs every frame the camera sends, which
+        // only a browser that reads its track frame by frame has, faster than a page paints.
+        val (steady, slowMotion) = frameRateCapabilities(
+            format.frameRates, camera.formats.flatMap { it.frameRates }, dropsFrames = true)
         val capabilities = controls.applyTo(
             CameraCapabilities(
                 photo = captures,
@@ -379,6 +393,10 @@ internal class WebCameraProvider(
                 photoModes = processedPhotoModes(captures, captures),
                 // Stitched from the stream's frames, which a webcam turned on its stand pans.
                 panorama = captures,
+                // A clip of the moments either side of each picture, encoded as they come.
+                motionPhoto = if (encodes) captures else Capability.Unsupported,
+                videoFrameRates = if (encodes) steady else Capability.Unsupported,
+                slowMotionFrameRates = if (encodes && readsEveryFrame()) slowMotion else Capability.Unsupported,
                 // Drawn through WebGL 2, which every current browser has; one without it can't
                 // draw onto a frame fast enough for a preview.
                 look = if (draws) captures else Capability.Unsupported,
@@ -393,7 +411,7 @@ internal class WebCameraProvider(
         )
         // A bracket steps the exposure compensation, from picture to picture.
         return capabilities.copy(
-            exposureBracket = if (capture != null) capabilities.exposureCompensation else Capability.NotImplemented,
+            exposureBracket = capabilities.exposureCompensation,
         )
     }
 

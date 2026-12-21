@@ -421,16 +421,38 @@ types stay in that source set; no public signature names one.
   viewfinder's place, placed by the viewfinder's transform as a CSS matrix, so it's cropped,
   aligned and mirrored as every platform's preview is, with no frame copied. An app shows it in a
   `ComposeViewport`, which is what places HTML elements in a Compose page.
+- **Effects.** Looks, overlays, the background behind people and the recording inset are drawn
+  through WebGL 2 on a canvas over the video, read from the shared models as every platform reads
+  them: the look's table between its samples, the matte between its pixels, overlays where the
+  viewfinder puts them. Pictures and recordings take the same canvas's frames, so they match the
+  preview. A browser without WebGL 2 reports them `Unsupported`. The inset's second camera streams
+  on its own, where the browser runs two cameras at once.
 - **Pictures.** The part of the frame the viewfinder shows, mirrored as it shows it, drawn on a
-  canvas at the quality's lines and encoded by it as JPEG or PNG.
-- **Recordings.** The same part of each frame, drawn on a canvas as each frame shows, and recorded
-  with the microphone by `MediaRecorder`: MP4 with H.264 and AAC where the browser writes it, as
-  Chrome and Safari do, and WebM elsewhere. Pause, resume and cancel are the recorder's.
+  canvas at the quality's lines and encoded by it as JPEG or PNG. Night, HDR and auto merge a
+  burst through the shared processing; panoramas are stitched from the stream's frames.
+- **Recordings.** The same part of each frame, encoded by WebCodecs and written as an MP4 by the
+  library's own muxer, with the place it was taken, wherever the browser encodes H.264 and sound.
+  Each H.264 profile the browser names is tried on a run of frames once a page, as some builds name
+  profiles they stall on. Sound is AAC where the browser encodes it and Opus elsewhere; AAC's
+  encoder priming, which the browser doesn't report, is measured once a page and skipped through
+  the edit list. A browser without those encoders records through `MediaRecorder` at the camera's
+  rate, as MP4 or WebM, whichever it writes.
+- **Video modes.** Steady rates stamp frames on the rate's ticks, up to the camera's own rate.
+  Slow motion reads every frame of the camera's track, which only a browser with
+  `MediaStreamTrackProcessor` lets a page do (Chrome); elsewhere it's `Unsupported`. Motion
+  photos keep a ring of encoded frames and add a clip about each JPEG.
+- **Video export.** `VideoExporter` decodes each recording with WebCodecs, turns, crops, sizes and
+  retimes its frames on a canvas, cuts and stretches its sound at its own pitch, mixes in replaced
+  sound and music, and encodes and muxes the result as the recordings are.
 - **Files.** The browser gives a page no file system, so captures are written to files the page
   keeps in memory while it's open. `MediaDestination.Library` saves a copy as a download.
 - **Where it can't.** HEIF, RAW and Ultra HDR pictures are `Unsupported`: a canvas encodes none of
-  them, and the camera's own data never reaches the page.
-
+  them, and the camera's own data never reaches the page. No browser lets a page steady a
+  camera's frames, so stabilization is `Unsupported` too. Barcodes, text, faces, hands and the
+  background segmenter report not implemented until the browser's detectors land (#832).
+- **Tested in.** Karma runs the tests in headless Chrome and Firefox on CI, Firefox on an Xvfb
+  display on Linux, where headless Firefox has no WebGL. They also pass in Playwright's WebKit,
+  with its mock camera and microphone granted up front.
 
 The sample
 ----------
