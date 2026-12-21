@@ -71,4 +71,15 @@ class StreamFailuresTest {
         assertTrue(StreamFailures.isTheSources(mf, StreamFailures.of(mf, PermissionStatus.GRANTED)))
         assertTrue(StreamFailures.isTheSources(negotiation, StreamFailures.of(negotiation, PermissionStatus.GRANTED)))
     }
+
+    @Test
+    fun framesTheStreamCantTakeAreASystemErrorWhateverTheExceptionSays() {
+        val skia = StreamError(StreamError.FRAMES, 0,
+            "java.lang.UnsatisfiedLinkError: libskiko-linux-x64.so: libGL.so.1: cannot open shared object " +
+                "file: No such file or directory", null)
+
+        for (permission in PermissionStatus.entries) {
+            assertEquals(CameraFailure.SystemError(0), StreamFailures.of(skia, permission))
+        }
+    }
 }

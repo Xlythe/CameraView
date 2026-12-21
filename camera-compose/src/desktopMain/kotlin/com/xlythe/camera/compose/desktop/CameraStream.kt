@@ -45,6 +45,12 @@ internal data class StreamError(
         /** GStreamer's stream errors: data that can't be negotiated, decoded or converted. */
         const val STREAM = "gst-stream-error-quark"
 
+        /**
+         * The stream's own failures taking frames from its sink, such as Skia's native library
+         * not loading, which no OS error explains. Its message is the exception's.
+         */
+        const val FRAMES = "cameraview-frame-error"
+
         /** GST_RESOURCE_ERROR_FAILED: the source's catch-all. */
         const val RESOURCE_FAILED = 1
 
@@ -139,6 +145,11 @@ internal class GstStreamFactory(
     private val startTimeoutMillis: Long = START_TIMEOUT_MILLIS,
     /** How frames that aren't BGRA already become BGRA on this machine. */
     private val converter: () -> FrameConverter = { FrameConverter.best(runtime) },
+    /**
+     * Copies a BGRA frame at an address, with its stride, width and height, into the preview's
+     * own: Skia's copy. Tests stand in one that fails, as Skia does where its library won't load.
+     */
+    private val copyFrame: (Long, Int, Int, Int) -> PreviewFrame = PreviewFrame::copyOf,
 ) : StreamFactory {
     override fun start(
         source: DeviceRecord,
@@ -267,7 +278,23 @@ internal class GstStreamFactory(
             pipeline.close()
         }
 
+        /**
+         * Takes frames until [close], or until one can't be taken, which ends the stream as a
+         * pipeline error does: told at once, rather than as a first frame that never comes.
+         */
         private fun pumpFrames() {
+            try {
+                takeFrames()
+            } catch (e: Throwable) {
+                // One thrown as the stream closes, as its pipeline goes, is no failure to tell.
+                if (!stopping) {
+                    failed(StreamError(StreamError.FRAMES, 0, e.toString(), e.stackTraceToString()))
+                }
+            }
+        }
+
+        /** Takes each frame from the sink into the preview, captures and analysis. Pump only. */
+        private fun takeFrames() {
             while (!stopping) {
                 val sample = sink.pull(PULL_TIMEOUT_NANOS) ?: continue
                 // Whether analysis took the sample, and closes it once it has read it.
@@ -300,7 +327,7 @@ internal class GstStreamFactory(
                         check(stride >= width * PreviewFrame.BYTES_PER_PIXEL) {
                             "A ${width}x$height frame of $length bytes"
                         }
-                        PreviewFrame.copyOf(Pointer.nativeValue(data), stride, width, height)
+                        copyFrame(Pointer.nativeValue(data), stride, width, height)
                     }
                     preview.frames.stats.copied(System.nanoTime() - began)
                     preview.sized(width, height)
