@@ -40,6 +40,8 @@ internal object StreamFailures {
         val hresult = HRESULT.findAll(text).map { it.groupValues[1].toLong(16).toInt() }.toList()
         val resource = error.domain == StreamError.RESOURCE
         return when {
+            // The stream's own, whose exception text may read like an OS error that isn't.
+            error.domain == StreamError.FRAMES -> CameraFailure.SystemError(error.code)
             resource && error.code == StreamError.RESOURCE_NOT_AUTHORIZED ||
                 E_ACCESSDENIED in hresult || "permission denied" in text ||
                 "not authorized" in text || "access is denied" in text ->
