@@ -23,7 +23,10 @@ import kotlin.test.fail
  *
  * Runs with -Pcameraview.desktop.v4l2loopback=true on Linux with two devices loaded as
  * `modprobe v4l2loopback devices=2 video_nr=40,41 card_label=cv-loop-a,cv-loop-b
- * exclusive_caps=0,0 max_openers=2`, and gst-launch-1.0 on the path, which feeds them.
+ * exclusive_caps=1,1 max_openers=2`, and gst-launch-1.0 on the path, which feeds them. With
+ * exclusive_caps a fed device offers capture alone, as a virtual camera such as OBS's does:
+ * GStreamer's device provider passes over a node that offers capture and output at once, the
+ * shape of a memory-to-memory converter.
  */
 class V4l2LoopbackCamerasTest {
     @Test
@@ -31,7 +34,16 @@ class V4l2LoopbackCamerasTest {
         if (System.getProperty(ENABLED) != "true") return
         assertTrue(DEVICES.all { it.exists() }, "the loopback devices ${DEVICES.map { it.path }}")
         val feeders = DEVICES.map { feed(it) }
-        val provider = assertIs<DesktopCameraProvider>(DesktopCameras.create())
+        val provider = try {
+            // The provider learns of devices as udev announces them, and a device announces
+            // nothing when it starts being fed: listed before its feeder streams, it stays an
+            // output and is never a camera.
+            awaitTrue("${DEVICES.map { it.path }} fed") { DEVICES.all { it.isFed() } }
+            assertIs<DesktopCameraProvider>(DesktopCameras.create())
+        } catch (e: Throwable) {
+            feeders.forEach { it.destroy() }
+            throw e
+        }
         try {
             awaitTrue("both devices listed in ${provider.cameras.value}") {
                 provider.cameras.value.count { it.isLoopback() } == 2
@@ -72,6 +84,13 @@ class V4l2LoopbackCamerasTest {
 
     /** Whether this is one of the test's loopback devices. */
     private fun CameraInfo.isLoopback(): Boolean = name?.startsWith("cv-loop-") == true
+
+    /**
+     * Whether a producer streams to this loopback device: until one does, v4l2loopback leaves
+     * the format in its sysfs folder empty.
+     */
+    private fun File.isFed(): Boolean = File("/sys/class/video4linux/$name/format")
+        .let { it.exists() && it.readText().isNotBlank() }
 
     /** Feeds [device] a 640x480 YUY2 test pattern at 30 fps. */
     private fun feed(device: File): Process = gst(
