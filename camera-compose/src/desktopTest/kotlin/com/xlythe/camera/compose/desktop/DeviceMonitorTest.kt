@@ -8,7 +8,10 @@ import com.xlythe.camera.compose.CameraFacing
 import com.xlythe.camera.compose.CameraId
 import com.xlythe.camera.compose.media.DesktopOs
 import com.xlythe.camera.compose.media.MediaRuntime
+import java.io.File
+import java.nio.file.Files
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -88,6 +91,86 @@ class DeviceMonitorTest {
         }
     }
 
+    @Test
+    fun loopbackFeedsAreReadFromSysfsWhereTheModuleIsLoaded() {
+        val root = Files.createTempDirectory("sysfs").toFile()
+        try {
+            val nodes = File(root, "sys/class/video4linux")
+            for ((name, format) in listOf("video0" to null, "video40" to "YUYV:640x480@30\n", "video41" to "")) {
+                val node = File(nodes, name).apply { mkdirs() }
+                format?.let { File(node, "format").writeText(it) }
+            }
+            val loopbacks = V4l2Loopbacks(runtime, root)
+            assertEquals(emptyMap(), loopbacks.feeds(), "without the module, nothing is read")
+
+            File(root, "sys/module/v4l2loopback").mkdirs()
+            assertEquals(mapOf("/dev/video40" to "YUYV:640x480@30", "/dev/video41" to ""), loopbacks.feeds())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aLoopbackDeviceIsListedOnceFedAndDroppedOnceNot() {
+        val loopbacks = FakeLoopbacks(FakeDevices(runtime))
+        val source = GstDeviceSource(
+            runtime, polling = false, facingOf = { CameraFacing.EXTERNAL }, loopbacks = loopbacks)
+        try {
+            fun listed() = source.records.value.filter { it.displayName == FakeLoopbacks.NAME }
+            Thread.sleep(1_200)
+            assertEquals(0, loopbacks.probes.get(), "nothing is probed while no feed changes")
+            assertEquals(emptyList(), listed())
+
+            loopbacks.fed = true
+            awaitTrue { listed().size == 1 }
+            val record = listed().single()
+            assertEquals("Video/Source", record.deviceClass)
+            assertEquals(CameraId("v4l2:${FakeLoopbacks.NODE}"),
+                CameraSelection.select(DesktopOs.LINUX, false, listOf(record)).single().info.id)
+            source.refresh()
+            assertEquals(listOf(record), listed(), "listing again keeps the camera the probe found")
+
+            loopbacks.fed = false
+            awaitTrue { listed().isEmpty() }
+            Thread.sleep(1_200)
+            assertEquals(2, loopbacks.probes.get(), "probed once for each change")
+        } finally {
+            source.close()
+        }
+    }
+
+    /**
+     * One loopback device, fed or not as the test says, which a probe finds as GStreamer does: a
+     * camera while it's fed, and an output while it isn't.
+     */
+    private class FakeLoopbacks(private val fakes: FakeDevices) : LoopbackWatch {
+        /** Whether a producer feeds it. */
+        @Volatile
+        var fed = false
+
+        /** How many times it's been probed. */
+        val probes = AtomicInteger()
+
+        override fun feeds(): Map<String, String> = mapOf(NODE to if (fed) "YUYV:640x480@30" else "")
+
+        override fun probe(): List<Pointer> {
+            probes.incrementAndGet()
+            return listOf(fakes.device(
+                NAME,
+                "video/x-raw, format=(string)YUY2, width=(int)640, height=(int)480, framerate=(fraction)30/1",
+                "props, device.api=(string)v4l2, device.path=(string)$NODE",
+                if (fed) "Video/Source" else "Video/Sink"))
+        }
+
+        companion object {
+            /** Its node. */
+            const val NODE = "/dev/video-test-loopback"
+
+            /** Its name. */
+            const val NAME = "Test Loopback"
+        }
+    }
+
     /** Devices of a GstDevice subclass registered for the test, which a provider would make. */
     private class FakeDevices(private val runtime: MediaRuntime) {
         /** GStreamer's functions the test needs. */
@@ -155,8 +238,8 @@ class DeviceMonitorTest {
             }
         }
 
-        /** A new device, as a provider makes one. */
-        fun device(name: String, caps: String, properties: String): Pointer {
+        /** A new device of [deviceClass], as a provider makes one. */
+        fun device(name: String, caps: String, properties: String, deviceClass: String = "Video/Source"): Pointer {
             val capsHandle = gst.gst_caps_from_string(caps)!!
             val structure = gst.gst_structure_new_from_string(properties)!!
             // Not g_object_new, whose variable arguments JNA can't place for every ABI.
@@ -164,7 +247,7 @@ class DeviceMonitorTest {
             val value = { index: Int, type: Long -> gobject.g_value_init(values.share(GVALUE_SIZE * index), type) }
             try {
                 gobject.g_value_set_string(value(0, G_TYPE_STRING), name)
-                gobject.g_value_set_string(value(1, G_TYPE_STRING), "Video/Source")
+                gobject.g_value_set_string(value(1, G_TYPE_STRING), deviceClass)
                 gobject.g_value_set_boxed(value(2, gst.gst_caps_get_type()), capsHandle)
                 gobject.g_value_set_boxed(value(3, gst.gst_structure_get_type()), structure)
                 return gobject.g_object_new_with_properties(

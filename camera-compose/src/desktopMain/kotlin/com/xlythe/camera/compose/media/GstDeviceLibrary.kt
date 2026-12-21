@@ -39,6 +39,8 @@ internal interface GstDeviceLibrary : Library {
 
     fun gst_object_ref_sink(instance: Pointer): Pointer?
 
+    fun gst_object_ref(instance: Pointer): Pointer
+
     fun gst_util_set_object_arg(instance: Pointer, name: String, value: String)
 
     fun gst_device_get_display_name(device: Pointer): Pointer?

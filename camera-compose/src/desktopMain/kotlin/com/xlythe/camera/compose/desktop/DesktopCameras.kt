@@ -47,6 +47,8 @@ internal object DesktopCameras {
                 // macOS's provider lists devices only when asked.
                 polling = runtime.platform.os == DesktopOs.MACOS,
                 facingOf = system::facing,
+                // Linux's virtual cameras come and go as they're fed, which udev doesn't hear.
+                loopbacks = if (system is LinuxSystem && !system.sandboxed) V4l2Loopbacks(runtime) else null,
             )
         } catch (e: IllegalStateException) {
             return NoCameras
