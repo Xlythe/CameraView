@@ -8,6 +8,7 @@ import com.xlythe.camera.compose.media.GstDeviceConstants
 import com.xlythe.camera.compose.media.LibC
 import com.xlythe.camera.compose.media.MediaRuntime
 import com.xlythe.camera.compose.media.devices
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -146,11 +147,25 @@ internal class ProviderWatch private constructor(
     }
 }
 
+/** The devices in [list], a GList of new references that this frees: the references. */
+internal fun takeDevices(runtime: MediaRuntime, list: Pointer?): List<Pointer> {
+    val found = mutableListOf<Pointer>()
+    var node = list
+    while (node != null) {
+        node.getPointer(GstDeviceConstants.LIST_DATA_OFFSET)?.let { found += it }
+        node = node.getPointer(GstDeviceConstants.LIST_NEXT_OFFSET)
+    }
+    runtime.devices.glib.g_list_free(list)
+    return found
+}
+
 /**
  * The video sources a [DeviceWatch] knows of. Where it can watch for devices, as GStreamer's
  * providers do on Windows and Linux, it runs and its bus says when one comes or goes. macOS's
  * provider only lists devices when asked, so there the list is taken again every [pollMillis]
- * and before each open, which also keeps the device index it opens by current.
+ * and before each open, which also keeps the device index it opens by current. Linux's loopback
+ * devices become cameras when they're fed and stop when they aren't, which no bus says, so a
+ * watched source also reads their feeds and probes those that change.
  */
 internal class GstDeviceSource(
     /** The runtime the devices are found on. */
@@ -163,6 +178,11 @@ internal class GstDeviceSource(
     private val pollMillis: Long = POLL_MILLIS,
     /** Where the devices come from. Tests post device messages on its bus. */
     internal val watch: DeviceWatch = MonitorWatch(runtime),
+    /**
+     * The loopback devices, on Linux, whose feeds the monitor doesn't see change, or null where
+     * there are none to follow.
+     */
+    private val loopbacks: LoopbackWatch? = null,
 ) : DeviceSource {
     /** The device functions. */
     private val gst = runtime.devices.gst
@@ -194,10 +214,26 @@ internal class GstDeviceSource(
     @Volatile
     private var closing = false
 
+    /**
+     * What a probe found at each loopback node whose feed has changed since the source began, or
+     * null where it found no camera there: the node is listed as this says, in place of what the
+     * monitor says of it. Guarded by this source.
+     */
+    private val probed = linkedMapOf<String, Pointer?>()
+
+    /** What each loopback device was fed when last read. The follower's once it runs. */
+    private var feeds: Map<String, String>
+
+    /** When [feeds] was last read, by [System.nanoTime]. The follower's once it runs. */
+    private var feedsRead: Long
+
     /** Follows the devices: reads the bus, or lists them again now and then. */
     private val follower: Thread
 
     init {
+        // Read before the monitor starts, so a feed that changes as it starts is seen to change.
+        feeds = loopbacks?.feeds().orEmpty()
+        feedsRead = System.nanoTime()
         watching = !polling && watch.start()
         refresh()
         follower = Thread(if (watching) ::watch else ::poll, "camera-devices").apply {
@@ -212,20 +248,25 @@ internal class GstDeviceSource(
     }
 
     override fun refresh() {
-        val list = watch.devices()
-        val found = mutableListOf<Pointer>()
-        var node = list
-        while (node != null) {
-            node.getPointer(GstDeviceConstants.LIST_DATA_OFFSET)?.let { found += it }
-            node = node.getPointer(GstDeviceConstants.LIST_NEXT_OFFSET)
-        }
-        runtime.devices.glib.g_list_free(list)
+        val found = takeDevices(runtime, watch.devices())
         synchronized(this) {
             if (closing) {
                 found.forEach(core::gst_object_unref)
                 return
             }
-            val fresh = found.map { it to record(it, key = 0) }
+            // A loopback node that a probe has spoken for since is listed as the probe found it.
+            val monitored = found.mapNotNull { device ->
+                val record = record(device, key = 0)
+                if (record.node in probed) {
+                    core.gst_object_unref(device)
+                    null
+                } else {
+                    device to record
+                }
+            }
+            val fresh = monitored + probed.values.filterNotNull().map {
+                gst.gst_object_ref(it) to record(it, key = 0)
+            }
             val kept = mutableSetOf<Long>()
             for ((device, record) in fresh) {
                 // The same device, listed again, keeps its key; its newest handle replaces the
@@ -257,6 +298,8 @@ internal class GstDeviceSource(
         if (watching) watch.stop()
         synchronized(this) {
             for (key in listed.keys.toList()) forget(key)
+            probed.values.filterNotNull().forEach(core::gst_object_unref)
+            probed.clear()
             publish()
         }
         watch.release()
@@ -267,6 +310,7 @@ internal class GstDeviceSource(
         val bus = watch.bus() ?: return
         try {
             while (!closing) {
+                followLoopbacks()
                 val message = core.gst_bus_timed_pop_filtered(
                     bus, WAIT_NANOS, GstDeviceConstants.MESSAGE_ANY) ?: continue
                 try {
@@ -290,6 +334,34 @@ internal class GstDeviceSource(
             }
             if (!closing) refresh()
         }
+    }
+
+    /**
+     * Lists the loopback devices again where one's feed has changed since they were last read,
+     * at most every [LOOPBACK_NANOS]: each that changed is listed as a fresh probe finds it, and
+     * the rest as they were, as a probe can't open a device that has all the users it allows.
+     * Follower only.
+     */
+    private fun followLoopbacks() {
+        val loopbacks = loopbacks ?: return
+        val now = System.nanoTime()
+        if (now - feedsRead < LOOPBACK_NANOS) return
+        feedsRead = now
+        val fresh = loopbacks.feeds()
+        if (fresh == feeds) return
+        val changed = (fresh.keys + feeds.keys).filter { fresh[it] != feeds[it] }
+        feeds = fresh
+        val found = loopbacks.probe().map { it to record(it, key = 0) }
+        synchronized(this) {
+            if (!closing) {
+                for (node in changed) {
+                    val camera = found.firstOrNull { (_, record) -> record.node == node && record.isVideoSource }
+                    probed.put(node, camera?.let { gst.gst_object_ref(it.first) })?.let(core::gst_object_unref)
+                }
+            }
+        }
+        found.forEach { core.gst_object_unref(it.first) }
+        refresh()
     }
 
     /** Takes one bus message: a device added, removed or changed. */
@@ -316,13 +388,15 @@ internal class GstDeviceSource(
 
     /** Lists [device], whose reference this takes. */
     private fun added(device: Pointer) = synchronized(this) {
-        if (closing || handles.values.any { it == device }) {
+        val record = record(device, key = 0)
+        // A loopback node that a probe has spoken for is listed as the probe found it.
+        if (closing || handles.values.any { it == device } || record.node in probed) {
             core.gst_object_unref(device)
             return
         }
         val key = nextKey++
         handles[key] = device
-        listed[key] = record(device, key)
+        listed[key] = record.copy(key = key)
         publish()
     }
 
@@ -377,6 +451,14 @@ internal class GstDeviceSource(
         return DeviceRecord(key, name, deviceClass, caps, properties, facingOf(properties))
     }
 
+    /** The V4L2 device node this record lists, or null where it lists none. */
+    private val DeviceRecord.node: String?
+        get() = if (SourceApi.of(this) == SourceApi.V4L2) properties["device.path"] else null
+
+    /** Whether this lists a camera: a video source, and not a sink. */
+    private val DeviceRecord.isVideoSource: Boolean
+        get() = deviceClass.split('/').containsAll(listOf("Video", "Source"))
+
     companion object {
         /** The device class of cameras. */
         const val VIDEO_SOURCE = "Video/Source"
@@ -386,6 +468,9 @@ internal class GstDeviceSource(
 
         /** How often a polling monitor lists the devices again. */
         const val POLL_MILLIS = 2_000L
+
+        /** How often the loopback devices' feeds are read, each a look at sysfs. */
+        private val LOOPBACK_NANOS = TimeUnit.MILLISECONDS.toNanos(500)
 
         /** How long a bus read waits before checking whether to stop. */
         private const val WAIT_NANOS = 100_000_000L
