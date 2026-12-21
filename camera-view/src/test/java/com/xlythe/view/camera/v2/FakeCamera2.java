@@ -2,6 +2,7 @@ package com.xlythe.view.camera.v2;
 
 import android.content.Context;
 import android.graphics.ImageFormat;
+import android.graphics.Point;
 import android.graphics.Rect;
 import android.util.Range;
 import android.util.SizeF;
@@ -127,6 +128,11 @@ public final class FakeCamera2 {
 
         public void release() {
             mSurfaceTexture.release();
+        }
+
+        /** The size the preview's frames are kept at, as camera-compose's bridge reads it. */
+        public Point previewBufferSize() {
+            return getPreviewBufferSize();
         }
     }
 

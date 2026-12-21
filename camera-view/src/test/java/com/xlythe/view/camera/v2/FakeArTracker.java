@@ -81,6 +81,9 @@ public final class FakeArTracker implements ArTracker {
     final AtomicInteger advanced = new AtomicInteger();
     final AtomicInteger released = new AtomicInteger();
 
+    /** How many capture sessions were configured through its callbacks. */
+    final AtomicInteger sessionsConfigured = new AtomicInteger();
+
     /** Who hears of each capture once tracking runs, and where. */
     @Nullable
     volatile CameraCaptureSession.CaptureCallback captureCallback;
@@ -175,6 +178,7 @@ public final class FakeArTracker implements ArTracker {
         return new CameraCaptureSession.StateCallback() {
             @Override
             public void onConfigured(@NonNull CameraCaptureSession session) {
+                sessionsConfigured.incrementAndGet();
                 callback.onConfigured(session);
                 handler.post(() -> callback.onActive(session));
             }

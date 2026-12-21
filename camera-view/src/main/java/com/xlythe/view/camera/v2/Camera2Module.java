@@ -1262,7 +1262,8 @@ public class Camera2Module extends ICameraModule {
             mBesideOthers = hasCompany;
             // A recording keeps its session; the one after it is built to fit. A stream is rebuilt
             // like any other session, as master now does for settings.
-            if (mCameraDevice != null && mActiveSession != null && !isRecordingSession()) {
+            if (mCameraDevice != null && mActiveSession != null && !isRecordingSession()
+                    && rebuildsSessionForSettings()) {
                 setSession(createIdleSession());
             }
         }
@@ -4090,9 +4091,18 @@ public class Camera2Module extends ICameraModule {
         // The dimensions belong to the session, so it is rebuilt with them - except while
         // recording, which a rebuild would end. The session after it is built with the new
         // quality.
-        if (mActiveSession != null && !isRecordingSession()) {
+        if (mActiveSession != null && !isRecordingSession() && rebuildsSessionForSettings()) {
             setSession(createIdleSession());
         }
+    }
+
+    /**
+     * Whether a setting the session carries rebuilds the session around it. A module whose
+     * session belongs to something else keeps the one it has.
+     */
+    @AnyThread
+    boolean rebuildsSessionForSettings() {
+        return true;
     }
 
     @Override
@@ -5513,6 +5523,11 @@ public class Camera2Module extends ICameraModule {
      * the settings before.
      */
     private void restartActiveSession() {
+        if (!rebuildsSessionForSettings()) {
+            // No session comes, so nothing waits for one.
+            mAwaitingStillSession = false;
+            return;
+        }
         mHandler.post(() -> {
             // One that follows a recording, say, built as the recording stopped, or one built for
             // the change before this one, while the session before it lets go.

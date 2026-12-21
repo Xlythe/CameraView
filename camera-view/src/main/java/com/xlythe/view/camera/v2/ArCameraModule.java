@@ -537,6 +537,16 @@ public class ArCameraModule extends Camera2Module {
     }
 
     /**
+     * ARCore takes no second session while it tracks, and what AR draws is the same whatever a
+     * picture's shape, format or quality is set to, so AR keeps ARCore's session through them.
+     */
+    @AnyThread
+    @Override
+    boolean rebuildsSessionForSettings() {
+        return false;
+    }
+
+    /**
      * ARCore's session is the only one AR runs, so no photo mode's session is built in its place,
      * whatever mode was asked for before AR started.
      */
