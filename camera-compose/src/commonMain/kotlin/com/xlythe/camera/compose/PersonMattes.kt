@@ -37,7 +37,11 @@ public class PersonSegmenter : AutoCloseable {
     /**
      * The matte of [frame], which has to be inside the analyzer call that received it; an empty
      * one, no person anywhere, once this is closed. It blocks until the platform's segmenter is
-     * done, and the first call also waits for the segmenter to load.
+     * done, and the first call also waits for the segmenter to load. In a browser, whose one
+     * thread can't wait, it hands the frame to the segmenter and returns the last matte it made,
+     * which may be of an earlier frame: compare [PersonMatte.timestampNanos] with the frame's to
+     * tell. Until the segmenter has read its first frame, its matte is empty, 0 by 0, at
+     * [Long.MIN_VALUE].
      *
      * @throws IllegalStateException where the segmenter can't run here, as [availability] says,
      *     or where another call is reading: a segmenter reads one frame at a time.
@@ -49,7 +53,8 @@ public class PersonSegmenter : AutoCloseable {
         }) { engine ->
             image.read(frame)
             val found = engine.segment(image)
-            PersonMatte.unturned(timestamp, found, frame.rotationDegrees)
+            val source = engine.foundIn ?: image
+            PersonMatte.unturned(source.timestampNanos, found, source.turn)
         }
     }
 

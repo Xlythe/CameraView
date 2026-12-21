@@ -30,7 +30,12 @@ internal class UprightImage(
         private set
 
     /** The clockwise turn the last frame read needed, which [toFrame] undoes. */
-    private var turn = 0
+    var turn = 0
+        private set
+
+    /** The [CameraFrame.timestampNanos] of the last frame read, or 0 for a picture. */
+    var timestampNanos = 0L
+        private set
 
     /** Each plane's bytes, copied out of the frame. */
     private var planeBytes: Array<ByteArray> = Array(3) { ByteArray(0) }
@@ -54,6 +59,7 @@ internal class UprightImage(
         FramePixels.toBgra(
             frame.format, sources, frame.width, frame.height, scaledWidth, scaledHeight, bgra)
         turn = ((frame.rotationDegrees % 360) + 360) % 360
+        timestampNanos = frame.timestampNanos
         val quarter = turn == 90 || turn == 270
         width = if (quarter) scaledHeight else scaledWidth
         height = if (quarter) scaledWidth else scaledHeight
@@ -87,6 +93,7 @@ internal class UprightImage(
         val (scaledWidth, scaledHeight) =
             FramePixels.fitted(upright.width, upright.height, maxSide)
         turn = 0
+        timestampNanos = 0L
         width = scaledWidth
         height = scaledHeight
         if (pixels.size < width * height) pixels = IntArray(width * height)
@@ -97,6 +104,19 @@ internal class UprightImage(
                     (0xFF shl 24) or upright.pixels[row + x * upright.width / width]
             }
         }
+    }
+
+    /**
+     * Takes on [other]'s picture, turn and time, as a detector that reads behind the frames
+     * keeps the one it's reading while the next comes in.
+     */
+    fun copyFrom(other: UprightImage) {
+        width = other.width
+        height = other.height
+        turn = other.turn
+        timestampNanos = other.timestampNanos
+        if (pixels.size < width * height) pixels = IntArray(width * height)
+        other.pixels.copyInto(pixels, 0, 0, width * height)
     }
 
     /**
@@ -120,11 +140,27 @@ internal class UprightImage(
     internal companion object {
         /** The longer side detectors read at: enough for a face a tenth of the frame across. */
         const val MAX_SIDE = 640
+
+        /**
+         * No picture, at a time no frame has: what a detector that reads behind the frames has
+         * found in before its first read is done.
+         */
+        val UNREAD: UprightImage = UprightImage().also { it.timestampNanos = Long.MIN_VALUE }
     }
 }
 
 /** A platform's detector, which a [PortraitGate] makes, cancels and closes. */
 internal interface PortraitEngine : AutoCloseable {
+    /**
+     * The picture the last read's finds are of, where they're of an earlier frame than the one
+     * just handed over, as a browser's are: its runtime can't answer while the page's one thread
+     * waits, so each read hands the frame over and returns what an earlier one found, or nothing
+     * in [UprightImage.UNREAD] before the first is done. Null where they're of the picture just
+     * handed over.
+     */
+    val foundIn: UprightImage?
+        get() = null
+
     /** Asks a read running on another thread to end early, where the platform can. */
     fun cancel() {}
 }
@@ -141,6 +177,9 @@ internal class FoundFace(
 internal interface FaceEngine : PortraitEngine {
     /** The faces in [image]. */
     fun detect(image: UprightImage): List<FoundFace>
+
+    /** The faces in [image] itself, waiting for them where the platform answers later. */
+    suspend fun find(image: UprightImage): List<FoundFace> = detect(image)
 }
 
 /** A hand detector's find: upright fractions, joints in [HandJoint] order, x then y. */
@@ -155,6 +194,9 @@ internal class FoundHand(
 internal interface HandEngine : PortraitEngine {
     /** The hands in [image]. */
     fun detect(image: UprightImage): List<FoundHand>
+
+    /** The hands in [image] itself, waiting for them where the platform answers later. */
+    suspend fun find(image: UprightImage): List<FoundHand> = detect(image)
 }
 
 /** A person matte's values over the upright picture, row by row. */
@@ -171,6 +213,9 @@ internal class FoundMatte(
 internal interface MatteEngine : PortraitEngine {
     /** How sure it is of a person at each point of [image]. */
     fun segment(image: UprightImage): FoundMatte
+
+    /** The matte of [image] itself, waiting for it where the platform answers later. */
+    suspend fun find(image: UprightImage): FoundMatte = segment(image)
 }
 
 /** This platform's face detector, or null where it has none. */

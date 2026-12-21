@@ -37,7 +37,10 @@ public class FaceDetector : AutoCloseable {
     /**
      * The faces in [frame], which has to be inside the analyzer call that received it; none once
      * this is closed. It blocks until the platform's detector is done, and the first call also
-     * waits for the detector to load.
+     * waits for the detector to load. In a browser, whose one thread can't wait, it hands the
+     * frame to the detector and returns what it last found, which may be in an earlier frame:
+     * compare [DetectedFaces.timestampNanos] with the frame's to tell. Until the detector has read
+     * its first frame, it finds none, at [Long.MIN_VALUE].
      *
      * @throws IllegalStateException where the detector can't run here, as [availability] says,
      *     or where another call is reading: a detector reads one frame at a time.
@@ -48,16 +51,18 @@ public class FaceDetector : AutoCloseable {
             cantRunMessage("Face detection", availability)
         }) { engine ->
             image.read(frame)
-            val faces = engine.detect(image).map { found ->
-                val box = found.bounds
+            val found = engine.detect(image)
+            val source = engine.foundIn ?: image
+            val faces = found.map { face ->
+                val box = face.bounds
                 Face(
-                    image.toFrame(box[0], box[1], box[2], box[3]),
+                    source.toFrame(box[0], box[1], box[2], box[3]),
                     FaceLandmark.entries.associateWith {
                         val at = it.ordinal * 2
-                        image.toFrame(found.landmarks[at], found.landmarks[at + 1])
+                        source.toFrame(face.landmarks[at], face.landmarks[at + 1])
                     })
             }
-            DetectedFaces(timestamp, faces)
+            DetectedFaces(source.timestampNanos, faces)
         }
     }
 

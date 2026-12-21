@@ -241,6 +241,13 @@ kotlin {
                 implementation 'com.squareup.okio:okio-fakefilesystem:3.18.2'
             }
         }
+        wasmJsTest {
+            dependencies {
+                // onnxruntime-web, which the tests' page loads as an app's does, to run the
+                // portrait models; see karma.config.d. The module itself names no npm package.
+                implementation npm('onnxruntime-web', '1.31.1')
+            }
+        }
         desktopTest {
             dependencies {
                 // Skia's native library for the machine running the tests.
@@ -330,6 +337,16 @@ tasks.withType(AbstractTestTask).configureEach {
 // and take the heap camera-view's take for it.
 tasks.matching { it.name == 'testAndroidHostTest' }.configureEach {
     maxHeapSize = '2g'
+}
+
+tasks.named('wasmJsBrowserTest') {
+    // The portrait models, named as for the desktop's tests with -Pcameraview.models=<folder>,
+    // which the tests' page is served; see karma.config.d. Without it, the portrait tests hold
+    // the browser's detectors to reporting their models missing.
+    def models = providers.gradleProperty('cameraview.models')
+    if (models.isPresent()) {
+        environment('CAMERAVIEW_MODELS', file(models.get()).absolutePath)
+    }
 }
 
 tasks.named('desktopTest') {

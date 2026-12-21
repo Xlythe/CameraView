@@ -1,13 +1,21 @@
 package com.xlythe.camera.compose
 
-internal actual fun platformFaceEngine(): FaceEngine? = null
+import com.xlythe.camera.compose.web.WebPortrait
 
-internal actual fun platformFaceAvailability(): Capability<Unit> = Capability.NotImplemented
+// The browser's portrait detectors: the desktop's models from OpenCV's model zoo, through the
+// onnxruntime-web the page adds. DECISIONS.md says why.
 
-internal actual fun platformHandEngine(maxHands: Int): HandEngine? = null
+internal actual fun platformFaceEngine(): FaceEngine? = WebPortrait.faces()
 
-internal actual fun platformHandAvailability(): Capability<Unit> = Capability.NotImplemented
+internal actual fun platformFaceAvailability(): Capability<Unit> =
+    WebPortrait.availability(WebPortrait.FACE_MODEL)
 
-internal actual fun platformMatteEngine(): MatteEngine? = null
+internal actual fun platformHandEngine(maxHands: Int): HandEngine? = WebPortrait.hands(maxHands)
 
-internal actual fun platformMatteAvailability(): Capability<Unit> = Capability.NotImplemented
+internal actual fun platformHandAvailability(): Capability<Unit> =
+    WebPortrait.availability(WebPortrait.PALM_MODEL, WebPortrait.HAND_MODEL)
+
+internal actual fun platformMatteEngine(): MatteEngine? = WebPortrait.matte()
+
+internal actual fun platformMatteAvailability(): Capability<Unit> =
+    WebPortrait.availability(WebPortrait.MATTE_MODEL)

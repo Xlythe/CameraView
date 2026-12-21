@@ -56,7 +56,7 @@ internal class FrameMattes(
                     try {
                         val segmenter = engine ?: engines()?.also { engine = it } ?: continue
                         image.read(offered.upright)
-                        FrameMatte.unturned(offered.timestampNanos, segmenter.segment(image), offered.rotationDegrees)
+                        FrameMatte.unturned(offered.timestampNanos, segmenter.find(image), offered.rotationDegrees)
                             ?.let { found = Found(it, offered.frameWidth, offered.frameHeight) }
                     } catch (e: CancellationException) {
                         throw e

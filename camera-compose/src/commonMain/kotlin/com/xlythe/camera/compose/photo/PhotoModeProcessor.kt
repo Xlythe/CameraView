@@ -43,7 +43,7 @@ internal class Eyes(
 /** Finds faces in an upright picture, for face retouch and auto. Any thread. */
 internal fun interface FaceFinder {
     /** The faces in [upright], by their eyes, in its pixels. */
-    fun find(upright: ArgbPicture): List<Eyes>
+    suspend fun find(upright: ArgbPicture): List<Eyes>
 }
 
 /**
@@ -54,7 +54,7 @@ internal fun interface SubjectFinder {
      * How sure it is that each pixel of [upright] is the subject, from 0 to 1, as a grid in its
      * shape, or null where it found nothing.
      */
-    fun segment(upright: ArgbPicture): Matte?
+    suspend fun segment(upright: ArgbPicture): Matte?
 }
 
 /** A segmenter's confidence over an upright picture, [width] by [height], row by row. */
@@ -100,7 +100,7 @@ internal class PhotoModeProcessor(
      * @param frames the burst's pictures, of one size and [orientation]
      * @return the merged picture, or null where no frame could be used
      */
-    fun merge(frames: List<ArgbPicture>, mode: PhotoMode, orientation: MediaOrientation): MergedPicture? {
+    suspend fun merge(frames: List<ArgbPicture>, mode: PhotoMode, orientation: MediaOrientation): MergedPicture? {
         if (frames.isEmpty()) return null
         val width = frames[0].width
         val height = frames[0].height
@@ -151,7 +151,7 @@ internal class PhotoModeProcessor(
      *
      * @return whether it changed: false where there was no face, or no subject, to work on
      */
-    fun process(picture: ArgbPicture, mode: PhotoMode, orientation: MediaOrientation): Boolean = when (mode) {
+    suspend fun process(picture: ArgbPicture, mode: PhotoMode, orientation: MediaOrientation): Boolean = when (mode) {
         PhotoMode.FACE_RETOUCH -> retouch(picture, orientation, 1f, 0f)
         PhotoMode.BACKGROUND_BLUR -> blurBackground(picture, orientation)
         else -> false
@@ -165,7 +165,7 @@ internal class PhotoModeProcessor(
      *  shorter side, for it to be retouched
      * @return whether there was a face to retouch
      */
-    fun retouch(picture: ArgbPicture, orientation: MediaOrientation, strength: Float, minEyes: Float): Boolean {
+    suspend fun retouch(picture: ArgbPicture, orientation: MediaOrientation, strength: Float, minEyes: Float): Boolean {
         val finder = faces ?: return false
         val upright = uprightCopy(picture, orientation)
         val found = finder.find(upright)
@@ -205,7 +205,7 @@ internal class PhotoModeProcessor(
      *
      * @return whether there was a subject to blur behind
      */
-    private fun blurBackground(picture: ArgbPicture, orientation: MediaOrientation): Boolean {
+    private suspend fun blurBackground(picture: ArgbPicture, orientation: MediaOrientation): Boolean {
         val finder = subjects ?: return false
         val upright = uprightCopy(picture, orientation)
         val matte = finder.segment(upright) ?: return false

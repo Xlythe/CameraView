@@ -1,4 +1,4 @@
-package com.xlythe.camera.compose.desktop
+package com.xlythe.camera.compose.portrait
 
 import com.xlythe.camera.compose.FaceEngine
 import com.xlythe.camera.compose.FoundFace
@@ -8,6 +8,7 @@ import com.xlythe.camera.compose.HandEngine
 import com.xlythe.camera.compose.HandSide
 import com.xlythe.camera.compose.MatteEngine
 import com.xlythe.camera.compose.UprightImage
+import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
@@ -145,12 +146,14 @@ private fun overlap(a: FloatArray, b: FloatArray): Float {
  */
 internal class OnnxFaces(
     /** The model. */
-    private val model: OnnxModel,
+    private val model: PortraitModel,
 ) : FaceEngine {
     /** The input, reused from frame to frame. */
     private val input = FloatArray(SIDE * SIDE * 3)
 
-    override fun detect(image: UprightImage): List<FoundFace> {
+    override fun detect(image: UprightImage): List<FoundFace> = runNow { find(image) }
+
+    override suspend fun find(image: UprightImage): List<FoundFace> {
         if (image.width == 0 || image.height == 0) return emptyList()
         // The picture fills the input from its top left, the rest black.
         val scale = SIDE.toFloat() / max(image.width, image.height)
@@ -234,9 +237,9 @@ internal class OnnxFaces(
  */
 internal class OnnxHands(
     /** The palm detector. */
-    private val palms: OnnxModel,
+    private val palms: PortraitModel,
     /** The landmark model. */
-    private val joints: OnnxModel,
+    private val joints: PortraitModel,
     /** The most hands it finds in a picture. */
     private val maxHands: Int,
 ) : HandEngine {
@@ -246,7 +249,9 @@ internal class OnnxHands(
     /** The landmark model's input, reused from hand to hand. */
     private val handInput = FloatArray(HAND_SIDE * HAND_SIDE * 3)
 
-    override fun detect(image: UprightImage): List<FoundHand> {
+    override fun detect(image: UprightImage): List<FoundHand> = runNow { find(image) }
+
+    override suspend fun find(image: UprightImage): List<FoundHand> {
         if (image.width == 0 || image.height == 0) return emptyList()
         val hands = mutableListOf<FoundHand>()
         for (palm in findPalms(image).take(maxHands)) {
@@ -259,7 +264,7 @@ internal class OnnxHands(
      * The palms in [image], best first: each its box then seven keypoints, in the picture's
      * pixels.
      */
-    private fun findPalms(image: UprightImage): List<FloatArray> {
+    private suspend fun findPalms(image: UprightImage): List<FloatArray> {
         val scale = PALM_SIDE.toFloat() / max(image.width, image.height)
         val left = (PALM_SIDE - image.width * scale) / 2
         val top = (PALM_SIDE - image.height * scale) / 2
@@ -302,13 +307,13 @@ internal class OnnxHands(
     }
 
     /** The hand around [palm], or null where the landmark model doesn't see one. */
-    private fun readHand(image: UprightImage, palm: FloatArray): FoundHand? {
+    private suspend fun readHand(image: UprightImage, palm: FloatArray): FoundHand? {
         // The turn that points the fingers up: from the wrist to the middle finger's base.
         val wristX = palm[4]
         val wristY = palm[5]
         val middleX = palm[8]
         val middleY = palm[9]
-        val angle = (Math.PI / 2 - atan2(-(middleY - wristY), middleX - wristX)).toFloat()
+        val angle = (PI / 2 - atan2(-(middleY - wristY), middleX - wristX)).toFloat()
         val cosine = cos(angle)
         val sine = sin(angle)
         val centreX = (palm[0] + palm[2]) / 2
@@ -415,12 +420,14 @@ internal class OnnxHands(
 /** PP-HumanSeg, which tells people from their background in a 192 by 192 input. */
 internal class OnnxMatte(
     /** The model. */
-    private val model: OnnxModel,
+    private val model: PortraitModel,
 ) : MatteEngine {
     /** The input, reused from frame to frame. */
     private val input = FloatArray(SIDE * SIDE * 3)
 
-    override fun segment(image: UprightImage): FoundMatte {
+    override fun segment(image: UprightImage): FoundMatte = runNow { find(image) }
+
+    override suspend fun find(image: UprightImage): FoundMatte {
         if (image.width == 0 || image.height == 0) return FoundMatte(0, 0, FloatArray(0))
         // The picture is stretched to the square input, as the model was trained on.
         val transform = Affine.scale(SIDE.toFloat() / image.width, SIDE.toFloat() / image.height)

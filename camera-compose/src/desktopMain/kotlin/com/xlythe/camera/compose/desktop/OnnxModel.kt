@@ -4,17 +4,17 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtException
 import ai.onnxruntime.OrtSession
+import com.xlythe.camera.compose.portrait.PortraitModel
 import java.nio.FloatBuffer
 
 /**
  * One model in ONNX Runtime, the only class here that names the runtime's: it's loaded once
- * [OnnxPortrait] knows the runtime is in the app. A model takes one float input and gives float
- * outputs, as every portrait model does. It runs one input at a time.
+ * [OnnxPortrait] knows the runtime is in the app. It answers each run before it returns.
  */
 internal class OnnxModel private constructor(
     /** The runtime's session of the model. */
     private val session: OrtSession,
-) : AutoCloseable {
+) : PortraitModel {
     /** The options each run takes, through which [cancel] ends one early. */
     private val runOptions = OrtSession.RunOptions()
 
@@ -22,11 +22,7 @@ internal class OnnxModel private constructor(
     @Volatile
     private var cancelled = false
 
-    /**
-     * Runs the model on [input], shaped as [shape], fed to the model's input [name]: its outputs,
-     * by name, or null where [cancel] ended the run.
-     */
-    fun run(name: String, input: FloatArray, shape: LongArray): Map<String, FloatArray>? {
+    override suspend fun run(name: String, input: FloatArray, shape: LongArray): Map<String, FloatArray>? {
         try {
             OnnxTensor.createTensor(ENVIRONMENT, FloatBuffer.wrap(input), shape).use { tensor ->
                 session.run(mapOf(name to tensor), runOptions).use { result ->
@@ -43,7 +39,7 @@ internal class OnnxModel private constructor(
     }
 
     /** Ends a run under way on another thread, and every later one, early. */
-    fun cancel() {
+    override fun cancel() {
         cancelled = true
         runOptions.setTerminate(true)
     }

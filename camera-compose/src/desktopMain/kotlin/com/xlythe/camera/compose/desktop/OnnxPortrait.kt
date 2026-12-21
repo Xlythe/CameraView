@@ -2,6 +2,9 @@ package com.xlythe.camera.compose.desktop
 
 import com.xlythe.camera.compose.Capability
 import com.xlythe.camera.compose.UnavailableReason
+import com.xlythe.camera.compose.portrait.OnnxFaces
+import com.xlythe.camera.compose.portrait.OnnxHands
+import com.xlythe.camera.compose.portrait.OnnxMatte
 import java.io.File
 
 /**

@@ -2,6 +2,7 @@ package com.xlythe.camera.compose.photo
 
 import com.xlythe.camera.compose.MediaOrientation
 import com.xlythe.camera.compose.PhotoMode
+import kotlinx.coroutines.test.runTest
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -19,7 +20,7 @@ class PhotoModeProcessorTest {
     private val processor = PhotoModeProcessor(null, null)
 
     @Test
-    fun nightBrightensADarkBurstAndAveragesItsNoiseAway() {
+    fun nightBrightensADarkBurstAndAveragesItsNoiseAway() = runTest {
         // Dark, with detail that changes from each pixel to the next, as a scene's does, so a
         // frame a pixel out shows through the noise.
         val clean = picture(160, 120) { x, y ->
@@ -39,7 +40,7 @@ class PhotoModeProcessorTest {
     }
 
     @Test
-    fun framesThatMovedAreLinedUpBeforeTheyAreAveraged() {
+    fun framesThatMovedAreLinedUpBeforeTheyAreAveraged() = runTest {
         val scene = textured(200, 160, low = 60, high = 190, seed = 2)
         val moves = listOf(0 to 0, 3 to 2, -2 to 1, 1 to -3)
         val frames = moves.map { (dx, dy) -> shifted(scene, dx, dy) }
@@ -61,7 +62,7 @@ class PhotoModeProcessorTest {
     }
 
     @Test
-    fun hdrLiftsTheShadowsOfAContrastySceneAndKeepsItsHighlights() {
+    fun hdrLiftsTheShadowsOfAContrastySceneAndKeepsItsHighlights() = runTest {
         val scene = picture(200, 120) { x, y ->
             val texture = ((x / 4 + y / 4) % 2) * 6
             if (x < 100) 6 + texture else 235 + texture / 2
@@ -78,7 +79,7 @@ class PhotoModeProcessorTest {
     }
 
     @Test
-    fun autoTakesNightForADarkSceneAndHdrForAContrastyOne() {
+    fun autoTakesNightForADarkSceneAndHdrForAContrastyOne() = runTest {
         val dark = textured(120, 90, low = 2, high = 30, seed = 3)
         val contrasty = picture(120, 90) { x, _ -> if (x < 60) 3 else 252 }
         val ordinary = textured(120, 90, low = 70, high = 180, seed = 4)
@@ -89,7 +90,7 @@ class PhotoModeProcessorTest {
     }
 
     @Test
-    fun faceRetouchSmoothsTheSkinOfTheFaceItFindsAndNothingElse() {
+    fun faceRetouchSmoothsTheSkinOfTheFaceItFindsAndNothingElse() = runTest {
         val skin = noisy(picture(200, 240) { _, _ -> 0 }.recolour(0xFFC89678.toInt()), 12, seed = 5)
         val before = skin.pixels.copyOf()
         // Eyes 40 pixels apart, a third of the way down: the face spans the middle of the picture.
@@ -107,7 +108,7 @@ class PhotoModeProcessorTest {
     }
 
     @Test
-    fun aFaceInARotatedPictureIsFoundWhereItIsStored() {
+    fun aFaceInARotatedPictureIsFoundWhereItIsStored() = runTest {
         // Stored turned a quarter anticlockwise, as a phone held upright stores a picture: the
         // stored picture's left edge is the upright picture's top.
         val stored = noisy(picture(240, 200) { _, _ -> 0 }.recolour(0xFFC89678.toInt()), 12, seed = 6)
@@ -127,7 +128,7 @@ class PhotoModeProcessorTest {
     }
 
     @Test
-    fun backgroundBlurBlursOnlyBehindTheSubject() {
+    fun backgroundBlurBlursOnlyBehindTheSubject() = runTest {
         val scene = picture(192, 128) { x, y -> if ((x / 2 + y / 2) % 2 == 0) 40 else 220 }
         val before = scene.pixels.copyOf()
         val finder = SubjectFinder { upright ->
@@ -145,7 +146,7 @@ class PhotoModeProcessorTest {
     }
 
     @Test
-    fun withNothingToFindAOnePictureModeLeavesThePictureAsItIs() {
+    fun withNothingToFindAOnePictureModeLeavesThePictureAsItIs() = runTest {
         val scene = textured(64, 48, low = 50, high = 200, seed = 7)
         val before = scene.pixels.copyOf()
 

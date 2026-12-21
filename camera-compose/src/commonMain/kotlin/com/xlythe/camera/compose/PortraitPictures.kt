@@ -45,12 +45,12 @@ internal fun processedPhotoModes(
  * outlive the session that took them.
  */
 private object PictureFaces : FaceFinder {
-    override fun find(upright: ArgbPicture): List<Eyes> {
+    override suspend fun find(upright: ArgbPicture): List<Eyes> {
         val engine = platformFaceEngine() ?: return emptyList()
         return engine.use {
             val image = UprightImage()
             image.read(upright)
-            it.detect(image).map { face -> eyesOf(face, upright.width, upright.height) }
+            it.find(image).map { face -> eyesOf(face, upright.width, upright.height) }
         }
     }
 
@@ -71,13 +71,13 @@ private object PictureFaces : FaceFinder {
 
 /** Finds the people in a picture with the platform's matte, made for the picture as faces are. */
 private object PictureSubjects : SubjectFinder {
-    override fun segment(upright: ArgbPicture): Matte? {
+    override suspend fun segment(upright: ArgbPicture): Matte? {
         val engine = platformMatteEngine() ?: return null
         return engine.use {
             val image = UprightImage()
             image.read(upright)
             // As camera-view's, a matte with no one in it blurs the whole picture.
-            val found = it.segment(image)
+            val found = it.find(image)
             Matte(found.width, found.height, found.values)
         }
     }
