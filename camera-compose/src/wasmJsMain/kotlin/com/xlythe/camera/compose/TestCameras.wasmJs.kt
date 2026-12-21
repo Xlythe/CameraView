@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import com.xlythe.camera.compose.web.DownloadsLibrary
+import com.xlythe.camera.compose.web.WebSyntheticVideo
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.EncodedImageFormat
@@ -24,8 +25,8 @@ internal actual fun rememberTestCameraProvider(): CameraProvider {
 }
 
 /**
- * The test cameras' encoders in the browser. A browser records only what plays in real time, so
- * frames made on demand aren't recorded: a test camera's recording is `Unsupported` here.
+ * The test cameras' encoders in the browser: Skia for pictures, and WebCodecs for recordings,
+ * whose encoder takes frames as fast as they're made.
  */
 internal object WebSyntheticMedia : SyntheticMedia {
     override val pictureFormats: Set<PictureFormat> = setOf(PictureFormat.JPEG, PictureFormat.PNG)
@@ -57,7 +58,7 @@ internal object WebSyntheticMedia : SyntheticMedia {
         height: Int,
         frameRate: Int,
         location: GeoLocation?,
-    ): SyntheticVideo = throw CaptureException(CaptureFailure.Unsupported)
+    ): SyntheticVideo = WebSyntheticVideo(path, width, height, frameRate, location)
 
     /** A JPEG's quality, from 0 to 100, as the other platforms' test cameras write. */
     private const val JPEG_QUALITY = 95

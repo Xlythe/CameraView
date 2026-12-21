@@ -169,6 +169,9 @@ internal class WebCameraControl(
     /** Whether the focus is held, which a point to focus at holds again after. */
     private var focusHeld = false
 
+    /** Turns motion photos on and off in the camera's captures, once they're made. */
+    var motionPhotos: ((Boolean) -> Unit)? = null
+
     /** Whether the exposure is held, by hand or as the camera metered it. */
     private var exposureHeld = false
 
@@ -226,6 +229,11 @@ internal class WebCameraControl(
 
     // A browser opens each camera as one lens.
     override suspend fun setLens(lens: CameraLens?) = unsupported()
+
+    override suspend fun setMotionPhoto(enabled: Boolean) {
+        val motion = motionPhotos ?: if (enabled) unsupported() else return
+        motion(enabled)
+    }
 
     override suspend fun setManualExposure(iso: Float?, exposureTime: Float?): ManualExposure {
         if (!controls.exposesByHand || (iso != null && controls.iso == null)) unsupported()

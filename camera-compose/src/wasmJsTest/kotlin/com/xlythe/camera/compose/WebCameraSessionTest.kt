@@ -1,12 +1,15 @@
 package com.xlythe.camera.compose
 
 import androidx.compose.ui.unit.IntSize
+import com.xlythe.camera.compose.web.BytesJs
 import com.xlythe.camera.compose.web.WebCameraProvider
 import com.xlythe.camera.compose.web.WebVideoPlayer
+import com.xlythe.camera.compose.web.toBytesJs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.await
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -15,14 +18,18 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okio.Path.Companion.toPath
+import kotlin.js.Promise
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 /**
  * The browser's cameras through the shared API, in a browser Karma starts with a fake camera and
@@ -103,16 +110,61 @@ class WebCameraSessionTest {
         }
     }
 
-    /** A recording with sound records once the microphone is granted. */
+    /**
+     * A recording with sound records once the microphone is granted, and the browser's own
+     * decoder plays its sound back for as long as it recorded.
+     */
     @Test
     fun aRecordingTakesSound() = onPage { session ->
         assertEquals(PermissionStatus.GRANTED, session.requestPermission(Permission.MICROPHONE))
         val open = opened(session)
         assertIs<Capability.Supported<Unit>>(open.capabilities.audio)
+        val asked = TimeSource.Monotonic.markNow()
         val recording = session.startRecording(MediaDestination.Memory, RecordingOptions(audio = true))
-        delay(1000.milliseconds)
+        val started = "started in ${asked.elapsedNow().inWholeMilliseconds} ms"
+        // Long enough for a test machine's sound to start, which takes some 2 s on CI's.
+        delay(SOUND_RECORDING_SECONDS.seconds)
         val media = recording.stop()
-        assertTrue(assertIs<MediaSource.Memory>(media.source).bytes.size > 1000)
+        val bytes = assertIs<MediaSource.Memory>(media.source).bytes
+        assertTrue(bytes.size > 1000)
+        val decoded = heardSeconds(bytes.toBytesJs()).await<JsAny>()
+        val heard = (decoded as? JsNumber)?.toDouble() ?: fail("the sound decodes: $decoded, ${soundIn(bytes)}, $started; ${browserSound()}")
+        println("web-session sound: ${bytes.size} bytes, $heard s heard of ${soundIn(bytes)}, $started; ${browserSound()}")
+        assertTrue(heard in 1.0..SOUND_RECORDING_SECONDS + 0.5, "the sound lasts as the recording did, from when it started: $heard s")
+    }
+
+    /**
+     * A recording starts at once and keeps its video from then on, whether it has no sound or
+     * its sound never comes, as where a loaded machine's audio hasn't started: it waits for
+     * neither, and sound that comes late joins late.
+     */
+    @Test
+    fun aRecordingKeepsItsVideoWhileItsSoundIsLateOrNone() = onPage { session ->
+        assertEquals(PermissionStatus.GRANTED, session.requestPermission(Permission.MICROPHONE))
+        opened(session)
+        for (audio in listOf(false, true)) {
+            val stalled = stallSound()
+            try {
+                val asked = TimeSource.Monotonic.markNow()
+                val recording = session.startRecording(MediaDestination.Temporary, RecordingOptions(audio = audio))
+                val startMillis = asked.elapsedNow().inWholeMilliseconds
+                delay(2.seconds)
+                // Up to the stop asked for: the frames end there, while the file takes a while more.
+                val recordedUs = asked.elapsedNow().inWholeMicroseconds
+                val stopped = recording.stop()
+                val path = assertIs<MediaSource.File>(stopped.source).path
+                val info = assertNotNull(Mp4Info.read(path), "with sound $audio")
+                platformFileSystem.delete(path.toPath())
+                val videoUs = assertNotNull(info.video, "with sound $audio").let { it.duration * 1_000_000 / it.timescale }
+                println("web-session stalled sound $audio: started in $startMillis ms, $videoUs µs of video of $recordedUs µs, sound ${info.audio?.sampleCount}")
+                assertTrue(startMillis < START_MILLIS, "with sound $audio, started in $startMillis ms")
+                // From when it was asked for to when it stopped, give or take the camera's latency.
+                assertTrue(videoUs >= recordedUs - 500_000, "with sound $audio, $videoUs µs of video of $recordedUs µs")
+                assertEquals(null, info.audio?.takeIf { it.sampleCount > 0 }, "with sound $audio, no sound came")
+            } finally {
+                restoreSound(stalled)
+            }
+        }
     }
 
     /** A cancelled recording leaves no file. */
@@ -141,7 +193,8 @@ class WebCameraSessionTest {
     /** Opens the first camera, asking for it first. */
     /**
      * A place the app gives is the picture's EXIF location; the device's own is left out where
-     * the page may not read it without asking, as Karma's browsers may not.
+     * the page may not read it without asking, as Karma's browsers may not. WebKit's canvas
+     * writes an EXIF block of its own into each JPEG, so it's the GPS fields that are checked.
      */
     @Test
     fun aPictureSaysWhereItWasTaken() = onPage { session ->
@@ -152,7 +205,8 @@ class WebCameraSessionTest {
         val bytes = assertIs<MediaSource.Memory>(given.source).bytes
         assertContentEquals(ExifBlock.empty().located(place), ExifBlock.tiffIn(bytes))
         val device = session.takePicture(MediaDestination.Memory, PictureOptions(location = CaptureLocation.Device))
-        assertEquals(null, ExifBlock.tiffIn(assertIs<MediaSource.Memory>(device.source).bytes))
+        val tiff = ExifBlock.tiffIn(assertIs<MediaSource.Memory>(device.source).bytes)
+        assertEquals(emptyList(), tiff?.let { ExifBlock.read(it) }?.gps.orEmpty())
     }
 
     /** A burst is as many pictures as asked for, each a JPEG of the frame. */
@@ -331,6 +385,12 @@ class WebCameraSessionTest {
     }
 
     private companion object {
+        /** How long a recording may take to start, its encoders made. */
+        const val START_MILLIS = 1_500L
+
+        /** How long the recording with sound lasts. */
+        const val SOUND_RECORDING_SECONDS = 5
+
         /** Whether [bytes] start as a WebM file does, with EBML's header. */
         fun isWebm(bytes: ByteArray) = bytes.size > 4 &&
             bytes.copyOf(4).contentEquals(byteArrayOf(0x1A, 0x45, -33, -93))
@@ -339,3 +399,62 @@ class WebCameraSessionTest {
         fun isMp4(bytes: ByteArray) = bytes.size > 8 && bytes.copyOfRange(4, 8).decodeToString() == "ftyp"
     }
 }
+
+/**
+ * What the recording [bytes] holds of sound, as the module's own reader finds it, for a failure
+ * to say.
+ */
+private fun soundIn(bytes: ByteArray): String {
+    val path = platformTemporaryDirectory / "sound-check.mp4"
+    platformFileSystem.write(path) { write(bytes) }
+    val info = Mp4Info.read(path.toString())
+    platformFileSystem.delete(path)
+    val audio = info?.audio ?: return "no sound track in ${info?.tracks?.map { it.format }}"
+    return "a ${audio.format} track of ${audio.sampleCount} samples, ${audio.duration} of ${audio.timescale} a second"
+}
+
+/**
+ * Makes each audio graph the page starts from now on stay suspended, as a loaded machine's audio
+ * is before it starts, so no sound comes; what [restoreSound] puts back.
+ */
+private fun stallSound(): JsAny = js("""
+    (function () {
+        var Real = globalThis.AudioContext;
+        globalThis.AudioContext = function (options) {
+            var context = new Real(options);
+            context.suspend();
+            context.resume = function () { return Promise.resolve(); };
+            return context;
+        };
+        return Real;
+    })()
+""")
+
+/** Puts back the audio graphs [stallSound] stalled. */
+private fun restoreSound(real: JsAny): Unit = js("globalThis.AudioContext = real")
+
+/** The browser, and which sound in MP4 its recorder says it writes, for a failure to say. */
+private fun browserSound(): String = js("""
+    (function () {
+        var types = ['audio/mp4;codecs=mp4a.40.2', 'audio/mp4;codecs=opus'];
+        var recorder = typeof MediaRecorder === 'undefined' ? 'no MediaRecorder'
+            : types.map(function (type) { return type + ' ' + MediaRecorder.isTypeSupported(type); }).join(', ');
+        return navigator.userAgent + '; ' + recorder;
+    })()
+""")
+
+/**
+ * How many seconds of sound the browser decodes from [bytes], a recording, or the decoder's
+ * failure where it can't.
+ */
+private fun heardSeconds(bytes: BytesJs): Promise<JsAny> = js("""
+    (async function () {
+        try {
+            var context = new OfflineAudioContext(1, 1, 48000);
+            var copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+            return (await context.decodeAudioData(copy)).duration;
+        } catch (e) {
+            return String(e);
+        }
+    })()
+""")
