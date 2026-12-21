@@ -1,5 +1,6 @@
 package com.xlythe.camera.compose.web
 
+import androidx.compose.ui.geometry.Rect
 import com.xlythe.camera.compose.Affine
 import com.xlythe.camera.compose.CameraBackground
 import com.xlythe.camera.compose.CameraOverlay
@@ -13,7 +14,6 @@ import com.xlythe.camera.compose.opaquePixels
 import com.xlythe.camera.compose.overlayPlacement
 import com.xlythe.camera.compose.readPixels
 import com.xlythe.camera.compose.smallArgbOfBgra
-import androidx.compose.ui.geometry.Rect
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.await
@@ -162,7 +162,10 @@ internal class WebEffects(
      * Draws the current frame with the effects onto [canvas], and says whether it did: false
      * where there's no effect, no frame yet, or no renderer, and the video is the picture.
      */
-    fun render(): Boolean {
+    fun render(): Boolean = render(video)
+
+    /** Draws [source], this camera's video or a frame of it, as [render] draws the current frame. */
+    private fun render(source: JsAny): Boolean {
         if (closed || !active) return false
         val renderer = renderer ?: return false
         val width = videoWidth(video)
@@ -170,12 +173,15 @@ internal class WebEffects(
         if (width <= 0 || height <= 0) return false
         place(renderer, width, height)
         matte(renderer, width, height)
-        effectsDraw(renderer, video, width, height)
+        effectsDraw(renderer, source, width, height)
         return true
     }
 
     /** The canvas with the current frame drawn on it with the effects, or null where [render] doesn't draw. */
     fun drawn(): CanvasJs? = if (render()) canvas else null
+
+    /** The canvas with [source], the video or a frame of it, drawn with the effects, or null where there are none. */
+    fun drawnFrom(source: JsAny): CanvasJs? = if (render(source)) canvas else null
 
     /** The canvas's pixels as last drawn, [width] x [height] RGBA rows from the top, for tests. */
     fun pixels(width: Int, height: Int): ByteArray? =

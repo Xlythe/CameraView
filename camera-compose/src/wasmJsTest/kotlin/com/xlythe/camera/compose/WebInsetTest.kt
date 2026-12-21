@@ -116,9 +116,13 @@ class WebInsetTest {
         fun previewPixels(session: CameraSession): Pixels {
             val preview = assertIs<WebPreview>(session.preview.value)
             val (width, height, rgba) = assertNotNull(preview.shownRgba(), "a frame shown")
+            // The frame comes before the preview's mirroring, as a front camera's is, so it's
+            // mirrored here to be what the viewfinder shows, where the bounds are.
             return Pixels(width, height, IntArray(width * height) {
-                (0xFF shl 24) or ((rgba[it * 4].toInt() and 0xFF) shl 16) or
-                    ((rgba[it * 4 + 1].toInt() and 0xFF) shl 8) or (rgba[it * 4 + 2].toInt() and 0xFF)
+                val x = if (preview.mirrored) width - 1 - it % width else it % width
+                val at = (it / width * width + x) * 4
+                (0xFF shl 24) or ((rgba[at].toInt() and 0xFF) shl 16) or
+                    ((rgba[at + 1].toInt() and 0xFF) shl 8) or (rgba[at + 2].toInt() and 0xFF)
             })
         }
 
