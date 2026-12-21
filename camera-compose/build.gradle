@@ -453,8 +453,7 @@ tasks.matching { it.name.toLowerCase().endsWith('processresources') }.configureE
     dependsOn copyNotice
 }
 
-// The Android target's binary API held to its last release, as camera-view's is, once
-// bintray.composeReleasedVersion names one: camera-compose has none yet.
+// Compare the Android target's binary API with the last release on Maven Central.
 def composeReleasedVersion = providers.gradleProperty('bintray.composeReleasedVersion')
 if (composeReleasedVersion.isPresent()) {
     apply from: rootProject.file('gradle/released-api.gradle')

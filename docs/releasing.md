@@ -133,8 +133,9 @@ Then tag the commit and make the GitHub release.
 
 After a release
 ---------------
-- Set `bintray.releasedVersion` in `gradle.properties` to the release, and from `camera-compose`'s
-  first release add `bintray.composeReleasedVersion`, so the next change is held to it.
+- Once Maven Central serves the release, set both `bintray.releasedVersion` and
+  `bintray.composeReleasedVersion` in `gradle.properties` to that version. Run both
+  `:camera-view:releasedApiCheck` and `:camera-compose:releasedApiCheck` against it.
 - Raise `bintray.libraryVersion` and the README's version when the next release's scope is known.
 - Downstream apps move to the release in one change each, naming the version.
 
