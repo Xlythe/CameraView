@@ -286,7 +286,10 @@ internal class GstStreamFactory(
             try {
                 takeFrames()
             } catch (e: Throwable) {
-                failed(StreamError(StreamError.FRAMES, 0, e.toString(), e.stackTraceToString()))
+                // One thrown as the stream closes, as its pipeline goes, is no failure to tell.
+                if (!stopping) {
+                    failed(StreamError(StreamError.FRAMES, 0, e.toString(), e.stackTraceToString()))
+                }
             }
         }
 
