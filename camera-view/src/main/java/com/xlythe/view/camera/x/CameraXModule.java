@@ -234,6 +234,12 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
      * since CameraX says nothing of when they settle.
      */
     private static final long SETTLE_MILLIS = 1_500;
+    /**
+     * How long another module handed the camera waits for a bound camera's open to come through
+     * before taking it anyway. A lens switch on a phone that can't keep both lenses open queues
+     * the new lens's open behind the old one's close, which took 400 ms on a Galaxy S25 Ultra.
+     */
+    private static final long CAMERA_SETTLE_DEADLINE_MILLIS = 3_000;
     /** How long CameraX's focus-and-metering action stands before it cancels itself. */
     private static final long TAP_AUTO_CANCEL_MILLIS = 5_000;
     /**
@@ -376,6 +382,23 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     @Nullable private Runnable mBusyDeadline;
     /** The last busy error the observed camera reported, while it is busy. Main thread. */
     @Nullable private CameraState.StateError mBusyError;
+    /**
+     * Whether the bound camera's open is still on its way: from a bind until CameraX reports the
+     * camera open or closed, the use cases are unbound, or {@link #CAMERA_SETTLE_DEADLINE_MILLIS}
+     * has passed. CameraX opens cameras on a queue of its own, and an open queued there goes
+     * ahead even once the use cases asking for it are unbound. Main thread.
+     */
+    private boolean mCameraUnsettled;
+    /** What runs once the bound camera's open has come through, in order. Main thread. */
+    private final List<Runnable> mWhenCameraSettled = new ArrayList<>();
+    /** Gives up waiting for the bound camera's open, once posted. */
+    private final Runnable mCameraSettleDeadline = () -> {
+        if (mCameraUnsettled) {
+            Log.w(TAG, "CameraX hasn't opened the camera within "
+                    + CAMERA_SETTLE_DEADLINE_MILLIS + " ms; handing it over anyway");
+        }
+        settleCamera();
+    };
     /** CameraX provider after its asynchronous initialization completes. */
     @Nullable private ProcessCameraProvider mCameraProvider;
     /** Whether CameraX has been asked for its extension manager. Main thread. */
@@ -1284,6 +1307,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     private void destroyOnMainThread() {
         if (mDestroyed) return;
         mDestroyed = true;
+        // Nothing hands the camera on from a module that's gone.
+        mWhenCameraSettled.clear();
+        mCameraUnsettled = false;
+        mMainHandler.removeCallbacks(mCameraSettleDeadline);
 
         if (mHostLifecycleOwner != null) {
             mHostLifecycleOwner.getLifecycle().removeObserver(mHostLifecycleObserver);
@@ -1539,6 +1566,38 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
     }
 
     @MainThread
+    @Override
+    public void whenCameraSettled(@NonNull Runnable then) {
+        if (!mCameraUnsettled || mDestroyed) {
+            then.run();
+            return;
+        }
+        mWhenCameraSettled.add(then);
+    }
+
+    @MainThread
+    @Override
+    public void cancelWhenCameraSettled(@NonNull Runnable then) {
+        mWhenCameraSettled.remove(then);
+    }
+
+    /**
+     * Ends the wait for the bound camera's open, running what waited on it. Posted, since this
+     * can be reached from inside a close, which what waited may close again.
+     */
+    @MainThread
+    private void settleCamera() {
+        mCameraUnsettled = false;
+        mMainHandler.removeCallbacks(mCameraSettleDeadline);
+        if (mWhenCameraSettled.isEmpty()) return;
+        List<Runnable> waiting = new ArrayList<>(mWhenCameraSettled);
+        mWhenCameraSettled.clear();
+        for (Runnable then : waiting) {
+            mMainHandler.post(then);
+        }
+    }
+
+    @MainThread
     private void observeCameraState(@NonNull Camera camera) {
         if (mObservedCameraState != null && mCameraStateObserver != null) {
             mObservedCameraState.removeObserver(mCameraStateObserver);
@@ -1547,7 +1606,16 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         cancelBusyDeadline();
         long generation = mGeneration;
         LiveData<CameraState> source = camera.getCameraInfo().getCameraState();
-        CameraStateSinceBind sinceBind = new CameraStateSinceBind(source.getValue());
+        CameraState atBind = source.getValue();
+        // A camera already open for earlier use cases has no open on its way for these.
+        mCameraUnsettled = atBind == null || atBind.getType() != CameraState.Type.OPEN;
+        mMainHandler.removeCallbacks(mCameraSettleDeadline);
+        if (mCameraUnsettled) {
+            mMainHandler.postDelayed(mCameraSettleDeadline, CAMERA_SETTLE_DEADLINE_MILLIS);
+        } else {
+            settleCamera();
+        }
+        CameraStateSinceBind sinceBind = new CameraStateSinceBind(atBind);
         CameraRecovery recovery = new CameraRecovery();
         Runnable recoveryDeadline = () -> {
             mRecoveryDeadline = null;
@@ -1584,6 +1652,10 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
                             + " left over from before the use cases were bound");
                 }
                 return;
+            }
+            if (cameraState.getType() == CameraState.Type.OPEN
+                    || cameraState.getType() == CameraState.Type.CLOSED) {
+                settleCamera();
             }
             onCameraStateChanged(cameraState, recovery, recoveryDeadline, busyDeadline);
         };
@@ -8518,6 +8590,8 @@ public class CameraXModule extends ICameraModule implements LifecycleOwner {
         mCameraStateObserver = null;
         cancelRecoveryDeadline();
         cancelBusyDeadline();
+        // Nothing more is heard of the camera's open, so nothing waits on it any longer.
+        settleCamera();
         mActiveCamera = null;
         mPreview = null;
         mImageCapture = null;

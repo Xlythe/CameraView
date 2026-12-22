@@ -33,6 +33,7 @@ import androidx.annotation.WorkerThread;
 import androidx.core.util.Consumer;
 import androidx.core.content.ContextCompat;
 
+import com.xlythe.view.camera.ar.ArFrameData;
 import com.xlythe.view.camera.gl.BackgroundBlur;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
 import com.xlythe.view.camera.gl.FrameRenderer;
@@ -4499,6 +4500,30 @@ public abstract class ICameraModule {
         return false;
     }
 
+    /** Tells a camera tracking the room who hears of each frame; every other has none. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void setArFrameListener(@Nullable ArFrameData.Listener listener) {}
+
+    /**
+     * The surface under a point of the buffer, for a camera tracking the room; every other
+     * camera finds none.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    @Nullable
+    public ArFrameData.Hit hitTestArSurface(float s, float t) {
+        return null;
+    }
+
+    /** Places an anchor at a pose, for a camera tracking the room; every other places none. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    @Nullable
+    public ArAnchor addArAnchorAt(@NonNull float[] pose) {
+        return null;
+    }
+
     /**
      * Tells the view how AR is tracking, on the main thread and always posted, since the view may
      * end AR in answer and this can be called from inside opening the camera.
@@ -4507,6 +4532,24 @@ public abstract class ICameraModule {
         new Handler(Looper.getMainLooper()).post(
                 () -> getView().onArTrackingChanged(this, tracking));
     }
+
+    /**
+     * Runs {@code then} on the main thread once the camera this module asked to open has opened
+     * or failed to, or at once where no open is on its way. Only a backend that opens cameras on
+     * a queue of its own can still have one on its way, and that open goes ahead even after the
+     * module has let the camera go, taking the camera from whichever module was handed it
+     * meanwhile.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void whenCameraSettled(@NonNull Runnable then) {
+        then.run();
+    }
+
+    /** Takes back a {@code then} handed to {@link #whenCameraSettled} that hasn't run. */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    @MainThread
+    public void cancelWhenCameraSettled(@NonNull Runnable then) {}
 
     /**
      * Lets go of whatever outlives a close, for a camera the view is done with. Called once the

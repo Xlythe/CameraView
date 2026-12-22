@@ -15,8 +15,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -99,6 +102,12 @@ object Scene {
     @Volatile
     var cameraView: CameraView? = null
 
+    /** How the viewfinder maps the frames, while one shows. Main thread. */
+    var viewfinder: ViewfinderScope? = null
+
+    /** Where the viewfinder's top left is in the window, in pixels. Main thread. */
+    var viewfinderInWindow: Offset = Offset.Zero
+
     /** The facing [Mode.CAMERA_VIEW] opens. */
     var facing: CameraView.LensFacing = CameraView.LensFacing.BACK
 
@@ -118,6 +127,8 @@ object Scene {
         session = null
         opened = null
         cameraView = null
+        viewfinder = null
+        viewfinderInWindow = Offset.Zero
     }
 
     @Composable
@@ -138,7 +149,14 @@ object Scene {
         LaunchedEffect(session, camera, attempts) {
             if (camera == null) session.close() else opened = session.open(camera)
         }
-        Viewfinder(session, Modifier.fillMaxSize(), contentScale = contentScale)
+        Viewfinder(session, Modifier.fillMaxSize(), contentScale = contentScale) {
+            val scope = this
+            DisposableEffect(scope) {
+                viewfinder = scope
+                onDispose { if (viewfinder === scope) viewfinder = null }
+            }
+            Box(Modifier.fillMaxSize().onGloballyPositioned { viewfinderInWindow = it.positionInWindow() })
+        }
     }
 
     /** camera-view's own CameraView, opened while the activity is started, as its composable does. */

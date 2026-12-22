@@ -22,6 +22,7 @@ import com.xlythe.camera.compose.CameraViewCapture.Companion.toCameraView
 import com.xlythe.view.camera.CameraError
 import com.xlythe.view.camera.CameraLens as CameraViewLens
 import com.xlythe.view.camera.CameraView
+import com.xlythe.view.camera.ar.ArSupport
 import com.xlythe.view.camera.gl.SegmentationMask
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -136,6 +137,18 @@ internal class CameraViewProvider(
     /** Whether [release] has run, after which nothing opens again. */
     private var released = false
 
+    /**
+     * Whether AR measures depth on this device, as the last AR said, or null before any AR has
+     * run: ARCore says so only once its session has started. Main thread.
+     */
+    private var arDepth: Boolean? = null
+
+    /**
+     * Whether the view is in AR, which streams no inset: AR takes the camera for its own, and a
+     * second camera beside it can cost ARCore its own. Main thread.
+     */
+    private var inAr = false
+
     /** Follows [lifecycle], from [start] to [release]. */
     private val lifecycleObserver = LifecycleEventObserver { _, event ->
         when (event) {
@@ -212,7 +225,7 @@ internal class CameraViewProvider(
         val facing = wanted?.camera?.let(::facingOf)
         val listed = (open.capabilities?.recordingInset as? Capability.Supported)?.value
         if (wanted == null || facing == null || listed == null || wanted.camera !in listed ||
-            !view.isOpen) {
+            !view.isOpen || inAr) {
             stopInset()
             return
         }
@@ -382,6 +395,76 @@ internal class CameraViewProvider(
         }
     }
 
+    /**
+     * Puts the view into AR, whose reopen of the camera is no news to the session. False where
+     * it won't start.
+     */
+    @MainThread
+    private fun enterAr(listener: CameraView.ArListener): Boolean {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) !=
+            PackageManager.PERMISSION_GRANTED) {
+            return false
+        }
+        inAr = true
+        stopInset()
+        closingOnPurpose = true
+        val entered = try {
+            view.enterAr(listener)
+        } finally {
+            closingOnPurpose = false
+        }
+        if (!entered) {
+            inAr = false
+            current?.let { open -> step(open) { drawInset(open) } }
+        }
+        return entered
+    }
+
+    /** Takes the view out of AR, whose reopen of the camera is no news either. */
+    @MainThread
+    private fun exitAr() {
+        closingOnPurpose = true
+        try {
+            view.exitAr()
+        } finally {
+            closingOnPurpose = false
+            inAr = false
+        }
+        current?.let { open ->
+            step(open) {
+                report(open)
+                drawInset(open)
+            }
+        }
+    }
+
+    /**
+     * Whether the camera facing [facing] runs AR: only one facing away from the user, as ARCore
+     * runs only on the back camera, where the device runs ARCore and has it installed.
+     */
+    @MainThread
+    private fun arCapability(facing: CameraView.LensFacing): Capability<Unit> {
+        if (facing != CameraView.LensFacing.BACK) return Capability.Unsupported
+        return when (ArSupport.availability(context)) {
+            ArSupport.READY -> Capability.Supported(Unit)
+            ArSupport.UNKNOWN -> Capability.Unavailable(UnavailableReason.Pending)
+            ArSupport.NOT_INSTALLED -> Capability.Unavailable(UnavailableReason.RuntimeMissing)
+            else -> Capability.Unsupported
+        }
+    }
+
+    /** Whether AR measures depth, once [ar] says AR runs: pending until an AR has said. */
+    @MainThread
+    private fun arDepthCapability(ar: Capability<Unit>): Capability<Unit> {
+        if (view.isInAr) arDepth = view.isArDepthSupported
+        val known = arDepth
+        return when {
+            ar !is Capability.Supported -> ar
+            known == null -> Capability.Unavailable(UnavailableReason.Pending)
+            else -> supportedIf(known)
+        }
+    }
+
     /** Closes the view without taking its close for news. */
     @MainThread
     private fun closeView() {
@@ -465,6 +548,7 @@ internal class CameraViewProvider(
         val minZoom = view.minZoomRatio
         val maxZoom = view.maxZoomRatio
         val step = view.exposureCompensationStep
+        val ar = arCapability(facing)
         val compensation = if (view.isExposureCompensationSupported && step > 0f) {
             Capability.Supported(
                 SupportedRange(
@@ -567,6 +651,8 @@ internal class CameraViewProvider(
                     else -> Capability.Supported(it.toList())
                 }
             },
+            ar = ar,
+            arDepth = arDepthCapability(ar),
         )
     }
 
@@ -705,7 +791,9 @@ internal class CameraViewProvider(
         }
 
         override fun onClosed() {
-            if (closingOnPurpose || released) return
+            // A close that hands the camera to another of camera-view's backends, as AR takes it
+            // over or gives it back, opens it again by itself.
+            if (closingOnPurpose || released || view.isSwitchingCameraModules) return
             val open = current ?: return
             // camera-view closes its camera as its surface goes, when no viewfinder shows it
             // any longer, and opens it again once one does.
@@ -793,6 +881,8 @@ internal class CameraViewProvider(
             isCurrent = { current === this },
             capabilitiesMayHaveChanged = { step(this) { report(this) } },
         )
+
+        override val ar: PlatformAr = CameraViewAr(view, ::enterAr, ::exitAr)
 
         override fun cancel() = close(this)
 

@@ -209,6 +209,8 @@ kotlin {
                 // The portrait detectors' face and hand runtimes, which an app adds itself.
                 implementation 'com.google.mlkit:face-detection:16.1.7'
                 implementation 'com.google.mediapipe:tasks-vision:1.4.0'
+                // ARCore's client, which an app adds itself for AR, as camera-view asks.
+                implementation 'com.google.ar:core:[1.57.0,)'
                 // The reading contract's runTest, as commonTest has it.
                 implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0'
                 // ML Kit's Latin text model, which camera-view leaves to the app, for the reading

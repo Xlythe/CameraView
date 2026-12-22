@@ -2,7 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Recordings with sound, which an app declares for itself; the library asks for none. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- The AR test steers an emulator's virtual scene camera through the emulator's gRPC port. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application>
+        <!-- AR where the phone has ARCore, which an app declares for itself. -->
+        <meta-data android:name="com.google.ar.core" android:value="optional" />
         <!--
           Recreated as the display turns, as an activity is by default. Nothing of the system's
           is drawn over the window, so the whole viewfinder can be measured.

@@ -82,7 +82,9 @@ final class ArCaptureSession extends SessionImpl {
             throw new IllegalStateException("AR needs GL and a preview to draw into");
         }
         Size size = mArSession.getTextureSize();
-        preview.setDefaultBufferSize(size.getWidth(), size.getHeight());
+        // Through the view, as a camera's own preview is sized, so the size is kept through the
+        // view's layouts and is the one camera-compose's bridge lays AR's frames out by.
+        mModule.sizePreviewBuffer(this, preview, size.getWidth(), size.getHeight());
         mPreviewOutput = new Surface(preview);
         effect.setInputBufferSize(size);
         effect.addOutput(this, mPreviewOutput, size, size, GlMath.ScaleType.FILL_CENTER,
@@ -192,6 +194,7 @@ final class ArCaptureSession extends SessionImpl {
             mPreviewOutput.release();
             mPreviewOutput = null;
         }
+        mModule.forgetPreviewBufferSize(this);
     }
 
     /** A picture on its way from the renderer to disk. */

@@ -10,6 +10,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import android.graphics.PixelFormat;
+import android.graphics.Point;
 import android.graphics.Rect;
 import android.media.FakeImage;
 import android.media.ImageReader;
@@ -185,6 +186,48 @@ public class ArCameraModuleTest {
         FakeCamera2.idleMainLooper();
         assertEquals("the camera writes into the tracker's surfaces again", 2,
                 ShadowCallbackCameraCaptureSession.getRepeatingRequests().size());
+    }
+
+    /**
+     * Settings a camera's session is built around leave AR's alone: ARCore takes no second
+     * session while it tracks, and AR draws the same whatever they are. camera-compose shapes
+     * pictures to the frames it shows, so the shape changes as AR's frames arrive.
+     */
+    @Test
+    public void settingsLeaveTheTrackersSessionAlone() {
+        open();
+        SessionImpl session = (SessionImpl) module.getActiveSession();
+        assertNotNull(session);
+
+        module.setAspectRatio(module.getAspectRatio() == CameraView.AspectRatio.RATIO_4_3
+                ? CameraView.AspectRatio.RATIO_16_9 : CameraView.AspectRatio.RATIO_4_3);
+        module.setQuality(module.getQuality() == CameraView.Quality.HIGH
+                ? CameraView.Quality.LOW : CameraView.Quality.HIGH);
+        module.setPictureFormat(CameraView.PictureFormat.HEIF);
+        FakeCamera2.idleMainLooper();
+        FakeCamera2.idleMainLooper();
+
+        assertSame("the session ARCore runs on stays", session, module.getActiveSession());
+        assertEquals("ARCore's session is configured once", 1, tracker.sessionsConfigured.get());
+        assertTrue("and keeps tracking", tracker.resumed);
+    }
+
+    /**
+     * While AR runs the view knows the size AR draws its frames at, which is what camera-compose
+     * lays them out by for a caller placing things on them, and it forgets it once AR closes.
+     */
+    @Test
+    public void theViewKnowsTheSizeArDrawsAt() {
+        open();
+
+        Point size = cameraView.previewBufferSize();
+        assertNotNull("the view knows the size AR draws at", size);
+        assertEquals(FakeArTracker.TEXTURE_SIZE.getWidth(), size.x);
+        assertEquals(FakeArTracker.TEXTURE_SIZE.getHeight(), size.y);
+
+        module.close();
+        FakeCamera2.idleMainLooper();
+        assertNull("and forgets it once AR closes", cameraView.previewBufferSize());
     }
 
     /** Closing pauses tracking and keeps the session for the next open; releasing ends it. */

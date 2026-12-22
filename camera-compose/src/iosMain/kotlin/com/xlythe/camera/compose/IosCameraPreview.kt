@@ -30,6 +30,7 @@ import kotlin.concurrent.Volatile
  *
  * While a look is drawn, its [EffectsPreview]'s layer lies over AVFoundation's, in the same place,
  * showing the frames graded; AVFoundation's layer still maps points and follows the display.
+ * While AR runs, its images lie over both in the same way, as AR stops the camera's own session.
  */
 internal class IosCameraPreview(
     /** The size of the frames the camera streams, until [resize] says otherwise. Main thread. */
@@ -45,9 +46,9 @@ internal class IosCameraPreview(
     private val main: SerialQueue,
     /** Where the camera's frames come out for a look or overlays, or null where it draws none. */
     effectFrames: EffectFrames? = null,
-    /** The interface's orientation, which the effects' frames turn with. */
-    orientation: InterfaceOrientation = UiInterfaceOrientation,
-) : CameraPreview {
+    /** The interface's orientation, which the effects' and AR's frames turn with. */
+    private val orientation: InterfaceOrientation = UiInterfaceOrientation,
+) : CameraPreview, ArViewfinder {
     /** Draws a look and overlays over the preview, where the camera gives frames for them. */
     private val effects = effectFrames?.let {
         EffectsPreview(it, facing == CameraFacing.FRONT, orientation, main) { shownVisibleFrame() }
@@ -55,6 +56,13 @@ internal class IosCameraPreview(
 
     /** Whether the effects' layer is shown over AVFoundation's. Main thread only. */
     private var effectsShown = false
+
+    /** Draws AR's images over everything while AR runs, or null. Set from any thread. */
+    @Volatile
+    private var arImages: EffectsPreview? = null
+
+    /** The layer of [arImages] while it's hosted. Main thread only. */
+    private var arLayerShown: EffectsPreview? = null
 
     /** How the frames lie, once a viewfinder has shown the camera. */
     private val mutableGeometry = MutableStateFlow<PreviewGeometry?>(null)
@@ -86,6 +94,38 @@ internal class IosCameraPreview(
         val effects = effects ?: return
         val on = effects.set(drawn)
         main.async { showEffects(on) }
+    }
+
+    override fun showAr(frames: EffectFrames) {
+        if (!CoreImageEffects.available) return
+        val images = EffectsPreview(frames, facing == CameraFacing.FRONT, orientation, main) {
+            shownVisibleFrame()
+        }
+        if (!images.set(CoreImageEffects.plain())) return
+        arImages = images
+        main.async { showArLayer() }
+    }
+
+    override fun hideAr() {
+        val images = arImages ?: return
+        arImages = null
+        images.stop()
+        main.async { showArLayer() }
+    }
+
+    /** Hosts AR's layer over the rest while AR's images are drawn, or takes it away. */
+    private fun showArLayer() {
+        val wanted = arImages.takeUnless { released }
+        val shown = arLayerShown
+        if (wanted === shown) return
+        shown?.layer?.removeFromSuperlayer()
+        arLayerShown = null
+        val host = hosts.firstOrNull() ?: return
+        val layer = layer ?: return
+        if (wanted == null) return
+        arLayerShown = wanted
+        host.view.layer.addSublayer(wanted.layer)
+        placeLayers(layer, host.transform, host.density)
     }
 
     /**
@@ -190,16 +230,22 @@ internal class IosCameraPreview(
         layer.stopFollowing()
         layer.layer.removeFromSuperlayer()
         if (effectsShown) effects?.layer?.removeFromSuperlayer()
+        arLayerShown?.layer?.removeFromSuperlayer()
+        arLayerShown = null
         hosts.firstOrNull()?.let { show(it) }
     }
 
     /** Lets go of the layer, from any thread, as the camera closes. */
     fun release() {
         effects?.stop()
+        arImages?.stop()
+        arImages = null
         main.async {
             released = true
             if (effectsShown) effects?.layer?.removeFromSuperlayer()
             effectsShown = false
+            arLayerShown?.layer?.removeFromSuperlayer()
+            arLayerShown = null
             layer?.release()
             layer = null
         }
@@ -222,6 +268,7 @@ internal class IosCameraPreview(
         layer.follow(host.view, ::turned)
         turned()
         placeLayers(layer, host.transform, host.density)
+        showArLayer()
     }
 
     /** Shows the effects' layer over AVFoundation's where [on] says, or takes it away. */
@@ -236,6 +283,8 @@ internal class IosCameraPreview(
         val host = hosts.firstOrNull() ?: return
         val layer = layer ?: return
         host.view.layer.addSublayer(effects.layer)
+        // AR's images stay on top.
+        arLayerShown?.let { host.view.layer.addSublayer(it.layer) }
         placeLayers(layer, host.transform, host.density)
     }
 
@@ -243,6 +292,7 @@ internal class IosCameraPreview(
     private fun placeLayers(layer: PreviewLayer, transform: PreviewTransform?, density: Float) {
         placePreviewLayer(layer.layer, transform, density)
         if (effectsShown) effects?.let { placePreviewLayer(it.layer, transform, density) }
+        arLayerShown?.let { placePreviewLayer(it.layer, transform, density) }
     }
 
     /**

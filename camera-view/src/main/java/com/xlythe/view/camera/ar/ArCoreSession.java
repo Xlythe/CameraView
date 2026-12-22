@@ -31,6 +31,7 @@ import com.google.ar.core.Coordinates2d;
 import com.google.ar.core.Frame;
 import com.google.ar.core.HitResult;
 import com.google.ar.core.Plane;
+import com.google.ar.core.Pose;
 import com.google.ar.core.Session;
 import com.google.ar.core.SharedCamera;
 import com.google.ar.core.Trackable;
@@ -102,6 +103,31 @@ public final class ArCoreSession implements ArTracker {
         @WorkerThread
         void run(@NonNull Frame frame);
     }
+
+    /** Work that answers from the frame just tracked, on the render thread. */
+    private interface FrameQuery<T> {
+        @WorkerThread
+        @Nullable
+        T ask(@NonNull Frame frame);
+    }
+
+    /** Who hears of each frame followed, or null for nobody. */
+    @Nullable
+    private volatile ArFrameData.Listener mFrameListener;
+
+    /** The newest depth in millimetres, for {@link #mFrameListener}, or null with none. */
+    @Nullable
+    private short[] mDepthCopy;
+
+    /** Columns of {@link #mDepthCopy}. */
+    private int mDepthWidth;
+
+    /** Rows of {@link #mDepthCopy}. */
+    private int mDepthHeight;
+
+    /** Where the buffer reads the texture, without the camera's request. */
+    @NonNull
+    private float[] mBufferToTexture = ArMath.bufferToTexture(TEXTURE_CORNERS);
 
     /** An anchor ARCore tracks, and the handle the app holds on it. */
     private static final class Anchored {
@@ -436,17 +462,59 @@ public final class ArCoreSession implements ArTracker {
     @Nullable
     @Override
     public ArAnchor hitTest(float s, float t) {
+        return askHeldFrame(frame -> hitTest(frame, s, t));
+    }
+
+    @MainThread
+    @Override
+    public void setFrameListener(@Nullable ArFrameData.Listener listener) {
+        mFrameListener = listener;
+    }
+
+    @MainThread
+    @Nullable
+    @Override
+    public ArFrameData.Hit hitTestSurface(float s, float t) {
+        return askHeldFrame(frame -> hitTestSurface(frame, s, t));
+    }
+
+    @MainThread
+    @Nullable
+    @Override
+    public ArAnchor addAnchor(@NonNull float[] pose) {
+        return askHeldFrame(frame -> {
+            if (!mTracking) {
+                return null;
+            }
+            Pose at = new Pose(new float[] {pose[0], pose[1], pose[2]},
+                    new float[] {pose[3], pose[4], pose[5], pose[6]});
+            ArAnchor handle = new ArAnchor();
+            Anchored anchored = new Anchored(mSession.createAnchor(at), handle);
+            mAnchors.add(anchored);
+            follow(anchored);
+            return handle;
+        });
+    }
+
+    /**
+     * Answers a query from the frame the render thread holds, or the next one if it holds none
+     * yet, waiting for the render thread as {@link #hitTest} does. An anchor nobody waits for
+     * any more is let go of.
+     */
+    @MainThread
+    @Nullable
+    private <T> T askHeldFrame(@NonNull FrameQuery<T> query) {
         CountDownLatch done = new CountDownLatch(1);
-        AtomicReference<ArAnchor> result = new AtomicReference<>();
+        AtomicReference<T> result = new AtomicReference<>();
         AtomicBoolean abandoned = new AtomicBoolean();
         mFrameTasks.add(frame -> {
             try {
-                ArAnchor anchor = hitTest(frame, s, t);
-                if (anchor != null && abandoned.get()) {
+                T answer = query.ask(frame);
+                if (answer instanceof ArAnchor && abandoned.get()) {
                     // Nobody is waiting for it any more, so nobody could ever detach it.
-                    anchor.detach();
+                    ((ArAnchor) answer).detach();
                 }
-                result.set(anchor);
+                result.set(answer);
             } finally {
                 done.countDown();
             }
@@ -458,7 +526,7 @@ public final class ArCoreSession implements ArTracker {
         try {
             if (!done.await(HIT_TEST_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)) {
                 abandoned.set(true);
-                Log.w(TAG, "No frame arrived to place an anchor in");
+                Log.w(TAG, "No frame arrived to look for surfaces in");
                 return null;
             }
         } catch (InterruptedException error) {
@@ -493,6 +561,54 @@ public final class ArCoreSession implements ArTracker {
             return handle;
         }
         return null;
+    }
+
+    /** The first tracked surface through a point of the buffer, as {@link #hitTest} finds it. */
+    @WorkerThread
+    @Nullable
+    private ArFrameData.Hit hitTestSurface(@NonNull Frame frame, float s, float t) {
+        if (!mTracking || !mHasIntrinsics) {
+            return null;
+        }
+        float[] ray = ArMath.worldRay(mIntrinsics, mPose, s, t);
+        for (HitResult hit : frame.hitTest(ray, 0, ray, 3)) {
+            Trackable trackable = hit.getTrackable();
+            if (trackable.getTrackingState() != TrackingState.TRACKING) {
+                continue;
+            }
+            int surface = ArFrameData.SURFACE_POINT;
+            if (trackable instanceof Plane) {
+                Plane plane = (Plane) trackable;
+                if (!plane.isPoseInPolygon(hit.getHitPose())) {
+                    continue;
+                }
+                surface = plane.getType() == Plane.Type.VERTICAL
+                        ? ArFrameData.SURFACE_VERTICAL : ArFrameData.SURFACE_HORIZONTAL;
+            }
+            float[] pose = new float[GlMath.MATRIX_SIZE];
+            hit.getHitPose().toMatrix(pose, 0);
+            return new ArFrameData.Hit(pose, hit.getDistance(), surface);
+        }
+        return null;
+    }
+
+    /** Tells the frame listener, if any, what AR knew of the frame just followed. */
+    @WorkerThread
+    private void tellFrame(@NonNull CameraView.ArTracking tracking) {
+        ArFrameData.Listener listener = mFrameListener;
+        if (listener == null) {
+            return;
+        }
+        List<ArAnchor> anchors = new ArrayList<>(mAnchors.size());
+        for (Anchored anchored : mAnchors) {
+            anchors.add(anchored.mHandle);
+        }
+        short[] depth = mTracking ? mDepthCopy : null;
+        listener.onArFrame(new ArFrameData(mTimestampNanos, tracking,
+                mTracking ? mPose.clone() : null, mHasIntrinsics ? mIntrinsics.clone() : null,
+                mBufferToTexture.clone(), Collections.unmodifiableList(anchors),
+                depth == null ? 0 : mDepthWidth, depth == null ? 0 : mDepthHeight, depth,
+                depth == null ? 0 : mDepthTimestampNanos));
     }
 
     @WorkerThread
@@ -540,7 +656,9 @@ public final class ArCoreSession implements ArTracker {
                 readDepth(frame);
             }
             followAnchors();
-            report(trackingOf(camera));
+            CameraView.ArTracking tracking = trackingOf(camera);
+            report(tracking);
+            tellFrame(tracking);
             return true;
         } finally {
             runFrameTasks(frame);
@@ -590,8 +708,8 @@ public final class ArCoreSession implements ArTracker {
                 // round it holds the frame as well as how much of it.
                 if (mBounds == null || !Arrays.equals(mCorners, mLastCorners)) {
                     mBounds = ArMath.textureBounds(mCorners);
-                    mTextureMatrix =
-                            GlMath.multiply(ArMath.bufferToTexture(mCorners), mCameraRequest);
+                    mBufferToTexture = ArMath.bufferToTexture(mCorners);
+                    mTextureMatrix = GlMath.multiply(mBufferToTexture, mCameraRequest);
                     System.arraycopy(mCorners, 0, mLastCorners, 0, mCorners.length);
                 }
                 CameraIntrinsics image = camera.getImageIntrinsics();
@@ -678,6 +796,16 @@ public final class ArCoreSession implements ArTracker {
                     height, 0, GLES20.GL_LUMINANCE_ALPHA, GLES20.GL_UNSIGNED_BYTE, pixels);
             GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4);
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
+            if (mFrameListener != null) {
+                // A new array each time, since the listener may still hold the last.
+                short[] copy = new short[width * height];
+                ByteBuffer read = pixels.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+                read.position(0);
+                read.asShortBuffer().get(copy);
+                mDepthCopy = copy;
+                mDepthWidth = width;
+                mDepthHeight = height;
+            }
             mDepthTimestampNanos = depth.getTimestamp();
         } finally {
             depth.close();
@@ -807,6 +935,7 @@ public final class ArCoreSession implements ArTracker {
         GLES20.glDeleteTextures(names.length, names, 0);
         mDepthTextureName = 0;
         mDepthTimestampNanos = 0;
+        mDepthCopy = null;
         mHasIntrinsics = false;
         mBounds = null;
         mTracking = false;

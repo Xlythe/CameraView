@@ -9,6 +9,7 @@ machines they have run on and the budgets those runs set.
 
 - [The checks](#the-checks)
 - [Running it](#running-it)
+- [AR hardware checks](#ar-hardware-checks)
 - [The matrix](#the-matrix)
 - [Budgets](#budgets)
 - [Findings](#findings)
@@ -50,6 +51,45 @@ Running it
 
 The reports hold numbers only: no picture or sound of what the camera saw leaves the device.
 
+
+AR hardware checks
+------------------
+Use a lit, textured scene that has a tabletop or a floor in view. A device lying on its
+back may receive frames throughout a run without ever tracking. Record the device, OS,
+backend, tracking states and whether normal capture becomes available again.
+
+**iOS.** Launch the multiplatform sample from Xcode on a real phone with the Run argument
+`-verifyAR`. Leave `-testCameras` off. Grant camera access and pan slowly to initialize
+ARKit. The check tries to place one anchor at the center of the image. Once the yellow
+ring appears, move at least 5 cm sideways, keeping the surface in view. Confirm the ring
+stays on the same feature, including across a slow turn. The check runs for 45 seconds.
+Copy the final counts from the screen or the `CameraView AR` console lines. It saves no
+images. Run again with a normal launch to check capture.
+
+* Travel measures the greatest displacement from the camera pose when the anchor first
+  appeared. Drift measures the greatest change in the anchor's world position from its
+  first observation. Both are in millimeters. Inspect the ring as well, since a platform
+  can keep an anchor pose fixed even when tracking the camera incorrectly.
+* A run needs movement and at least 30 observations of the projected anchor. On a device
+  advertising depth, check both frame counts and valid depth samples at the anchor.
+  On other devices record depth as unsupported. An interruption, a dark scene or a
+  stationary device leaves the motion check incomplete.
+
+**Android.** Install the APK from `:camera-compose:assembleAndroidDeviceTest` on an
+ARCore-capable device with Google Play Services for AR installed. Grant the test package
+camera access. For the stationary drift check, run the following with the camera facing
+the scene. Repeat with `CAMERA_X` and `LEGACY`.
+
+```sh
+adb shell am instrument -w -e backend CAMERA2 \
+  -e class com.xlythe.camera.compose.ArDeviceTest \
+  com.xlythe.camera.compose.test/androidx.test.runner.AndroidJUnitRunner
+adb logcat -d -s ArDeviceTest:I
+```
+
+The test checks camera handover and restoration, hit testing and anchor stability.
+Check the depth counts in the log when depth is supported. It measures drift at rest.
+Use a separate moving run to judge world tracking.
 
 The matrix
 ----------

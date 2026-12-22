@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
@@ -149,6 +150,9 @@ public class CameraSession internal constructor(
     /** The recording that has started and not yet ended. The loop's alone. */
     private var recording: CaptureRequest? = null
 
+    /** AR while it runs on the open camera, from [runAr]. The loop's alone. */
+    private var arRun: ArRun? = null
+
     /** Written by the loop only. */
     private val mutableControls = MutableStateFlow(CameraControls())
 
@@ -251,6 +255,59 @@ public class CameraSession internal constructor(
     /** Closes the camera, if one is open or opening. */
     public fun close() {
         deliver(Event.Close)
+    }
+
+    /**
+     * Runs the open camera in AR while [block] runs, handing it the [ArSession] that finds
+     * surfaces, keeps anchors and measures depth. The viewfinder shows AR's frames meanwhile, in
+     * the same frame coordinates, and everything else the camera does is unavailable for
+     * [UnavailableReason.Combination], as its capabilities say; both come back as this returns.
+     *
+     * ```
+     * if (capabilities.ar is Capability.Supported) {
+     *     LaunchedEffect(session) {
+     *         session.runAr { ar ->
+     *             ar.frame.collect { frame -> anchors = frame?.anchors.orEmpty() }
+     *         }
+     *     }
+     * }
+     * ```
+     *
+     * It returns once [block] does, or once AR ends on its own, as when the camera closes or the
+     * platform loses it, which cancels [block] and leaves [ArSession.tracking] at
+     * [ArTracking.STOPPED]. It rethrows what [block] throws.
+     *
+     * @throws IllegalStateException where AR can't start: no camera is open, its
+     *  [CameraCapabilities.ar] isn't supported, AR already runs, or a capture is under way.
+     */
+    public suspend fun runAr(block: suspend (ArSession) -> Unit) {
+        val run = ArRun()
+        run.onStoppedByPlatform = { deliver(Event.ArStopped(run)) }
+        try {
+            deliver(Event.ArStart(run))
+            val ar = run.started.await()
+            coroutineScope {
+                val work = async { block(ar) }
+                val ender = launch {
+                    run.stopped.await()
+                    work.cancel()
+                }
+                try {
+                    work.await()
+                } catch (e: CancellationException) {
+                    // Only AR ending on its own returns quietly: the block's own cancellation,
+                    // such as a timeout inside it, and the caller's are rethrown.
+                    if (!run.stopped.isCompleted || !work.isCancelled ||
+                        !currentCoroutineContext().isActive) {
+                        throw e
+                    }
+                } finally {
+                    ender.cancel()
+                }
+            }
+        } finally {
+            deliver(Event.ArEnd(run))
+        }
     }
 
     /**
@@ -1258,6 +1315,8 @@ public class CameraSession internal constructor(
         when (event) {
             is Event.Opened -> event.camera.close()
             is Event.Open -> event.attempt.result.complete(CameraSessionState.Closed)
+            is Event.ArStart -> event.run.started.completeExceptionally(
+                IllegalStateException("AR can't start: the session has ended"))
             is Event.Capture -> event.request.refuse(CaptureFailure.CameraClosed)
             is Event.Control -> event.request.refuse(ControlFailure.CameraClosed)
             is Event.ControlDone -> event.request.written.complete(Unit)
@@ -1268,6 +1327,9 @@ public class CameraSession internal constructor(
     private fun handle(event: Event) {
         when (event) {
             is Event.Open -> start(event.attempt)
+            is Event.ArStart -> startAr(event.run)
+            is Event.ArEnd -> endAr(event.run)
+            is Event.ArStopped -> endAr(event.run)
             Event.LookChanged, Event.OverlaysChanged, Event.BackgroundChanged -> {
                 drawEffects()
                 // What the look, the overlays and the background rule out is published with them.
@@ -1506,7 +1568,8 @@ public class CameraSession internal constructor(
      */
     private fun publishFrames() {
         val opened = current?.opened
-        val free = mutableControls.value.photoMode == null && still?.kind != CaptureKind.PANORAMA
+        val free = mutableControls.value.photoMode == null && still?.kind != CaptureKind.PANORAMA &&
+            arRun == null
         mutableFrameSource.value = if (opened != null && free) opened.frames else null
     }
 
@@ -1721,6 +1784,7 @@ public class CameraSession internal constructor(
         val chosen = mutableControls.value
         var now = capabilities.withPictureFormat(chosen.pictureFormat, drawn, chosen.motionPhoto)
         if (chosen.photoMode != null) now = now.inPhotoMode()
+        if (arRun != null) now = now.inAr()
         if (microphone != PermissionStatus.GRANTED) {
             now = now.copy(
                 audio = now.audio.unavailableFor(
@@ -1734,6 +1798,55 @@ public class CameraSession internal constructor(
                 camera, format,
                 now.unavailableFor(UnavailableReason.Interrupted(interruption)),
                 interruption)
+        }
+    }
+
+    /**
+     * Starts AR on the open camera for [run], or answers why it can't. Nothing else may be under
+     * way, since AR takes the camera's frames for its own.
+     */
+    private fun startAr(run: ArRun) {
+        val state = mutableState.value
+        val attempt = current
+        val opened = attempt?.opened
+        val refusal = when {
+            arRun != null -> "AR is already running"
+            state !is CameraSessionState.Open || opened == null -> "AR needs an open camera"
+            state.capabilities.ar !is Capability.Supported ->
+                "AR can't run here: ${state.capabilities.ar}"
+            still != null || recording != null -> "AR can't start while a capture is under way"
+            opened.ar == null -> "AR isn't implemented on this platform yet"
+            else -> null
+        }
+        if (refusal != null) {
+            run.started.completeExceptionally(IllegalStateException(refusal))
+            return
+        }
+        val running = try {
+            checkNotNull(opened).ar!!.start(run)
+        } catch (e: Throwable) {
+            run.started.completeExceptionally(e)
+            return
+        }
+        run.running = running
+        arRun = run
+        publish(checkNotNull(attempt))
+        publishFrames()
+        run.started.complete(run.session)
+    }
+
+    /** Ends AR for [run], if it's the one running, and gives the camera back. */
+    private fun endAr(run: ArRun) {
+        if (run !== arRun) return
+        arRun = null
+        run.ended = true
+        run.session.mutableTracking.value = ArTracking.STOPPED
+        try {
+            run.running?.stop()
+        } finally {
+            run.stopped.complete(Unit)
+            current?.let { if (it.opened != null) publish(it) }
+            publishFrames()
         }
     }
 
@@ -1758,6 +1871,8 @@ public class CameraSession internal constructor(
         // First, so a recording is asked to end before its camera closes under it.
         stopCaptures(CaptureFailure.CameraClosed)
         stopControls(ControlFailure.CameraClosed)
+        // Before the camera closes, which AR runs on.
+        arRun?.let(::endAr)
         val attempt = current ?: return
         current = null
         mutableControls.value = CameraControls()
@@ -1874,6 +1989,15 @@ public class CameraSession internal constructor(
 
         /** The app set a new look, which [look] holds. */
         data object LookChanged : Event
+
+        /** The app asks to run AR, as [run]. */
+        class ArStart(val run: ArRun) : Event
+
+        /** [run] is over, or its caller gave it up. */
+        class ArEnd(val run: ArRun) : Event
+
+        /** The platform ended [run]'s AR on its own. */
+        class ArStopped(val run: ArRun) : Event
 
         /** The app set new overlays, which [overlays] holds, or a new [recordingInset]. */
         data object OverlaysChanged : Event

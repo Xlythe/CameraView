@@ -441,6 +441,9 @@ internal class DesktopCameraProvider(
             },
             videoFrameRates = if (capture == null) Capability.NotImplemented else steady,
             slowMotionFrameRates = if (capture == null) Capability.NotImplemented else slowMotion,
+            // No desktop has an AR runtime to follow a camera through the room.
+            ar = Capability.Unsupported,
+            arDepth = Capability.Unsupported,
             // Every other camera the desktop has, each streaming on its own.
             recordingInset = selection.map { it.info.id }.filter { it != camera.id }
                 .let { if (it.isEmpty()) Capability.Unsupported else Capability.Supported(it) },

@@ -6,6 +6,33 @@
 // - Show declarations: true
 
 // Library unique name: <com.xlythe:camera-compose>
+final enum class com.xlythe.camera.compose/ArSurface : kotlin/Enum<com.xlythe.camera.compose/ArSurface> { // com.xlythe.camera.compose/ArSurface|null[0]
+    enum entry HORIZONTAL_PLANE // com.xlythe.camera.compose/ArSurface.HORIZONTAL_PLANE|null[0]
+    enum entry POINT // com.xlythe.camera.compose/ArSurface.POINT|null[0]
+    enum entry VERTICAL_PLANE // com.xlythe.camera.compose/ArSurface.VERTICAL_PLANE|null[0]
+
+    final val entries // com.xlythe.camera.compose/ArSurface.entries|#static{}entries[0]
+        final fun <get-entries>(): kotlin.enums/EnumEntries<com.xlythe.camera.compose/ArSurface> // com.xlythe.camera.compose/ArSurface.entries.<get-entries>|<get-entries>#static(){}[0]
+
+    final fun valueOf(kotlin/String): com.xlythe.camera.compose/ArSurface // com.xlythe.camera.compose/ArSurface.valueOf|valueOf#static(kotlin.String){}[0]
+    final fun values(): kotlin/Array<com.xlythe.camera.compose/ArSurface> // com.xlythe.camera.compose/ArSurface.values|values#static(){}[0]
+}
+
+final enum class com.xlythe.camera.compose/ArTracking : kotlin/Enum<com.xlythe.camera.compose/ArTracking> { // com.xlythe.camera.compose/ArTracking|null[0]
+    enum entry EXCESSIVE_MOTION // com.xlythe.camera.compose/ArTracking.EXCESSIVE_MOTION|null[0]
+    enum entry INITIALIZING // com.xlythe.camera.compose/ArTracking.INITIALIZING|null[0]
+    enum entry INSUFFICIENT_FEATURES // com.xlythe.camera.compose/ArTracking.INSUFFICIENT_FEATURES|null[0]
+    enum entry INSUFFICIENT_LIGHT // com.xlythe.camera.compose/ArTracking.INSUFFICIENT_LIGHT|null[0]
+    enum entry STOPPED // com.xlythe.camera.compose/ArTracking.STOPPED|null[0]
+    enum entry TRACKING // com.xlythe.camera.compose/ArTracking.TRACKING|null[0]
+
+    final val entries // com.xlythe.camera.compose/ArTracking.entries|#static{}entries[0]
+        final fun <get-entries>(): kotlin.enums/EnumEntries<com.xlythe.camera.compose/ArTracking> // com.xlythe.camera.compose/ArTracking.entries.<get-entries>|<get-entries>#static(){}[0]
+
+    final fun valueOf(kotlin/String): com.xlythe.camera.compose/ArTracking // com.xlythe.camera.compose/ArTracking.valueOf|valueOf#static(kotlin.String){}[0]
+    final fun values(): kotlin/Array<com.xlythe.camera.compose/ArTracking> // com.xlythe.camera.compose/ArTracking.values|values#static(){}[0]
+}
+
 final enum class com.xlythe.camera.compose/BarcodeFormat : kotlin/Enum<com.xlythe.camera.compose/BarcodeFormat> { // com.xlythe.camera.compose/BarcodeFormat|null[0]
     enum entry AZTEC // com.xlythe.camera.compose/BarcodeFormat.AZTEC|null[0]
     enum entry CODABAR // com.xlythe.camera.compose/BarcodeFormat.CODABAR|null[0]
@@ -758,6 +785,103 @@ sealed interface com.xlythe.camera.compose/UnavailableReason { // com.xlythe.cam
         final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/UnavailableReason.Pending.hashCode|hashCode(){}[0]
         final fun toString(): kotlin/String // com.xlythe.camera.compose/UnavailableReason.Pending.toString|toString(){}[0]
     }
+
+    final object RuntimeMissing : com.xlythe.camera.compose/UnavailableReason { // com.xlythe.camera.compose/UnavailableReason.RuntimeMissing|null[0]
+        final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/UnavailableReason.RuntimeMissing.equals|equals(kotlin.Any?){}[0]
+        final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/UnavailableReason.RuntimeMissing.hashCode|hashCode(){}[0]
+        final fun toString(): kotlin/String // com.xlythe.camera.compose/UnavailableReason.RuntimeMissing.toString|toString(){}[0]
+    }
+}
+
+final class com.xlythe.camera.compose/ArAnchor { // com.xlythe.camera.compose/ArAnchor|null[0]
+    final val id // com.xlythe.camera.compose/ArAnchor.id|{}id[0]
+        final fun <get-id>(): kotlin/Long // com.xlythe.camera.compose/ArAnchor.id.<get-id>|<get-id>(){}[0]
+
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/ArAnchor.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/ArAnchor.hashCode|hashCode(){}[0]
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/ArAnchor.toString|toString(){}[0]
+}
+
+final class com.xlythe.camera.compose/ArDepth { // com.xlythe.camera.compose/ArDepth|null[0]
+    final val frameBounds // com.xlythe.camera.compose/ArDepth.frameBounds|{}frameBounds[0]
+        final fun <get-frameBounds>(): androidx.compose.ui.geometry/Rect // com.xlythe.camera.compose/ArDepth.frameBounds.<get-frameBounds>|<get-frameBounds>(){}[0]
+    final val height // com.xlythe.camera.compose/ArDepth.height|{}height[0]
+        final fun <get-height>(): kotlin/Int // com.xlythe.camera.compose/ArDepth.height.<get-height>|<get-height>(){}[0]
+    final val timestampNanos // com.xlythe.camera.compose/ArDepth.timestampNanos|{}timestampNanos[0]
+        final fun <get-timestampNanos>(): kotlin/Long // com.xlythe.camera.compose/ArDepth.timestampNanos.<get-timestampNanos>|<get-timestampNanos>(){}[0]
+    final val width // com.xlythe.camera.compose/ArDepth.width|{}width[0]
+        final fun <get-width>(): kotlin/Int // com.xlythe.camera.compose/ArDepth.width.<get-width>|<get-width>(){}[0]
+
+    final fun at(androidx.compose.ui.geometry/Offset): kotlin/Float? // com.xlythe.camera.compose/ArDepth.at|at(androidx.compose.ui.geometry.Offset){}[0]
+    final fun get(kotlin/Int, kotlin/Int): kotlin/Float // com.xlythe.camera.compose/ArDepth.get|get(kotlin.Int;kotlin.Int){}[0]
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/ArDepth.toString|toString(){}[0]
+}
+
+final class com.xlythe.camera.compose/ArFrame { // com.xlythe.camera.compose/ArFrame|null[0]
+    final val anchors // com.xlythe.camera.compose/ArFrame.anchors|{}anchors[0]
+        final fun <get-anchors>(): kotlin.collections/List<com.xlythe.camera.compose/TrackedAnchor> // com.xlythe.camera.compose/ArFrame.anchors.<get-anchors>|<get-anchors>(){}[0]
+    final val camera // com.xlythe.camera.compose/ArFrame.camera|{}camera[0]
+        final fun <get-camera>(): com.xlythe.camera.compose/ArPose? // com.xlythe.camera.compose/ArFrame.camera.<get-camera>|<get-camera>(){}[0]
+    final val depth // com.xlythe.camera.compose/ArFrame.depth|{}depth[0]
+        final fun <get-depth>(): com.xlythe.camera.compose/ArDepth? // com.xlythe.camera.compose/ArFrame.depth.<get-depth>|<get-depth>(){}[0]
+    final val timestampNanos // com.xlythe.camera.compose/ArFrame.timestampNanos|{}timestampNanos[0]
+        final fun <get-timestampNanos>(): kotlin/Long // com.xlythe.camera.compose/ArFrame.timestampNanos.<get-timestampNanos>|<get-timestampNanos>(){}[0]
+    final val tracking // com.xlythe.camera.compose/ArFrame.tracking|{}tracking[0]
+        final fun <get-tracking>(): com.xlythe.camera.compose/ArTracking // com.xlythe.camera.compose/ArFrame.tracking.<get-tracking>|<get-tracking>(){}[0]
+
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/ArFrame.toString|toString(){}[0]
+}
+
+final class com.xlythe.camera.compose/ArHit { // com.xlythe.camera.compose/ArHit|null[0]
+    final val distanceMetres // com.xlythe.camera.compose/ArHit.distanceMetres|{}distanceMetres[0]
+        final fun <get-distanceMetres>(): kotlin/Float // com.xlythe.camera.compose/ArHit.distanceMetres.<get-distanceMetres>|<get-distanceMetres>(){}[0]
+    final val pose // com.xlythe.camera.compose/ArHit.pose|{}pose[0]
+        final fun <get-pose>(): com.xlythe.camera.compose/ArPose // com.xlythe.camera.compose/ArHit.pose.<get-pose>|<get-pose>(){}[0]
+    final val surface // com.xlythe.camera.compose/ArHit.surface|{}surface[0]
+        final fun <get-surface>(): com.xlythe.camera.compose/ArSurface // com.xlythe.camera.compose/ArHit.surface.<get-surface>|<get-surface>(){}[0]
+
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/ArHit.toString|toString(){}[0]
+}
+
+final class com.xlythe.camera.compose/ArPose { // com.xlythe.camera.compose/ArPose|null[0]
+    final val qw // com.xlythe.camera.compose/ArPose.qw|{}qw[0]
+        final fun <get-qw>(): kotlin/Float // com.xlythe.camera.compose/ArPose.qw.<get-qw>|<get-qw>(){}[0]
+    final val qx // com.xlythe.camera.compose/ArPose.qx|{}qx[0]
+        final fun <get-qx>(): kotlin/Float // com.xlythe.camera.compose/ArPose.qx.<get-qx>|<get-qx>(){}[0]
+    final val qy // com.xlythe.camera.compose/ArPose.qy|{}qy[0]
+        final fun <get-qy>(): kotlin/Float // com.xlythe.camera.compose/ArPose.qy.<get-qy>|<get-qy>(){}[0]
+    final val qz // com.xlythe.camera.compose/ArPose.qz|{}qz[0]
+        final fun <get-qz>(): kotlin/Float // com.xlythe.camera.compose/ArPose.qz.<get-qz>|<get-qz>(){}[0]
+    final val x // com.xlythe.camera.compose/ArPose.x|{}x[0]
+        final fun <get-x>(): kotlin/Float // com.xlythe.camera.compose/ArPose.x.<get-x>|<get-x>(){}[0]
+    final val y // com.xlythe.camera.compose/ArPose.y|{}y[0]
+        final fun <get-y>(): kotlin/Float // com.xlythe.camera.compose/ArPose.y.<get-y>|<get-y>(){}[0]
+    final val z // com.xlythe.camera.compose/ArPose.z|{}z[0]
+        final fun <get-z>(): kotlin/Float // com.xlythe.camera.compose/ArPose.z.<get-z>|<get-z>(){}[0]
+
+    final fun component1(): kotlin/Float // com.xlythe.camera.compose/ArPose.component1|component1(){}[0]
+    final fun component2(): kotlin/Float // com.xlythe.camera.compose/ArPose.component2|component2(){}[0]
+    final fun component3(): kotlin/Float // com.xlythe.camera.compose/ArPose.component3|component3(){}[0]
+    final fun component4(): kotlin/Float // com.xlythe.camera.compose/ArPose.component4|component4(){}[0]
+    final fun component5(): kotlin/Float // com.xlythe.camera.compose/ArPose.component5|component5(){}[0]
+    final fun component6(): kotlin/Float // com.xlythe.camera.compose/ArPose.component6|component6(){}[0]
+    final fun component7(): kotlin/Float // com.xlythe.camera.compose/ArPose.component7|component7(){}[0]
+    final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/ArPose.equals|equals(kotlin.Any?){}[0]
+    final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/ArPose.hashCode|hashCode(){}[0]
+    final fun toMatrix(): kotlin/FloatArray // com.xlythe.camera.compose/ArPose.toMatrix|toMatrix(){}[0]
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/ArPose.toString|toString(){}[0]
+}
+
+final class com.xlythe.camera.compose/ArSession { // com.xlythe.camera.compose/ArSession|null[0]
+    final val frame // com.xlythe.camera.compose/ArSession.frame|{}frame[0]
+        final fun <get-frame>(): kotlinx.coroutines.flow/StateFlow<com.xlythe.camera.compose/ArFrame?> // com.xlythe.camera.compose/ArSession.frame.<get-frame>|<get-frame>(){}[0]
+    final val tracking // com.xlythe.camera.compose/ArSession.tracking|{}tracking[0]
+        final fun <get-tracking>(): kotlinx.coroutines.flow/StateFlow<com.xlythe.camera.compose/ArTracking> // com.xlythe.camera.compose/ArSession.tracking.<get-tracking>|<get-tracking>(){}[0]
+
+    final fun removeAnchor(com.xlythe.camera.compose/ArAnchor) // com.xlythe.camera.compose/ArSession.removeAnchor|removeAnchor(com.xlythe.camera.compose.ArAnchor){}[0]
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/ArSession.toString|toString(){}[0]
+    final suspend fun addAnchor(com.xlythe.camera.compose/ArPose): com.xlythe.camera.compose/ArAnchor? // com.xlythe.camera.compose/ArSession.addAnchor|addAnchor(com.xlythe.camera.compose.ArPose){}[0]
+    final suspend fun hitTest(androidx.compose.ui.geometry/Offset): com.xlythe.camera.compose/ArHit? // com.xlythe.camera.compose/ArSession.hitTest|hitTest(androidx.compose.ui.geometry.Offset){}[0]
 }
 
 final class com.xlythe.camera.compose/AudioChunk { // com.xlythe.camera.compose/AudioChunk|null[0]
@@ -840,6 +964,10 @@ final class com.xlythe.camera.compose/CameraBackground { // com.xlythe.camera.co
 }
 
 final class com.xlythe.camera.compose/CameraCapabilities { // com.xlythe.camera.compose/CameraCapabilities|null[0]
+    final val ar // com.xlythe.camera.compose/CameraCapabilities.ar|{}ar[0]
+        final fun <get-ar>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.ar.<get-ar>|<get-ar>(){}[0]
+    final val arDepth // com.xlythe.camera.compose/CameraCapabilities.arDepth|{}arDepth[0]
+        final fun <get-arDepth>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.arDepth.<get-arDepth>|<get-arDepth>(){}[0]
     final val audio // com.xlythe.camera.compose/CameraCapabilities.audio|{}audio[0]
         final fun <get-audio>(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.audio.<get-audio>|<get-audio>(){}[0]
     final val background // com.xlythe.camera.compose/CameraCapabilities.background|{}background[0]
@@ -931,6 +1059,8 @@ final class com.xlythe.camera.compose/CameraCapabilities { // com.xlythe.camera.
     final fun component30(): com.xlythe.camera.compose/Capability<kotlin.collections/List<kotlin/Int>> // com.xlythe.camera.compose/CameraCapabilities.component30|component30(){}[0]
     final fun component31(): com.xlythe.camera.compose/Capability<kotlin.collections/List<kotlin/Int>> // com.xlythe.camera.compose/CameraCapabilities.component31|component31(){}[0]
     final fun component32(): com.xlythe.camera.compose/Capability<kotlin.collections/List<com.xlythe.camera.compose/CameraId>> // com.xlythe.camera.compose/CameraCapabilities.component32|component32(){}[0]
+    final fun component33(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.component33|component33(){}[0]
+    final fun component34(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.component34|component34(){}[0]
     final fun component4(): com.xlythe.camera.compose/Capability<com.xlythe.camera.compose/SupportedRange> // com.xlythe.camera.compose/CameraCapabilities.component4|component4(){}[0]
     final fun component5(): com.xlythe.camera.compose/Capability<com.xlythe.camera.compose/SupportedRange> // com.xlythe.camera.compose/CameraCapabilities.component5|component5(){}[0]
     final fun component6(): com.xlythe.camera.compose/Capability<kotlin/Unit> // com.xlythe.camera.compose/CameraCapabilities.component6|component6(){}[0]
@@ -1116,6 +1246,7 @@ final class com.xlythe.camera.compose/CameraSession { // com.xlythe.camera.compo
     final suspend fun focusAt(androidx.compose.ui.geometry/Offset): kotlin/Boolean // com.xlythe.camera.compose/CameraSession.focusAt|focusAt(androidx.compose.ui.geometry.Offset){}[0]
     final suspend fun open(com.xlythe.camera.compose/CameraId, com.xlythe.camera.compose/CameraFormat? = ...): com.xlythe.camera.compose/CameraSessionState // com.xlythe.camera.compose/CameraSession.open|open(com.xlythe.camera.compose.CameraId;com.xlythe.camera.compose.CameraFormat?){}[0]
     final suspend fun requestPermission(com.xlythe.camera.compose/Permission): com.xlythe.camera.compose/PermissionStatus // com.xlythe.camera.compose/CameraSession.requestPermission|requestPermission(com.xlythe.camera.compose.Permission){}[0]
+    final suspend fun runAr(kotlin.coroutines/SuspendFunction1<com.xlythe.camera.compose/ArSession, kotlin/Unit>) // com.xlythe.camera.compose/CameraSession.runAr|runAr(kotlin.coroutines.SuspendFunction1<com.xlythe.camera.compose.ArSession,kotlin.Unit>){}[0]
     final suspend fun setColorTemperature(kotlin/Float?): kotlin/Float? // com.xlythe.camera.compose/CameraSession.setColorTemperature|setColorTemperature(kotlin.Float?){}[0]
     final suspend fun setDynamicRange(com.xlythe.camera.compose/DynamicRange) // com.xlythe.camera.compose/CameraSession.setDynamicRange|setDynamicRange(com.xlythe.camera.compose.DynamicRange){}[0]
     final suspend fun setExposureCompensation(kotlin/Float): kotlin/Float // com.xlythe.camera.compose/CameraSession.setExposureCompensation|setExposureCompensation(kotlin.Float){}[0]
@@ -1664,6 +1795,17 @@ final class com.xlythe.camera.compose/TextWord { // com.xlythe.camera.compose/Te
     final fun equals(kotlin/Any?): kotlin/Boolean // com.xlythe.camera.compose/TextWord.equals|equals(kotlin.Any?){}[0]
     final fun hashCode(): kotlin/Int // com.xlythe.camera.compose/TextWord.hashCode|hashCode(){}[0]
     final fun toString(): kotlin/String // com.xlythe.camera.compose/TextWord.toString|toString(){}[0]
+}
+
+final class com.xlythe.camera.compose/TrackedAnchor { // com.xlythe.camera.compose/TrackedAnchor|null[0]
+    final val anchor // com.xlythe.camera.compose/TrackedAnchor.anchor|{}anchor[0]
+        final fun <get-anchor>(): com.xlythe.camera.compose/ArAnchor // com.xlythe.camera.compose/TrackedAnchor.anchor.<get-anchor>|<get-anchor>(){}[0]
+    final val framePoint // com.xlythe.camera.compose/TrackedAnchor.framePoint|{}framePoint[0]
+        final fun <get-framePoint>(): androidx.compose.ui.geometry/Offset? // com.xlythe.camera.compose/TrackedAnchor.framePoint.<get-framePoint>|<get-framePoint>(){}[0]
+    final val pose // com.xlythe.camera.compose/TrackedAnchor.pose|{}pose[0]
+        final fun <get-pose>(): com.xlythe.camera.compose/ArPose? // com.xlythe.camera.compose/TrackedAnchor.pose.<get-pose>|<get-pose>(){}[0]
+
+    final fun toString(): kotlin/String // com.xlythe.camera.compose/TrackedAnchor.toString|toString(){}[0]
 }
 
 final class com.xlythe.camera.compose/VideoClip { // com.xlythe.camera.compose/VideoClip|null[0]

@@ -66,6 +66,7 @@ import androidx.core.content.ContextCompat;
 import androidx.core.util.Consumer;
 import androidx.core.util.ObjectsCompat;
 
+import com.xlythe.view.camera.ar.ArFrameData;
 import com.xlythe.view.camera.ar.ArSupport;
 import com.xlythe.view.camera.gl.BackgroundReplacer;
 import com.xlythe.view.camera.gl.CameraTextureProvider;
@@ -1124,6 +1125,23 @@ public class CameraView extends FrameLayout {
     private ICameraModule mModuleOutsideAr;
 
     /**
+     * AR's camera while it waits to take over from the camera the app chose, whose open is still
+     * on its way; null once it has taken over, and outside AR. Main thread.
+     */
+    @Nullable
+    private ICameraModule mArModuleWaiting;
+
+    /** What hands the camera to {@link #mArModuleWaiting} once it may, or null. Main thread. */
+    @Nullable
+    private Runnable mArTakeover;
+
+    /**
+     * Whether the camera is being handed from one module to another, so the close and open it
+     * takes are one change of hands. Main thread.
+     */
+    private boolean mSwitchingModules;
+
+    /**
      * The module the app chose, set aside while the camera2 one makes a recording it can't, or
      * null while none is.
      */
@@ -1144,6 +1162,10 @@ public class CameraView extends FrameLayout {
     /** Told how AR is tracking, or null outside AR. */
     @Nullable
     private ArListener mArListener;
+
+    /** Who hears of each frame AR follows, or null for nobody. */
+    @Nullable
+    private ArFrameData.Listener mArFrameListener;
 
     /** How AR last said it was tracking, or null outside AR. */
     @Nullable
@@ -5456,8 +5478,31 @@ public class CameraView extends FrameLayout {
         mArListener = listener;
         mArTracking = ArTracking.INITIALIZING;
         mModuleOutsideAr = mCameraModule;
-        switchModule(ar);
+        ar.setArFrameListener(mArFrameListener);
+        // Not while the camera the app chose is still opening: that open would go ahead after
+        // AR had opened the camera, and take it back from AR.
+        mArModuleWaiting = ar;
+        Runnable takeover = new Runnable() {
+            @Override
+            public void run() {
+                if (mArTakeover != this) {
+                    return;
+                }
+                mArTakeover = null;
+                mArModuleWaiting = null;
+                switchModule(ar);
+            }
+        };
+        mArTakeover = takeover;
+        mCameraModule.whenCameraSettled(takeover);
         return true;
+    }
+
+    /** AR's camera, whether it has taken over yet or not. Main thread, in AR only. */
+    @NonNull
+    private ICameraModule arModule() {
+        ICameraModule waiting = mArModuleWaiting;
+        return waiting != null ? waiting : mCameraModule;
     }
 
     /** Makes the camera module AR runs on. */
@@ -5475,8 +5520,9 @@ public class CameraView extends FrameLayout {
     /** A module sharing the camera with ARCore, or null where it cannot run here. */
     @Nullable
     private static ICameraModule createArModule(@NonNull CameraView view) {
-        if (Build.VERSION.SDK_INT < 24
-                || ArSupport.availability(view.getContext()) == ArSupport.UNSUPPORTED) {
+        int availability = ArSupport.availability(view.getContext());
+        if (Build.VERSION.SDK_INT < 24 || availability == ArSupport.UNSUPPORTED
+                || availability == ArSupport.NOT_INSTALLED) {
             Log.w(TAG, "AR is unavailable here");
             return null;
         }
@@ -5570,10 +5616,24 @@ public class CameraView extends FrameLayout {
         if (outside == null) {
             return;
         }
-        ICameraModule ar = mCameraModule;
+        ICameraModule waiting = mArModuleWaiting;
+        Runnable takeover = mArTakeover;
         mModuleOutsideAr = null;
+        mArModuleWaiting = null;
+        mArTakeover = null;
         mArListener = null;
         mArTracking = null;
+        if (waiting != null) {
+            // AR never took the camera over, so the camera the app chose still has it.
+            if (takeover != null) {
+                outside.cancelWhenCameraSettled(takeover);
+            }
+            waiting.setArFrameListener(null);
+            waiting.release();
+            return;
+        }
+        ICameraModule ar = mCameraModule;
+        ar.setArFrameListener(null);
         switchModule(outside);
         ar.release();
     }
@@ -5600,7 +5660,7 @@ public class CameraView extends FrameLayout {
      */
     @MainThread
     public boolean isArDepthSupported() {
-        return mCameraModule.isArDepthSupported();
+        return mModuleOutsideAr != null && arModule().isArDepthSupported();
     }
 
     /**
@@ -5622,6 +5682,59 @@ public class CameraView extends FrameLayout {
     }
 
     /**
+     * Hears each frame AR follows, on AR's render thread, from the next AR on and the current
+     * one, or nobody for null: for the shared Compose API's AR session.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    public void setArFrameListener(@Nullable ArFrameData.Listener listener) {
+        mArFrameListener = listener;
+        if (mModuleOutsideAr != null) {
+            arModule().setArFrameListener(listener);
+        }
+    }
+
+    /**
+     * Whether the camera is being handed from one backend's camera to another's, as AR takes it
+     * over or gives it back, so a close heard now is part of the change of hands and the camera
+     * opens again by itself: for the shared Compose API's session, which takes any other close
+     * for an interruption.
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    public boolean isSwitchingCameraModules() {
+        return mSwitchingModules;
+    }
+
+    /**
+     * The surface AR finds under a point of its buffer, without placing an anchor there, or null
+     * outside AR, while it is not tracking, and where nothing is under the point. Waits as
+     * {@link #addArAnchor(float, float)} does.
+     *
+     * @param s across the buffer from its left, from 0 to 1
+     * @param t up the buffer from its bottom, from 0 to 1
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    @Nullable
+    public ArFrameData.Hit hitTestArSurface(float s, float t) {
+        return mCameraModule.hitTestArSurface(s, t);
+    }
+
+    /**
+     * Places an anchor at a pose in AR's world, or returns null outside AR and while it is not
+     * tracking. Waits as {@link #addArAnchor(float, float)} does.
+     *
+     * @param pose {x, y, z, qx, qy, qz, qw}: metres, then a unit quaternion
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
+    @MainThread
+    @Nullable
+    public ArAnchor addArAnchorAt(@NonNull float[] pose) {
+        return mCameraModule.addArAnchorAt(pose);
+    }
+
+    /**
      * Puts another camera in the current one's place, carrying every setting across, and closes
      * and reopens around the change so that the preview starts clean.
      */
@@ -5630,13 +5743,19 @@ public class CameraView extends FrameLayout {
         Status status = getStatus();
         boolean open = status == Status.OPEN || status == Status.OPENING
                 || status == Status.WAITING_FOR_SURFACE;
-        if (open) {
-            closeOnMainThread();
-        }
-        next.copySettingsFrom(mCameraModule);
-        mCameraModule = next;
-        if (open) {
-            openOnMainThread();
+        boolean switching = mSwitchingModules;
+        mSwitchingModules = true;
+        try {
+            if (open) {
+                closeOnMainThread();
+            }
+            next.copySettingsFrom(mCameraModule);
+            mCameraModule = next;
+            if (open) {
+                openOnMainThread();
+            }
+        } finally {
+            mSwitchingModules = switching;
         }
     }
 

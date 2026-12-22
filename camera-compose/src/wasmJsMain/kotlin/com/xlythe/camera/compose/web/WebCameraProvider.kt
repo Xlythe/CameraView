@@ -388,6 +388,12 @@ internal class WebCameraProvider(
                 dynamicRanges = DynamicRange.entries.associateWith {
                     if (it == DynamicRange.SDR) records else Capability.Unsupported
                 },
+                // A page can't run AR on its camera. WebXR, the only AR a browser offers, runs
+                // only immersive: the browser takes the whole screen and the camera with it,
+                // drawing the camera itself rather than handing the page its frames, so there's
+                // no viewfinder for AR to show in, nor a frame to place anchors and depth in.
+                ar = Capability.Unsupported,
+                arDepth = Capability.Unsupported,
                 // Night, HDR and auto merge a burst, and face retouch and background blur
                 // process a picture, where the page finds faces and people.
                 photoModes = processedPhotoModes(captures, captures),
