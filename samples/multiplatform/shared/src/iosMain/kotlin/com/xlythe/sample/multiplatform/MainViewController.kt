@@ -10,5 +10,8 @@ import platform.UIKit.UIViewController
  */
 fun MainViewController(): UIViewController {
     val testCameras = "-testCameras" in NSProcessInfo.processInfo.arguments
-    return ComposeUIViewController { CameraApp(testCameras) }
+    val checkAr = "-verifyAR" in NSProcessInfo.processInfo.arguments
+    return ComposeUIViewController {
+        if (checkAr && !testCameras) ArCheck() else CameraApp(testCameras)
+    }
 }
