@@ -113,7 +113,11 @@ internal class UprightLuma {
     /** Where [point], a fraction of the upright scene, is in the frame's frame coordinates. */
     fun sceneToFrame(point: Offset): Offset = sceneToFrame(point, sensorMirrored, rotationDegrees, sensorTurn)
 
-    /** [corners] of the upright scene in the frame's frame coordinates, as [sceneCornersToFrame]. */
+    /**
+     * [corners] in the scene, as fractions of it, put in order clockwise as the scene reads from
+     * the one nearest its top left, so every platform's detector gives them in the same order;
+     * then mapped into the frame's frame coordinates.
+     */
     fun sceneCornersToFrame(corners: List<Offset>): List<Offset> =
         clockwiseFromTopLeft(corners).map { sceneToFrame(it) }
 
@@ -158,14 +162,6 @@ private fun unturn(x: Float, y: Float, degrees: Int): Offset = when (degrees.mod
     270 -> Offset(1f - y, x)
     else -> Offset(x, y)
 }
-
-/**
- * [corners] in the scene, as fractions of it, put in order clockwise as the scene reads from the
- * one nearest its top left, so every platform's detector gives them in the same order; then
- * mapped into [frame]'s frame coordinates.
- */
-internal fun sceneCornersToFrame(corners: List<Offset>, frame: CameraFrame): List<Offset> =
-    clockwiseFromTopLeft(corners).map { sceneToFrame(it, frame) }
 
 /** [points] clockwise round their middle, as the screen draws, from the one nearest the top left. */
 internal fun clockwiseFromTopLeft(points: List<Offset>): List<Offset> {

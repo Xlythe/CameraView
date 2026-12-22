@@ -2,6 +2,7 @@ package com.xlythe.camera.compose.desktop
 
 import com.xlythe.camera.compose.TextEngine
 import com.xlythe.camera.compose.TextScript
+import com.xlythe.camera.compose.tesseractLanguage
 import java.io.File
 
 /**
@@ -36,23 +37,14 @@ internal object Tesseract {
 
     /** Whether [script] can be read here: the runtime loads and its language data is found. */
     fun isAvailable(script: TextScript): Boolean =
-        runtimeLoads && dataFolder(language(script)) != null
+        runtimeLoads && dataFolder(script.tesseractLanguage) != null
 
     /** A recognizer of [script], or null where it can't be read here. */
     fun open(script: TextScript): TextEngine? {
-        val language = language(script)
+        val language = script.tesseractLanguage
         val folder = dataFolder(language) ?: return null
         if (!runtimeLoads) return null
         return TesseractText.open(folder.path, language)
-    }
-
-    /** The language data Tesseract reads [script] with. */
-    fun language(script: TextScript): String = when (script) {
-        TextScript.LATIN -> "eng"
-        TextScript.CHINESE -> "chi_sim"
-        TextScript.DEVANAGARI -> "hin"
-        TextScript.JAPANESE -> "jpn"
-        TextScript.KOREAN -> "kor"
     }
 
     /**

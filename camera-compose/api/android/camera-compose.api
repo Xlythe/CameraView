@@ -1353,6 +1353,7 @@ public final class com/xlythe/camera/compose/RecognizedText {
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getLines ()Ljava/util/List;
 	public final fun getText ()Ljava/lang/String;
+	public final fun getTimestampNanos ()J
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }

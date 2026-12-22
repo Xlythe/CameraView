@@ -191,9 +191,9 @@ jobs:
           db0898ae717b76b075d9bf563af315b29562e11f8df5027a1ef07b02bef6d81c handpose_estimation_mediapipe handpose_estimation_mediapipe_2023feb.onnx
           552d8a984054e59b5d773d24b9b12022b22046ceb2bbc4c9aaeaceb36a9ddf24 human_segmentation_pphumanseg human_segmentation_pphumanseg_2023mar.onnx
           MODELS
-      # Tesseract's fast English model, which the desktop tests read text with: Apache 2.0, from
-      # Tesseract's own repository at a fixed commit, and checked against its hash.
-      - name: Fetch Tesseract's English model for the desktop tests
+      # Tesseract's fast English model, which the desktop and browser tests read text with:
+      # Apache 2.0, from Tesseract's own repository at a fixed commit, and checked against its hash.
+      - name: Fetch Tesseract's English model for the desktop and browser tests
         run: |
           mkdir -p "$RUNNER_TEMP/tessdata"
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/tessdata/eng.traineddata" \
@@ -217,13 +217,15 @@ jobs:
       # none, as the runner comes, an audio context stays suspended and a microphone's sound never
       # arrives. PulseAudio, with no sound card, plays into a null sink. Headless, it also finds no
       # GL driver for WebGL, so it runs on Xvfb's display instead, drawing through Mesa. The
-      # portrait models the desktop's tests run go on the test page too, with onnxruntime-web.
+      # portrait models and Tesseract's English model the desktop's tests run go on the test page
+      # too, with onnxruntime-web and tesseract.js.
       - name: Verify the browser target
         run: |
           pulseaudio --start --exit-idle-time=-1
           pactl info | grep -E 'Server Name|Default Sink'
           xvfb-run -a -s '-screen 0 1280x1024x24' gradle --no-daemon --stacktrace \
             -Pcameraview.models="$HOME/portrait-models" \
+            -Pcameraview.tessdata=${{ runner.temp }}/tessdata \
             :camera-compose:wasmJsBrowserTest \
             :samples:multiplatform:webApp:wasmJsBrowserDistribution
       # The module's published API against its dumps in camera-compose/api: the Android and

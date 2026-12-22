@@ -148,7 +148,7 @@ abstract class FrameReadingContract {
     }
 
     @Test
-    fun textIsReadWhereItIsHoweverTheCameraIsHeld() {
+    fun textIsReadWhereItIsHoweverTheCameraIsHeld() = reading {
         val scene = ReadingFixtures.text()
         TextRecognizer(TextScript.LATIN).use { recognizer ->
             if (!latinTextAvailable) {
@@ -156,17 +156,51 @@ abstract class FrameReadingContract {
                 assertFailsWith<IllegalStateException> {
                     recognizer.recognize(ReadingFixtures.frame(scene, 0).frame)
                 }
-                return
+                return@reading
             }
             assertEquals(Capability.Supported(Unit), TextRecognizer.availability(TextScript.LATIN))
             for (turn in TURNS) {
                 val frame = ReadingFixtures.frame(scene, turn)
-                assertText(recognizer.recognize(frame.frame), frame, "turned $turn")
+                assertText(recognized(recognizer, frame), frame, "turned $turn")
             }
             val bgra = ReadingFixtures.frame(scene, 90, format = FrameFormat.BGRA_8888)
-            assertText(recognizer.recognize(bgra.frame), bgra, "as BGRA")
-            val timed = ReadingFixtures.frame(scene, 90).frame
-            time("text") { recognizer.recognize(timed) }
+            assertText(recognized(recognizer, bgra), bgra, "as BGRA")
+            if (readsBehind) {
+                val start = TimeSource.Monotonic.markNow()
+                recognized(recognizer, ReadingFixtures.frame(scene, 90))
+                println("reading-timing platform=$platform detector=text msPerFrame=${start.elapsedNow().inWholeMilliseconds}")
+            } else {
+                val timed = ReadingFixtures.frame(scene, 90).frame
+                time("text") { recognizer.recognize(timed) }
+            }
+        }
+    }
+
+    /**
+     * What's read carries the time of the frame it's read in: the frame handed over, or, where
+     * the recognizer reads behind the frames, an earlier one, in whose coordinates its lines are,
+     * and none, at [Long.MIN_VALUE], before the first frame is read.
+     */
+    @Test
+    fun eachTextSaysTheFrameItIsReadIn() = reading {
+        if (!latinTextAvailable) return@reading
+        val scene = ReadingFixtures.text()
+        val first = ReadingFixtures.frame(scene, 0)
+        val second = ReadingFixtures.frame(scene, 90)
+        TextRecognizer(TextScript.LATIN).use { recognizer ->
+            if (readsBehind) {
+                val none = recognizer.recognize(first.frame)
+                assertEquals(emptyList(), none.lines, "before the first frame is read")
+                assertEquals(Long.MIN_VALUE, none.timestampNanos, "before the first frame is read")
+                recognized(recognizer, first)
+                val behind = recognizer.recognize(second.frame)
+                assertEquals(first.frame.timestampNanos, behind.timestampNanos, "$behind")
+                assertText(behind, first, "the earlier frame's")
+            } else {
+                val read = recognizer.recognize(first.frame)
+                assertEquals(first.frame.timestampNanos, read.timestampNanos, "$read")
+                assertText(read, first, "the frame's own")
+            }
         }
     }
 
@@ -225,7 +259,7 @@ abstract class FrameReadingContract {
         }
         DocumentFinder().use { assertNull(it.find(frame.frame)) }
         if (latinTextAvailable) {
-            TextRecognizer().use { assertEquals(emptyList(), it.recognize(frame.frame).lines) }
+            TextRecognizer().use { assertEquals(emptyList(), recognized(it, frame).lines) }
         }
     }
 
@@ -269,6 +303,22 @@ abstract class FrameReadingContract {
             found = scanner.scan(frame.frame)
         }
         return found
+    }
+
+    /**
+     * What [recognizer] reads in [frame] itself: the first reading where the recognizer blocks,
+     * and where it reads behind the frames, the first that's of [frame].
+     */
+    private suspend fun recognized(recognizer: TextRecognizer, frame: ReadingFrame): RecognizedText {
+        val start = TimeSource.Monotonic.markNow()
+        var read = recognizer.recognize(frame.frame)
+        while (readsBehind && read.timestampNanos != frame.frame.timestampNanos) {
+            assertTrue(start.elapsedNow() < READ_TIMEOUT, "no reading of the frame turned ${frame.frame.rotationDegrees}: $read")
+            // Real time, so the recognizer gets the page's thread.
+            withContext(Dispatchers.Default) { delay(1) }
+            read = recognizer.recognize(frame.frame)
+        }
+        return read
     }
 
     /** Checks [found] holds the barcodes' scene's three codes, where they are in [frame]. */
