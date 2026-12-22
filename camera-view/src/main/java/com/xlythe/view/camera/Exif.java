@@ -15,10 +15,8 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.RandomAccessFile;
 import java.io.SequenceInputStream;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -357,49 +355,58 @@ public class Exif {
         // where an app may not write.
         File folder = mFilePath == null ? null
                 : new File(mFilePath).getAbsoluteFile().getParentFile();
+        if (!mCanWriteTags) {
+            TempFiles.run(folder, mExifInterface::saveAttributes);
+            return;
+        }
+        File file = new File(mFilePath);
+        JpegExif before;
+        try (ByteSource source = ByteSource.of(file)) {
+            before = new JpegExif(source);
+        }
         TempFiles.run(folder, mExifInterface::saveAttributes);
-        restoreUndefinedTypes();
-        finishBlock();
+        try (ByteSource source = ByteSource.of(file)) {
+            JpegExif after = new JpegExif(source);
+            byte[] block = after.block(source);
+            Set<Integer> leftOut = new TreeSet<>();
+            boolean changed = restoreUndefinedTypes(block);
+            if (!mRemovedTags.isEmpty()) {
+                changed |= ExifTags.remove(block, mRemovedTags);
+            }
+            byte[] updated = finishBlock(file, block, leftOut);
+            after.write(file, source, before, changed || updated != block ? updated : null);
+            if (changed || updated != block) {
+                mHasThumbnail = ExifThumbnail.hasThumbnail(updated);
+                mDirectory = ExifTags.readAll(updated);
+            }
+            if (!leftOut.isEmpty()) {
+                throw new ExifNoRoomException(leftOut);
+            }
+        }
     }
 
     /**
      * Adds what saveAttributes cannot write to the block it has just written: the private
-     * directory entries it drops, the removals by number, and the thumbnail, whose bytes it
-     * cannot add and whose Compression tag it can lose. This follows restoreUndefinedTypes,
-     * since the private directory is copied as it stands.
+     * directory entries it drops and the thumbnail, whose bytes it cannot add and whose
+     * Compression tag it can lose. Type repairs and removals have already been made in place.
      *
      * <p>The tags go first and the thumbnail takes the room they leave. When they do not fit
      * beside a thumbnail the file already holds, the thumbnail gives way, as the library derives
      * it: it comes out, and goes back as it was, or re-encoded smaller, if there is room after
      * the tags. Tags that still do not fit are left out, largest first, and named once
      * everything else is written.</p>
-     *
-     * @throws ExifNoRoomException if tags were left out
      */
     @WorkerThread
-    private void finishBlock() throws IOException {
-        boolean thumbnail = mHasThumbnail || mThumbnailRequested;
-        if (!mCanWriteTags || (mTags.isEmpty() && mRemovedTags.isEmpty() && !thumbnail)) {
-            // Only a JPEG read from a file has a block to add any of this to.
-            return;
+    @NonNull
+    private byte[] finishBlock(@NonNull File file, @NonNull byte[] jpeg,
+            @NonNull Set<Integer> leftOut) throws IOException {
+        if (mTags.isEmpty()) {
+            return withThumbnail(file, jpeg, null);
         }
-        File file = new File(mFilePath);
-        byte[] original;
-        byte[] jpeg;
         byte[] givenWay = null;
-        Set<Integer> leftOut = new TreeSet<>();
         try {
-            original = read(file);
-            if (original == null) {
-                return;
-            }
-            jpeg = original;
-            if (!mRemovedTags.isEmpty()) {
-                jpeg = original.clone();
-                ExifTags.remove(jpeg, mRemovedTags);
-            }
             Map<Integer, ExifTags.Value> tags = new TreeMap<>(mTags);
-            byte[] withTags = tags.isEmpty() ? jpeg : ExifTags.write(jpeg, tags);
+            byte[] withTags = ExifTags.write(jpeg, tags);
             if (withTags == null) {
                 byte[] detached = ExifThumbnail.detach(jpeg);
                 if (detached != null) {
@@ -418,17 +425,7 @@ public class Exif {
         } catch (RuntimeException | OutOfMemoryError error) {
             throw new IOException("Unable to write the Exif tags", error);
         }
-        jpeg = withThumbnail(file, jpeg, givenWay);
-        if (jpeg != original) {
-            try (FileOutputStream out = new FileOutputStream(file)) {
-                out.write(jpeg);
-            }
-        }
-        mHasThumbnail = ExifThumbnail.hasThumbnail(jpeg);
-        mDirectory = ExifTags.readAll(jpeg);
-        if (!leftOut.isEmpty()) {
-            throw new ExifNoRoomException(leftOut);
-        }
+        return withThumbnail(file, jpeg, givenWay);
     }
 
     /** The tag whose value takes the most room, the higher numbered one of two that tie. */
@@ -450,25 +447,16 @@ public class Exif {
      * ExifInterface 1.4 saves them as text, which adds a terminator and leaves a reader "?" in
      * place of every byte below a space. Only those entries are rewritten.
      */
-    private void restoreUndefinedTypes() {
-        // Only ever after a save, which a stream cannot have, so there is always a file.
-        try (RandomAccessFile file = new RandomAccessFile(mFilePath, "rw")) {
-            byte[] head = new byte[(int) Math.min(file.length(), HEAD_BYTES)];
-            file.readFully(head);
-            ExifSegment.Segment segment = ExifSegment.find(head);
-            if (segment == null) {
-                return;
-            }
-            for (int[] tag : UNDEFINED_TAGS) {
-                int entry = ExifSegment.retypeAsUndefined(head, segment, tag[0], tag[1]);
-                if (entry >= 0) {
-                    file.seek(entry);
-                    file.write(head, entry, ExifSegment.ENTRY_BYTES);
-                }
-            }
-        } catch (IOException | RuntimeException error) {
-            Log.w(TAG, "Unable to restore the type of the Exif tags written as bytes", error);
+    private static boolean restoreUndefinedTypes(byte[] block) {
+        ExifSegment.Segment segment = ExifSegment.find(block);
+        if (segment == null) {
+            return false;
         }
+        boolean changed = false;
+        for (int[] tag : UNDEFINED_TAGS) {
+            changed |= ExifSegment.retypeAsUndefined(block, segment, tag[0], tag[1]) >= 0;
+        }
+        return changed;
     }
 
     /**
@@ -1265,13 +1253,14 @@ public class Exif {
         putTag(ExifTags.TAG_CAMERA_ELEVATION_ANGLE, null);
     }
 
-    /** The start of a file, enough to hold its Exif segment if it has one. */
+    /** Only the Exif segment for a JPEG, or the beginning of any other format. */
     @NonNull
     private static byte[] readHead(@NonNull String filePath) throws IOException {
-        try (RandomAccessFile file = new RandomAccessFile(filePath, "r")) {
-            byte[] head = new byte[(int) Math.min(file.length(), HEAD_BYTES)];
-            file.readFully(head);
-            return head;
+        try (ByteSource source = ByteSource.of(new File(filePath))) {
+            if (ExifSegment.isJpeg(source.bytesUpTo(0, 2))) {
+                return new JpegExif(source).block(source);
+            }
+            return source.bytesUpTo(0, HEAD_BYTES);
         }
     }
 
@@ -1312,29 +1301,6 @@ public class Exif {
         } catch (IOException error) {
             return false;
         }
-    }
-
-    @Nullable
-    private static byte[] read(@NonNull File file) throws IOException {
-        long length = file.length();
-        if (length <= 0 || length > Integer.MAX_VALUE) {
-            return null;
-        }
-        byte[] data = new byte[(int) length];
-        FileInputStream in = new FileInputStream(file);
-        try {
-            int read = 0;
-            while (read < data.length) {
-                int count = in.read(data, read, data.length - read);
-                if (count < 0) {
-                    return null;
-                }
-                read += count;
-            }
-        } finally {
-            in.close();
-        }
-        return data;
     }
 
     /**

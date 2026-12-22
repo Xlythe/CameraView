@@ -171,6 +171,34 @@ public class ExifTagsTest {
         assertEquals("0232", read(out, TAG_EXIF_VERSION));
     }
 
+    @Test
+    public void repeatedEditsReuseTheDirectoryAndTail() {
+        for (boolean little : new boolean[] {true, false}) {
+            byte[] original = exifJpeg(little);
+            byte[] jpeg = original;
+            for (int i = 0; i < 100; i++) {
+                String title = i % 2 == 0 ? "A much longer title" : "Short";
+                jpeg = write(jpeg, TAG_IMAGE_TITLE, Exif.TYPE_ASCII, title);
+                assertNotNull(jpeg);
+                assertEquals(original.length + 12 + title.length() + 1, jpeg.length);
+                assertEquals(title, read(jpeg, TAG_IMAGE_TITLE));
+                assertEquals(read(original, TAG_EXIF_VERSION), read(jpeg, TAG_EXIF_VERSION));
+            }
+        }
+    }
+
+    @Test
+    public void aFullSegmentStillAllowsReplacingAnInlineValue() {
+        byte[] jpeg = exifJpeg(true, new int[] {TAG_IMAGE_TITLE, Exif.TYPE_ASCII, 3},
+                new byte[] {'H', 'i', 0});
+        ExifSegment.Segment segment = ExifSegment.find(jpeg);
+        jpeg = ExifSegment.resize(jpeg, segment, segment.end() + segment.room());
+        byte[] updated = write(jpeg, TAG_IMAGE_TITLE, Exif.TYPE_ASCII, "New");
+        assertNotNull(updated);
+        assertEquals(jpeg.length, updated.length);
+        assertEquals("New", read(updated, TAG_IMAGE_TITLE));
+    }
+
     /** Setting a tag that is already present replaces it rather than writing it twice. */
     @Test
     public void settingATagTwiceLeavesOneOfIt() {

@@ -5,13 +5,9 @@ import androidx.annotation.Nullable;
 import androidx.exifinterface.media.ExifInterface;
 
 import java.nio.charset.Charset;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
@@ -21,9 +17,8 @@ import java.util.TreeMap;
  * file stores. {@link Exif} keeps the ones ExifInterface drops when it saves, and those set by
  * number, through here.
  *
- * <p>Writing appends a copy of the directory, with the new entries in ascending tag order as TIFF
- * requires, and points IFD0 at the copy. Nothing moves, so every offset in the old entries still
- * resolves. Removing rewrites the directory where it is, which needs no room.</p>
+ * <p>Reuse a directory in place when possible. If it has to move, reuse its space for
+ * new values and clear the rest. Unchanged values, including maker notes, stay put.</p>
  */
 final class ExifTags {
     /** The entry that locates the Interoperability directory rather than holding a value. */
@@ -403,91 +398,108 @@ final class ExifTags {
         if (segment == null) {
             return null;
         }
-        int ifd = ExifSegment.exifIfd(jpeg, segment);
-        if (ifd < 0) {
-            return null;
-        }
-        int pointerEntry = ExifSegment.findEntry(
-                jpeg, segment, ExifSegment.ifd0(jpeg, segment), ExifSegment.TAG_EXIF_IFD_POINTER);
-        if (pointerEntry < 0) {
-            return null;
-        }
-        int existing = ExifSegment.entryCount(jpeg, segment, ifd);
-        if (existing < 0
-                || ifd + 2 + existing * ExifSegment.ENTRY_BYTES + 4 > jpeg.length) {
-            return null;
-        }
+        int entry = ExifSegment.findEntry(jpeg, segment, ExifSegment.ifd0(jpeg, segment),
+                ExifSegment.TAG_EXIF_IFD_POINTER);
+        return entry < 0 ? null : writeDirectory(jpeg, segment, entry + 8, values);
+    }
 
-        // Every entry that is staying, which is every one not being given a new value.
-        List<int[]> kept = new ArrayList<>();
-        for (int i = 0; i < existing; i++) {
-            int entry = ifd + 2 + i * ExifSegment.ENTRY_BYTES;
-            int tag = ExifSegment.u16(jpeg, entry, segment.littleEndian);
-            if (!values.containsKey(tag)) {
-                kept.add(new int[] {tag, entry});
-            }
-        }
-
-        int total = kept.size() + values.size();
-        int directoryBytes = 2 + total * ExifSegment.ENTRY_BYTES + 4;
-        // Values longer than four bytes do not fit in their entry and follow the directory.
-        int valueBytes = 0;
-        for (Value value : values.values()) {
-            if (value.bytes.length > 4) {
-                valueBytes += value.bytes.length;
-            }
-        }
-        byte[] addition = new byte[directoryBytes + valueBytes];
-
-        // Ascending tag order, which TIFF requires of a directory.
-        List<Object[]> rows = new ArrayList<>();
-        for (int[] k : kept) {
-            rows.add(new Object[] {k[0], k[1], null});
-        }
-        for (Map.Entry<Integer, Value> value : values.entrySet()) {
-            rows.add(new Object[] {value.getKey(), -1, value.getValue()});
-        }
-        Collections.sort(rows, new Comparator<Object[]>() {
-            @Override public int compare(Object[] left, Object[] right) {
-                return Integer.compare((Integer) left[0], (Integer) right[0]);
-            }
-        });
-
+    /** Merge entries into either the private directory or an existing thumbnail directory. */
+    @Nullable
+    static byte[] writeDirectory(byte[] jpeg, ExifSegment.Segment segment, int pointer,
+            Map<Integer, Value> values) {
         boolean little = segment.littleEndian;
-        int ifdStart = segment.end() - segment.tiffOffset;
-        int valueAt = ifdStart + directoryBytes;
-        int at = 0;
-        ExifSegment.putU16(addition, at, total, little);
-        at += 2;
-        for (Object[] row : rows) {
-            int sourceEntry = (Integer) row[1];
-            if (sourceEntry >= 0) {
-                // Copied verbatim: its value or offset is still correct, because nothing moved.
-                System.arraycopy(jpeg, sourceEntry, addition, at, ExifSegment.ENTRY_BYTES);
-                at += ExifSegment.ENTRY_BYTES;
-                continue;
+        int ifd = ExifSegment.directory(jpeg, segment, pointer);
+        int next = ExifSegment.nextPointerOffset(jpeg, segment, ifd);
+        if (next < 0 || (pointer < next + 4 && pointer + 4 > ifd)) {
+            return null;
+        }
+
+        // A row maps a tag to the original entry to copy, or, for a changed tag, the
+        // destination of its new bytes (-1 for an inline value).
+        Map<Integer, Integer> rows = new TreeMap<>();
+        TreeMap<Integer, Integer> replaced = new TreeMap<>();
+        int lastKept = Math.max(next + 4, pointer + 4);
+        for (int at = ifd + 2; at < next; at += ExifSegment.ENTRY_BYTES) {
+            int tag = ExifSegment.u16(jpeg, at, little);
+            rows.put(tag, at);
+            long size = sizeOf(ExifSegment.u16(jpeg, at + 2, little))
+                    * ExifSegment.u32(jpeg, at + 4, little);
+            if (size > 4) {
+                long start = segment.tiffOffset + ExifSegment.u32(jpeg, at + 8, little);
+                if (start >= next + 4 && start + size <= segment.end() && values.containsKey(tag)) {
+                    replaced.put((int) (start + size), (int) start);
+                } else if (start + size <= segment.end()) {
+                    lastKept = Math.max(lastKept, (int) (start + size));
+                }
             }
-            Value value = (Value) row[2];
-            byte[] bytes = value.bytes.clone();
-            if (little) {
-                reverseEachValue(bytes, value.type);
+        }
+
+        // Only truncate contiguous replaced values at the tail, never intervening data.
+        int end = segment.end();
+        while (replaced.containsKey(end) && replaced.get(end) >= lastKept) {
+            end = replaced.get(end);
+        }
+        for (int tag : values.keySet()) {
+            rows.put(tag, -1);
+        }
+        int tableBytes = 6 + rows.size() * ExifSegment.ENTRY_BYTES;
+        int oldEnd = next + 4;
+        int target = ifd + tableBytes <= oldEnd || oldEnd == end ? ifd : end;
+        int tail = Math.max(end, target + tableBytes);
+        // If the directory moved, fill its old slot with new out-of-line values first.
+        int slot = target == ifd ? oldEnd : ifd;
+        int limit = segment.end() + segment.room();
+        for (Map.Entry<Integer, Value> change : values.entrySet()) {
+            int length = change.getValue().bytes.length;
+            if (length > 4) {
+                if (length <= oldEnd - slot) {
+                    rows.put(change.getKey(), slot);
+                    slot += length;
+                } else {
+                    if (length > limit - tail) {
+                        return null;
+                    }
+                    rows.put(change.getKey(), tail);
+                    tail += length;
+                }
             }
-            ExifSegment.putU16(addition, at, (Integer) row[0], little);
-            ExifSegment.putU16(addition, at + 2, value.type, little);
-            ExifSegment.putU32(addition, at + 4, value.count, little);
-            if (bytes.length <= 4) {
-                System.arraycopy(bytes, 0, addition, at + 8, bytes.length);
+        }
+
+        byte[] out = ExifSegment.resize(jpeg, segment, tail);
+        if (out == null) {
+            return null;
+        }
+        Arrays.fill(out, ifd, oldEnd, (byte) 0);
+        ExifSegment.putU32(out, pointer, target - segment.tiffOffset, little);
+        ExifSegment.putU16(out, target, rows.size(), little);
+        int at = target + 2;
+        for (Map.Entry<Integer, Integer> row : rows.entrySet()) {
+            int tag = row.getKey();
+            Value value = values.get(tag);
+            if (value == null) {
+                System.arraycopy(jpeg, row.getValue(), out, at, ExifSegment.ENTRY_BYTES);
             } else {
-                ExifSegment.putU32(addition, at + 8, valueAt, little);
-                System.arraycopy(bytes, 0, addition, valueAt - ifdStart, bytes.length);
-                valueAt += bytes.length;
+                ExifSegment.putU16(out, at, tag, little);
+                ExifSegment.putU16(out, at + 2, value.type, little);
+                ExifSegment.putU32(out, at + 4, value.count, little);
+                int dest = at + 8;
+                if (value.bytes.length > 4) {
+                    dest = row.getValue();
+                    ExifSegment.putU32(out, at + 8, dest - segment.tiffOffset, little);
+                } else {
+                    ExifSegment.putU32(out, at + 8, 0, little);
+                }
+                byte[] bytes = value.bytes;
+                if (little && sizeOf(value.type) > 1) {
+                    bytes = bytes.clone();
+                    reverseEachValue(bytes, value.type);
+                }
+                System.arraycopy(bytes, 0, out, dest, bytes.length);
             }
             at += ExifSegment.ENTRY_BYTES;
         }
-        // The private directory is the last in its chain.
-        ExifSegment.putU32(addition, at, 0, little);
-
-        return ExifSegment.append(jpeg, segment, addition, pointerEntry + 8);
+        System.arraycopy(jpeg, next, out, at, 4);
+        return out;
     }
 
     /** How many bytes a value adds to the block: its entry, and its bytes if they don't fit. */
