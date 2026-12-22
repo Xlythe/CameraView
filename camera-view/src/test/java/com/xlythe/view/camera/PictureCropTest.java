@@ -3,6 +3,7 @@ package com.xlythe.view.camera;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -23,11 +24,14 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -112,6 +116,32 @@ public class PictureCropTest {
         assertEquals("the middle band", 255, Color.green(middle), 24);
         assertEquals(0, Color.red(middle), 24);
         assertEquals(0, Color.blue(middle), 24);
+    }
+
+    /** Check ownership directly, including on hosts that can unlink an open file. */
+    @Test
+    @Config(sdk = 29, shadows = FailingRegionDecoder.class)
+    public void aFailedCropClosesItsInputBeforeTheCaptureIsDiscarded() throws IOException {
+        File jpeg = write(bands(96, 54));
+        FailingRegionDecoder.input = null;
+
+        assertThrows(IOException.class, () -> PictureCrop.cropJpeg(jpeg, 90, 16, 9, 95));
+
+        assertNotNull(FailingRegionDecoder.input);
+        assertThrows(IOException.class, () -> FailingRegionDecoder.input.read());
+        assertTrue(jpeg.delete());
+    }
+
+    @Implements(BitmapRegionDecoder.class)
+    public static class FailingRegionDecoder {
+        static InputStream input;
+
+        @Implementation
+        protected static BitmapRegionDecoder newInstance(InputStream stream, boolean shareable)
+                throws IOException {
+            input = stream;
+            throw new IOException("Unable to open the JPEG");
+        }
     }
 
     /** A JPEG already the view's shape is left untouched, without encoding it again. */

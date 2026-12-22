@@ -111,15 +111,19 @@ public final class PictureCrop {
         if (crop == null) {
             return false;
         }
-        BitmapRegionDecoder decoder = newDecoder(file);
-        if (decoder == null) {
-            throw new IOException("The JPEG does not decode");
-        }
+        // Own the stream so a failed decode cannot keep the camera's cache file open
+        // when a RAW+JPEG capture is filed or discarded.
         Bitmap bitmap;
-        try {
-            bitmap = decoder.decodeRegion(crop, null);
-        } finally {
-            decoder.recycle();
+        try (InputStream input = new FileInputStream(file)) {
+            BitmapRegionDecoder decoder = newDecoder(input);
+            if (decoder == null) {
+                throw new IOException("The JPEG does not decode");
+            }
+            try {
+                bitmap = decoder.decodeRegion(crop, null);
+            } finally {
+                decoder.recycle();
+            }
         }
         if (bitmap == null) {
             throw new IOException("The JPEG does not decode");
@@ -235,9 +239,9 @@ public final class PictureCrop {
     }
 
     @Nullable
-    private static BitmapRegionDecoder newDecoder(@NonNull File file) throws IOException {
+    private static BitmapRegionDecoder newDecoder(@NonNull InputStream input) throws IOException {
         return Build.VERSION.SDK_INT >= 31
-                ? BitmapRegionDecoder.newInstance(file.getPath())
-                : BitmapRegionDecoder.newInstance(file.getPath(), false);
+                ? BitmapRegionDecoder.newInstance(input)
+                : BitmapRegionDecoder.newInstance(input, false);
     }
 }
