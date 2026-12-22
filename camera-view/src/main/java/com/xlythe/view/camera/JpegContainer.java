@@ -229,12 +229,23 @@ final class JpegContainer extends ExifImageContainer {
     @WorkerThread
     @NonNull
     static List<Segment> segments(@NonNull ByteSource source, long start) throws IOException {
+        List<Segment> segments = new ArrayList<>();
+        scan(source, start, segments::add);
+        return segments;
+    }
+
+    interface Visitor {
+        /** Return false to stop walking the header. */
+        boolean visit(Segment segment);
+    }
+
+    /** Walk only the header, retaining no list when the caller needs just one or two segments. */
+    static void scan(ByteSource source, long start, Visitor visitor) throws IOException {
         byte[] marker = new byte[4];
         if (source.read(start, marker, 0, 2) != 2 || Bytes.u8(marker, 0) != 0xFF
                 || Bytes.u8(marker, 1) != SOI) {
             throw new IOException("Not a JPEG");
         }
-        List<Segment> segments = new ArrayList<>();
         long at = start + 2;
         while (at + 2 <= source.length()) {
             if (source.read(at, marker, 0, 2) != 2 || Bytes.u8(marker, 0) != 0xFF) {
@@ -262,10 +273,11 @@ final class JpegContainer extends ExifImageContainer {
                 break;
             }
             byte[] head = source.bytesUpTo(at + 4, Math.min(length, 64));
-            segments.add(new Segment(type, at, length, head));
+            if (!visitor.visit(new Segment(type, at, length, head))) {
+                break;
+            }
             at += 4 + length;
         }
-        return segments;
     }
 
     @Override
@@ -432,31 +444,79 @@ final class JpegContainer extends ExifImageContainer {
     @NonNull
     static List<Long> mpfOffsets(@NonNull byte[] mpf, int tiff) {
         List<Long> offsets = new ArrayList<>();
-        if (!isTiffHeader(mpf, tiff)) {
-            return offsets;
+        int entry = mpEntries(mpf, tiff);
+        if (entry >= 0) {
+            boolean little = mpf[tiff] == 'I';
+            int first = tiff + (int) u32(mpf, entry + 8, little);
+            int end = first + (int) u32(mpf, entry + 4, little);
+            for (int at = first; at < end; at += 16) {
+                offsets.add(u32(mpf, at + 8, little));
+            }
+        }
+        return offsets;
+    }
+
+    /** The MP Entry tag, only if the whole array of 16-byte records fits in APP2. */
+    private static int mpEntries(byte[] mpf, int tiff) {
+        if (tiff < 0 || tiff > mpf.length - 8 || !isTiffHeader(mpf, tiff)) {
+            return -1;
         }
         boolean little = mpf[tiff] == 'I';
         long ifd = tiff + u32(mpf, tiff + 4, little);
-        if (ifd + 2 > mpf.length) {
-            return offsets;
+        if (ifd < tiff + 8 || ifd + 2 > mpf.length) {
+            return -1;
         }
         int count = u16(mpf, (int) ifd, little);
+        long end = ifd + 2 + count * 12 + 4;
+        if (end > mpf.length) {
+            return -1;
+        }
         for (int i = 0; i < count; i++) {
             int entry = (int) ifd + 2 + i * 12;
-            if (entry + 12 > mpf.length) {
-                break;
-            }
             if (u16(mpf, entry, little) != MPF_ENTRY) {
                 continue;
             }
             long size = u32(mpf, entry + 4, little);
             long at = tiff + u32(mpf, entry + 8, little);
-            for (long image = 0; image * 16 + 16 <= size && at + image * 16 + 16 <= mpf.length;
-                    image++) {
-                offsets.add(u32(mpf, (int) (at + image * 16 + 8), little));
+            if (u16(mpf, entry + 2, little) == Exif.TYPE_UNDEFINED
+                    && size >= 16 && size % 16 == 0 && at + size <= mpf.length
+                    && at >= tiff + 8 && (at >= end || at + size <= ifd)) {
+                return entry;
             }
         }
-        return offsets;
+        return -1;
+    }
+
+    /**
+     * All changes are inside the primary picture. Its size changes by the file delta, but
+     * subsequent pictures are addressed relative to the MP header, which may itself move.
+     */
+    static boolean shiftMpf(byte[] payload, long fileDelta, long headerDelta) throws IOException {
+        int tiff = MPF_IDENTIFIER.length;
+        int entry = mpEntries(payload, tiff);
+        if (entry < 0) {
+            return false;
+        }
+        boolean little = payload[tiff] == 'I';
+        int first = tiff + (int) u32(payload, entry + 8, little);
+        int end = first + (int) u32(payload, entry + 4, little);
+        boolean changed = false;
+        for (int at = first; at < end; at += 16) {
+            int field = at == first ? at + 4 : at + 8;
+            long delta = at == first ? fileDelta : fileDelta - headerDelta;
+            long value = u32(payload, field, little);
+            // Leave an unspecified size or offset alone.
+            if (value == 0 || delta == 0) {
+                continue;
+            }
+            long shifted = value + delta;
+            if (shifted <= 0 || shifted > 0xFFFFFFFFL) {
+                throw new IOException("MPF size or offset out of range");
+            }
+            ExifSegment.putU32(payload, field, (int) shifted, little);
+            changed = true;
+        }
+        return changed;
     }
 
     private static int u16(@NonNull byte[] data, int at, boolean little) {
@@ -554,41 +614,50 @@ final class JpegContainer extends ExifImageContainer {
         }
         try (ByteSource source = ByteSource.of(file)) {
             List<Segment> segments = segments(source, 0);
-            final List<Segment> kept = new ArrayList<>();
             int insertAt = 0;
-            int mpfAt = -1;
-            for (Segment segment : segments) {
+            boolean seenMpf = false;
+            long change = packet == null ? 0 : 4 + XMP_IDENTIFIER.length + packet.length;
+            for (int i = 0; i < segments.size(); i++) {
+                Segment segment = segments.get(i);
                 if (segment.is(APP1, XMP_IDENTIFIER)) {
-                    if (mpfAt >= 0) {
-                        // Rewriting it would move the gain map without moving what locates it.
+                    if (seenMpf) {
                         throw new IOException("The XMP follows the MPF segment");
                     }
-                    continue;
+                    change -= 4 + segment.length;
                 }
-                kept.add(segment);
-                if (mpfAt < 0 && segment.is(APP2, MPF_IDENTIFIER)) {
-                    mpfAt = kept.size() - 1;
-                }
-                if (mpfAt < 0
-                        && (segment.marker == APP0 || segment.is(APP1, EXIF_IDENTIFIER))) {
-                    insertAt = kept.size();
+                seenMpf |= segment.is(APP2, MPF_IDENTIFIER);
+                if (!seenMpf && (segment.marker == APP0 || segment.is(APP1, EXIF_IDENTIFIER))) {
+                    insertAt = i + 1;
                 }
             }
-            long rest = segments.isEmpty() ? 2 : segments.get(segments.size() - 1).end();
             final int insert = insertAt;
+            final long delta = change;
             MediaFiles.replace(file, out -> {
-                out.write(0xFF);
-                out.write(SOI);
-                for (int i = 0; i <= kept.size(); i++) {
+                long at = 0;
+                for (int i = 0; i <= segments.size(); i++) {
                     if (i == insert && packet != null) {
+                        long pos = i == 0 ? 2 : segments.get(i - 1).end();
+                        MediaFiles.copy(source, at, pos, out);
                         writeSegment(out, APP1, XMP_IDENTIFIER, packet);
+                        at = pos;
                     }
-                    if (i < kept.size()) {
-                        Segment segment = kept.get(i);
-                        MediaFiles.copy(source, segment.offset, segment.end(), out);
+                    if (i == segments.size()) {
+                        break;
+                    }
+                    Segment segment = segments.get(i);
+                    if (segment.is(APP1, XMP_IDENTIFIER)) {
+                        MediaFiles.copy(source, at, segment.offset, out);
+                        at = segment.end();
+                    } else if (delta != 0 && segment.is(APP2, MPF_IDENTIFIER)) {
+                        // All XMP changes precede MPF. Only the primary size changes.
+                        byte[] payload = source.bytes(segment.payload(), segment.length);
+                        shiftMpf(payload, delta, delta);
+                        MediaFiles.copy(source, at, segment.payload(), out);
+                        out.write(payload);
+                        at = segment.end();
                     }
                 }
-                MediaFiles.copy(source, rest, source.length(), out);
+                MediaFiles.copy(source, at, source.length(), out);
             });
         }
     }

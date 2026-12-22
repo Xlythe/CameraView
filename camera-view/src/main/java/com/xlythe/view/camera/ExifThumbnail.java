@@ -5,6 +5,8 @@ import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
 import java.util.Arrays;
+import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * Writes the thumbnail Exif keeps in IFD1, which camera2 and CameraX leave out and androidx's
@@ -46,10 +48,15 @@ final class ExifThumbnail {
             return -1;
         }
         int pointerOffset = nextIfdPointerOffset(jpeg, segment);
-        if (pointerOffset < 0 || ExifSegment.u32(jpeg, pointerOffset, segment.littleEndian) != 0) {
+        if (pointerOffset < 0) {
             return -1;
         }
-        int room = ExifSegment.MAX_APP1_PAYLOAD - segment.payloadLength - DIRECTORY_OVERHEAD;
+        int room = segment.room();
+        if (ExifSegment.u32(jpeg, pointerOffset, segment.littleEndian) == 0) {
+            room -= DIRECTORY_OVERHEAD;
+        } else if (!vacant(jpeg, segment, pointerOffset)) {
+            return -1;
+        }
         return room > 0 ? room : -1;
     }
 
@@ -69,13 +76,7 @@ final class ExifThumbnail {
         return Arrays.copyOfRange(jpeg, start, start + existing.length);
     }
 
-    /**
-     * Takes the thumbnail out of the file to free the room it takes: IFD0 stops naming IFD1, and
-     * the thumbnail's bytes are cut from the end of the segment. IFD1 itself is left behind,
-     * unreferenced, since only what ends the segment can be cut without moving anything else.
-     *
-     * @return the file without it, or null when there is none or something follows it
-     */
+    /** Reclaim a trailing thumbnail. Keep foreign IFD1 fields and links for reattachment. */
     @Nullable
     static byte[] detach(@NonNull byte[] jpeg) {
         ExifSegment.Segment segment = ExifSegment.find(jpeg);
@@ -83,21 +84,63 @@ final class ExifThumbnail {
             return null;
         }
         Existing existing = findExistingThumbnail(jpeg, segment);
-        int pointerOffset = nextIfdPointerOffset(jpeg, segment);
-        if (existing == null || pointerOffset < 0) {
+        if (existing == null) {
             return null;
         }
+        int pointer = nextIfdPointerOffset(jpeg, segment);
+        int ifd = ExifSegment.directory(jpeg, segment, pointer);
+        int next = ExifSegment.nextPointerOffset(jpeg, segment, ifd);
         int start = segment.tiffOffset + existing.offset;
-        if (start + existing.length != segment.end() || start <= pointerOffset) {
+        if (start + existing.length != segment.end() || start < pointer + 4 || start < next + 4) {
             return null;
         }
-        byte[] out = new byte[jpeg.length - existing.length];
-        System.arraycopy(jpeg, 0, out, 0, start);
-        System.arraycopy(jpeg, segment.end(), out, start, jpeg.length - segment.end());
-        ExifSegment.putU32(out, pointerOffset, 0, segment.littleEndian);
-        ExifSegment.putU16Big(out, segment.lengthOffset,
-                segment.payloadLength - existing.length + 2);
+        // Only discard the directory and rationals if they exactly match our own layout.
+        if (ifd >= pointer + 4 && start - ifd == DIRECTORY_OVERHEAD
+                && isGeneratedDirectory(jpeg, segment, ifd, next)) {
+            byte[] out = ExifSegment.resize(jpeg, segment, ifd);
+            ExifSegment.putU32(out, pointer, 0, segment.littleEndian);
+            return out;
+        }
+        byte[] out = ExifSegment.resize(jpeg, segment, start);
+        setRange(out, segment, ifd, 0, 0);
         return out;
+    }
+
+    private static boolean isGeneratedDirectory(byte[] jpeg, ExifSegment.Segment segment,
+            int ifd, int next) {
+        int[] tags = {TAG_COMPRESSION, TAG_ORIENTATION, TAG_X_RESOLUTION, TAG_Y_RESOLUTION,
+                TAG_RESOLUTION_UNIT, TAG_JPEG_INTERCHANGE_FORMAT, TAG_JPEG_INTERCHANGE_FORMAT_LENGTH};
+        boolean little = segment.littleEndian;
+        if (next != ifd + 2 + tags.length * ENTRY_BYTES || ExifSegment.u32(jpeg, next, little) != 0) {
+            return false;
+        }
+        for (int i = 0; i < tags.length; i++) {
+            int at = ifd + 2 + i * ENTRY_BYTES;
+            if (ExifSegment.u16(jpeg, at, little) != tags[i]) {
+                return false;
+            }
+        }
+        return ExifSegment.u32(jpeg, ifd + 2 + 2 * ENTRY_BYTES + 8, little)
+                == next + 4 - segment.tiffOffset
+                && ExifSegment.u32(jpeg, ifd + 2 + 3 * ENTRY_BYTES + 8, little)
+                == next + 12 - segment.tiffOffset;
+    }
+
+    private static boolean vacant(byte[] jpeg, ExifSegment.Segment segment, int pointer) {
+        int ifd = ExifSegment.directory(jpeg, segment, pointer);
+        int offset = ExifSegment.findEntry(jpeg, segment, ifd, TAG_JPEG_INTERCHANGE_FORMAT);
+        int size = ExifSegment.findEntry(jpeg, segment, ifd, TAG_JPEG_INTERCHANGE_FORMAT_LENGTH);
+        return offset >= 0 && size >= 0
+                && ExifSegment.u32(jpeg, offset + 8, segment.littleEndian) == 0
+                && ExifSegment.u32(jpeg, size + 8, segment.littleEndian) == 0;
+    }
+
+    private static void setRange(byte[] jpeg, ExifSegment.Segment segment, int ifd,
+            int start, int length) {
+        int offset = ExifSegment.findEntry(jpeg, segment, ifd, TAG_JPEG_INTERCHANGE_FORMAT);
+        int size = ExifSegment.findEntry(jpeg, segment, ifd, TAG_JPEG_INTERCHANGE_FORMAT_LENGTH);
+        ExifSegment.putU32(jpeg, offset + 8, start, segment.littleEndian);
+        ExifSegment.putU32(jpeg, size + 8, length, segment.littleEndian);
     }
 
     /**
@@ -107,17 +150,7 @@ final class ExifThumbnail {
      */
     @VisibleForTesting
     static int nextIfdPointerOffset(@NonNull byte[] jpeg, @NonNull ExifSegment.Segment segment) {
-        int ifd0 = segment.tiffOffset
-                + (int) ExifSegment.u32(jpeg, segment.tiffOffset + 4, segment.littleEndian);
-        if (ifd0 + 2 > jpeg.length) {
-            return -1;
-        }
-        int count = ExifSegment.u16(jpeg, ifd0, segment.littleEndian);
-        int pointer = ifd0 + 2 + count * ENTRY_BYTES;
-        if (pointer + 4 > jpeg.length) {
-            return -1;
-        }
-        return pointer;
+        return ExifSegment.nextPointerOffset(jpeg, segment, ExifSegment.ifd0(jpeg, segment));
     }
 
     /**
@@ -151,18 +184,11 @@ final class ExifThumbnail {
         if (pointerOffset < 0) {
             return null;
         }
-        long ifd1Offset = ExifSegment.u32(jpeg, pointerOffset, segment.littleEndian);
-        if (ifd1Offset == 0) {
+        int ifd1 = ExifSegment.directory(jpeg, segment, pointerOffset);
+        if (ExifSegment.nextPointerOffset(jpeg, segment, ifd1) < 0) {
             return null;
         }
-        int ifd1 = segment.tiffOffset + (int) ifd1Offset;
-        if (ifd1 + 2 > jpeg.length) {
-            return null;
-        }
-        int count = ExifSegment.u16(jpeg, ifd1, segment.littleEndian);
-        if (ifd1 + 2 + count * ENTRY_BYTES + 4 > jpeg.length) {
-            return null;
-        }
+        int count = ExifSegment.entryCount(jpeg, segment, ifd1);
         int offset = 0;
         int length = 0;
         boolean declared = false;
@@ -178,7 +204,8 @@ final class ExifThumbnail {
                         == COMPRESSION_JPEG;
             }
         }
-        if (offset <= 0 || length <= 0 || segment.tiffOffset + offset + length > jpeg.length) {
+        if (offset <= 0 || length <= 0
+                || (long) segment.tiffOffset + offset + length > segment.end()) {
             return null;
         }
         return new Existing(offset, length, declared);
@@ -190,13 +217,7 @@ final class ExifThumbnail {
         return segment != null && findExistingThumbnail(jpeg, segment) != null;
     }
 
-    /**
-     * Declares a thumbnail that is already in the file but says nothing about itself: a fresh
-     * IFD1 names the same bytes with the Compression the old one lacked, and the old directory is
-     * left orphaned rather than the segment rewritten.
-     *
-     * @return the updated file, or null if there is nothing to repair or no room to do it
-     */
+    /** Repair an existing IFD1 without losing its other entries or moving the image bytes. */
     @Nullable
     static byte[] declareExistingThumbnail(@NonNull byte[] jpeg, int orientation) {
         ExifSegment.Segment segment = ExifSegment.find(jpeg);
@@ -207,14 +228,19 @@ final class ExifThumbnail {
         if (existing == null || existing.declared) {
             return null;
         }
-        return append(jpeg, segment, null, existing.offset, existing.length, orientation);
+        Map<Integer, ExifTags.Value> fields = new TreeMap<>();
+        fields.put(TAG_COMPRESSION,
+                new ExifTags.Value(TYPE_SHORT, 1, new byte[] {0, COMPRESSION_JPEG}));
+        fields.put(TAG_ORIENTATION,
+                new ExifTags.Value(TYPE_SHORT, 1, new byte[] {0, (byte) orientation}));
+        return ExifTags.writeDirectory(jpeg, segment, nextIfdPointerOffset(jpeg, segment), fields);
     }
 
     /**
      * Returns the JPEG with the given thumbnail attached, or null when it cannot be: it is not a
      * JPEG, has no Exif, already has a thumbnail, or has no room for one.
      *
-     * @param jpeg the whole file
+     * @param jpeg the JPEG containing the Exif block
      * @param thumbnail a complete JPEG, small enough to leave the segment under its limit
      * @param orientation the Exif orientation the thumbnail shares with the full image
      */
@@ -224,23 +250,20 @@ final class ExifThumbnail {
         if (segment == null) {
             return null;
         }
-        return append(jpeg, segment, thumbnail, 0, thumbnail.length, orientation);
-    }
-
-    /**
-     * Appends an IFD1 and points IFD0 at it. Every existing offset points before the new bytes,
-     * so none of them changes.
-     *
-     * @param thumbnail bytes to append, or null to name bytes already in the file
-     * @param existingOffset where those bytes already are, used when thumbnail is null
-     */
-    @Nullable
-    private static byte[] append(@NonNull byte[] jpeg, @NonNull ExifSegment.Segment segment,
-            @Nullable byte[] thumbnail, int existingOffset, int thumbnailLength,
-            int orientation) {
         int pointerOffset = nextIfdPointerOffset(jpeg, segment);
-        if (pointerOffset < 0) {
+        if (pointerOffset < 0 || thumbnail.length == 0 || thumbnail.length > segment.room()) {
             return null;
+        }
+        if (ExifSegment.u32(jpeg, pointerOffset, segment.littleEndian) != 0) {
+            if (!vacant(jpeg, segment, pointerOffset)) {
+                return null;
+            }
+            int ifd = ExifSegment.directory(jpeg, segment, pointerOffset);
+            byte[] out = ExifSegment.resize(jpeg, segment, segment.end() + thumbnail.length);
+            setRange(out, segment, ifd, segment.end() - segment.tiffOffset, thumbnail.length);
+            System.arraycopy(thumbnail, 0, out, segment.end(), thumbnail.length);
+            byte[] repaired = declareExistingThumbnail(out, orientation);
+            return repaired == null ? out : repaired;
         }
 
         // Compression, JPEGInterchangeFormat and its length are required, and ImageWidth and
@@ -249,20 +272,16 @@ final class ExifThumbnail {
         // Each rational is eight bytes held outside the entry, since only four fit inside one.
         int directoryBytes = 2 + entries * ENTRY_BYTES + 4;
         int rationalBytes = 16;
-        int added = directoryBytes + rationalBytes + (thumbnail != null ? thumbnail.length : 0);
-        if (segment.payloadLength + added > ExifSegment.MAX_APP1_PAYLOAD) {
+        int insertAt = segment.end();
+        byte[] out = ExifSegment.resize(jpeg, segment, insertAt + DIRECTORY_OVERHEAD + thumbnail.length);
+        if (out == null) {
             return null;
         }
-
-        int insertAt = segment.end();
-        byte[] out = new byte[jpeg.length + added];
-        System.arraycopy(jpeg, 0, out, 0, insertAt);
-        System.arraycopy(jpeg, insertAt, out, insertAt + added, jpeg.length - insertAt);
 
         boolean little = segment.littleEndian;
         int ifd1 = insertAt - segment.tiffOffset;
         int rationals = ifd1 + directoryBytes;
-        int thumbAt = thumbnail != null ? rationals + rationalBytes : existingOffset;
+        int thumbAt = rationals + rationalBytes;
 
         int at = insertAt;
         ExifSegment.putU16(out, at, entries, little);
@@ -274,7 +293,7 @@ final class ExifThumbnail {
         at = putEntry(out, at, TAG_RESOLUTION_UNIT, TYPE_SHORT, 1, RESOLUTION_UNIT_INCHES, little);
         at = putEntry(out, at, TAG_JPEG_INTERCHANGE_FORMAT, TYPE_LONG, 1, thumbAt, little);
         at = putEntry(out, at, TAG_JPEG_INTERCHANGE_FORMAT_LENGTH, TYPE_LONG, 1,
-                thumbnailLength, little);
+                thumbnail.length, little);
         // IFD1 is the last directory, so its own next pointer is zero.
         ExifSegment.putU32(out, at, 0, little);
 
@@ -284,13 +303,8 @@ final class ExifThumbnail {
         ExifSegment.putU32(out, rationalAt + 8, 72, little);
         ExifSegment.putU32(out, rationalAt + 12, 1, little);
 
-        if (thumbnail != null) {
-            System.arraycopy(thumbnail, 0, out, segment.tiffOffset + thumbAt, thumbnail.length);
-        }
-
-        // IFD0 now leads to IFD1, and the segment is longer by everything just added.
+        System.arraycopy(thumbnail, 0, out, segment.tiffOffset + thumbAt, thumbnail.length);
         ExifSegment.putU32(out, pointerOffset, ifd1, little);
-        ExifSegment.putU16Big(out, segment.lengthOffset, segment.payloadLength + added + 2);
         return out;
     }
 
@@ -311,12 +325,4 @@ final class ExifThumbnail {
         }
         return at + ENTRY_BYTES;
     }
-
-
-
-
-
-
-
-
 }

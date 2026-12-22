@@ -1,5 +1,6 @@
 package com.xlythe.view.camera;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -77,6 +78,45 @@ public class ExifThumbnailTest {
         assertEquals("the bytes should not have moved", offsetBefore, ifd1.value(TAG_JPEG_OFFSET));
         assertEquals("the length should carry over", 400, ifd1.value(TAG_JPEG_LENGTH));
         assertEquals("and now it says what it is", 6, ifd1.value(TAG_COMPRESSION));
+    }
+
+    @Test
+    public void detachingReclaimsTheEntireGeneratedDirectory() {
+        byte[] jpeg = exifJpeg(0, 0, false);
+        byte[] attached = ExifThumbnail.attach(jpeg, fakeThumbnail(123), 1);
+        assertNull(ExifThumbnail.attach(attached, fakeThumbnail(10), 1));
+        assertArrayEquals(jpeg, ExifThumbnail.detach(attached));
+    }
+
+    @Test
+    public void repairKeepsForeignFieldsAndReattachmentReusesTheExistingDirectory() {
+        byte[] jpeg = exifJpeg(200, 200, true);
+        ExifSegment.Segment segment = ExifSegment.find(jpeg);
+        int pointer = ExifThumbnail.nextIfdPointerOffset(jpeg, segment);
+        int ifd = ExifSegment.directory(jpeg, segment, pointer);
+        int compression = ExifSegment.findEntry(jpeg, segment, ifd, TAG_COMPRESSION);
+        int custom = 0xC123;
+        ExifSegment.putU16(jpeg, compression, custom, true);
+        byte[] detached = ExifThumbnail.detach(jpeg);
+        assertNull(ExifThumbnail.thumbnailBytes(detached));
+        byte[] replacement = fakeThumbnail(172);
+        byte[] repaired = ExifThumbnail.attach(detached, replacement, 1);
+        assertArrayEquals(replacement, ExifThumbnail.thumbnailBytes(repaired));
+        assertEquals(6, readIfd1(repaired).value(custom));
+        assertEquals(6, readIfd1(repaired).value(TAG_COMPRESSION));
+    }
+
+    @Test
+    public void anInvalidDirectoryCannotPointIntoTheScan() {
+        byte[] jpeg = exifJpeg(200, 200, true);
+        ExifSegment.Segment segment = ExifSegment.find(jpeg);
+        int pointer = ExifThumbnail.nextIfdPointerOffset(jpeg, segment);
+        for (int offset : new int[] {-20, Integer.MAX_VALUE, segment.end() - segment.tiffOffset}) {
+            ExifSegment.putU32(jpeg, pointer, offset, true);
+            assertNull(ExifThumbnail.thumbnailBytes(jpeg));
+            assertNull(ExifThumbnail.detach(jpeg));
+            assertNull(ExifThumbnail.attach(jpeg, fakeThumbnail(10), 1));
+        }
     }
 
     /** A segment with no room left refuses rather than overflowing its own length field. */

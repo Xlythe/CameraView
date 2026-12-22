@@ -1,5 +1,6 @@
 package com.xlythe.view.camera;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -58,6 +59,48 @@ public class MediaCorpusTest {
     /** Opened from a file, the way an app opens one. */
     private static MediaTags open(String name) throws IOException {
         return MediaTags.open(MediaFixtures.file(bytes(name), "-" + name));
+    }
+
+    @Test
+    public void exifAndXmpEditsKeepTheIndexedGainMapIntact() throws IOException {
+        for (String name : new String[] {"libavif_paris_exif_xmp_gainmap_littleendian.jpg",
+                "skia_gainmap_iso21496_1.jpg"}) {
+            byte[] original = bytes(name);
+            byte[] gainMap = indexedGainMap(original);
+            File file = MediaFixtures.file(original, ".jpg");
+            Exif exif = new Exif(file);
+            exif.setTitle("A title outside the AndroidX tag set");
+            exif.save();
+            assertEquals(exif.getTitle(), new Exif(file).getTitle());
+            assertArrayEquals(gainMap, indexedGainMap(MediaFixtures.read(file)));
+            JpegContainer.writeXmp(file, MediaFixtures.utf8(MediaFixtures.xmp("", "")));
+            assertArrayEquals(gainMap, indexedGainMap(MediaFixtures.read(file)));
+        }
+    }
+
+    /** These two files contain two adjacent JPEGs with no padding or trailer. */
+    private static byte[] indexedGainMap(byte[] jpeg) throws IOException {
+        try (ByteSource source = ByteSource.of(jpeg)) {
+            for (JpegContainer.Segment segment : JpegContainer.segments(source, 0)) {
+                if (segment.is(JpegContainer.APP2, JpegContainer.MPF_IDENTIFIER)) {
+                    int base = (int) segment.payload() + JpegContainer.MPF_IDENTIFIER.length;
+                    boolean little = jpeg[base] == 'I';
+                    int ifd = base + (int) ExifSegment.u32(jpeg, base + 4, little);
+                    int count = ExifSegment.u16(jpeg, ifd, little);
+                    for (int i = 0; i < count; i++) {
+                        int entry = ifd + 2 + 12 * i;
+                        if (ExifSegment.u16(jpeg, entry, little) == 0xB002) {
+                            int first = base + (int) ExifSegment.u32(jpeg, entry + 8, little);
+                            int size = (int) ExifSegment.u32(jpeg, first + 4, little);
+                            assertEquals(size, base + ExifSegment.u32(jpeg, first + 24, little));
+                            assertEquals(jpeg.length - size, ExifSegment.u32(jpeg, first + 20, little));
+                            return Arrays.copyOfRange(jpeg, size, jpeg.length);
+                        }
+                    }
+                }
+            }
+        }
+        throw new AssertionError("No MP index");
     }
 
     @Test

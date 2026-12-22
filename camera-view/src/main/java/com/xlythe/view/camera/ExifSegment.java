@@ -5,12 +5,8 @@ import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 
 /**
- * Finds the Exif block inside a JPEG, and reads, appends to and repoints its directories, in the
- * block's own byte order. The thumbnail writer and {@link ExifTags} share it.
- *
- * <p>Every offset in the block is measured from the TIFF header and points backwards from its
- * end, so a directory appended past the last byte invalidates nothing, and only the pointer that
- * should lead to it changes.</p>
+ * Locates Exif in a JPEG and accesses TIFF fields in the block's own byte order.
+ * File saves pass only the isolated APP1 segment, wrapped in SOI and EOI markers.
  */
 final class ExifSegment {
     /** JPEG markers, which all begin with this byte. */
@@ -94,13 +90,13 @@ final class ExifSegment {
             }
             int lengthOffset = offset + 2;
             int length = u16Big(jpeg, lengthOffset);
-            if (length < 2 || lengthOffset + length > jpeg.length) {
+            if (length < 2 || length > jpeg.length - lengthOffset) {
                 return null;
             }
             int payload = lengthOffset + 2;
             if (marker == APP1 && startsWith(jpeg, payload, EXIF_IDENTIFIER)) {
                 int tiff = payload + EXIF_IDENTIFIER.length;
-                if (tiff + 8 > jpeg.length) {
+                if (length < 2 + EXIF_IDENTIFIER.length + 8) {
                     return null;
                 }
                 int order = u16Big(jpeg, tiff);
@@ -146,13 +142,19 @@ final class ExifSegment {
 
     /** The absolute offset of IFD0, or -1 if the header does not describe one. */
     static int ifd0(@NonNull byte[] jpeg, @NonNull Segment segment) {
-        int at = segment.tiffOffset + (int) u32(jpeg, segment.tiffOffset + 4, segment.littleEndian);
-        return at + 2 > jpeg.length ? -1 : at;
+        return directory(jpeg, segment, segment.tiffOffset + 4);
+    }
+
+    /** Resolve an unsigned TIFF offset before narrowing it to an array index. */
+    static int directory(byte[] jpeg, Segment segment, int pointer) {
+        long offset = u32(jpeg, pointer, segment.littleEndian);
+        long at = segment.tiffOffset + offset;
+        return offset < 8 || at + 2 > segment.end() ? -1 : (int) at;
     }
 
     /** The number of entries in a directory, or -1 if the directory does not fit in the file. */
     static int entryCount(@NonNull byte[] jpeg, @NonNull Segment segment, int ifd) {
-        if (ifd < 0 || ifd + 2 > jpeg.length) {
+        if (ifd < 0 || ifd > segment.end() - 2) {
             return -1;
         }
         return u16(jpeg, ifd, segment.littleEndian);
@@ -160,12 +162,9 @@ final class ExifSegment {
 
     /** The offset of the four-byte pointer that follows a directory's entries. */
     static int nextPointerOffset(@NonNull byte[] jpeg, @NonNull Segment segment, int ifd) {
-        if (ifd < 0 || ifd + 2 > jpeg.length) {
-            return -1;
-        }
-        int count = u16(jpeg, ifd, segment.littleEndian);
-        int pointer = ifd + 2 + count * ENTRY_BYTES;
-        return pointer + 4 > jpeg.length ? -1 : pointer;
+        int count = entryCount(jpeg, segment, ifd);
+        long pointer = (long) ifd + 2 + count * ENTRY_BYTES;
+        return count < 0 || pointer + 4 > segment.end() ? -1 : (int) pointer;
     }
 
     /**
@@ -174,13 +173,10 @@ final class ExifSegment {
      * @param ifd the absolute offset of the directory
      */
     static int findEntry(@NonNull byte[] jpeg, @NonNull Segment segment, int ifd, int tag) {
-        if (ifd < 0 || ifd + 2 > jpeg.length) {
+        if (nextPointerOffset(jpeg, segment, ifd) < 0) {
             return -1;
         }
-        int count = u16(jpeg, ifd, segment.littleEndian);
-        if (ifd + 2 + count * ENTRY_BYTES + 4 > jpeg.length) {
-            return -1;
-        }
+        int count = entryCount(jpeg, segment, ifd);
         for (int i = 0; i < count; i++) {
             int entry = ifd + 2 + i * ENTRY_BYTES;
             if (u16(jpeg, entry, segment.littleEndian) == tag) {
@@ -196,8 +192,7 @@ final class ExifSegment {
         if (entry < 0) {
             return -1;
         }
-        int at = segment.tiffOffset + (int) u32(jpeg, entry + 8, segment.littleEndian);
-        return at + 2 > jpeg.length ? -1 : at;
+        return directory(jpeg, segment, entry + 8);
     }
 
     /**
@@ -216,41 +211,31 @@ final class ExifSegment {
             return -1;
         }
         // The text and its terminator fit in the entry when they come to four bytes or fewer.
-        int at = count + 1 <= 4
+        long at = count + 1 <= 4
                 ? entry + 8
-                : segment.tiffOffset + (int) u32(jpeg, entry + 8, segment.littleEndian);
-        if (at < 0 || at + count > jpeg.length) {
+                : segment.tiffOffset + u32(jpeg, entry + 8, segment.littleEndian);
+        if (count < 1 || count > 4 || at + count + 1 > segment.end()) {
             return -1;
         }
         byte[] value = new byte[4];
-        System.arraycopy(jpeg, at, value, 0, count);
+        System.arraycopy(jpeg, (int) at, value, 0, count);
         putU16(jpeg, entry + 2, TYPE_UNDEFINED, segment.littleEndian);
         putU32(jpeg, entry + 4, count, segment.littleEndian);
         System.arraycopy(value, 0, jpeg, entry + 8, value.length);
         return entry;
     }
 
-    /**
-     * Grows the segment by inserting bytes at its end and repointing a four-byte field at them.
-     *
-     * @param addition the bytes to append, whose first byte lands at the end of the segment
-     * @param pointerOffset the absolute offset of the field that should name the new bytes
-     * @return the updated file, or null if it will not fit
-     */
+    /** Resize the isolated APP1, retaining the JPEG framing on either side. */
     @Nullable
-    static byte[] append(@NonNull byte[] jpeg, @NonNull Segment segment, @NonNull byte[] addition,
-            int pointerOffset) {
-        if (addition.length > segment.room()) {
+    static byte[] resize(byte[] jpeg, Segment segment, int end) {
+        int delta = end - segment.end();
+        if (delta > segment.room() || end < segment.tiffOffset + 8) {
             return null;
         }
-        int insertAt = segment.end();
-        byte[] out = new byte[jpeg.length + addition.length];
-        System.arraycopy(jpeg, 0, out, 0, insertAt);
-        System.arraycopy(addition, 0, out, insertAt, addition.length);
-        System.arraycopy(jpeg, insertAt, out, insertAt + addition.length,
-                jpeg.length - insertAt);
-        putU32(out, pointerOffset, insertAt - segment.tiffOffset, segment.littleEndian);
-        putU16Big(out, segment.lengthOffset, segment.payloadLength + addition.length + 2);
+        byte[] out = new byte[jpeg.length + delta];
+        System.arraycopy(jpeg, 0, out, 0, Math.min(end, segment.end()));
+        System.arraycopy(jpeg, segment.end(), out, end, jpeg.length - segment.end());
+        putU16Big(out, segment.lengthOffset, segment.payloadLength + delta + 2);
         return out;
     }
 
