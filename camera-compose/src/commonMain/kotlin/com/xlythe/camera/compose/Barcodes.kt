@@ -50,7 +50,10 @@ public class BarcodeScanner(
     /**
      * The barcodes in [frame], which has to be inside the analyzer call that received it; none
      * once this is closed. It blocks until the platform's scanner is done, and the first call
-     * also waits for the scanner to load.
+     * also waits for the scanner to load. In a browser, whose one thread can't wait, it hands the
+     * frame to the scanner and returns what it last found, which may be in an earlier frame:
+     * compare each [Barcode.timestampNanos] with the frame's to tell. Until the scanner has read
+     * its first frame, it finds none.
      *
      * @throws IllegalStateException where the scanner can't run here, as [availability] says,
      *     or where another call is scanning: a scanner reads one frame at a time.
@@ -59,8 +62,11 @@ public class BarcodeScanner(
         throw IllegalStateException(cantRunMessage("Barcode scanning", availability))
     }) {
         luma.read(frame)
-        it.scan(luma).map { found -> BarcodeBars.measured(found, luma) }.withoutRepeats()
-            .mapNotNull { found -> found.asRequested(formats, frame) }
+        val found = it.scan(luma)
+        // Where the scanner reads behind the frames, what it found is in the frame it last read.
+        val source = it.foundIn ?: luma
+        found.map { code -> BarcodeBars.measured(code, source) }.withoutRepeats()
+            .mapNotNull { code -> code.asRequested(formats, source) }
     }
 
     /**
@@ -77,8 +83,8 @@ public class BarcodeScanner(
         /**
          * Whether barcodes can be scanned here: [Capability.Supported] where they can, or
          * [Capability.Unavailable] for [UnavailableReason.ModelMissing] where the app hasn't
-         * added the scanner, which only an Android app built without ML Kit's barcode scanning
-         * can do.
+         * added the scanner: an Android app built without ML Kit's barcode scanning, or a page in
+         * a browser without a `BarcodeDetector` where the app hasn't added one.
          */
         public val availability: Capability<Unit>
             get() = platformBarcodeAvailability()
@@ -136,6 +142,8 @@ public enum class BarcodeFormat {
  * scene reads, from the one nearest the top left of the scene: the same on every platform, so
  * an overlay draws the same outline. Where a platform's scanner finds only the line across a 1D
  * code, the corners are of the bars' height it reads above and below it.
+ *
+ * Two barcodes are equal where their format, value and corners are, whichever frames they're in.
  */
 public class Barcode internal constructor(
     /** The symbology. */
@@ -144,6 +152,11 @@ public class Barcode internal constructor(
     public val value: String,
     /** Its four corners, in frame coordinates. */
     public val corners: List<Offset>,
+    /**
+     * The [CameraFrame.timestampNanos] of the frame it's found in: the frame handed to
+     * [BarcodeScanner.scan], except in a browser, where it may be an earlier one.
+     */
+    public val timestampNanos: Long,
 ) {
     /** The smallest rectangle, in frame coordinates, that holds its corners. */
     public val bounds: Rect
@@ -155,7 +168,7 @@ public class Barcode internal constructor(
     override fun hashCode(): Int = (format.hashCode() * 31 + value.hashCode()) * 31 +
         corners.hashCode()
 
-    override fun toString(): String = "Barcode($format, $value, at $corners)"
+    override fun toString(): String = "Barcode($format, $value, at $corners, in $timestampNanos)"
 }
 
 /** A barcode a platform's scanner found, with its corners as fractions of the upright scene. */
@@ -202,14 +215,14 @@ internal fun scanned(formats: Set<BarcodeFormat>): Set<BarcodeFormat> =
     if (BarcodeFormat.UPC_A in formats) formats + BarcodeFormat.EAN_13 else formats
 
 /**
- * The barcode as an app that asked for [formats] gets it, in [frame]'s coordinates, or null
- * where it's of a format not asked for.
+ * The barcode as an app that asked for [formats] gets it, in the coordinates of [frame], the
+ * frame it was found in, or null where it's of a format not asked for.
  *
  * Platforms disagree on UPC-A, which is an EAN-13 starting with 0: some read it as UPC-A's 12
  * digits, others as EAN-13's 13. Each comes out as UPC-A where UPC-A was asked for, and as
  * EAN-13 where only EAN-13 was, so the same code reads the same everywhere.
  */
-internal fun FoundBarcode.asRequested(formats: Set<BarcodeFormat>, frame: CameraFrame): Barcode? {
+internal fun FoundBarcode.asRequested(formats: Set<BarcodeFormat>, frame: UprightLuma): Barcode? {
     var format = format
     var value = value
     if (format == BarcodeFormat.EAN_13 && value.length == 13 && value[0] == '0' &&
@@ -222,5 +235,5 @@ internal fun FoundBarcode.asRequested(formats: Set<BarcodeFormat>, frame: Camera
         value = "0$value"
     }
     if (format !in formats) return null
-    return Barcode(format, value, sceneCornersToFrame(corners, frame))
+    return Barcode(format, value, frame.sceneCornersToFrame(corners), frame.timestampNanos)
 }

@@ -31,8 +31,25 @@ internal class UprightLuma {
     /** The frame's own pixels, copied out of its first plane. */
     private var plane = ByteArray(0)
 
+    /** The frame's timestamp, or [Long.MIN_VALUE] where none has been read. */
+    var timestampNanos: Long = Long.MIN_VALUE
+        private set
+
+    /** How far the frame's pixels turn clockwise to stand upright, as [CameraFrame.rotationDegrees]. */
+    private var rotationDegrees = 0
+
+    /** Whether the frame's pixels are a mirror image of the scene, as [CameraFrame.sensorMirrored]. */
+    private var sensorMirrored = false
+
+    /** How the frame was turned from the sensor's, as [CameraFrame.sensorTurn]. */
+    private var sensorTurn = 0
+
     /** Reads [frame], which has to be inside its analyzer call. */
     fun read(frame: CameraFrame) {
+        timestampNanos = frame.timestampNanos
+        rotationDegrees = frame.rotationDegrees
+        sensorMirrored = frame.sensorMirrored
+        sensorTurn = frame.sensorTurn
         val turn = frame.rotationDegrees.mod(360)
         val sourceWidth = frame.width
         val sourceHeight = frame.height
@@ -77,6 +94,33 @@ internal class UprightLuma {
             }
         }
     }
+
+    /**
+     * Holds what [other] read, as a detector that reads behind the frames keeps the frame it's
+     * reading and the one it last finished.
+     */
+    fun copyFrom(other: UprightLuma) {
+        width = other.width
+        height = other.height
+        if (bytes.size < width * height) bytes = ByteArray(width * height)
+        other.bytes.copyInto(bytes, 0, 0, width * height)
+        timestampNanos = other.timestampNanos
+        rotationDegrees = other.rotationDegrees
+        sensorMirrored = other.sensorMirrored
+        sensorTurn = other.sensorTurn
+    }
+
+    /** Where [point], a fraction of the upright scene, is in the frame's frame coordinates. */
+    fun sceneToFrame(point: Offset): Offset = sceneToFrame(point, sensorMirrored, rotationDegrees, sensorTurn)
+
+    /** [corners] of the upright scene in the frame's frame coordinates, as [sceneCornersToFrame]. */
+    fun sceneCornersToFrame(corners: List<Offset>): List<Offset> =
+        clockwiseFromTopLeft(corners).map { sceneToFrame(it) }
+
+    companion object {
+        /** No frame: what a detector that reads behind the frames found in before its first. */
+        val UNREAD = UprightLuma()
+    }
 }
 
 /**
@@ -84,17 +128,24 @@ internal class UprightLuma {
  * height, is in [frame]'s frame coordinates: from (0, 0) at the top left of the sensor's frame
  * to (1, 1) at its bottom right, before any turn, as a viewfinder's overlay places points.
  */
-internal fun sceneToFrame(point: Offset, frame: CameraFrame): Offset {
+internal fun sceneToFrame(point: Offset, frame: CameraFrame): Offset =
+    sceneToFrame(point, frame.sensorMirrored, frame.rotationDegrees, frame.sensorTurn)
+
+/**
+ * Where [point] of the upright scene is in the coordinates of a frame [mirrored] or not, that
+ * turns [rotationDegrees] to stand upright and was turned [sensorTurn] from the sensor's.
+ */
+private fun sceneToFrame(point: Offset, mirrored: Boolean, rotationDegrees: Int, sensorTurn: Int): Offset {
     var x = point.x
     var y = point.y
     // The scene is the frame turned upright, mirrored back where its pixels are a mirror image.
-    if (frame.sensorMirrored) x = 1f - x
-    val inFrame = unturn(x, y, frame.rotationDegrees)
+    if (mirrored) x = 1f - x
+    val inFrame = unturn(x, y, rotationDegrees)
     x = inFrame.x
     y = inFrame.y
     // The frame is the sensor's turned and then mirrored, where a platform made it so.
-    if (frame.sensorMirrored) x = 1f - x
-    return unturn(x, y, frame.sensorTurn)
+    if (mirrored) x = 1f - x
+    return unturn(x, y, sensorTurn)
 }
 
 /**
@@ -137,6 +188,14 @@ internal fun boundsOf(points: List<Offset>): Rect = if (points.isEmpty()) {
 
 /** A platform's detector, which reads one [UprightLuma] at a time on the caller's thread. */
 internal interface FrameEngine : AutoCloseable {
+    /**
+     * The frame what the last read returned was found in, where that's another than the one it
+     * was handed, as in a browser, whose detectors read behind the frames; null where each read
+     * returns what's in its own frame.
+     */
+    val foundIn: UprightLuma?
+        get() = null
+
     /**
      * Asks a read under way on another thread to end early, from any thread. The read may still
      * finish; it then returns what it found, or nothing.

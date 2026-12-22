@@ -38,6 +38,7 @@ public final class com/xlythe/camera/compose/Barcode {
 	public final fun getBounds ()Landroidx/compose/ui/geometry/Rect;
 	public final fun getCorners ()Ljava/util/List;
 	public final fun getFormat ()Lcom/xlythe/camera/compose/BarcodeFormat;
+	public final fun getTimestampNanos ()J
 	public final fun getValue ()Ljava/lang/String;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
