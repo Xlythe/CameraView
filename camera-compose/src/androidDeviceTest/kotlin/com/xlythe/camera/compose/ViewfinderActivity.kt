@@ -3,6 +3,7 @@ package com.xlythe.camera.compose
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +18,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
@@ -81,6 +84,9 @@ object Scene {
     /** What fills the screen. */
     var mode by mutableStateOf(Mode.VIEWFINDER)
 
+    /** In AR device checks only, the current projection of the world anchor. */
+    var arPoint by mutableStateOf<Offset?>(null)
+
     /** The camera to open, or null for none. */
     var camera by mutableStateOf<CameraId?>(null)
 
@@ -122,6 +128,7 @@ object Scene {
     /** Back to nothing shown and nothing open. */
     fun reset() {
         mode = Mode.VIEWFINDER
+        arPoint = null
         camera = null
         contentScale = ContentScale.Crop
         session = null
@@ -150,6 +157,12 @@ object Scene {
             if (camera == null) session.close() else opened = session.open(camera)
         }
         Viewfinder(session, Modifier.fillMaxSize(), contentScale = contentScale) {
+            arPoint?.let { toView(it) }?.let { center ->
+                Canvas(Modifier.fillMaxSize()) {
+                    drawCircle(Color.Black, 18.dp.toPx(), center, style = Stroke(6.dp.toPx()))
+                    drawCircle(Color.Yellow, 18.dp.toPx(), center, style = Stroke(3.dp.toPx()))
+                }
+            }
             val scope = this
             DisposableEffect(scope) {
                 viewfinder = scope

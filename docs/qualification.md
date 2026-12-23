@@ -88,8 +88,15 @@ adb logcat -d -s ArDeviceTest:I
 ```
 
 The test checks camera handover and restoration, hit testing and anchor stability.
-Check the depth counts in the log when depth is supported. It measures drift at rest.
-Use a separate moving run to judge world tracking.
+For the stationary check, pan gently to initialize tracking, then hold still for five
+seconds when the yellow ring appears. For the moving check, repeat the same command with
+`-e moving true` before the runner name. When the ring appears, move 5–10 cm sideways,
+keeping the feature in view for 20 seconds. Check visually that the ring stays on it
+through a slight turn. The log records camera travel, anchor drift and in-frame
+projections. Both runs require 30 projected observations and a valid sample at the
+projected anchor when depth is advertised. Only the stationary run expects the anchor
+to stay near its initial screen coordinates. Capture the numbers and the visual result
+separately. A skipped test or a missing ring is not a pass.
 
 The matrix
 ----------

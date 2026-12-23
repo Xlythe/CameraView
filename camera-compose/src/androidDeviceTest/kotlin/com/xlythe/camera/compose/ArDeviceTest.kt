@@ -39,8 +39,8 @@ import kotlin.test.assertTrue
  * AR through the shared API on a phone with ARCore, through the backend the run names with
  * `-e backend CAMERA2`, `CAMERA_X` or `LEGACY`: the camera says it runs AR, AR starts and
  * tracks, a hit test finds a surface, an anchor placed there stays put and shows where the hit
- * was, depth comes, and the camera does everything again once AR ends. The phone stands still,
- * so nothing here shows an anchor holding while the phone turns. The flash is off and the
+ * was, depth comes, and the camera does everything again once AR ends. The default run checks a
+ * stationary phone. With `-e moving true`, move sideways as the yellow ring appears. The flash is off and the
  * shutter silent; nothing is written. Runs once the camera permission is granted (`-g`), and
  * only where ARCore is installed.
  */
@@ -55,6 +55,8 @@ class ArDeviceTest {
     /** The backend this run drives. */
     private val backend: CameraView.Backend = CameraView.Backend.valueOf(
         InstrumentationRegistry.getArguments().getString("backend") ?: "CAMERA2")
+
+    private val moving = InstrumentationRegistry.getArguments().getString("moving") == "true"
 
     @Before
     fun setUp() {
@@ -151,7 +153,7 @@ class ArDeviceTest {
                 return@runAr
             }
 
-            // A surface somewhere in the frame: the phone stands still, so try a grid.
+            // Prefer a surface near the centre so a small movement keeps it in view.
             val points = (1..9).flatMap { row -> (1..9).map { Offset(it / 10f, row / 10f) } }
                 .sortedBy { abs(it.x - 0.5f) + abs(it.y - 0.5f) }
             var hit: ArHit? = null
@@ -171,6 +173,12 @@ class ArDeviceTest {
             val anchor = assertNotNull(ar.addAnchor(found.pose), "an anchor is placed")
 
             // Watch the anchor and the depth for a while.
+            var origin: ArPose? = null
+            var travel = 0f
+            var projections = 0
+            var samples = 0
+            val expectsDepth = inAr.arDepth is Capability.Supported
+            val watchMillis = if (moving) 20_000L else WATCH_MILLIS
             var first: ArPose? = null
             var drift = 0f
             var pointError = 0f
@@ -181,7 +189,7 @@ class ArDeviceTest {
             var hitDepth = Float.NaN
             val watching = SystemClock.elapsedRealtime()
             var lastTimestamp = 0L
-            while (SystemClock.elapsedRealtime() - watching < WATCH_MILLIS) {
+            while (SystemClock.elapsedRealtime() - watching < watchMillis) {
                 val frame = ar.frame.value
                 if (frame == null || frame.timestampNanos == lastTimestamp) {
                     delay(10)
@@ -191,6 +199,17 @@ class ArDeviceTest {
                 frames++
                 val tracked = frame.anchors.firstOrNull { it.anchor == anchor }
                 val pose = tracked?.pose
+                val point = tracked?.framePoint?.takeIf {
+                    pose != null && frame.camera != null && it.x in 0f..1f && it.y in 0f..1f
+                }
+                Scene.arPoint = point
+                if (point != null) {
+                    val camera = checkNotNull(frame.camera)
+                    val start = origin ?: camera.also { origin = it }
+                    travel = max(travel, distance(start, camera))
+                    projections++
+                    if (projections == 1) report("ring", "moving" to moving)
+                }
                 if (pose != null) {
                     val start = first ?: pose.also { first = it }
                     drift = max(drift, distance(start, pose))
@@ -203,22 +222,36 @@ class ArDeviceTest {
                 if (depth != null) {
                     depthFrames++
                     depthSize = "${depth.width}x${depth.height}@${depth.frameBounds}"
-                    depthAtHit = depth.at(at) ?: depthAtHit
-                    if (camera != null) hitDepth = viewDepth(camera, found.pose)
+                    if (point != null && camera != null && pose != null) {
+                        depth.at(point)?.let {
+                            samples++
+                            depthAtHit = it
+                            hitDepth = viewDepth(camera, pose)
+                        }
+                    }
                 }
             }
+            Scene.arPoint = null
+            ar.removeAnchor(anchor)
             report(
-                "ar", "trackingMillis" to trackingMillis, "hitAt" to at, "surface" to found.surface,
+                "ar", "moving" to moving, "travelMetres" to travel, "projections" to projections,
+                "expectsDepth" to expectsDepth, "validDepthSamples" to samples, "trackingMillis" to trackingMillis, "hitAt" to at, "surface" to found.surface,
                 "hitMetres" to found.distanceMetres, "frames" to frames,
                 "anchorDriftMetres" to drift, "anchorFrameError" to pointError,
                 "depthFrames" to depthFrames, "depthSize" to depthSize,
                 "depthAtHitMetres" to depthAtHit, "hitViewDepthMetres" to hitDepth)
-            assertTrue(frames > 30, "frames come: $frames")
-            assertNotNull(first, "the anchor is tracked")
-            assertTrue(drift < MAX_DRIFT_METRES, "the anchor stays put: drifted $drift m")
-            assertTrue(pointError < MAX_FRAME_ERROR, "the anchor shows where it was hit: $pointError")
-            ar.removeAnchor(anchor)
             finished = true
+            // Return measurement failures so the caller still checks normal camera restoration.
+            notTracked = when {
+                frames <= 30 -> "Only $frames AR frames"
+                first == null -> "The anchor was never tracked"
+                drift >= MAX_DRIFT_METRES -> "Anchor drifted $drift m"
+                projections < 30 -> "Only $projections in-frame anchor projections"
+                moving && travel < 0.05f -> "Move the phone at least 5 cm after the ring appears"
+                !moving && pointError >= MAX_FRAME_ERROR -> "Stationary projection moved by $pointError"
+                expectsDepth && samples == 0 -> "No valid depth at the projected anchor"
+                else -> null
+            }
         }
         if (!finished) {
             val millis = SystemClock.elapsedRealtime() - entered
