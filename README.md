@@ -34,9 +34,10 @@ desktop and the browser. See the
 Version 3.4 adds shared AR sessions (`runAr` with anchors, hit tests and depth on Android ARCore
 and iOS ARKit), full browser capture, video export and detectors (barcodes, text, faces, hands
 and person segmentation), and recording/export fixes across platforms. Use
-`implementation("com.xlythe:camera-compose:3.4.0")` in `commonMain` to share a camera screen;
+`implementation("com.xlythe:camera-compose:3.4.1")` in `commonMain` to share a camera screen;
 Android apps can keep using `camera-view`. See the
-[3.4.0 release notes](https://github.com/Xlythe/CameraView/releases/tag/3.4.0) and
+[3.4.0](https://github.com/Xlythe/CameraView/releases/tag/3.4.0) and
+[3.4.1](https://github.com/Xlythe/CameraView/releases/tag/3.4.1) release notes and
 [platform requirements](docs/releasing.md#optional-dependencies).
 
 - [Getting started](#getting-started)
@@ -61,7 +62,7 @@ layout. That's all it takes to show a preview and take a picture.
 ### Where to Download
 ```groovy
 dependencies {
-  implementation 'com.xlythe:camera-view:3.4.0'
+  implementation 'com.xlythe:camera-view:3.4.1'
 }
 ```
 
@@ -1575,8 +1576,8 @@ because it carries a native decoder, which an app that never shows JPEG XL shoul
 Add it beside camera-view, at the same version:
 ```groovy
 dependencies {
-  implementation 'com.xlythe:camera-view:3.4.0'
-  implementation 'com.xlythe:camera-view-jxl:3.4.0'
+  implementation 'com.xlythe:camera-view:3.4.1'
+  implementation 'com.xlythe:camera-view-jxl:3.4.1'
 }
 ```
 There is nothing to call. The picture shows upright, in HDR where the device can, and its
