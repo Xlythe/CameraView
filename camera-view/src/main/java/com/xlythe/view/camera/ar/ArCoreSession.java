@@ -930,11 +930,24 @@ public final class ArCoreSession implements ArTracker {
     public void onReleaseCameraTexture(int textureName) {
         mRenderHandler = null;
         mFrame = null;
+        // Detach ARCore's shared SurfaceTexture while the EGL context that owns it is still
+        // current; otherwise reopening the camera on a new render thread (e.g. after ON_STOP ->
+        // ON_START) leaves it bound to the destroyed context and Session.update() fails every
+        // frame with invalid current EGLContext.
+        SurfaceTexture sharedTexture = mSharedCamera.getSurfaceTexture();
+        if (sharedTexture != null) {
+            try {
+                sharedTexture.detachFromGLContext();
+            } catch (RuntimeException ignored) {
+                // Never attached (closed before the first update()) or already detached.
+            }
+        }
         int[] names = mDepthTextureName == 0
                 ? new int[] {textureName} : new int[] {textureName, mDepthTextureName};
         GLES20.glDeleteTextures(names.length, names, 0);
         mDepthTextureName = 0;
         mDepthTimestampNanos = 0;
+        mTimestampNanos = 0;
         mDepthCopy = null;
         mHasIntrinsics = false;
         mBounds = null;

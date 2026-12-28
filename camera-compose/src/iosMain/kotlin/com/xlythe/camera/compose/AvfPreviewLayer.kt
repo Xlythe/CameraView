@@ -38,13 +38,20 @@ internal class AvfPreviewLayer(
     mirrored: Boolean,
     /** Whether the camera is the device's own, and so turns with it. */
     private val turnsWithDevice: Boolean,
+    /**
+     * A preview layer already attached to [session] before it started, or null to create one now.
+     * Pre-attaching during session configuration avoids a multi-second AVFoundation lock stall if
+     * the viewfinder attaches after ARKit has paused the session and taken the camera.
+     */
+    existing: AVCaptureVideoPreviewLayer? = null,
 ) : PreviewLayer {
     /** The layer AVFoundation draws into. */
-    private val preview = AVCaptureVideoPreviewLayer(session = session).apply {
+    private val preview = (existing ?: AVCaptureVideoPreviewLayer(session = session)).apply {
         // Stretched, as the layer is given the turned frames' own shape.
         videoGravity = AVLayerVideoGravityResize
         connection?.let {
-            if (it.isVideoMirroringSupported()) {
+            if (it.isVideoMirroringSupported() &&
+                (it.automaticallyAdjustsVideoMirroring || it.videoMirrored != mirrored)) {
                 it.automaticallyAdjustsVideoMirroring = false
                 it.videoMirrored = mirrored
             }

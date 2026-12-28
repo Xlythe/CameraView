@@ -2359,6 +2359,16 @@ public final class FrameRenderThread {
         mRunning = false;
         // Drawn while the renderer is still up, rather than lost or drawn without it.
         drawMaskedStillNow();
+        if (mEgl != null) {
+            try {
+                // Keep the offscreen surface current for teardown so destroying window surfaces
+                // below does not leave GL calls (including ExternalCameraTexture cleanup) with no
+                // current context.
+                mEgl.makeCurrent();
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Could not make EGL current while releasing the renderer", error);
+            }
+        }
         FrameRenderer renderer = mRenderer;
         if (renderer != null && mProgram != null) {
             try {

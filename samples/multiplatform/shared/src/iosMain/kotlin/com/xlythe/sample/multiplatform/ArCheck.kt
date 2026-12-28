@@ -53,6 +53,7 @@ internal fun ArCheck() {
                 report("Camera permission denied")
                 return@LaunchedEffect
             }
+            report("Opening camera...")
             val camera = withTimeoutOrNull(5_000) {
                 session.cameras.first { cameras -> cameras.any { it.facing == CameraFacing.BACK } }
                     .first { it.facing == CameraFacing.BACK }

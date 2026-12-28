@@ -37,6 +37,7 @@ import platform.AVFoundation.AVCaptureSessionInterruptionEndedNotification
 import platform.AVFoundation.AVCaptureSessionInterruptionReasonKey
 import platform.AVFoundation.AVCaptureSessionRuntimeErrorNotification
 import platform.AVFoundation.AVCaptureSessionWasInterruptedNotification
+import platform.AVFoundation.AVCaptureVideoPreviewLayer
 import platform.AVFoundation.AVErrorUnknown
 import platform.AVFoundation.AVFrameRateRange
 import platform.AVFoundation.AVMediaTypeAudio
@@ -241,6 +242,13 @@ private class AvfCaptureControl(
     /** The photo output, once configured with the session's taking it. */
     private var photoOutput: AvfPhotoOutput? = null
 
+    /**
+     * Preview layer attached during [configure], before [startRunning] or ARKit takes the camera,
+     * handed to the first [previewLayer] call on the main thread.
+     */
+    @kotlin.concurrent.Volatile
+    private var preparedPreview: AVCaptureVideoPreviewLayer? = null
+
     override val photos: PhotoOutput?
         get() = photoOutput
 
@@ -297,6 +305,15 @@ private class AvfCaptureControl(
         // which it's then put back in.
         val chosen = format
         photoOutput = AvfPhotoOutput(session, chosen?.let { asked -> { useFormat(asked) } }).takeIf { it.isAdded }
+        preparedPreview = AVCaptureVideoPreviewLayer(session = session).apply {
+            val mirrored = device.position == AVCaptureDevicePositionFront
+            connection?.let {
+                if (it.isVideoMirroringSupported()) {
+                    it.automaticallyAdjustsVideoMirroring = false
+                    it.videoMirrored = mirrored
+                }
+            }
+        }
         val active = device.activeFormat
         Configuration.Done(
             format = describe(device.formats.indexOf(active), active),
@@ -322,14 +339,19 @@ private class AvfCaptureControl(
     override val isInterrupted: Boolean
         get() = session.isInterrupted()
 
-    override fun previewLayer(mirrored: Boolean, turnsWithDevice: Boolean): PreviewLayer =
-        AvfPreviewLayer(session, mirrored, turnsWithDevice)
+    override fun previewLayer(mirrored: Boolean, turnsWithDevice: Boolean): PreviewLayer {
+        val existing = preparedPreview
+        preparedPreview = null
+        return AvfPreviewLayer(session, mirrored, turnsWithDevice, existing)
+    }
 
     override fun release() {
         observers.close()
         video.close()
         photoOutput?.release()
         photoOutput = null
+        preparedPreview?.session = null
+        preparedPreview = null
         if (session.isRunning()) session.stopRunning()
         session.beginConfiguration()
         session.inputs.filterIsInstance<AVCaptureInput>().forEach { session.removeInput(it) }

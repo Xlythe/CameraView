@@ -34,6 +34,7 @@ import platform.CoreVideo.CVPixelBufferRef
 import platform.CoreVideo.CVPixelBufferRelease
 import platform.CoreVideo.CVPixelBufferRetain
 import platform.Foundation.NSLock
+import kotlin.concurrent.AtomicInt
 
 /**
  * The preview while a look or overlays are drawn: the camera's frames from [frames], graded by
@@ -74,6 +75,12 @@ internal class EffectsPreview(
 
     /** The frame shown last, retained, which a viewfinder's test reads back. */
     private var lastShown: CVPixelBufferRef? = null
+
+    /**
+     * 1 while a drawn frame is waiting on [main] to be enqueued onto [layer], so a momentarily
+     * busy main thread drops incoming frames instead of piling up IOSurface-backed pixel buffers.
+     */
+    private val enqueuing = AtomicInt(0)
 
     /** The layer that shows the graded frames, stretched over its bounds. Main thread only. */
     val layer: AVSampleBufferDisplayLayer by lazy {
@@ -128,37 +135,45 @@ internal class EffectsPreview(
         turnedTo: CaptureOrientation?,
         details: FrameDetails,
     ) {
-        val (effects, pool) = locked { effects to pool }
-        if (effects == null || pool == null) return
-        val (turn, mirror) = if (turnedTo == null) {
-            iosFrameTurn(orientation.value, front) to front
-        } else {
-            iosTurnedFrameTurn(orientation.value, turnedTo, front)
-        }
-        // The background's segmenter reads the frames the preview shows, upright.
-        CoreImageEffects.offerToMattes(effects, pixels, turn, timestampNanos)
-        val shown = effects.drawnShown(pixels, turn, mirror, visible(), pool) ?: return
-        val kept = locked {
-            // Not where the effects stopped while the frame was drawn: their stop has let go.
-            if (this.pool !== pool) return@locked false
-            lastShown?.let { CVPixelBufferRelease(it) }
-            lastShown = shown
-            true
-        }
-        if (!kept) {
-            CVPixelBufferRelease(shown)
-            return
-        }
-        val sample = displayed(shown, timestampNanos) ?: return
-        main.async {
-            try {
-                // A layer the system stopped, as it does in the background, takes frames again
-                // once flushed.
-                if (layer.status == AVQueuedSampleBufferRenderingStatusFailed) layer.flush()
-                layer.enqueueSampleBuffer(sample)
-            } finally {
-                CFRelease(sample)
+        if (!enqueuing.compareAndSet(0, 1)) return
+        var handoffToMain = false
+        try {
+            val (effects, pool) = locked { effects to pool }
+            if (effects == null || pool == null) return
+            val (turn, mirror) = if (turnedTo == null) {
+                iosFrameTurn(orientation.value, front) to front
+            } else {
+                iosTurnedFrameTurn(orientation.value, turnedTo, front)
             }
+            // The background's segmenter reads the frames the preview shows, upright.
+            CoreImageEffects.offerToMattes(effects, pixels, turn, timestampNanos)
+            val shown = effects.drawnShown(pixels, turn, mirror, visible(), pool) ?: return
+            val kept = locked {
+                // Not where the effects stopped while the frame was drawn: their stop has let go.
+                if (this.pool !== pool) return@locked false
+                lastShown?.let { CVPixelBufferRelease(it) }
+                lastShown = shown
+                true
+            }
+            if (!kept) {
+                CVPixelBufferRelease(shown)
+                return
+            }
+            val sample = displayed(shown, timestampNanos) ?: return
+            handoffToMain = true
+            main.async {
+                try {
+                    // A layer the system stopped, as it does in the background, takes frames again
+                    // once flushed.
+                    if (layer.status == AVQueuedSampleBufferRenderingStatusFailed) layer.flush()
+                    layer.enqueueSampleBuffer(sample)
+                } finally {
+                    CFRelease(sample)
+                    enqueuing.value = 0
+                }
+            }
+        } finally {
+            if (!handoffToMain) enqueuing.value = 0
         }
     }
 

@@ -232,8 +232,11 @@ internal fun depthOf(depth: WorldDepth, frame: WorldFrame): ArDepth {
         }
         else -> Rect(0f, 0f, 1f, 1f)
     }
-    val metres = FloatArray(depth.metres.size) { i ->
-        depth.metres[i].takeIf { it > 0f && it.isFinite() } ?: 0f
+    val source = depth.metres
+    val metres = FloatArray(source.size)
+    for (i in source.indices) {
+        val value = source[i]
+        metres[i] = if (value > 0f && value.isFinite()) value else 0f
     }
     return ArDepth(frame.timestampNanos, depth.width, depth.height, bounds, metres)
 }

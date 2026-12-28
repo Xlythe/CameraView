@@ -1,6 +1,7 @@
 package com.xlythe.camera.compose
 
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
@@ -36,6 +37,7 @@ import com.xlythe.view.camera.CameraView
 open class ViewfinderActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // The bars go, so that nothing is drawn over the viewfinder's edges.
         WindowCompat.getInsetsController(window, window.decorView).run {
             hide(WindowInsetsCompat.Type.systemBars())
@@ -80,6 +82,9 @@ object Scene {
 
     /** The colour behind the viewfinder, which shows only where the frames leave it bare. */
     val MARKER = Color(0xFFFF00FF)
+
+    /** Background drawn behind the viewfinder (defaults to [MARKER] for layout checks). */
+    var background by mutableStateOf(MARKER)
 
     /** What fills the screen. */
     var mode by mutableStateOf(Mode.VIEWFINDER)
@@ -128,6 +133,7 @@ object Scene {
     /** Back to nothing shown and nothing open. */
     fun reset() {
         mode = Mode.VIEWFINDER
+        background = MARKER
         arPoint = null
         camera = null
         contentScale = ContentScale.Crop
@@ -140,7 +146,7 @@ object Scene {
 
     @Composable
     fun Content() {
-        Box(Modifier.fillMaxSize().background(MARKER)) {
+        Box(Modifier.fillMaxSize().background(background)) {
             when (mode) {
                 Mode.VIEWFINDER -> Viewfinder()
                 Mode.CAMERA_VIEW -> CameraViewAlone()

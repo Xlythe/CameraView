@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import platform.AVFoundation.AVErrorMediaServicesWereReset
-import platform.Foundation.NSLock
+import platform.Foundation.NSRecursiveLock
 
 /**
  * AVFoundation's cameras, behind the shared provider. It lists the cameras AVFoundation discovers,
@@ -80,8 +80,8 @@ internal class IosCameraProvider(
     /** Follows the system's cameras and the app, from [watch] until [unwatch]. */
     private var watching: AutoCloseable? = null
 
-    /** Guards [look], [overlays] and [background]. */
-    private val effectsLock = NSLock()
+    /** Guards [look], [overlays], [background], and [inset]. Recursive so inline test queues don't self-deadlock. */
+    private val effectsLock = NSRecursiveLock()
 
     /** The look every camera draws, or null for none. */
     private var look: Look? = null

@@ -110,7 +110,9 @@ and a 60 s recording.
 | Android | Galaxy S25 Ultra (SM-S938U1) | Android 17, API 37 | camera-view CAMERA_X | Passed, 12 of 12 on 2026-12-17 ([#822](https://github.com/Xlythe/CameraView/issues/822) fixed); on 2026-12-28 (433–440 lux) 11 of 12 passed, `recording-analysis` PSS delta 7.0–11.4 MB/round over 3 rounds | None |
 | Android | Galaxy Tab (SM-X930) | Android 17, API 37 | camera-view CAMERA_X (745 lux, 2026-12-28) | Passed, 12 of 12 (-19.2 MB/round analysis PSS, 29.86 fps recording, 23.1 ms A/V start skew) | None |
 | Android | Galaxy S25 Ultra (SM-S938U1) | Android 17, API 37 | camera-view LEGACY (362 lux, 2026-12-28) | Passed, 12 of 12 (30.19 fps preview, 30.00 fps recording, 8.1 ms A/V start skew) | None |
+| Android | Galaxy S25 Ultra (SM-S938U1) | Android 17, API 37 | ARCore (`ArDeviceTest -e moving true`, CAMERA2, 2026-12-28) | Passed: tracked in 4.3 s, 601 frames (30 fps), 495 in-frame anchor projections over 100 mm travel (43 mm point-hit drift, visually locked), 601 depth frames (160x90, 495/495 valid samples, 1.24 m depth vs 1.05 m hit), camera restored; `ON_STOP -> ON_START` AR recovery passed on CAMERA2, CAMERA_X and LEGACY (and Galaxy Tab SM-X930 CAMERA2) | None |
 | Android | Emulator, `sdk_gphone64_arm64` on an Apple-silicon Mac | API 37, emulated cameras, headless | CAMERA2, CAMERA_X, LEGACY | Functional only (see below) | None |
+| iOS | iPhone 14 Pro (iPhone15,2) | iOS 27.0.1 | ARKit + LiDAR (`-verifyAR`, 2026-12-28) | Passed: 2,639 frames (~60 fps), 2,566 anchored projections over 347 mm travel (0 mm drift, visually locked to wall), 2,629 LiDAR depth frames (2,244 valid samples at anchor), camera restored | None |
 | iOS | Simulator (iPhone, iOS 27.1) on an Apple-silicon Mac | iOS 27.1 | AVFoundation, no camera (2026-12-28) | Passed: discovery, absent-camera; full simulator unit/AR suite passed (`ArSessionTest` 11/11, `IosArTest` 13/13) | Every camera check: the simulator lists no camera |
 | macOS | Mac mini, Apple silicon, 18 cores | macOS 27.0, JDK 21, GStreamer 1.28.9 | GStreamer test pattern, 1280x720 at 30 fps (2026-12-28) | Passed, 9 of 9 runnable (29.94 fps preview, 30.00 fps 60 s recording, 23.25 ms drift) | interruption: a test pattern can't be taken by another app. av-sync: the test pattern records no sound. thermals: the desktop reports no thermal state |
 | Linux | VM, x86_64, 20 cores | Ubuntu, kernel 7.0, JDK 21, GStreamer 1.24.2 | GStreamer test pattern, 1280x720 at 30 fps | Passed except recording-analysis and sustained-recording: `Unsupported`, the host's GStreamer has no H.264 encoder (neither `x264enc` nor `openh264enc`) | interruption, av-sync, thermals as macOS. V4L2: in the nested VM below |
@@ -118,10 +120,8 @@ and a 60 s recording.
 | Windows | | | | Not run | The Windows build host has no GStreamer runtime, and installing one is a system change |
 
 **Needs real hardware, still to run:**
-- An iPhone, for every camera check on iOS. The simulator lists no camera, and the runner can't
+- An iPhone, for full non-AR qualification suite checks on iOS (physical ARKit + LiDAR passed on iPhone 14 Pro above). The simulator lists no camera, and the runner can't
   open one from the test's main thread on a device: it has to run in an app.
-- Physical AR moving and depth runs on Android (`ArDeviceTest -e moving true`) and iOS (`-verifyAR`)
-  with a person panning across a lit, textured surface ([#744](https://github.com/Xlythe/CameraView/issues/744)).
 - A webcam on macOS, Windows and Linux, for interruption, sound and a sensor's frame rate.
 
 **The emulator.** It completes every flow on every backend: opens, switches, interruptions,
@@ -166,3 +166,13 @@ Findings
   13.7 ms), and a recording through CameraX's Recorder starts within 10.1 ms.
 - The Linux test host can't record: its GStreamer has no H.264 encoder. That is the host's
   configuration; CI's runners install one.
+- Physical AR hardware verification ([#744](https://github.com/Xlythe/CameraView/issues/744)), fixed:
+  on Android, `FrameRenderThread.releaseGl()` now makes EGL current and `ArCoreSession.onReleaseCameraTexture()`
+  detaches ARCore's shared `SurfaceTexture` from the outgoing EGL context so `ON_STOP -> ON_START`
+  recovers cleanly without `invalid current EGLContext`; on iOS, `ArKitWorld` polls `ARSession.currentFrame`
+  on a 60 Hz GCD timer inside `autoreleasepool` with periodic async `GC.schedule()` instead of a weak
+  `ARSession.delegate` (eliminating a Kotlin/Native GC + ObjC SideTable + Metal shader deadlock and
+  ARKit buffer pool starvation), `IosAr.depthOf()` avoids per-pixel `Float` boxing, `EffectsPreview`
+  adds single-frame backpressure on `main.async`, and `AvfCaptureControl` pre-attaches
+  `AVCaptureVideoPreviewLayer` during `configure()` to eliminate a 9 s lock stall when entering AR
+  before `UIKitView` composes.

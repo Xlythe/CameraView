@@ -1,13 +1,23 @@
-@file:OptIn(ExperimentalForeignApi::class, ExperimentalNativeApi::class)
+@file:OptIn(
+    ExperimentalForeignApi::class,
+    ExperimentalNativeApi::class,
+    BetaInteropApi::class,
+    NativeRuntimeApi::class,
+)
 
 package com.xlythe.camera.compose
 
+import kotlin.concurrent.Volatile
 import kotlin.experimental.ExperimentalNativeApi
 import kotlin.math.abs
+import kotlin.native.runtime.GC
+import kotlin.native.runtime.NativeRuntimeApi
+import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CValue
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.FloatVar
+import kotlinx.cinterop.autoreleasepool
 import kotlinx.cinterop.cValue
 import kotlinx.cinterop.get
 import kotlinx.cinterop.plus
@@ -26,7 +36,6 @@ import platform.ARKit.ARRaycastResult
 import platform.ARKit.ARRaycastTarget
 import platform.ARKit.ARRaycastTargetAlignment
 import platform.ARKit.ARSession
-import platform.ARKit.ARSessionDelegateProtocol
 import platform.ARKit.ARTrackingState
 import platform.ARKit.ARTrackingStateReason
 import platform.ARKit.ARVideoFormat
@@ -40,17 +49,29 @@ import platform.CoreVideo.CVPixelBufferLockBaseAddress
 import platform.CoreVideo.CVPixelBufferRef
 import platform.CoreVideo.CVPixelBufferUnlockBaseAddress
 import platform.CoreVideo.kCVPixelBufferLock_ReadOnly
-import platform.Foundation.NSError
 import platform.Foundation.NSLock
-import platform.darwin.NSObject
+import platform.darwin.DISPATCH_SOURCE_TYPE_TIMER
+import platform.darwin.DISPATCH_TIME_NOW
 import platform.darwin.dispatch_queue_create
+import platform.darwin.dispatch_queue_t
+import platform.darwin.dispatch_resume
+import platform.darwin.dispatch_source_cancel
+import platform.darwin.dispatch_source_create
+import platform.darwin.dispatch_source_set_event_handler
+import platform.darwin.dispatch_source_set_timer
+import platform.darwin.dispatch_source_t
+import platform.darwin.dispatch_sync
 import platform.darwin.simd_float3x3
 import platform.darwin.simd_float4x4
 
 /**
  * ARKit's world tracking, on the back camera: planes found as they're seen, horizontal and
- * vertical, and LiDAR scene depth where the device has it. Each session reports on a queue of its
- * own, and keeps a strong hold on its delegate, which ARKit holds weakly.
+ * vertical, and LiDAR scene depth where the device has it.
+ *
+ * Frames are polled from [ARSession.currentFrame] on a serial GCD timer queue rather than through
+ * [ARSession.delegate]: ARKit holds its delegate weakly and loads it from an internal timer queue
+ * while holding Objective-C's global SideTable lock, which can deadlock against Kotlin/Native's
+ * stop-the-world GC when the main thread is compiling Metal shaders for Compose/Skiko.
  */
 internal object ArKitWorld : WorldTracking {
     override val isSupported: Boolean
@@ -67,11 +88,30 @@ internal object ArKitWorld : WorldTracking {
         closestFormat(aspectRatio)?.let { configuration.videoFormat = it }
         if (depth && isDepthSupported) configuration.frameSemantics = ARFrameSemanticSceneDepth
         val session = ARSession()
-        val delegate = Delegate(listener)
-        session.delegate = delegate
-        session.delegateQueue = dispatch_queue_create(AR_QUEUE, null)
+        val queue = dispatch_queue_create(AR_QUEUE, null)
+        val timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0u, 0u, queue)
+        val running = Session(session, queue, timer)
+        var lastTimestamp = -1.0
+        var delivered = 0
+        dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, FRAME_POLL_NANOS, FRAME_POLL_LEEWAY_NANOS)
+        dispatch_source_set_event_handler(timer) {
+            if (running.stopped) return@dispatch_source_set_event_handler
+            val emitted = autoreleasepool {
+                val frame = session.currentFrame ?: return@autoreleasepool false
+                val timestamp = frame.timestamp
+                if (timestamp == lastTimestamp) return@autoreleasepool false
+                lastTimestamp = timestamp
+                listener.onFrame(frameOf(frame))
+                true
+            }
+            // Kotlin/Native holds ObjC wrappers for ARFrame (and its CVPixelBuffer) until GC runs.
+            // Without periodic scheduling, ARKit's small (~12-buffer) camera pool fills up and
+            // stalls ARKit to ~1 fps; scheduling an async GC every few frames keeps it at 60 fps.
+            if (emitted && ++delivered % GC_CADENCE_FRAMES == 0) GC.schedule()
+        }
         session.runWithConfiguration(configuration)
-        return Session(session, delegate)
+        dispatch_resume(timer)
+        return running
     }
 
     /**
@@ -84,21 +124,27 @@ internal object ArKitWorld : WorldTracking {
                 format.imageResolution.useContents { abs(width / height - aspectRatio) }
             }
 
-    /** One ARKit session, and the delegate it reports through. */
+    /** One ARKit session, and the timer polling its frames. */
     private class Session(
         /** ARKit's session. */
         private val session: ARSession,
-        /** Held here, as ARKit holds its delegate weakly. */
-        private val delegate: Delegate,
+        /** Serial queue on which frames are polled. */
+        private val queue: dispatch_queue_t,
+        /** Repeating timer polling [ARSession.currentFrame]. */
+        private val timer: dispatch_source_t,
     ) : WorldSession {
+        /** Whether [stop] has been called, after which nothing is passed on. */
+        @Volatile
+        var stopped = false
+
         /** Guards [anchors]. */
         private val lock = NSLock()
 
         /** Every anchor added, by its name. */
         private val anchors = mutableMapOf<String, ARAnchor>()
 
-        override fun raycast(x: Float, y: Float): WorldHit? {
-            val frame = session.currentFrame ?: return null
+        override fun raycast(x: Float, y: Float): WorldHit? = autoreleasepool {
+            val frame = session.currentFrame ?: return@autoreleasepool null
             val point = CGPointMake(x.toDouble(), y.toDouble())
             for (target in RAYCAST_TARGETS) {
                 val query = frame.raycastQueryFromPoint(
@@ -111,9 +157,9 @@ internal object ArKitWorld : WorldTracking {
                         ArSurface.VERTICAL_PLANE
                     else -> ArSurface.POINT
                 }
-                return WorldHit(matrixOf(hit.worldTransform), surface)
+                return@autoreleasepool WorldHit(matrixOf(hit.worldTransform), surface)
             }
-            return null
+            null
         }
 
         override fun addAnchor(transform: FloatArray): String {
@@ -129,9 +175,11 @@ internal object ArKitWorld : WorldTracking {
         }
 
         override fun stop() {
-            delegate.stopped = true
+            stopped = true
+            dispatch_source_cancel(timer)
+            // Wait for any in-flight poll on [queue] to finish before pausing ARKit.
+            dispatch_sync(queue) {}
             session.pause()
-            session.delegate = null
             locked { anchors.clear() }
         }
 
@@ -142,27 +190,6 @@ internal object ArKitWorld : WorldTracking {
             } finally {
                 lock.unlock()
             }
-        }
-    }
-
-    /** Hands ARKit's frames and failure to [listener]. */
-    private class Delegate(
-        /** Who hears. */
-        private val listener: WorldListener,
-    ) : NSObject(), ARSessionDelegateProtocol {
-        /** Whether the session has been stopped, after which nothing is passed on. */
-        @kotlin.concurrent.Volatile
-        var stopped = false
-
-        override fun session(session: ARSession, didUpdateFrame: ARFrame) {
-            if (stopped) return
-            listener.onFrame(frameOf(didUpdateFrame))
-        }
-
-        override fun session(session: ARSession, didFailWithError: NSError) {
-            if (stopped) return
-            stopped = true
-            listener.onFailed()
         }
     }
 
@@ -224,8 +251,17 @@ internal object ArKitWorld : WorldTracking {
         ARRaycastTarget.ARRaycastTargetEstimatedPlane,
     )
 
-    /** The label of the queue ARKit reports on, as a crash report shows it. */
+    /** The label of the queue ARKit frames are polled on, as a crash report shows it. */
     private const val AR_QUEUE = "com.xlythe.camera.compose.ar"
+
+    /** Polling interval (~60 Hz) for [ARSession.currentFrame]. */
+    private const val FRAME_POLL_NANOS = 16_000_000uL
+
+    /** Timer leeway so GCD can coalesce wakes without hurting 60 fps responsiveness. */
+    private const val FRAME_POLL_LEEWAY_NANOS = 2_000_000uL
+
+    /** Schedule async GC every few frames so ARFrame wrappers return pixel buffers to ARKit. */
+    private const val GC_CADENCE_FRAMES = 4
 }
 
 /** [matrix]'s 16 values, column by column. */

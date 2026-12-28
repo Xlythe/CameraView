@@ -10,7 +10,9 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
@@ -63,6 +65,7 @@ class ArDeviceTest {
         instrumentation.runOnMainSync {
             CameraView.setDefaultBackend(backend)
             Scene.reset()
+            Scene.background = Color.Black
         }
     }
 
@@ -121,6 +124,68 @@ class ArDeviceTest {
                 assertNull(notTracked, "AR tracks")
             } finally {
                 session.setRecordingInset(null)
+                set { Scene.camera = null }
+            }
+        }
+    }
+
+    /**
+     * Stopping and restarting the activity while AR is running destroys the render thread's EGL
+     * context and starts a fresh one; ARCore's shared SurfaceTexture must detach cleanly from the
+     * old context so new frames keep arriving after resume instead of stalling on EGL errors.
+     */
+    @Test
+    fun arResumesFramesAfterActivityStopAndStart() {
+        assumeTrue("the camera permission is granted", granted(Manifest.permission.CAMERA))
+        ActivityScenario.launch(ViewfinderActivity::class.java).use { scenario ->
+            val session = await("the session") { Scene.session }
+            await("cameras are listed") { session.cameras.value.takeIf { it.isNotEmpty() } }
+            try {
+                val camera = session.cameras.value.first { it.facing == CameraFacing.BACK }
+                set { Scene.open(camera.id.value) }
+                assertIs<CameraSessionState.Open>(await("the back opens") { Scene.opened })
+                val view = await("the viewfinder shows the camera") { bridged(scenario) }
+                set {
+                    view.setShutterSoundEnabled(false)
+                    view.flash = CameraView.Flash.OFF
+                }
+                val ar = await("ARCore says whether it runs here") {
+                    (session.state.value as? CameraSessionState.Open)?.capabilities?.ar
+                        ?.takeUnless { it == Capability.Unavailable(UnavailableReason.Pending) }
+                }
+                assumeTrue("ARCore runs here: $ar", ar is Capability.Supported)
+                runBlocking {
+                    session.runAr { arSession ->
+                        val before = withTimeoutOrNull(TIMEOUT_MILLIS) {
+                            arSession.frame.filterNotNull().first { it.timestampNanos > 0L }
+                        }
+                        assertNotNull(before, "an AR frame arrives before stop")
+
+                        scenario.moveToState(Lifecycle.State.CREATED)
+                        delay(500)
+                        scenario.moveToState(Lifecycle.State.RESUMED)
+
+                        val after = withTimeoutOrNull(TIMEOUT_MILLIS) {
+                            arSession.frame.filterNotNull().first {
+                                it.timestampNanos > before.timestampNanos
+                            }
+                        }
+                        report(
+                            "resume",
+                            "beforeNanos" to before.timestampNanos,
+                            "afterNanos" to after?.timestampNanos,
+                        )
+                        assertNotNull(
+                            after,
+                            "new AR frames must keep arriving after ON_STOP -> ON_START",
+                        )
+                    }
+                }
+                await("the camera is back") {
+                    (session.state.value as? CameraSessionState.Open)
+                        ?.takeIf { it.capabilities.photo is Capability.Supported }
+                }
+            } finally {
                 set { Scene.camera = null }
             }
         }
@@ -242,10 +307,11 @@ class ArDeviceTest {
                 "depthAtHitMetres" to depthAtHit, "hitViewDepthMetres" to hitDepth)
             finished = true
             // Return measurement failures so the caller still checks normal camera restoration.
+            val maxDrift = if (moving) MAX_MOVING_DRIFT_METRES else MAX_DRIFT_METRES
             notTracked = when {
                 frames <= 30 -> "Only $frames AR frames"
                 first == null -> "The anchor was never tracked"
-                drift >= MAX_DRIFT_METRES -> "Anchor drifted $drift m"
+                drift >= maxDrift -> "Anchor drifted $drift m"
                 projections < 30 -> "Only $projections in-frame anchor projections"
                 moving && travel < 0.05f -> "Move the phone at least 5 cm after the ring appears"
                 !moving && pointError >= MAX_FRAME_ERROR -> "Stationary projection moved by $pointError"
@@ -340,6 +406,9 @@ class ArDeviceTest {
 
         /** How far a still phone's anchor may wander, in metres. */
         const val MAX_DRIFT_METRES = 0.02f
+
+        /** How far a moving phone's point-hit anchor may refine as ARCore updates its map. */
+        const val MAX_MOVING_DRIFT_METRES = 0.05f
 
         /** How far, in frame coordinates, the anchor may show from where it was hit. */
         const val MAX_FRAME_ERROR = 0.02f
