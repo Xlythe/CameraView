@@ -20,10 +20,12 @@ and what each platform is to support.
 - [Frames for analysis](#frames-for-analysis)
 - [Barcodes, text and documents](#barcodes-text-and-documents)
 - [Faces, hands and people](#faces-hands-and-people)
+- [AR](#ar)
 - [Pictures and recordings](#pictures-and-recordings)
 - [Showing what was captured](#showing-what-was-captured)
 - [Looks](#looks)
 - [Overlays](#overlays)
+- [Backgrounds](#backgrounds)
 - [Capability matrix](#capability-matrix)
 
 
@@ -448,8 +450,9 @@ types stay in that source set; no public signature names one.
   keeps in memory while it's open. `MediaDestination.Library` saves a copy as a download.
 - **Where it can't.** HEIF, RAW and Ultra HDR pictures are `Unsupported`: a canvas encodes none of
   them, and the camera's own data never reaches the page. No browser lets a page steady a
-  camera's frames, so stabilization is `Unsupported` too. Barcodes, text, faces, hands and the
-  background segmenter report not implemented until the browser's detectors land (#832).
+  camera's frames, so stabilization is `Unsupported` too, as is AR (WebXR takes the whole screen
+  and camera with no viewfinder or frame access). Barcodes, text, faces, hands and people use
+  optional page-supplied detectors and models (below).
 - **Tested in.** Karma runs the tests in headless Chrome and Firefox on CI, Firefox on an Xvfb
   display on Linux, where headless Firefox has no WebGL. They also pass in Playwright's WebKit,
   with its mock camera and microphone granted up front.
@@ -855,7 +858,38 @@ in `androidDeviceTest`. On iOS, `VisionReadingTest` reads what Vision on Apple s
 same pictures.
 
 Anchors, ARCore's and ARKit's, are a session of their own rather than a reader of frames, so they
-come with the AR session (#744).
+come with the AR session below (#744).
+
+
+AR
+--
+`CameraSession.runAr { ar -> ... }` hands the open back camera to the platform's AR runtime until
+the block returns, in `commonMain` (#744), keeping ARCore's and ARKit's types out of the shared API:
+
+- **World and frames.** The world is in metres with +y up against gravity and the origin where AR
+  started; the camera looks down its own -z. `ar.frame` holds each `ArFrame`: `timestampNanos`,
+  `tracking` (`ArTracking`: `TRACKING`, `INITIALIZING`, `INSUFFICIENT_LIGHT`, `EXCESSIVE_MOTION`,
+  `INSUFFICIENT_FEATURES`, `STOPPED`), `camera` (`ArPose`), `anchors` (`List<TrackedAnchor>`), and
+  `depth` (`ArDepth`).
+- **Surfaces and anchors.** `ar.hitTest(framePoint)` finds the nearest `ArHit`
+  (`HORIZONTAL_PLANE`, `VERTICAL_PLANE` or `POINT`) in frame coordinates. `ar.addAnchor(pose)`
+  places an `ArAnchor` whose `TrackedAnchor.framePoint` projects into the frame coordinates
+  `ViewfinderScope.toView` maps; `ar.removeAnchor(anchor)` lets it go.
+- **Depth.** Where `CameraCapabilities.arDepth` is `Supported`, `ArFrame.depth` carries a grid of
+  distances in metres along the camera's view direction, with `ArDepth.at(framePoint)` sampling in
+  frame coordinates.
+- **Capabilities and handover.** `CameraCapabilities.ar` and `arDepth` report `Supported`,
+  `Unsupported` (front/external cameras, devices without AR support, desktop, browser, and the iOS
+  simulator), or `Unavailable` (`RuntimeMissing` where Google Play Services for AR isn't installed,
+  `Pending` while availability is checked, or `Combination` while a photo mode is on). While AR
+  runs, other camera features are `Unavailable(Combination)` and return once `runAr` ends.
+
+| | Android | iOS | Desktop | Browser |
+|---|---|---|---|---|
+| Runtime | ARCore through `camera-view` on Camera2, returning to the app's chosen backend afterwards | ARKit (`ARWorldTrackingConfiguration`) on a real back camera; `Unsupported` in the simulator | `Unsupported` | `Unsupported` |
+| Depth | ARCore depth where the device supports it | ARKit LiDAR scene depth where the device has LiDAR | `Unsupported` | `Unsupported` |
+
+Physical device motion and depth checks are described in [qualification](qualification.md#ar-hardware-checks).
 
 Pictures and recordings
 -----------------------
@@ -1128,74 +1162,67 @@ come.
 
 Capability matrix
 -----------------
-What each platform is to do with each capability of the Compose API. Only the Android column
-describes shipped behaviour. The others name the issue that decides and builds it, and the system
-API it is expected to use where there is an obvious one; an entry counts as supported only once
-its issue records the device, OS version and evidence (#632).
+What each platform ships for each capability, and its explicit limits. See
+[qualification](qualification.md) for the hardware and emulator runs behind each platform and what
+still requires physical hardware checks.
 
 Each capability is one of:
 
-- **Required**: part of the shared API, and works on every platform. A platform that can't do it
-  doesn't ship.
-- **Extension**: part of the shared API, and works where the platform and the device can. Where they
-  can't, `CameraState` says so, through a flag or a supported set, and the call returns its existing
-  unsupported result: `false`, `null`, or its failure callback.
-- **Android only**: stays in the Android API, in Android types. The shared API leaves it out, and
-  the issue named offers whatever replaces it.
+- **Required**: part of the shared API and implemented on every target.
+- **Extension**: part of the shared API, active where the platform and device support it. Where
+  they don't, `CameraCapabilities` or the detector's `availability` reports `Unsupported`,
+  `NotImplemented` or `Unavailable(reason)`.
+- **Android only**: stays in `com.xlythe:camera-view` in Android types; the shared API leaves it
+  out or offers the replacement noted.
 
-"No" marks a platform with nothing to build an extension on, which reports it as unsupported, or
+"No" marks a platform with nothing to build an extension on (reported as `Unsupported`), or
 nothing to replace an Android-only capability with.
 
-| Capability | Kind | Android | iOS | macOS | Windows | Linux |
-|---|---|---|---|---|---|---|
-| Preview and lifecycle | Required | Yes | AVFoundation (#608) | AVFoundation (#612, #613) | Media Foundation (#612, #614) | V4L2, or PipeWire through the camera portal (#612, #615) |
-| Discovering and switching cameras | Required | Yes | AVFoundation (#607) | Built-in and external cameras (#613) | Built-in and external cameras (#614) | Built-in and external cameras (#615) |
-| Camera and microphone permission | Required | Runtime permissions | Usage descriptions and the system prompt (#607) | Usage descriptions and the system prompt (#613) | The system's privacy settings (#614) | The camera portal, or access to the device (#615) |
-| Picture to a file the app names | Required | JPEG | #609 | #616 | #616 | #616 |
-| Picture to the shared library | Required | `MediaStore` | Photos (#609) | #602 | #602 | #602 |
-| Video with audio to a file | Required | MP4 | #610 | #617 | #617 | #617 |
-| Burst | Required | Yes | #609 | #616 | #616 | #616 |
-| Audio gain, mute and level | Required | Yes | #610 | #617 | #617 | #617 |
-| `AudioProcessor` on recorded sound | Required | Yes | #610 | #617 | #617 | #617 |
-| Frame analysis | Required | Yes | Bounded frames (#621) | Bounded frames (#621) | Bounded frames (#621) | Bounded frames (#621) |
-| Readings, histogram, waveform, zebras, false colour, focus peaking, grid | Required | Yes | From frames (#621) | From frames (#621) | From frames (#621) | From frames (#621) |
-| Picture, panorama and video viewers | Required | Yes | #626 | #626 | #626 | #626 |
-| Crop, filters, drawing, overlays and picture export | Required | Yes | #625 | #625 | #625 | #625 |
-| Video edits and export progress, in the View API today | Required | media3 | #627 | #627 | #627 | #627 |
-| Pausing a recording | Extension | Per backend | #610 | #617 | #617 | #617 |
-| Flash and torch | Extension | Per camera | #618 | #618 | #618 | #618 |
-| Zoom and zoom presets | Extension | Per camera | #618 | #618 | #618 | #618 |
-| Tap to focus, metering, exposure compensation and locks | Extension | Per camera | #618 | #618 | #618 | #618 |
-| Manual ISO, shutter, white balance and focus distance | Extension | Per camera | #618 | #618 | #618 | #618 |
-| HEIF pictures | Extension | Per device | The camera's HEVC codec | No encoder yet | No encoder yet | No encoder yet |
-| PNG pictures | Extension | The camera's JPEG, written again | The camera's JPEG, written again | The frame, through libpng | The frame, through libpng | The frame, through libpng |
-| RAW pictures, as DNG | Extension | Per camera | The camera's RAW pixel format | No: a webcam's frames are processed | No: a webcam's frames are processed | No: a webcam's frames are processed |
-| Ultra HDR pictures | Extension | Android 14 cameras that list JPEG_R | Not yet (#619) | No | No | No |
-| Photo modes and the deprecated extensions | Extension | Per camera | Night, HDR and auto, the library's own processing (#619) | Night, HDR and auto, the library's own processing (#619) | Night, HDR and auto, the library's own processing (#619) | Night, HDR and auto, the library's own processing (#619) |
-| Exposure brackets | Extension | Per camera | #619 | #619 | #619 | #619 |
-| Panorama and photosphere capture | Extension | With rotation sensors | #619 | #619 | #619 | #619 |
-| Motion photos | Extension | Per device | #619 | #619 | #619 | #619 |
-| HDR and log video, codecs, frame rates, slow motion, time-lapse | Extension | Per camera | #620 | #620 | #620 | #620 |
-| Stabilization, low-light boost, noise reduction, sharpening | Extension | Per camera | #620 | #620 | #620 | #620 |
-| Two cameras at once (`canStreamWith`) | Extension | Per device | #620 | #620 | #620 | #620 |
-| Choosing the microphone | Extension | Per device | #610 | #617 | #617 | #617 |
-| Microphone direction, wind noise reduction, voice effects | Extension | Per device | #610 | #617 | #617 | #617 |
-| Level | Extension | With an accelerometer | #621 | #621 | #621 | #621 |
-| Location tags | Extension | With location permission | #625 | #625 | #625 | #625 |
-| Barcodes | Extension | ML Kit | Vision (#622) | Vision (#622) | #622 | #622 |
-| Text recognition | Extension | ML Kit, added by the app | Vision (#622) | Vision (#622) | Windows.Media.Ocr (#622) | #622 |
-| Documents in view | Extension | Yes | Vision (#622) | Vision (#622) | #622 | #622 |
-| Faces and hands | Extension | ML Kit and MediaPipe, added by the app | Vision (#623) | ONNX Runtime and OpenCV's models, added by the app (#623) | ONNX Runtime and OpenCV's models, added by the app (#623) | ONNX Runtime and OpenCV's models, added by the app (#623) |
-| People's mattes, for background replacement | Extension | ML Kit | Vision (#623) | ONNX Runtime and OpenCV's models, added by the app (#623) | ONNX Runtime and OpenCV's models, added by the app (#623) | ONNX Runtime and OpenCV's models, added by the app (#623) |
-| Object selection in pictures, camera-view's editing | Extension | ML Kit or MediaPipe, added by the app | #625 | #625 | #625 | #625 |
-| AR | Extension | ARCore, added by the app | ARKit (#744) | No | No | No |
-| Face masks | Extension | Per device | #624 | #624 | #624 | #624 |
-| Photosphere viewing with the gyroscope | Extension | With a gyroscope | #626 | #626 | #626 | #626 |
-| Streaming and remote preview | Extension | `VideoStream` | #628 | #628 | #628 | #628 |
-| Looks: a colour matrix and a `.cube` LUT | Extension | GL, from API 21 | Core Image | The CPU | The CPU | The CPU |
-| Overlays drawn into captures | Extension | GL | Core Image | The CPU | The CPU | The CPU |
-| Masks and background replacement drawn into captures | Extension | GL | #624 | #624 | #624 | #624 |
-| `FrameRenderer` and `CameraTextureProvider` | Android only | OpenGL ES | Looks and overlays (#624) | Looks and overlays (#624) | Looks and overlays (#624) | Looks and overlays (#624) |
-| Hardware keys and the volume-key shutter (`KeyEvent`) | Android only | Yes | The app's own key handler calls `takePicture` (#604) | The app's own key handler (#604) | The app's own key handler (#604) | The app's own key handler (#604) |
-| Actions beside suggestions, barcodes and text (`Menu`) | Android only | Yes | The app's own buttons (#604) | The app's own buttons (#604) | The app's own buttons (#604) | The app's own buttons (#604) |
-| `onView` access to the hosted view | Android only | Yes | No | No | No | No |
+| Capability | Kind | Android | iOS | macOS | Windows | Linux | Browser |
+|---|---|---|---|---|---|---|---|
+| Preview and lifecycle | Required | `CameraView` (Camera2, CameraX, legacy) | AVFoundation preview layer | GStreamer (`avfvideosrc`) | GStreamer (`mfvideosrc`, `ksvideosrc`, `dshowvideosrc`) | GStreamer (`v4l2src`, `pipewiresrc`) | `<video>` via Media Capture |
+| Discovering and switching cameras | Required | Back, front, external | AVFoundation (multi-lens grouped, external) | AVFoundation via GStreamer | Media Foundation / DirectShow | V4L2 and PipeWire portal | `enumerateDevices()` + `devicechange` |
+| Camera and microphone permission | Required | Runtime permissions via activity launcher | AVFoundation prompt + usage descriptions | AVFoundation prompt + usage descriptions | OS privacy settings (no in-app prompt) | Device node access or xdg-desktop-portal | Browser prompt + Permissions API |
+| Picture to a file the app names | Required | JPEG, PNG, HEIF, RAW, Ultra HDR | JPEG, PNG, HEIF, RAW | JPEG, PNG | JPEG, PNG | JPEG, PNG | In-memory `Media` (JPEG, PNG) |
+| Picture to the shared library | Required | `MediaStore` | Photos | Pictures folder | Pictures folder | Pictures folder | Browser download |
+| Video with audio to a file | Required | MP4 (`MediaRecorder` / `MediaCodec`) | QuickTime MOV (`AVAssetWriter`) | MP4 (VideoToolbox + AudioToolbox) | MP4 (Media Foundation) | MP4 (OpenH264 / VA-API + FFmpeg AAC) | MP4 (WebCodecs) or MP4/WebM (`MediaRecorder`) |
+| Burst | Required | Yes | Yes | Yes | Yes | Yes | Yes |
+| Snapshot during recording | Extension | Per backend | Yes | Yes | Yes | Yes | Yes |
+| Pausing a recording | Extension | Per backend | Yes | Yes | Yes | Yes | Yes |
+| Frame analysis (YUV/BGRA, bounded) | Required | `CameraView` frame analysis | `AVCaptureVideoDataOutput` | GStreamer appsink | GStreamer appsink | GStreamer appsink | Video frame readback |
+| Motion sensor readings with frames | Extension | Gyroscope + accelerometer | Core Motion | No | No | No | No |
+| Media viewer and thumbnails | Required | `VideoView`, `MediaMetadataRetriever`, `BitmapFactory` | `AVPlayer`, `AVAssetImageGenerator`, ImageIO | GStreamer `playbin` + Skia | GStreamer `playbin` + Skia | GStreamer `playbin` + Skia | `<video>` + canvas |
+| Picture editing and EXIF-preserving export | Required | `PictureEditor` (JPEG, PNG, HEIF) | Compose canvas + ImageIO (JPEG, PNG, HEIF) | Compose canvas + Skia (JPEG, PNG) | Compose canvas + Skia (JPEG, PNG) | Compose canvas + Skia (JPEG, PNG) | Canvas (JPEG, PNG) |
+| Video edits and export progress | Required | media3 (`VideoEditor`) | `AVMutableComposition` + `IosSoundStretch` | GStreamer (`VideoTranscoder`) | GStreamer (`VideoTranscoder`) | GStreamer (`VideoTranscoder`) | WebCodecs + `Mp4Writer` |
+| Flash and torch | Extension | Per camera | Per camera | Torch on USB UVC only; no flash | Torch via Media Foundation; no flash | Torch via V4L2; no flash | Torch where track supports it; no flash |
+| Zoom and zoom presets / lens selection | Extension | Per camera | Multi-lens zoom scale + lens selection | USB UVC zoom; no lens selection | Media Foundation zoom; no lens selection | V4L2 zoom; no lens selection | Track zoom where supported; no lens selection |
+| Tap to focus, metering, exposure bias and locks | Extension | Per camera | Per camera | USB UVC bias and locks; no point focus | Media Foundation bias and locks; no point focus | V4L2 bias and locks; no point focus | Track constraints where supported |
+| Manual ISO, shutter, white balance, focus distance | Extension | Per camera | ISO, shutter, temperature (3000–8000 K), uncalibrated focus | USB UVC shutter, temperature, uncalibrated focus; no ISO | Media Foundation shutter, temperature, uncalibrated focus; no ISO | V4L2 shutter, temperature, uncalibrated focus; no ISO | Track constraints where supported |
+| HEIF pictures | Extension | Per device | Camera HEVC codec | No | No | No | No |
+| PNG pictures | Extension | Re-encoded from JPEG | Re-encoded from JPEG | Direct via libpng | Direct via libpng | Direct via libpng | Canvas PNG |
+| RAW pictures (DNG) | Extension | Per camera | Camera RAW format | No | No | No | No |
+| Ultra HDR pictures | Extension | Android 14+ cameras with `JPEG_R` | Not implemented | No | No | No | No |
+| Photo modes (night, HDR, auto, retouch, blur) | Extension | Vendor extensions or library processing (blur needs ML Kit segmenter) | Shared burst/portrait processing (retouch/blur `Unsupported` in simulator) | Shared burst/portrait processing (retouch/blur need ONNX + models) | Shared burst/portrait processing (retouch/blur need ONNX + models) | Shared burst/portrait processing (retouch/blur need ONNX + models) | Shared burst/portrait processing (retouch/blur need `onnxruntime-web` + models) |
+| Exposure brackets | Extension | Per camera | Via exposure bias | Where exposure bias is supported | Where exposure bias is supported | Where exposure bias is supported | Where exposure bias is supported |
+| Panorama capture | Extension | Stitched from analysis frames | Stitched from analysis frames | Stitched from stream frames | Stitched from stream frames | Stitched from stream frames | Stitched from stream frames |
+| Motion photos | Extension | Per backend | Live Photos (when supported by format) | MP4 clip alongside JPEG | MP4 clip alongside JPEG | MP4 clip alongside JPEG | MP4 clip when WebCodecs encodes |
+| Video frame rates & slow motion | Extension | Per camera (slow motion unavailable with GL effects) | Per camera format | Steady & slow motion up to stream rate | Steady & slow motion up to stream rate | Steady & slow motion up to stream rate | Steady via WebCodecs; slow motion needs `MediaStreamTrackProcessor` |
+| Stabilization | Extension | Per camera | Per camera format | No | No | No | No |
+| Dynamic range (SDR / HDR / HLG / Dolby Vision) | Extension | Per camera | Per camera format | SDR only | SDR only | SDR only | SDR only |
+| Two cameras at once (`RecordingInset`) | Extension | Per device | Multi-cam devices | Any second camera | Any second camera | Any second camera | Any second camera where browser allows two streams |
+| Location tags (EXIF GPS & ISO 6709) | Extension | Device fix (with permission) or `Given` | Core Location (iOS 14+, with permission) or `Given` | `Given` only | `Given` only | `Given` only | `Given` only |
+| Barcodes | Extension | ML Kit (optional on core build) | Vision | ZXing 3.5 (bundled) | ZXing 3.5 (bundled) | ZXing 3.5 (bundled) | `BarcodeDetector` (native or polyfill) |
+| Text recognition | Extension | ML Kit (app adds script dependency) | Vision (on-device) | Tesseract 5 (app adds JavaCPP + tessdata) | Tesseract 5 x64 (not Windows on Arm) | Tesseract 5 (app adds JavaCPP + tessdata) | `tesseract.js` + tessdata (page supplies) |
+| Documents in view | Extension | Shared document finder | Vision rectangle detection | Shared document finder | Shared document finder | Shared document finder | Shared document finder |
+| Faces and hands | Extension | ML Kit faces, MediaPipe hands (API 24+, app adds asset) | Vision (`Unsupported` in simulator; hands iOS 14+) | ONNX Runtime + OpenCV zoo models | ONNX Runtime x64 + OpenCV zoo models | ONNX Runtime + OpenCV zoo models | `onnxruntime-web` + OpenCV zoo models |
+| People mattes & background replacement | Extension | ML Kit selfie segmenter + GL | Vision (iOS 15+, `Unsupported` in simulator) + Core Image | ONNX Runtime + PP-HumanSeg + CPU | ONNX Runtime + PP-HumanSeg + CPU | ONNX Runtime + PP-HumanSeg + CPU | `onnxruntime-web` + PP-HumanSeg + WebGL 2 |
+| AR (`runAr`: anchors, hit tests, depth) | Extension | ARCore on Camera2 (app adds ARCore; physical motion/depth verification in #744) | ARKit on real back camera, LiDAR depth (`Unsupported` in simulator; physical check in #744) | No | No | No | No |
+| Streaming (`streamFrames`, `streamAudio`) | Extension | `FrameTransport` / `AudioTransport` | `FrameTransport` / `AudioTransport` | `FrameTransport` / `AudioTransport` | `FrameTransport` / `AudioTransport` | `FrameTransport` / `AudioTransport` | `FrameTransport` / `AudioTransport` |
+| Looks (4x5 color matrix & `.cube` LUT) | Extension | OpenGL ES (API 21+) | Core Image (GPU) | CPU | CPU | CPU | WebGL 2 |
+| Overlays drawn into captures | Extension | OpenGL ES | Core Image (GPU) | CPU | CPU | CPU | WebGL 2 |
+| `AudioProcessor`, mic routing, wind/voice modes | Android only | `camera-view` | Use `streamAudio` for custom audio processing | Use `streamAudio` | Use `streamAudio` | Use `streamAudio` | Use `streamAudio` |
+| Photosphere, face masks, object selection, readings/histograms | Android only | `camera-view` | Build over `analyzeFrames` / `FaceDetector` / `PersonSegmenter` | Build over `analyzeFrames` | Build over `analyzeFrames` | Build over `analyzeFrames` | Build over `analyzeFrames` |
+| `FrameRenderer` and `CameraTextureProvider` | Android only | OpenGL ES | Looks, overlays and backgrounds | Looks, overlays and backgrounds | Looks, overlays and backgrounds | Looks, overlays and backgrounds | Looks, overlays and backgrounds |
+| Hardware keys and volume-key shutter (`KeyEvent`) | Android only | Yes | App's own key handler calls `takePicture` | App's own key handler | App's own key handler | App's own key handler | App's own key handler |
+| Actions beside suggestions, barcodes and text (`Menu`) | Android only | Yes | App's own buttons | App's own buttons | App's own buttons | App's own buttons | App's own buttons |
+| `onView` access to the hosted view | Android only | Yes | No | No | No | No | No |

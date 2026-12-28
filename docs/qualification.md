@@ -100,17 +100,19 @@ separately. A skipped test or a missing ring is not a pass.
 
 The matrix
 ----------
-Runs of 2026-12-16 and 17. Each holds the suite's default configuration: 20 open and close cycles,
-6 switches, 3 interruptions, 5 pictures and a 60 s recording.
+Runs of 2026-12-16, 2026-12-17 and 2026-12-28 (3.4.0 pre-release check at `ed34e2ac0`). Each holds
+the suite's default configuration: 20 open and close cycles, 6 switches, 3 interruptions, 5 pictures
+and a 60 s recording.
 
 | Platform | Machine | OS | Driver, backend, source | Result | Skips, and why |
 |---|---|---|---|---|---|
-| Android | Galaxy S25 Ultra (SM-S938U1) | Android 17, API 37 | camera-view CAMERA2 | Passed, 12 of 12 | None |
-| Android | Galaxy S25 Ultra | Android 17, API 37 | camera-view CAMERA_X | Passed, 12 of 12, from 2026-12-17 ([#822](https://github.com/Xlythe/CameraView/issues/822) fixed; video had started 478.5 ms after the sound) | None |
-| Android | Galaxy S25 Ultra | Android 17, API 37 | camera-view LEGACY | Passed, 12 of 12 | None |
+| Android | Galaxy S25 Ultra (SM-S938U1) | Android 17, API 37 | camera-view CAMERA2 (448 lux, 2026-12-28) | Passed, 12 of 12 (30.19 fps preview, 30.01 fps recording, 2.5 ms A/V start skew) | None |
+| Android | Galaxy S25 Ultra (SM-S938U1) | Android 17, API 37 | camera-view CAMERA_X | Passed, 12 of 12 on 2026-12-17 ([#822](https://github.com/Xlythe/CameraView/issues/822) fixed); on 2026-12-28 (433–440 lux) 11 of 12 passed, `recording-analysis` PSS delta 7.0–11.4 MB/round over 3 rounds | None |
+| Android | Galaxy Tab (SM-X930) | Android 17, API 37 | camera-view CAMERA_X (745 lux, 2026-12-28) | Passed, 12 of 12 (-19.2 MB/round analysis PSS, 29.86 fps recording, 23.1 ms A/V start skew) | None |
+| Android | Galaxy S25 Ultra (SM-S938U1) | Android 17, API 37 | camera-view LEGACY (362 lux, 2026-12-28) | Passed, 12 of 12 (30.19 fps preview, 30.00 fps recording, 8.1 ms A/V start skew) | None |
 | Android | Emulator, `sdk_gphone64_arm64` on an Apple-silicon Mac | API 37, emulated cameras, headless | CAMERA2, CAMERA_X, LEGACY | Functional only (see below) | None |
-| iOS | Simulator (iPhone, iOS 27.1) on an Apple-silicon Mac | iOS 27.1 | AVFoundation, no camera | Passed: discovery, absent-camera | Every camera check: the simulator lists no camera |
-| macOS | Mac mini, Apple silicon, 18 cores | macOS 27.0, JDK 21, GStreamer 1.28.9 | GStreamer test pattern, 1280x720 at 30 fps | Passed | interruption: a test pattern can't be taken by another app. av-sync: the test pattern records no sound. thermals: the desktop reports no thermal state |
+| iOS | Simulator (iPhone, iOS 27.1) on an Apple-silicon Mac | iOS 27.1 | AVFoundation, no camera (2026-12-28) | Passed: discovery, absent-camera; full simulator unit/AR suite passed (`ArSessionTest` 11/11, `IosArTest` 13/13) | Every camera check: the simulator lists no camera |
+| macOS | Mac mini, Apple silicon, 18 cores | macOS 27.0, JDK 21, GStreamer 1.28.9 | GStreamer test pattern, 1280x720 at 30 fps (2026-12-28) | Passed, 9 of 9 runnable (29.94 fps preview, 30.00 fps 60 s recording, 23.25 ms drift) | interruption: a test pattern can't be taken by another app. av-sync: the test pattern records no sound. thermals: the desktop reports no thermal state |
 | Linux | VM, x86_64, 20 cores | Ubuntu, kernel 7.0, JDK 21, GStreamer 1.24.2 | GStreamer test pattern, 1280x720 at 30 fps | Passed except recording-analysis and sustained-recording: `Unsupported`, the host's GStreamer has no H.264 encoder (neither `x264enc` nor `openh264enc`) | interruption, av-sync, thermals as macOS. V4L2: in the nested VM below |
 | Linux | Nested VM (QEMU with KVM), x86_64, 8 cores | Ubuntu 24.04, kernel 6.8, JDK 21, GStreamer 1.24.2, v4l2loopback 0.12.7 | Two v4l2loopback devices fed by GStreamer, 640x480 at 30 fps | `V4l2LoopbackCamerasTest` passed 17 of 17: both listed with their format, 30 frames in 768–830 ms, and a device with every opener taken refused with `InUse` (the kernel's EBUSY) | A USB camera and V4L2 controls: with two openers allowed, the controls' own open has none left |
 | Windows | | | | Not run | The Windows build host has no GStreamer runtime, and installing one is a system change |
@@ -118,9 +120,9 @@ Runs of 2026-12-16 and 17. Each holds the suite's default configuration: 20 open
 **Needs real hardware, still to run:**
 - An iPhone, for every camera check on iOS. The simulator lists no camera, and the runner can't
   open one from the test's main thread on a device: it has to run in an app.
+- Physical AR moving and depth runs on Android (`ArDeviceTest -e moving true`) and iOS (`-verifyAR`)
+  with a person panning across a lit, textured surface ([#744](https://github.com/Xlythe/CameraView/issues/744)).
 - A webcam on macOS, Windows and Linux, for interruption, sound and a sensor's frame rate.
-- A camera in good light. The S25 ran face down in the dark, at 0 lux: its sensor slowed the
-  preview to 15 fps to expose, which frame-rate reports and allows.
 
 **The emulator.** It completes every flow on every backend: opens, switches, interruptions,
 pictures, a 60 s recording with sound, and thermals. It isn't held to the budgets. Its rendering

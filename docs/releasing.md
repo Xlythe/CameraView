@@ -172,7 +172,10 @@ else changes. The [multiplatform guide](compose-multiplatform.md) and the README
 | Desktop | A GStreamer 1.24 or newer runtime, which the app bundles or the OS provides | Every camera, recording and playback |
 | Desktop | `com.microsoft.onnxruntime:onnxruntime:1.32.0` and the portrait models | Faces, hands and people |
 | Desktop | `org.bytedeco:tesseract:5.5.3-1.5.14` with its natives for each OS, and language data | Text |
-| iOS | None: AVFoundation, Vision, Core Image and Photos are the system's | |
+| iOS | None: AVFoundation, Vision, Core Image, ARKit and Photos are the system's | |
+| Browser | `barcode-detector` polyfill (where the browser has no `BarcodeDetector`) | Barcodes |
+| Browser | `onnxruntime-web` (`globalThis.ort`) and OpenCV zoo models (`globalThis['com.xlythe.camera.models']`) | Faces, hands, people, background replacement, face retouch and background blur |
+| Browser | `tesseract.js` (`globalThis.Tesseract`) and `tessdata_fast` language data | Text |
 
 
 Per-platform limits
