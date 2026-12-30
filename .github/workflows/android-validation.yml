@@ -399,7 +399,7 @@ jobs:
           "ndk;28.0.12433566"
           "cmake;3.22.1"
           emulator
-          "system-images;android-37.0;google_apis_ps16k;x86_64"
+          "system-images;android-37.2;google_apis_ps16k;x86_64"
       - name: Build and lint the add-on
         run: >-
           gradle --no-daemon --stacktrace
@@ -450,7 +450,7 @@ jobs:
           - device: pixel2Api28
             image: system-images;android-28;google_apis;x86
           - device: pixel6Api37
-            image: system-images;android-37.0;google_apis_ps16k;x86_64
+            image: system-images;android-37.2;google_apis_ps16k;x86_64
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

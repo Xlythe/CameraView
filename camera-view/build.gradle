@@ -129,9 +129,14 @@ android {
                 pixel6Api37 {
                     device = 'Pixel 6'
                     apiLevel = 37
+                    // Match the shared Android 17.2 16 KB-page image installed by CI
+                    // (system-images;android-37.2;google_apis_ps16k;x86_64): AGP appends
+                    // `_ps16k` from pageAlignment = FORCE_16KB_PAGES, and sdkMinorVersion = 2
+                    // selects android-37.2 so GMD never downloads a second system image.
+                    sdkMinorVersion = 2
                     // google_apis rather than aosp, because the 16KB-page images are only
                     // published under it: asking for aosp here resolves to
-                    // system-images;android-37.0;default_ps16k, which does not exist at any
+                    // system-images;android-37.2;default_ps16k, which does not exist at any
                     // architecture, and the setup task fails before a test runs.
                     systemImageSource = 'google_apis'
                     pageAlignment = com.android.build.api.dsl.ManagedVirtualDevice.PageAlignment.FORCE_16KB_PAGES
