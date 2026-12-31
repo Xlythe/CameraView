@@ -55,6 +55,12 @@ public final class BackgroundBlur implements FrameRenderer {
      */
     private static final int SHRINK_TAPS = 4;
 
+    /** Below this share of subject pixels, the scene has no subject and stays sharp. */
+    private static final float MIN_SUBJECT_COVERAGE = 0.008f;
+
+    /** Above this share of subject pixels, full background blur applies. */
+    private static final float FULL_SUBJECT_COVERAGE = 0.025f;
+
     /** Below this confidence a mask sample is background, drawn fully blurred. */
     private static final float BACKGROUND_EDGE = 0.25f;
 
@@ -108,6 +114,15 @@ public final class BackgroundBlur implements FrameRenderer {
     private boolean mHasMask;
     /** Whether the mask last uploaded came from a mirrored frame, and is read mirrored. */
     private boolean mMaskMirrored;
+    /** Whether the mask is cropped to the frame's shape rather than stretched. */
+    private boolean mMaskCentred;
+    /** Logical width/height of the mask's source frame for aspect-ratio cropping. */
+    private int mMaskSourceWidth;
+    private int mMaskSourceHeight;
+    /** Target blur strength (0 when no subject is in frame, 1 when a subject is present). */
+    private float mTargetBlur;
+    /** Current smoothly eased blur strength drawn on this frame. */
+    private float mBlurStrength;
     /** The quad's positions and texture coordinates, or null while the renderer is stopped. */
     @Nullable private FloatBuffer mVertices;
     /** Whether GL refused something, after which frames go through unchanged. */
@@ -148,6 +163,15 @@ public final class BackgroundBlur implements FrameRenderer {
         ShownCanvas across = mAcross;
         if (mFailed || !mHasMask || shrink == null || blur == null || composite == null
                 || reduced == null || across == null || mVertices == null) {
+            return false;
+        }
+        // Smoothly fade blur in/out as a subject enters or leaves the frame so an empty scene
+        // stays sharp instead of blurring everything uniformly.
+        mBlurStrength += (mTargetBlur - mBlurStrength) * 0.22f;
+        if (Math.abs(mTargetBlur - mBlurStrength) < 0.005f) {
+            mBlurStrength = mTargetBlur;
+        }
+        if (mBlurStrength <= 0.005f) {
             return false;
         }
         int width = frame.getWidth();
@@ -204,7 +228,12 @@ public final class BackgroundBlur implements FrameRenderer {
         bindTexture(composite, "uBlurred", reduced.getTexture(), 1);
         bindTexture(composite, "uMask", mMaskTexture, 2);
         composite.setMatrix("uTextureMatrix", matrix);
-        composite.setMatrix("uMaskMatrix", GlMath.topRowFirst(mMaskMirrored));
+        float[] maskMatrix = mMaskCentred
+                ? BackgroundReplacer.croppedToFrame(GlMath.topRowFirst(mMaskMirrored),
+                        width, height, mMaskSourceWidth, mMaskSourceHeight)
+                : GlMath.topRowFirst(mMaskMirrored);
+        composite.setMatrix("uMaskMatrix", maskMatrix);
+        GLES20.glUniform1f(composite.location("uBlurStrength"), mBlurStrength);
         draw(composite);
 
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0);
@@ -235,6 +264,8 @@ public final class BackgroundBlur implements FrameRenderer {
             mMaskTexture = 0;
         }
         mHasMask = false;
+        mTargetBlur = 0f;
+        mBlurStrength = 0f;
         mVertices = null;
     }
 
@@ -352,6 +383,7 @@ public final class BackgroundBlur implements FrameRenderer {
                 + "uniform samplerExternalOES uTexture;\n"
                 + "uniform sampler2D uBlurred;\n"
                 + "uniform sampler2D uMask;\n"
+                + "uniform float uBlurStrength;\n"
                 + "varying vec2 vTextureCoordinate;\n"
                 + "varying vec2 vCoordinate;\n"
                 + "varying vec2 vMaskCoordinate;\n"
@@ -362,7 +394,8 @@ public final class BackgroundBlur implements FrameRenderer {
                 + String.format(Locale.US,
                         "  float subject = smoothstep(%.2f, %.2f, confidence);\n",
                         BACKGROUND_EDGE, SUBJECT_EDGE)
-                + "  gl_FragColor = mix(blurred, camera, subject);\n"
+                + "  vec4 portrait = mix(blurred, camera, subject);\n"
+                + "  gl_FragColor = mix(camera, portrait, uBlurStrength);\n"
                 + "}\n";
     }
 
@@ -413,6 +446,14 @@ public final class BackgroundBlur implements FrameRenderer {
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0);
         mHasMask = true;
         mMaskMirrored = mask.isMirrored();
+        mMaskCentred = mask.isCentred();
+        mMaskSourceWidth = mask.getSourceWidth();
+        mMaskSourceHeight = mask.getSourceHeight();
+        float coverage = mask.subjectCoverage();
+        float t = Math.max(0f, Math.min(1f,
+                (coverage - MIN_SUBJECT_COVERAGE)
+                        / (FULL_SUBJECT_COVERAGE - MIN_SUBJECT_COVERAGE)));
+        mTargetBlur = t * t * (3f - 2f * t);
     }
 
     /** A 2D texture for the mask, clamped and linear so its edge is smooth when stretched. */

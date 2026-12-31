@@ -560,12 +560,15 @@ public final class FaceMask implements FrameRenderer {
 
     /**
      * The faces to draw a frame with: those found nearest to it. For a preview frame that is the
-     * newest, since faces are found after their frames; for a picture, those either side of it.
+     * newest, predicted forward across pipeline latency using the previous reading's velocity so
+     * masks stay tightly locked to moving faces; for a picture, those nearest its timestamp.
      */
     @Nullable
     private TrackedFaces facesFor(long timestampNanos) {
+        TrackedFaces nearest;
+        TrackedFaces previous = null;
         synchronized (mRecentFaces) {
-            TrackedFaces nearest = mRecentFaces.peekLast();
+            nearest = mRecentFaces.peekLast();
             if (nearest == null || timestampNanos <= 0 || nearest.getTimestampNanos() == 0) {
                 return nearest;
             }
@@ -579,8 +582,111 @@ public final class FaceMask implements FrameRenderer {
                 }
             }
             // So far from every set that the frame and the faces keep different clocks.
-            return distance <= MAX_FACES_GAP_NANOS ? nearest : newest;
+            if (distance > MAX_FACES_GAP_NANOS) {
+                nearest = newest;
+            }
+            if (nearest == newest && mRecentFaces.size() >= 2) {
+                int index = 0;
+                int target = mRecentFaces.size() - 2;
+                for (TrackedFaces faces : mRecentFaces) {
+                    if (index++ == target) {
+                        previous = faces;
+                        break;
+                    }
+                }
+            }
         }
+        if (previous != null && timestampNanos > nearest.getTimestampNanos()) {
+            return predictFaces(previous, nearest, timestampNanos);
+        }
+        return nearest;
+    }
+
+    /**
+     * Extrapolates {@code curr} forward to {@code targetNanos} from {@code prev} with bounded lead
+     * and a stillness deadband so live masks track motion tightly without jitter at rest.
+     */
+    @NonNull
+    private static TrackedFaces predictFaces(@NonNull TrackedFaces prev, @NonNull TrackedFaces curr,
+            long targetNanos) {
+        long dtNanos = curr.getTimestampNanos() - prev.getTimestampNanos();
+        long leadNanos = Math.min(targetNanos - curr.getTimestampNanos(), 50_000_000L);
+        if (dtNanos < 5_000_000L || dtNanos > 120_000_000L || leadNanos <= 0L
+                || prev.getFaces().size() != curr.getFaces().size()
+                || curr.getFaces().isEmpty()
+                || prev.isMirrored() != curr.isMirrored()) {
+            return curr;
+        }
+        float factor = Math.min(1.25f, (float) leadNanos / (float) dtNanos * 0.78f);
+        List<float[]> predictedFaces = new ArrayList<>(curr.getFaces().size());
+        List<float[]> predictedTransforms = new ArrayList<>(curr.getTransforms().size());
+        for (int f = 0; f < curr.getFaces().size(); f++) {
+            float[] pFace = prev.getFaces().get(f);
+            float[] cFace = curr.getFaces().get(f);
+            float[] pTx = prev.getTransforms().get(f);
+            float[] cTx = curr.getTransforms().get(f);
+            if (pFace.length != cFace.length || cFace.length < 6) {
+                predictedFaces.add(cFace);
+                predictedTransforms.add(cTx);
+                continue;
+            }
+            // Use nose tip (landmark 1) displacement to check continuity & stillness deadband.
+            float dx = cFace[3] - pFace[3];
+            float dy = cFace[4] - pFace[4];
+            float move = (float) Math.hypot(dx, dy);
+            if (move < 0.002f || move > 0.16f) {
+                predictedFaces.add(cFace);
+                predictedTransforms.add(cTx);
+                continue;
+            }
+            float[] outFace = new float[cFace.length];
+            for (int i = 0; i < cFace.length; i++) {
+                outFace[i] = cFace[i] + (cFace[i] - pFace[i]) * factor;
+            }
+            predictedFaces.add(outFace);
+            if (pTx.length == TrackedFaces.MATRIX_SIZE && cTx.length == TrackedFaces.MATRIX_SIZE) {
+                float[] outTx = cTx.clone();
+                // Extrapolate translation and softly extrapolate rotation, then re-orthonormalize.
+                for (int i = 0; i < 12; i++) {
+                    if (i % 4 != 3) {
+                        outTx[i] = cTx[i] + (cTx[i] - pTx[i]) * factor * 0.65f;
+                    }
+                }
+                orthonormalizeRotation(outTx);
+                outTx[12] = cTx[12] + (cTx[12] - pTx[12]) * factor;
+                outTx[13] = cTx[13] + (cTx[13] - pTx[13]) * factor;
+                outTx[14] = cTx[14] + (cTx[14] - pTx[14]) * factor;
+                predictedTransforms.add(outTx);
+            } else {
+                predictedTransforms.add(cTx);
+            }
+        }
+        return new TrackedFaces(curr.getTopology(), predictedFaces, curr.getExpressions(),
+                predictedTransforms, curr.getFrameWidth(), curr.getFrameHeight(),
+                curr.isMirrored(), targetNanos);
+    }
+
+    /** Keeps the upper-left 3x3 of a column-major 4x4 head-pose matrix a clean rigid rotation. */
+    private static void orthonormalizeRotation(@NonNull float[] m) {
+        float x0 = m[0], x1 = m[1], x2 = m[2];
+        float xLen = (float) Math.sqrt(x0 * x0 + x1 * x1 + x2 * x2);
+        if (xLen < 1e-5f) {
+            return;
+        }
+        x0 /= xLen; x1 /= xLen; x2 /= xLen;
+        float dot = m[4] * x0 + m[5] * x1 + m[6] * x2;
+        float y0 = m[4] - dot * x0, y1 = m[5] - dot * x1, y2 = m[6] - dot * x2;
+        float yLen = (float) Math.sqrt(y0 * y0 + y1 * y1 + y2 * y2);
+        if (yLen < 1e-5f) {
+            return;
+        }
+        y0 /= yLen; y1 /= yLen; y2 /= yLen;
+        float z0 = x1 * y2 - x2 * y1;
+        float z1 = x2 * y0 - x0 * y2;
+        float z2 = x0 * y1 - x1 * y0;
+        m[0] = x0; m[1] = x1; m[2] = x2;
+        m[4] = y0; m[5] = y1; m[6] = y2;
+        m[8] = z0; m[9] = z1; m[10] = z2;
     }
 
     /** Makes the buffers and the layout for a mesh, unless they were made for it already. */
