@@ -45,7 +45,7 @@ public final class FaceTracker implements FrameStream.Analyzer, Closeable {
      * and its landmark model 256 around each face, so a larger frame finds no more and costs
      * more to convert.
      */
-    public static final int MAX_FRAME_SIDE = 640;
+    public static final int MAX_FRAME_SIDE = 384;
 
     /** Runs a model over an upright picture. MediaPipe's, outside tests. */
     interface Landmarker extends Closeable {

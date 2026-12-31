@@ -2,6 +2,7 @@ package com.xlythe.view.camera;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.util.Log;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -14,6 +15,7 @@ import com.google.mediapipe.framework.image.MPImage;
 import com.google.mediapipe.tasks.components.containers.Category;
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark;
 import com.google.mediapipe.tasks.core.BaseOptions;
+import com.google.mediapipe.tasks.core.Delegate;
 import com.google.mediapipe.tasks.vision.core.RunningMode;
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker;
 import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult;
@@ -78,17 +80,7 @@ final class MediaPipeFaceLandmarker implements FaceTracker.Landmarker {
     @NonNull
     static MediaPipeFaceLandmarker create(@NonNull Context context, @NonNull ByteBuffer model,
             boolean video) {
-        FaceLandmarker.FaceLandmarkerOptions options =
-                FaceLandmarker.FaceLandmarkerOptions.builder()
-                        .setBaseOptions(BaseOptions.builder().setModelAssetBuffer(model).build())
-                        .setRunningMode(video ? RunningMode.VIDEO : RunningMode.IMAGE)
-                        .setNumFaces(MAX_FACES)
-                        // A small second model, for FaceMask's expressions.
-                        .setOutputFaceBlendshapes(true)
-                        // Each head's pose, which a FaceProp is worn on.
-                        .setOutputFacialTransformationMatrixes(true)
-                        .build();
-        FaceLandmarker landmarker = FaceLandmarker.createFromOptions(context, options);
+        FaceLandmarker landmarker = createLandmarker(context, model, video, video);
         return new MediaPipeFaceLandmarker(new Detector() {
             @NonNull
             @Override
@@ -102,6 +94,42 @@ final class MediaPipeFaceLandmarker implements FaceTracker.Landmarker {
                 landmarker.close();
             }
         });
+    }
+
+    @NonNull
+    private static FaceLandmarker createLandmarker(@NonNull Context context,
+            @NonNull ByteBuffer model, boolean video, boolean tryGpu) {
+        if (tryGpu) {
+            try {
+                model.rewind();
+                FaceLandmarker.FaceLandmarkerOptions gpuOptions =
+                        FaceLandmarker.FaceLandmarkerOptions.builder()
+                                .setBaseOptions(BaseOptions.builder()
+                                        .setModelAssetBuffer(model)
+                                        .setDelegate(Delegate.GPU)
+                                        .build())
+                                .setRunningMode(video ? RunningMode.VIDEO : RunningMode.IMAGE)
+                                .setNumFaces(MAX_FACES)
+                                .setOutputFaceBlendshapes(true)
+                                .setOutputFacialTransformationMatrixes(true)
+                                .build();
+                return FaceLandmarker.createFromOptions(context, gpuOptions);
+            } catch (RuntimeException | LinkageError gpuError) {
+                Log.i("MediaPipeFaceLandmarker",
+                        "GPU delegate unavailable for face landmarker; falling back to CPU",
+                        gpuError);
+            }
+        }
+        model.rewind();
+        FaceLandmarker.FaceLandmarkerOptions cpuOptions =
+                FaceLandmarker.FaceLandmarkerOptions.builder()
+                        .setBaseOptions(BaseOptions.builder().setModelAssetBuffer(model).build())
+                        .setRunningMode(video ? RunningMode.VIDEO : RunningMode.IMAGE)
+                        .setNumFaces(MAX_FACES)
+                        .setOutputFaceBlendshapes(true)
+                        .setOutputFacialTransformationMatrixes(true)
+                        .build();
+        return FaceLandmarker.createFromOptions(context, cpuOptions);
     }
 
     @WorkerThread

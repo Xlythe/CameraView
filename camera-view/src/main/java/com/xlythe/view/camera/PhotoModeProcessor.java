@@ -342,6 +342,16 @@ class PhotoModeProcessor {
         if (confidence == null) {
             return false;
         }
+        int subjectSamples = 0;
+        for (float c : confidence) {
+            if (c >= 0.5f) {
+                subjectSamples++;
+            }
+        }
+        if (confidence.length == 0 || (float) subjectSamples / confidence.length < 0.008f) {
+            // No subject detected: leave the picture sharp rather than blurring the whole scene.
+            return false;
+        }
         StillBlur.Mask mask = new StillBlur.Mask(maskWidth, maskHeight, confidence, orientation);
         int width = bitmap.getWidth();
         int height = bitmap.getHeight();

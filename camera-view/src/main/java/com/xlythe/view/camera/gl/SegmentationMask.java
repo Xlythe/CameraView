@@ -24,6 +24,10 @@ public final class SegmentationMask {
     private final int mWidth;
     /** The mask's height in samples. */
     private final int mHeight;
+    /** Logical width of the upright frame the mask covers, for aspect-ratio cropping. */
+    private final int mSourceWidth;
+    /** Logical height of the upright frame the mask covers, for aspect-ratio cropping. */
+    private final int mSourceHeight;
     /** Whether the mask came from a mirrored frame, so a view lookup is flipped to find it. */
     private final boolean mMirrored;
     /**
@@ -46,7 +50,7 @@ public final class SegmentationMask {
      */
     public SegmentationMask(@NonNull ByteBuffer confidence, int width, int height,
             boolean mirrored) {
-        this(confidence, width, height, mirrored, 0, false);
+        this(confidence, width, height, width, height, mirrored, 0, false);
     }
 
     /**
@@ -64,14 +68,30 @@ public final class SegmentationMask {
     @RestrictTo(RestrictTo.Scope.LIBRARY)
     public SegmentationMask(@NonNull ByteBuffer confidence, int width, int height,
             boolean mirrored, long timestampNanos) {
-        this(confidence, width, height, mirrored, timestampNanos, true);
+        this(confidence, width, height, width, height, mirrored, timestampNanos, true);
+    }
+
+    /**
+     * A raw-size mask (e.g. 256×256) covering an upright frame of {@code sourceWidth} ×
+     * {@code sourceHeight}, so aspect-ratio cropping matches the camera frame rather than the
+     * square raw tensor.
+     *
+     * @hide
+     */
+    @RestrictTo(RestrictTo.Scope.LIBRARY)
+    public SegmentationMask(@NonNull ByteBuffer confidence, int width, int height,
+            int sourceWidth, int sourceHeight, boolean mirrored, long timestampNanos) {
+        this(confidence, width, height, sourceWidth, sourceHeight, mirrored, timestampNanos, true);
     }
 
     private SegmentationMask(@NonNull ByteBuffer confidence, int width, int height,
-            boolean mirrored, long timestampNanos, boolean centred) {
+            int sourceWidth, int sourceHeight, boolean mirrored, long timestampNanos,
+            boolean centred) {
         mConfidence = confidence.duplicate().order(ByteOrder.nativeOrder()).asFloatBuffer();
         mWidth = width;
         mHeight = height;
+        mSourceWidth = sourceWidth > 0 ? sourceWidth : width;
+        mSourceHeight = sourceHeight > 0 ? sourceHeight : height;
         mMirrored = mirrored;
         mTimestampNanos = timestampNanos;
         mCentred = centred;
@@ -85,6 +105,34 @@ public final class SegmentationMask {
     /** The mask's height in samples. */
     public int getHeight() {
         return mHeight;
+    }
+
+    /** Logical width of the upright frame the mask covers. */
+    int getSourceWidth() {
+        return mSourceWidth;
+    }
+
+    /** Logical height of the upright frame the mask covers. */
+    int getSourceHeight() {
+        return mSourceHeight;
+    }
+
+    /** Fraction of samples (subsampled for speed) that belong to the subject. */
+    float subjectCoverage() {
+        int total = Math.min(mWidth * mHeight, mConfidence.capacity());
+        if (total <= 0) {
+            return 0f;
+        }
+        int step = Math.max(1, total / 1024);
+        int checked = 0;
+        int subject = 0;
+        for (int i = 0; i < total; i += step) {
+            checked++;
+            if (mConfidence.get(i) >= SUBJECT_THRESHOLD) {
+                subject++;
+            }
+        }
+        return checked > 0 ? (float) subject / checked : 0f;
     }
 
     /** Whether the mask was made from a mirrored frame, so it is read flipped left to right. */

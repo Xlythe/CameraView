@@ -99,8 +99,10 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
             + "  vec4 camera = texture2D(uTexture, vTextureCoordinate);\n"
             + "  vec4 background = mix(uBackgroundColor,\n"
             + "      texture2D(uBackground, vBackgroundCoordinate), uHasBackgroundImage);\n"
-            // Without a mask every pixel is subject, so the camera frame comes through whole.
-            + "  float subject = mix(1.0, texture2D(uMask, vMaskCoordinate).a, uHasMask);\n"
+            // Tighten the soft segmentation probability curve so low-confidence background bleed
+            // does not leave a translucent halo ("spacesuit") around skin and hair.
+            + "  float matte = smoothstep(0.42, 0.78, texture2D(uMask, vMaskCoordinate).a);\n"
+            + "  float subject = mix(1.0, matte, uHasMask);\n"
             + "  gl_FragColor = mix(background, camera, subject);\n"
             + "}\n";
 
@@ -134,7 +136,8 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
             + "void main() {\n"
             + "  vec4 camera = texture2D(uTexture, vTextureCoordinate);\n"
             + "  vec3 background = look(camera.rgb, vPosition);\n"
-            + "  float subject = mix(1.0, texture2D(uMask, vMaskCoordinate).a, uHasMask);\n"
+            + "  float matte = smoothstep(0.42, 0.78, texture2D(uMask, vMaskCoordinate).a);\n"
+            + "  float subject = mix(1.0, matte, uHasMask);\n"
             + "  gl_FragColor = vec4(mix(background, camera.rgb, subject), 1.0);\n"
             + "}\n";
 
@@ -157,7 +160,8 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
             + "void main() {\n"
             + "  vec4 camera = texture2D(uTexture, vTextureCoordinate);\n"
             + "  vec3 background = extendedSrgbToHlg(look(hlgToSdr(camera.rgb), vPosition));\n"
-            + "  float subject = mix(1.0, texture2D(uMask, vMaskCoordinate).a, uHasMask);\n"
+            + "  float matte = smoothstep(0.42, 0.78, texture2D(uMask, vMaskCoordinate).a);\n"
+            + "  float subject = mix(1.0, matte, uHasMask);\n"
             + "  gl_FragColor = vec4(mix(background, camera.rgb, subject), 1.0);\n"
             + "}\n";
 
@@ -187,7 +191,8 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
             + "  vec4 background = mix(uBackgroundColor,\n"
             + "      texture2D(uBackground, vBackgroundCoordinate), uHasBackgroundImage);\n"
             + "  background.rgb = extendedSrgbToHlg(background.rgb);\n"
-            + "  float subject = mix(1.0, texture2D(uMask, vMaskCoordinate).a, uHasMask);\n"
+            + "  float matte = smoothstep(0.42, 0.78, texture2D(uMask, vMaskCoordinate).a);\n"
+            + "  float subject = mix(1.0, matte, uHasMask);\n"
             + "  gl_FragColor = mix(background, camera, subject);\n"
             + "}\n";
 
@@ -354,6 +359,9 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
     private int mMaskWidth;
     /** The height of the mask last uploaded, or 0 before any has been. */
     private int mMaskHeight;
+    /** Logical width/height of the upright frame the mask covers, for aspect-ratio cropping. */
+    private int mMaskSourceWidth;
+    private int mMaskSourceHeight;
     /** Whether the background texture holds an image, rather than the colour being drawn. */
     private boolean mHasBackgroundImage;
     /** The width of the background image last uploaded, for fitting it to each frame. */
@@ -604,7 +612,7 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
     private float[] maskMatrix(@NonNull GlFrame frame) {
         return mMaskCentred
                 ? croppedToFrame(GlMath.topRowFirst(mMaskMirrored), frame.getWidth(),
-                        frame.getHeight(), mMaskWidth, mMaskHeight)
+                        frame.getHeight(), mMaskSourceWidth, mMaskSourceHeight)
                 : GlMath.topRowFirst(mMaskMirrored);
     }
 
@@ -769,6 +777,8 @@ public final class BackgroundReplacer implements HdrFrameRenderer {
         MaskTexture.upload(mask);
         mMaskWidth = mask.getWidth();
         mMaskHeight = mask.getHeight();
+        mMaskSourceWidth = mask.getSourceWidth();
+        mMaskSourceHeight = mask.getSourceHeight();
         mMaskMirrored = mask.isMirrored();
         mMaskCentred = mask.isCentred();
     }

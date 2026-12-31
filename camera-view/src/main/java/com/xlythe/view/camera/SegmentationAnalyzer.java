@@ -71,7 +71,7 @@ public final class SegmentationAnalyzer implements FrameStream.Analyzer, Closeab
      * float per pixel, and a phone's full analysis frame made each one 30 MB. The heap ran out,
      * segmenting stalled for seconds, and so did every picture drawn with the replacement.</p>
      */
-    public static final int MAX_FRAME_SIDE = 640;
+    public static final int MAX_FRAME_SIDE = 384;
 
     /** The bound {@link #MAX_FRAME_SIDE} puts on a frame, as a backend's stream takes it. */
     @NonNull
@@ -96,6 +96,7 @@ public final class SegmentationAnalyzer implements FrameStream.Analyzer, Closeab
         this(listener, callbackExecutor,
                 Segmentation.getClient(new SelfieSegmenterOptions.Builder()
                         .setDetectorMode(SelfieSegmenterOptions.STREAM_MODE)
+                        .enableRawSizeMask()
                         .build()));
     }
 
@@ -153,9 +154,13 @@ public final class SegmentationAnalyzer implements FrameStream.Analyzer, Closeab
     private void segment(@NonNull FrameStream.Frame frame) {
         // Read now, since the frame is closed once the model has read it.
         long timestampNanos = frame.getTimestamp();
+        InputImage input = MlKitFrames.inputImage(frame);
+        boolean swapped = frame.getRotationDegrees() % 180 != 0;
+        int sourceWidth = swapped ? input.getHeight() : input.getWidth();
+        int sourceHeight = swapped ? input.getWidth() : input.getHeight();
         Task<com.google.mlkit.vision.segmentation.SegmentationMask> segmented;
         try {
-            segmented = mSegmenter.process(MlKitFrames.inputImage(frame));
+            segmented = mSegmenter.process(input);
         } catch (RuntimeException error) {
             Log.w(TAG, "Segmentation could not start on this frame", error);
             return;
@@ -168,7 +173,7 @@ public final class SegmentationAnalyzer implements FrameStream.Analyzer, Closeab
             return;
         }
         SegmentationMask result = new SegmentationMask(mask.getBuffer(), mask.getWidth(),
-                mask.getHeight(), frame.isMirrored(), timestampNanos);
+                mask.getHeight(), sourceWidth, sourceHeight, frame.isMirrored(), timestampNanos);
         mCallbackExecutor.execute(() -> {
             if (!mGate.isClosed()) {
                 mListener.onSegmentation(result);
